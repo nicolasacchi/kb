@@ -21,6 +21,8 @@ import NewBuildNotice from "./components/chrome/NewBuildNotice";
 import HotkeyRoot from "./components/chrome/HotkeyRoot";
 import { useIsMobile } from "./hooks/useIsMobile";
 import Cmdk from "./components/Cmdk";
+import { LibraryPlaceholder } from "./components/LibraryPlaceholders";
+import NotFound from "./components/NotFound";
 import CaptureSheet from "./components/CaptureSheet";
 import Toasts from "./components/Toasts";
 import NotifyHost from "./terminal/notify/NotifyHost";
@@ -304,7 +306,7 @@ export default function App() {
       )}
       {/* One Suspense at the Routes boundary: React Router renders exactly one
           matched lazy element, so a single fallback covers every route's chunk
-          fetch. The fallback reuses .body/.empty so layout doesn't jump. */}
+          fetch (the Library has its own, inside its shell). The fallback reuses .body/.empty so layout doesn't jump. */}
       <ErrorBoundary resetKey={loc.pathname}>
       <Suspense fallback={<RouteFallback />}>
       <Routes>
@@ -313,7 +315,10 @@ export default function App() {
           path="/"
           element={
             <RailShell rail={showRail}>
-              <Gallery />
+              {/* Its own boundary: the rail is there at once, and the page keeps its shape while the code loads. */}
+              <Suspense fallback={<LibraryPlaceholder />}>
+                <Gallery />
+              </Suspense>
             </RailShell>
           }
         />
@@ -535,14 +540,7 @@ export default function App() {
             </RailShell>
           }
         />
-        <Route
-          path="*"
-          element={
-            <main id="main" className="body body--full">
-              <div className="empty">404 — no route here</div>
-            </main>
-          }
-        />
+        <Route path="*" element={<NotFound />} />
       </Routes>
       </Suspense>
       </ErrorBoundary>

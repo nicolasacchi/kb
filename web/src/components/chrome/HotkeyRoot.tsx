@@ -7,6 +7,7 @@ import { WhichKey } from "@kb/ui/keys/WhichKey";
 import { useExplicitKb } from "../../hooks/useActiveKb";
 import { useArtifactHostSuffix } from "../../hooks/useArtifactHost";
 import { useFocusTrap } from "../../hooks/useFocusTrap";
+import { useModalLayer } from "../../hooks/useModalLayer";
 import { withKb } from "../../lib/navItems";
 import { artifactHref } from "../../lib/artifactHref";
 import { isOriginOfArtifact } from "../../lib/artifactHost";
@@ -645,6 +646,14 @@ function KeyHelp({ onClose }: { onClose: () => void }) {
   const onSettings = useLocation().pathname === "/settings";
   const cardRef = useRef<HTMLDivElement | null>(null);
   useFocusTrap(cardRef, true);
+  useModalLayer(cardRef);
+  // The keyboard goes to the sheet itself, so the arrows scroll it at once.
+  useEffect(() => {
+    const sheet = cardRef.current?.querySelector<HTMLElement>('[role="dialog"]');
+    if (!sheet) return;
+    sheet.tabIndex = -1;
+    sheet.focus({ preventScroll: true });
+  }, []);
   // W2.6b — "the smallest honest surface": marks have no dedicated route,
   // so their listing rides here, in the one place every binding is
   // already documented. Read once per open (marks rarely change while the

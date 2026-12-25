@@ -35,8 +35,8 @@ export default function AgentEyeSimulator() {
   const block = q.data ? formatInjectionBlock(q.data.hits) : null;
 
   return (
-    <section className="kb-mem__simulator" data-testid="agent-eye-simulator">
-      <h4>Agent&rsquo;s-eye simulator</h4>
+    <section className="kb-mem__simulator" id="mem-simulator" tabIndex={-1} data-testid="agent-eye-simulator">
+      <h2>Agent&rsquo;s-eye simulator</h2>
       <p className="kb-mem__simulator-hint">
         Type a draft prompt to see exactly what the <code>kb-recall</code>{" "}
         hook would inject into a new turn — same ranking, same limit (

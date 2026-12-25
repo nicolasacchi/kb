@@ -44,6 +44,7 @@ pub mod tail;
 pub mod term_sessions;
 pub mod tmux;
 pub mod upload;
+pub mod usage_limits;
 
 pub use config::RunnerConfig;
 
@@ -369,6 +370,8 @@ pub struct Runner<S: Supervisor> {
     /// The `exec` children alive right now, counted against
     /// [`exec::MAX_CONCURRENT`] for the whole runner.
     pub(crate) exec_slots: exec::ExecSlots,
+    /// The last reading of the plans' limits, shared by every asker.
+    pub(crate) usage_limits: usage_limits::UsageLimits,
     /// Peer-uid accepted by the runner socket (this process's uid).
     pub server_uid: u32,
     /// Terminals whose pause is under way (BPH-S1). Input and attaches for
@@ -400,6 +403,7 @@ impl Runner<DirectSupervisor> {
             paste_only: Mutex::new(HashMap::new()),
             buffer_seqs: Mutex::new(HashMap::new()),
             exec_slots: exec::ExecSlots::default(),
+            usage_limits: usage_limits::UsageLimits::default(),
             server_uid: unsafe { libc::getuid() },
             pausing: std::sync::Mutex::new(std::collections::HashSet::new()),
         }
@@ -423,6 +427,7 @@ impl Runner<SystemdSupervisor> {
             paste_only: Mutex::new(HashMap::new()),
             buffer_seqs: Mutex::new(HashMap::new()),
             exec_slots: exec::ExecSlots::default(),
+            usage_limits: usage_limits::UsageLimits::default(),
             server_uid: unsafe { libc::getuid() },
             pausing: std::sync::Mutex::new(std::collections::HashSet::new()),
         }
@@ -448,6 +453,7 @@ impl<S: Supervisor> Runner<S> {
             paste_only: Mutex::new(HashMap::new()),
             buffer_seqs: Mutex::new(HashMap::new()),
             exec_slots: exec::ExecSlots::default(),
+            usage_limits: usage_limits::UsageLimits::default(),
             server_uid: unsafe { libc::getuid() },
             pausing: std::sync::Mutex::new(std::collections::HashSet::new()),
         }

@@ -1,8 +1,11 @@
 import { useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { useRamp } from "../nav/ramp";
 import { useMatch, useNavigate } from "react-router";
+import { inertBehind } from "@kb/ui/inertBehind";
+import { LoadingRows } from "@kb/ui/LoadingRows";
 import { useCloseRequest } from "@kb/ui/useCloseRequest";
 import { Icon } from "./iconSet";
+import { useFollowCursor } from "../hooks/useFollowCursor";
 import { useIsMobile } from "../hooks/useIsMobile";
 import type { TranscriptHit } from "../api/types";
 import { readerUrl } from "../lib/breadcrumbs";
@@ -85,7 +88,9 @@ function useVisualViewportHeight(enabled: boolean): number | null {
 /// Enter opens whatever `lib/searchTargets.ts` resolves the cursor to
 /// (a lane header -> the full `/search?q=` page; a row -> its own lane-
 /// shaped destination); Esc closes an open transcript popover first, else
-/// the whole box.
+/// the whole box. A box that is dismissed gives the focus back to whatever
+/// had it (the code buffer, a row), so its keys work again without a click;
+/// one that navigates leaves the focus to the page it opens.
 ///
 /// Repo scoping: opened from inside the reader (`/r/:repo/*`), the search
 /// is scoped to that repo (`?repo=` on `GET /api/search`) same as the
@@ -94,10 +99,17 @@ function useVisualViewportHeight(enabled: boolean): number | null {
 export default function Omnibox({ onClose, initialQuery = "" }: OmniboxProps) {
   const isMobile = useIsMobile();
   const vvh = useVisualViewportHeight(isMobile);
+  const boxRef = useRef<HTMLDivElement | null>(null);
+  const openerRef = useRef<Element | null>(null);
+  const giveFocusBackRef = useRef(false);
+  const dismiss = () => {
+    giveFocusBackRef.current = true;
+    onClose();
+  };
   // PH2-CFIND - the platform close request (Android Back / swipe-back, CloseWatcher) closes the box once.
   // Escape keeps its own handler on the dialog (it also closes a transcript popover first); the hook never
   // prevents or stops a keydown, and `onClose` is idempotent.
-  useCloseRequest(true, onClose);
+  useCloseRequest(true, dismiss);
   // V70-A6 — the Ramp (§P7): the omnibox is a result surface, so its rows
   // take the same five rungs as every other one.
   const ramp = useRamp({ focusedPane: 1, onNavigated: () => onClose() });
@@ -106,6 +118,8 @@ export default function Omnibox({ onClose, initialQuery = "" }: OmniboxProps) {
   const [showUnavailable, setShowUnavailable] = useState(false);
   const [cmdCursor, setCmdCursor] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const followCursor = useFollowCursor(bodyRef);
   const navigate = useNavigate();
   const repoMatch = useMatch("/r/:repo/*");
   const repo = repoMatch?.params.repo;
@@ -129,7 +143,7 @@ export default function Omnibox({ onClose, initialQuery = "" }: OmniboxProps) {
     setCmdCursor(0);
   }, [q, showUnavailable]);
 
-  const { sections, loading, error } = useOmniSearch(commandMode ? "" : q, repo, LIMIT);
+  const { sections, loading, error, response } = useOmniSearch(commandMode ? "" : q, repo, LIMIT);
   const [state, dispatch] = useReducer(paletteReducer, initialPaletteState());
   const ordered = useMemo(() => orderSections(sections), [sections]);
   // OL S1 — the "Documents" lane (kb's own search). One more palette section
@@ -180,14 +194,28 @@ export default function Omnibox({ onClose, initialQuery = "" }: OmniboxProps) {
       });
       if (!ok) return;
     }
-    onClose();
+    dismiss();
     if (!bus.run(row.command.id)) {
       toast.warn(`${row.command.title} has no handler on this surface yet`);
     }
   }
 
   useEffect(() => {
+    // StrictMode runs this twice; the second time the input itself has focus.
+    if (document.activeElement !== inputRef.current) openerRef.current = document.activeElement;
     inputRef.current?.focus();
+    // The box is drawn beside the page (app.tsx), so what is behind it are the elements next to it.
+    const box = boxRef.current;
+    const release = box?.parentElement ? inertBehind(box, box.parentElement, ".kbc-toasts") : null;
+    return () => {
+      release?.();
+      const opener = openerRef.current;
+      if (!giveFocusBackRef.current || !(opener instanceof HTMLElement) || !opener.isConnected) return;
+      // A command may have put the focus somewhere on purpose: only a focus
+      // that nobody holds goes back.
+      if (document.activeElement && document.activeElement !== document.body) return;
+      opener.focus({ preventScroll: true });
+    };
   }, []);
 
   useEffect(() => {
@@ -256,7 +284,7 @@ export default function Omnibox({ onClose, initialQuery = "" }: OmniboxProps) {
         return;
       }
       // kbc-owns: "dismiss.palette":
-      onClose();
+      dismiss();
       return;
     }
     // Command mode drives its OWN one-section cursor: there are no lanes to
@@ -271,6 +299,7 @@ export default function Omnibox({ onClose, initialQuery = "" }: OmniboxProps) {
           if (visibleRows.length === 0) return 0;
           return (c + delta + visibleRows.length) % visibleRows.length;
         });
+        followCursor();
         return;
       }
       if (e.key === "Enter") {
@@ -295,18 +324,21 @@ export default function Omnibox({ onClose, initialQuery = "" }: OmniboxProps) {
       // kbc-owns: "palette.section-next": / "palette.section-prev":
       e.preventDefault();
       dispatch({ type: "MOVE_SECTION", delta: e.shiftKey ? -1 : 1 });
+      followCursor();
       return;
     }
     if (e.key === "ArrowDown") {
       // kbc-owns: "palette.row-next":
       e.preventDefault();
       dispatch({ type: "MOVE_ROW", delta: 1 });
+      followCursor();
       return;
     }
     if (e.key === "ArrowUp") {
       // kbc-owns: "palette.row-prev":
       e.preventDefault();
       dispatch({ type: "MOVE_ROW", delta: -1 });
+      followCursor();
       return;
     }
     if (e.key === "Enter") {
@@ -326,11 +358,12 @@ export default function Omnibox({ onClose, initialQuery = "" }: OmniboxProps) {
 
   return (
     <div
+      ref={boxRef}
       className="kbc-omnibox-backdrop"
       role="presentation"
       style={isMobile && vvh !== null ? ({ "--kbc-omni-vvh": `${vvh}px` } as React.CSSProperties) : undefined}
       onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target === e.currentTarget) dismiss();
       }}
     >
       <div
@@ -366,7 +399,7 @@ export default function Omnibox({ onClose, initialQuery = "" }: OmniboxProps) {
             </span>
           )}
           {isMobile && (
-            <button type="button" className="kbc-omnibox__close" aria-label="Close" title="Close" onClick={onClose}>
+            <button type="button" className="kbc-omnibox__close" aria-label="Close" title="Close" onClick={dismiss}>
               <Icon.X aria-hidden />
             </button>
           )}
@@ -380,7 +413,7 @@ export default function Omnibox({ onClose, initialQuery = "" }: OmniboxProps) {
           />
         )}
         {commandMode ? (
-          <div className="kbc-omnibox__body" role="listbox" aria-label="commands" data-kbc-cmdmode>
+          <div ref={bodyRef} className="kbc-omnibox__body" role="listbox" aria-label="commands" data-kbc-cmdmode>
             {visibleRows.length === 0 && (
               <div className="kbc-omnibox__hint">No command matches.</div>
             )}
@@ -396,7 +429,8 @@ export default function Omnibox({ onClose, initialQuery = "" }: OmniboxProps) {
                   (row.available ? "" : " is-unavailable")
                 }
                 data-kbc-cmdrow={row.command.id}
-                onMouseEnter={() => setCmdCursor(i)}
+                // A real move, not "enter": see `SearchSection`'s `onHover`.
+                onMouseMove={i === cmdCursor ? undefined : () => setCmdCursor(i)}
                 onClick={() => void runCommand(row)}
               >
                 <span className="kbc-omnibox__cmdtitle">
@@ -427,13 +461,16 @@ export default function Omnibox({ onClose, initialQuery = "" }: OmniboxProps) {
             )}
           </div>
         ) : (
-          <div className="kbc-omnibox__body" role="listbox" aria-label="search results">
+          <div ref={bodyRef} className="kbc-omnibox__body" role="listbox" aria-label="search results">
             {error && (
               <div className="kbc-omnibox__error" role="alert">
                 {error}
               </div>
             )}
-            {!error && !loading && ordered.length === 0 && !docs.active && (
+            {/* An empty box answers with the recent files, so the first
+                moment is always a wait, never "type something". */}
+            {!error && response === null && <LoadingRows rows={6} rowHeight="52px" label="Loading recent files" />}
+            {!error && response !== null && ordered.length === 0 && !docs.active && (
               <div className="kbc-omnibox__hint">
                 Type to search files, symbols, text, semantic, sessions, transcripts.
                 <br />
@@ -452,6 +489,8 @@ export default function Omnibox({ onClose, initialQuery = "" }: OmniboxProps) {
                 <SearchSection
                   key={section.lane}
                   section={section}
+                  headerLabel={q.trim() === "" && section.lane === "files" ? "Recent files" : undefined}
+                  emptyNote={q.trim() === "" ? "No file opened yet. Type to search." : undefined}
                   laneIndex={i}
                   sections={sections}
                   cursor={state.cursor}

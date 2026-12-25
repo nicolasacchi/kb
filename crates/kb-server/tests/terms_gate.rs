@@ -4917,6 +4917,133 @@ fn err_reply(code: &str, message: &str) -> String {
     format!("{{\"status\":\"err\",\"code\":\"{code}\",\"message\":\"{message}\"}}")
 }
 
+// `GET /api/usage-limits` — how much of each plan on the host is used. The
+// merge of its two sources is unit-tested beside it; these are the gate and
+// the whole way from the runner and the beat to the browser.
+
+fn usage_url(addr: std::net::SocketAddr) -> String {
+    format!("{}/api/usage-limits", base_url(addr))
+}
+
+/// The answer to the web app's own request.
+async fn usage_limits(addr: std::net::SocketAddr) -> serde_json::Value {
+    let resp = client()
+        .get(usage_url(addr))
+        .header("x-kb-intent", "terminal")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 200);
+    assert_eq!(resp.headers()["cache-control"], "no-store");
+    resp.json().await.unwrap()
+}
+
+#[tokio::test]
+async fn usage_limits_are_terminal_tier_and_a_refused_read_never_dials_the_runner() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path(), Default::default());
+    let (_off, addr) = boot(TerminalSection::default(), &fake, false).await;
+    let resp = client().get(usage_url(addr)).send().await.unwrap();
+    assert_eq!(resp.status().as_u16(), 404);
+    assert!(body_text(resp).await.1.is_empty());
+
+    let (_on, addr) = boot(enabled_terminal(), &fake, true).await;
+    let token = format!("Bearer {FIXTURE_TOKEN}");
+    let intent = ("x-kb-intent", "terminal");
+    for (headers, urn) in [
+        (vec![], "terminal-intent-required"),
+        (
+            vec![intent, ("Origin", "https://evil.example")],
+            "terminal-origin-refused",
+        ),
+        (
+            vec![intent, ("sec-fetch-site", "cross-site")],
+            "terminal-origin-refused",
+        ),
+        (
+            vec![intent, ("Authorization", token.as_str())],
+            "terminal-token-refused",
+        ),
+    ] {
+        let mut req = client().get(usage_url(addr));
+        for (name, value) in headers {
+            req = req.header(name, value);
+        }
+        let resp = req.send().await.unwrap();
+        assert_eq!(resp.status().as_u16(), 403, "{urn}");
+        assert_problem(&body_text(resp).await.1, urn);
+    }
+    assert_eq!(fake.conns.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn usage_limits_join_the_runner_and_claudes_status_line() {
+    let now = chrono::Utc::now().timestamp();
+    let host = serde_json::json!({
+        "state": "ok", "checked_unix": now - 60, "providers": [
+            {"provider": "openai-codex", "account": null, "fetched_unix": now - 60, "limits": [
+                {"window": "7d", "label": "7 days", "shared": true, "used_pct": 100,
+                 "resets_unix": now + 3600, "status": "exhausted"},
+            ]},
+            {"provider": "anthropic", "account": null, "fetched_unix": now - 60, "limits": [
+                {"window": "5h", "label": "Claude 5 Hour", "shared": true, "used_pct": 10,
+                 "resets_unix": now + 3600, "status": "ok"},
+            ]},
+        ],
+    });
+    let tmp = tempfile::tempdir().unwrap();
+    let replies = [("usage_limits".to_string(), ok_reply(&host.to_string()))].into();
+    let fake = spawn_fake(tmp.path(), replies);
+    let (_tmp, addr) = boot(enabled_terminal(), &fake, false).await;
+    // Another harness's figures are not Claude's; a session kb has never seen
+    // still tells the truth about the plan.
+    for (harness, pct) in [("claude", 12), ("codex", 77)] {
+        let beat = serde_json::json!({
+            "v": 1, "session_id": "synthetic", "harness": harness, "event": "status",
+            "at": now.to_string(),
+            "status": {"rate_limits": {"five_hour": {"used_pct": pct, "resets_at": now + 3600}}},
+        });
+        let resp = client()
+            .post(format!("{}/api/sessions/beat", base_url(addr)))
+            .json(&beat)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), 200);
+    }
+    let got = usage_limits(addr).await;
+    assert_eq!(got["reason"], serde_json::Value::Null);
+    assert_eq!(got["plans"][0]["windows"][0]["status"], "exhausted");
+    let claude = &got["plans"][1]["windows"][0];
+    assert_eq!(claude["used_pct"], 12);
+    assert_eq!(claude["source"], "claude-code");
+    assert_eq!(
+        *fake.reqs.lock().unwrap(),
+        [serde_json::json!({"op": "usage_limits"})],
+        "nothing of the request reaches the runner"
+    );
+}
+
+#[tokio::test]
+async fn usage_limits_without_a_reading_are_an_answer_with_a_reason() {
+    let too_old = "bad request: unknown variant `usage_limits`, expected one of `list`, `launch`";
+    for (reply, reason) in [
+        (err_reply("bad-request", too_old), "runner-too-old"),
+        (err_reply("internal", "synthetic"), "failed"),
+        (ok_reply("7"), "unreadable"),
+        (
+            ok_reply(r#"{"state":"not-installed","checked_unix":null,"providers":[]}"#),
+            "not-installed",
+        ),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let fake = spawn_fake(tmp.path(), [("usage_limits".to_string(), reply)].into());
+        let (_tmp, addr) = boot(enabled_terminal(), &fake, false).await;
+        let want = serde_json::json!({"checked_at": null, "reason": reason, "plans": []});
+        assert_eq!(usage_limits(addr).await, want);
+    }
+}
+
 #[tokio::test]
 async fn diff_route_is_a_bodiless_404_when_the_tier_is_off() {
     let tmp = tempfile::tempdir().unwrap();

@@ -23,6 +23,33 @@ async function regionWidth(page: Page, region: string): Promise<number> {
   return box?.width ?? 0;
 }
 
+test.describe("Desk — a narrow window shows one side at a time", () => {
+  test.beforeEach(() => {
+    test.skip(!REPO_DIR, "KB_CODE_E2E_REPO_DIR not set — global-setup didn't run");
+  });
+
+  test("the inspector stands in for the tree, and a wide window has both again", async ({ page }) => {
+    await page.setViewportSize({ width: 1024, height: 768 });
+    await openReader(page);
+    await expect.poll(() => regionWidth(page, "dock")).toBeGreaterThan(200);
+    await expect.poll(() => regionWidth(page, "rail")).toBeLessThan(10);
+
+    const all = page.locator('[data-desk-stripe-btn="all"]');
+    await all.click();
+    await expect.poll(() => regionWidth(page, "rail")).toBeGreaterThan(200);
+    await expect.poll(() => regionWidth(page, "dock")).toBeLessThan(10);
+
+    // The same button puts it away; neither press was a change to the desk.
+    await all.click();
+    await expect.poll(() => regionWidth(page, "rail")).toBeLessThan(10);
+    await expect(page.locator("[data-desk-dirty]")).toHaveAttribute("data-desk-dirty", "0");
+
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await expect.poll(() => regionWidth(page, "dock")).toBeGreaterThan(80);
+    await expect.poll(() => regionWidth(page, "rail")).toBeGreaterThan(80);
+  });
+});
+
 test.describe("Desk — resizing (V70-A4)", () => {
   test.use({ viewport: { width: 1280, height: 720 } });
   test.beforeEach(() => {

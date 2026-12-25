@@ -6,6 +6,8 @@ import type { RecipeCatalogEntry, RecipeItem } from "../api/types";
 import EmptyState from "../components/EmptyState";
 import ErrorBoundary from "../components/ErrorBoundary";
 import { Icon } from "../components/iconSet";
+import InlineMarkdown from "../components/InlineMarkdown";
+import LoadFailed from "../components/LoadFailed";
 import PageHeader from "../components/PageHeader";
 import RecipeAutoForm from "../components/recipes/RecipeAutoForm";
 import RecipeHome from "../components/recipes/RecipeHome";
@@ -46,7 +48,7 @@ import { toast } from "../lib/toast";
 import { tokenOf, resolve as resolveCommand } from "../commands/dispatch";
 import { useCommandScope } from "../commands/CommandRoot";
 import type { RecipeHandlers } from "./recipeCommands";
-import { StateCard } from "@kb/ui/StateCard";
+import { LoadingRows } from "@kb/ui/LoadingRows";
 import "../styles/recipes.css";
 
 const LEGACY_LIMIT_OPTIONS = [25, 50, 100, 250, 500] as const;
@@ -92,38 +94,63 @@ export default function Recipes() {
   }
 
   if (!urlState.slug) {
-    return (
-      <div className="kbc-recipes kbc-recipe-page" id="main" data-kbc-recipes>
-        <PageHeader
-          title={`Recipes — ${repo}`}
-          lede={
-            <span data-kbc-recipes-hint>
-              Named, parameterised questions over this repo's own indexes — pick one below, or run
-              a legacy attention query further down.
-            </span>
-          }
-        />
-        <RecipeHomeSection repo={repo} />
-        <LegacyRecipesPanel repo={repo} legacyUrlState={legacyUrlState} />
-      </div>
-    );
+    return <RecipesHomePage repo={repo} legacyUrlState={legacyUrlState} />;
   }
 
   return <RecipeRunPage repo={repo} slug={urlState.slug} />;
 }
 
-function RecipeHomeSection({ repo }: { repo: string }) {
+/// The catalog, then the older recipes under it. The older ones wait for the
+/// catalog: drawn first they sat at the top of the page and were thrown down
+/// by its whole height when it arrived.
+function RecipesHomePage({
+  repo,
+  legacyUrlState,
+}: {
+  repo: string;
+  legacyUrlState: ReturnType<typeof parseRecipesSearch>;
+}) {
   const catalogQ = useRecipeCatalog(repo);
   return (
+    <main className="kbc-recipes kbc-recipe-page" id="main" data-kbc-recipes>
+      <PageHeader
+        title={`Recipes — ${repo}`}
+        lede={
+          <span data-kbc-recipes-hint>
+            Ready-made questions about this repo. Pick one, fill in what it asks for, run it.
+          </span>
+        }
+      />
+      <RecipeHomeSection repo={repo} catalogQ={catalogQ} />
+      {!catalogQ.isLoading && <LegacyRecipesPanel repo={repo} legacyUrlState={legacyUrlState} />}
+    </main>
+  );
+}
+
+function RecipeHomeSection({
+  repo,
+  catalogQ,
+}: {
+  repo: string;
+  catalogQ: ReturnType<typeof useRecipeCatalog>;
+}) {
+  return (
     <section data-kbc-recipe-home-section>
-      {catalogQ.isLoading && <StateCard size="inline" kind="loading" title="Loading catalog…" />}
+      {catalogQ.isLoading && <LoadingRows rows={6} rowHeight="72px" label="Loading the recipes" />}
       {catalogQ.error && (
-        <div className="kbc-recipes__error">{(catalogQ.error as Error).message}</div>
+        <LoadFailed
+          what="the recipes"
+          error={catalogQ.error}
+          onRetry={() => void catalogQ.refetch()}
+          stale={catalogQ.data !== undefined}
+        />
       )}
       {catalogQ.data && <RecipeHome repo={repo} recipes={catalogQ.data.recipes} />}
       {catalogQ.data && catalogQ.data.problems.length > 0 && (
         <div className="kbc-recipes__banner" role="status" data-kbc-recipe-load-problems>
-          {catalogQ.data.problems.length} repo recipe file(s) failed to load:{" "}
+          {catalogQ.data.problems.length === 1
+            ? "1 recipe file of this repo could not be read:"
+            : `${catalogQ.data.problems.length} recipe files of this repo could not be read:`}{" "}
           {catalogQ.data.problems.map((p) => `${p.path} (${p.message})`).join("; ")}
         </div>
       )}
@@ -143,7 +170,8 @@ function RecipeHomeSection({ repo }: { repo: string }) {
 // per docs/kb-code.md. A user who wants the richer runner (typed form, four
 // views, census) picks the same recipe from the "Repo hygiene"/"I'm
 // reviewing a PR"/etc. sections above instead.
-/// Always mounted (NOT a collapsed `<details>`) — "a section of it", not a
+/// Always shown (NOT a collapsed `<details>`), once the catalog above it has
+/// settled — "a section of it", not a
 /// hidden fallback, so `e2e/recipes.spec.ts`'s pre-existing assertions (the
 /// catalog visible with no `?recipe=` at all) keep passing unchanged; the
 /// new intent-groups home above it is what makes this section feel
@@ -157,7 +185,10 @@ function LegacyRecipesPanel({
 }) {
   return (
     <section className="kbc-recipes__legacy" data-kbc-recipes-legacy>
-      <h2 className="kbc-recipes__legacy-title">Legacy recipes (recipes/1 — the original six, unchanged)</h2>
+      <h2 className="kbc-recipes__legacy-title">Older recipes</h2>
+      <p className="kbc-recipes__legacy-hint">
+        The first six, with their old links. They are also in the list above, with more ways to look at the result.
+      </p>
       <LegacyRecipesBody repo={repo} legacyUrlState={legacyUrlState} />
     </section>
   );
@@ -236,10 +267,16 @@ function LegacyRecipesBody({
   return (
     <div className="kbc-recipes__layout" data-kbc-recipes-legacy-body>
       <aside className="kbc-recipes__catalog" data-kbc-recipes-catalog>
-        <h2 className="kbc-recipes__sub">Catalog</h2>
-        {catalogQ.isLoading && <StateCard size="inline" kind="loading" title="Loading…" />}
+        <h3 className="kbc-recipes__sub">Catalog</h3>
+        {catalogQ.isLoading && <LoadingRows rows={6} rowHeight="52px" label="Loading the older recipes" />}
         {catalogQ.error && (
-          <div className="kbc-recipes__error">{(catalogQ.error as Error).message}</div>
+          <LoadFailed
+            what="the older recipes"
+            error={catalogQ.error}
+            onRetry={() => void catalogQ.refetch()}
+            stale={catalogQ.data !== undefined}
+            headingLevel={3}
+          />
         )}
         <ul className="kbc-recipes__list">
           {recipes.map((r) => {
@@ -276,15 +313,15 @@ function LegacyRecipesBody({
           <EmptyState
             icon={<Icon.List />}
             title="Pick a recipe"
-            hint="Select a catalog entry to configure and run it."
+            hint="Choose one from the catalog to set it up and run it."
           />
         ) : (
           <>
-            <h2 className="kbc-recipes__sub" data-kbc-recipes-selected={selected.name}>
+            <h3 className="kbc-recipes__sub" data-kbc-recipes-selected={selected.name}>
               {selected.name}
-            </h2>
+            </h3>
             <p className="kbc-recipes__desc" data-kbc-recipes-desc>
-              {selected.description}
+              <InlineMarkdown text={selected.description} />
             </p>
 
             <div className="kbc-recipes__controls">
@@ -478,10 +515,16 @@ function RecipeReplay({ repo, id }: { repo: string; id: string }) {
   const [activeViewByStep, setActiveViewByStep] = useState<Record<string, string>>({});
   const [censusExpanded, setCensusExpanded] = useState<Record<string, boolean>>({});
 
-  if (replayQ.isLoading) return <StateCard size="inline" kind="loading" title="Loading replay…" />;
+  if (replayQ.isLoading) {
+    return (
+      <main className="kbc-recipes kbc-recipe-page" id="main">
+        <LoadingRows rows={8} label="Loading the saved run" />
+      </main>
+    );
+  }
   if (replayQ.error) {
     return (
-      <div className="kbc-recipes kbc-recipe-page" id="main">
+      <main className="kbc-recipes kbc-recipe-page" id="main">
         <EmptyState
           icon={<Icon.Warn />}
           title="Couldn't load this run"
@@ -490,17 +533,17 @@ function RecipeReplay({ repo, id }: { repo: string; id: string }) {
         <Link to={recipeRunUrl(repo)} className="kbc-recipes__back-link">
           ← Back to recipes
         </Link>
-      </div>
+      </main>
     );
   }
   if (!replayQ.data) return null;
   return (
-    <div className="kbc-recipes kbc-recipe-page" id="main" data-kbc-recipes>
+    <main className="kbc-recipes kbc-recipe-page" id="main" data-kbc-recipes>
       <RunHeader repo={repo} run={replayQ.data} />
       {replayQ.data.replay && (
         <div className="kbc-recipes__banner" role="status" data-kbc-recipe-replay-banner>
           Materialised {new Date(replayQ.data.replay.created_unix * 1000).toLocaleString()}
-          {replayQ.data.replay.stale && " — the corpus has re-indexed since (stale)"}
+          {replayQ.data.replay.stale && ". The repo was indexed again since, so this may be out of date."}
         </div>
       )}
       {/* A render bug in one step's view (a shape this unit didn't
@@ -518,7 +561,7 @@ function RecipeReplay({ repo, id }: { repo: string; id: string }) {
           onToggleCensus={(stepId) => setCensusExpanded((m) => ({ ...m, [stepId]: !m[stepId] }))}
         />
       </ErrorBoundary>
-    </div>
+    </main>
   );
 }
 
@@ -687,7 +730,7 @@ function RecipeRunPage({ repo, slug }: { repo: string; slug: string }) {
     if (name === null) return;
     try {
       const set = await createSet({ repo, name, spans });
-      toast.ok(skipped > 0 ? `Saved (${skipped} row(s) skipped — no path)` : "Saved as a reading set", {
+      toast.ok(skipped > 0 ? `Saved. ${skipped} row(s) without a path were left out.` : "Saved as a reading set", {
         label: "open",
         to: setUrl(repo, set.id),
       });
@@ -745,7 +788,7 @@ function RecipeRunPage({ repo, slug }: { repo: string; slug: string }) {
   }
 
   return (
-    <div className="kbc-recipes kbc-recipe-page" id="main" onKeyDown={onKeyDown} data-kbc-recipes>
+    <main className="kbc-recipes kbc-recipe-page" id="main" onKeyDown={onKeyDown} data-kbc-recipes>
       <PageHeader
         kicker={
           <Link to={recipeRunUrl(repo)} className="kbc-recipes__back-link">
@@ -762,7 +805,7 @@ function RecipeRunPage({ repo, slug }: { repo: string; slug: string }) {
             )}
             {spec?.description_md && (
               <span className="kbc-recipes__hint kbc-recipes__hint--block">
-                {spec.description_md}
+                <InlineMarkdown text={spec.description_md} />
               </span>
             )}
           </>
@@ -773,8 +816,8 @@ function RecipeRunPage({ repo, slug }: { repo: string; slug: string }) {
         <div className="kbc-recipe-trust-gate" data-kbc-recipe-trust-gate={trust}>
           <p>
             {trust === "changed"
-              ? "This repo-versioned recipe's bytes changed since it was last trusted."
-              : "This repo-versioned recipe hasn't been trusted yet — running it refuses until it is."}
+              ? "This recipe comes from the repo, and its file changed since you trusted it."
+              : "This recipe comes from the repo, and nobody has trusted it yet. It runs only after that."}
           </p>
           {spec.trust_diff && (
             <pre className="kbc-recipe-trust-gate__diff" data-kbc-recipe-trust-diff>
@@ -853,7 +896,7 @@ function RecipeRunPage({ repo, slug }: { repo: string; slug: string }) {
           />
         </ErrorBoundary>
       )}
-    </div>
+    </main>
   );
 }
 
@@ -862,7 +905,7 @@ function RunHonesty({ run }: { run: KbcRunOut }) {
   return (
     <p className="kbc-recipes__hint" data-kbc-recipe-honesty>
       {h.elapsed_ms}ms of a {h.budget_ms}ms budget
-      {h.budget_exhausted && " — budget exhausted, some steps may be incomplete"}
+      {h.budget_exhausted && ". The time ran out, so some steps may be incomplete."}
       {h.notes && h.notes.length > 0 && ` (${h.notes.join("; ")})`}
     </p>
   );

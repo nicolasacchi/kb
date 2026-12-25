@@ -39,7 +39,7 @@
       },
       "overrides": {
         "bg-card": "#151518",
-        "ink-dim": "#726c65",
+        "ink-dim": "#88827b",
         "ink-faint": "#5a554f",
         "accent-soft": "#aaa2ff",
         "accent-bg": "#1a1830",
@@ -47,7 +47,7 @@
         "intent-flag-fg": "#201512",
         "syn-number": "#d77a6a",
         "syn-constant": "#d77a6a",
-        "syn-operator": "#8a857d",
+        "syn-operator": "#918c84",
         "syn-property": "#7aa9ff",
         "syn-label": "#d8a04b",
         "syn-escape": "#aaa2ff"
@@ -91,7 +91,7 @@
         "scrim": "#141416"
       },
       "overrides": {
-        "ink-dim": "#8a8376",
+        "ink-dim": "#686155",
         "ink-faint": "#a39d92",
         "accent-soft": "#5546e0",
         "accent-bg": "rgba(102, 87, 245, 0.1)",
@@ -1092,13 +1092,13 @@
       },
       "overrides": {
         "bg-card": "#151518",
-        "ink-dim": "#726c65",
+        "ink-dim": "#88827b",
         "ink-faint": "#5a554f",
         "accent-soft": "#aaa2ff",
         "accent-bg": "#1a1830",
         "accent-bor": "#3a3870"
       },
-      "notes": "kb's own palette as it shipped before kbc-theme/1 became the fleet theme (OL F2): surfaces, ink, rules, semantic colours and the violet accent halo, pinned within OKLab 0.02 of the old hand-written values by ui/src/themes/kbClassic.test.ts. The AA pass moves two roles (dark --accent-fg, light --accent) and says so in themes.gen.css; authored overrides keep the rest verbatim.",
+      "notes": "kb's own palette as it shipped before kbc-theme/1 became the fleet theme (OL F2): surfaces, ink, rules, semantic colours and the violet accent halo, pinned within OKLab 0.02 of the old hand-written values by ui/src/themes/kbClassic.test.ts, except the roles that were not readable as text: --ink-mute and --ink-dim, dark --accent-fg and light --accent keep their hue and move in lightness up to the contrast floors. Authored overrides keep the rest verbatim.",
       "lead": true
     },
     {
@@ -1138,13 +1138,13 @@
         "scrim": "#141416"
       },
       "overrides": {
-        "ink-dim": "#8a8376",
+        "ink-dim": "#686155",
         "ink-faint": "#a39d92",
         "accent-soft": "#5546e0",
         "accent-bg": "rgba(102, 87, 245, 0.1)",
         "accent-bor": "rgba(102, 87, 245, 0.28)"
       },
-      "notes": "kb's own palette as it shipped before kbc-theme/1 became the fleet theme (OL F2): surfaces, ink, rules, semantic colours and the violet accent halo, pinned within OKLab 0.02 of the old hand-written values by ui/src/themes/kbClassic.test.ts. The AA pass moves two roles (dark --accent-fg, light --accent) and says so in themes.gen.css; authored overrides keep the rest verbatim.",
+      "notes": "kb's own palette as it shipped before kbc-theme/1 became the fleet theme (OL F2): surfaces, ink, rules, semantic colours and the violet accent halo, pinned within OKLab 0.02 of the old hand-written values by ui/src/themes/kbClassic.test.ts, except the roles that were not readable as text: --ink-mute and --ink-dim, dark --accent-fg and light --accent keep their hue and move in lightness up to the contrast floors. Authored overrides keep the rest verbatim.",
       "lead": true
     }
   ]

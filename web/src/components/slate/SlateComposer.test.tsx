@@ -17,7 +17,77 @@ async function submitAsk(pick?: string) {
   return onSubmit.mock.calls[0][0];
 }
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  localStorage.clear();
+});
+
+describe("SlateComposer keeps text that was not posted", () => {
+  const form = (seed: object | undefined, onSubmit = vi.fn().mockResolvedValue(undefined), onClose = vi.fn()) => {
+    const r = render(
+      <SlateComposer slug="demo" open seed={seed} topics={[]} onClose={onClose} onSubmit={onSubmit} />,
+    );
+    return { ...r, onSubmit, onClose };
+  };
+  const line = () => screen.getByLabelText("Line") as HTMLInputElement;
+
+  it("a reload brings back the text and the kind, and says so", () => {
+    const first = form(undefined);
+    expect(screen.queryByTestId("slate-composer-kept")).toBeNull();
+    fireEvent.change(screen.getByLabelText("Kind"), { target: { value: "idea" } });
+    fireEvent.change(line(), { target: { value: "half a thought" } });
+    first.unmount();
+    form(undefined);
+    expect(line().value).toBe("half a thought");
+    expect((screen.getByLabelText("Kind") as HTMLSelectElement).value).toBe("idea");
+    expect(screen.getByTestId("slate-composer-kept")).toBeTruthy();
+  });
+
+  it("an answer to one ask never shows up in another, nor in a new post", () => {
+    const first = form({ kind: "answer", re: 5, reLine: "which db?" });
+    fireEvent.change(line(), { target: { value: "sqlite" } });
+    first.unmount();
+    const other = form({ kind: "answer", re: 6, reLine: "and the port?" });
+    expect(line().value).toBe("");
+    other.unmount();
+    form(undefined);
+    expect(line().value).toBe("");
+  });
+
+  it("Start over goes back to the seed and forgets the text", () => {
+    const seed = { kind: "found" as const, line: "as posted", refs: ["path:a.rs"], supersedes: 4 };
+    const first = form(seed);
+    fireEvent.change(line(), { target: { value: "rewritten" } });
+    first.unmount();
+    const again = form(seed);
+    expect(line().value).toBe("rewritten");
+    fireEvent.click(screen.getByRole("button", { name: "Start over" }));
+    expect(line().value).toBe("as posted");
+    again.unmount();
+    form(seed);
+    expect(line().value).toBe("as posted");
+  });
+
+  it("a refused post leaves the form open with its text; a taken one clears it", async () => {
+    const refused = form({ kind: "idea" }, vi.fn().mockResolvedValue(null));
+    fireEvent.change(line(), { target: { value: "try x" } });
+    fireEvent.click(screen.getByRole("button", { name: "Post" }));
+    await waitFor(() => expect(refused.onSubmit).toHaveBeenCalled());
+    await waitFor(() =>
+      expect((screen.getByRole("button", { name: "Post" }) as HTMLButtonElement).disabled).toBe(false),
+    );
+    expect(refused.onClose).not.toHaveBeenCalled();
+    expect(line().value).toBe("try x");
+    refused.unmount();
+
+    const taken = form({ kind: "idea" });
+    fireEvent.click(screen.getByRole("button", { name: "Post" }));
+    await waitFor(() => expect(taken.onClose).toHaveBeenCalled());
+    taken.unmount();
+    form({ kind: "idea" });
+    expect(line().value).toBe("");
+  });
+});
 
 describe("SlateComposer to select", () => {
   it("defaults to any and sends no to", async () => {

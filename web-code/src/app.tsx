@@ -38,7 +38,7 @@ import { useLearnMode } from "./commands/learn";
 import { deepLinkDisposition } from "./commands/commandRows";
 import KeyboardHelp from "./components/KeyboardHelp";
 import { toast } from "./lib/toast";
-import { StateCard } from "@kb/ui/StateCard";
+import { LoadingRows } from "@kb/ui/LoadingRows";
 
 // F3a — every route chunk is now lazy (was a plain static import), each
 // wrapped by the ErrorBoundary below so a render throw in ANY of them keeps
@@ -157,8 +157,14 @@ function ReaderRoute() {
   return <Reader />;
 }
 
+/// Quiet rows where the page will be: a card in the middle of the screen for a
+/// quarter of a second looked like a page of its own.
 function RouteFallback() {
-  return <StateCard kind="loading" title="Loading…" />;
+  return (
+    <div className="kbc-routewait">
+      <LoadingRows rows={6} rowHeight="44px" label="Loading the page" />
+    </div>
+  );
 }
 
 /// Root route table + the Omnibox overlay's open state (W4.3) - mounted

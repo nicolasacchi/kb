@@ -6,6 +6,19 @@ import { PORT } from "./helpers";
 // logged so a failure names the computed state it saw.
 const BASE = `http://127.0.0.1:${PORT}`;
 
+// The filled badge is only drawn for open comments, which this page may not
+// have: measure one of its own beside the rail's icon.
+async function addBadge(page: import("@playwright/test").Page): Promise<void> {
+  await expect(page.locator(".kb-pinsp__itab-ico").first()).toBeVisible();
+  await page.evaluate(() => {
+    const el = document.createElement("span");
+    el.id = "badge-probe";
+    el.className = "kb-pinsp__itab-badge";
+    el.textContent = "3";
+    document.querySelector(".kb-pinsp__itab-ico")!.appendChild(el);
+  });
+}
+
 for (const theme of ["dark", "light"] as const) {
   test(`the rail count badge has a solid fill (${theme})`, async ({ page }) => {
     await page.addInitScript((t) => {
@@ -13,11 +26,10 @@ for (const theme of ["dark", "light"] as const) {
     }, theme);
     await page.goto(`${BASE}/a/canon/kitchen-sink.html`);
     await expect(page.locator("iframe").first()).toBeVisible();
-    const badge = page.locator(".kb-pinsp__itab-badge").first();
-    await expect(badge).toBeVisible();
+    await addBadge(page);
     const seen = await page.evaluate(() => {
       const root = getComputedStyle(document.documentElement);
-      const b = getComputedStyle(document.querySelector(".kb-pinsp__itab-badge")!);
+      const b = getComputedStyle(document.querySelector("#badge-probe")!);
       return {
         accentFill: root.getPropertyValue("--accent-fill"),
         accent: root.getPropertyValue("--accent"),
@@ -71,7 +83,7 @@ async function probeRoles(page: import("@playwright/test").Page) {
       out[`--${t}`] = getComputedStyle(el).backgroundColor;
       el.remove();
     }
-    const b = document.querySelector(".kb-pinsp__itab-badge");
+    const b = document.querySelector("#badge-probe");
     out.badge = b ? getComputedStyle(b).backgroundColor : "missing";
     out.dataTheme = document.documentElement.getAttribute("data-theme") ?? "";
     out.kbcTheme = document.documentElement.getAttribute("data-kbc-theme") ?? "";
@@ -89,7 +101,7 @@ async function openReader(
     localStorage.setItem("kb:prefs", JSON.stringify(p));
   }, prefs);
   await page.goto(`${BASE}/a/canon/kitchen-sink.html`);
-  await expect(page.locator(".kb-pinsp__itab-badge").first()).toBeVisible();
+  await addBadge(page);
   return probeRoles(page);
 }
 

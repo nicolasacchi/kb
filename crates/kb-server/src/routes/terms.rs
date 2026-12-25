@@ -1862,7 +1862,8 @@ pub async fn kill(
     // once the runner no longer holds it, or the ledger would bring the row
     // back (and a ledger-only row after a reboot has nothing to reap, so the
     // runner answers `not-found` and the ledger is still the thing to clear).
-    let had_ended_record = crate::terminal::pause::view(&state)
+    let had_ended_record = crate::terminal::pause::opened_view(&state)
+        .await
         .get(&id)
         .is_some_and(|r| r.is_ended());
     let reply = match call(&state, &req).await {

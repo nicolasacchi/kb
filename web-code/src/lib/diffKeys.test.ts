@@ -146,6 +146,12 @@ describe("reduceDiffKeys", () => {
     const s = state({ cursor: { fileIdx: 1, hunkIdx: 3 } });
     const next = reduceDiffKeys(s, { type: "setFiles", files: ["b.ts", "c.ts", "d.ts"] });
     expect(next.files).toEqual(["b.ts", "c.ts", "d.ts"]);
+    expect(next.cursor).toEqual({ fileIdx: 0, hunkIdx: 3 });
+  });
+
+  it("setFiles goes back to the first hunk when the file is gone", () => {
+    const s = state({ cursor: { fileIdx: 1, hunkIdx: 3 } });
+    const next = reduceDiffKeys(s, { type: "setFiles", files: ["c.ts", "d.ts"] });
     expect(next.cursor).toEqual({ fileIdx: 0, hunkIdx: 0 });
   });
 });

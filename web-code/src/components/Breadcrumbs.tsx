@@ -52,8 +52,11 @@ export default function Breadcrumbs({
     return full.length > SYMBOL_CAP;
   }, [symbols, cursorLine]);
 
+  // Folders and a long chain are cut to fit; the tooltip has it whole.
+  const whole = [path, ...symbolChain.map((s) => s.name)].join(" › ");
+
   return (
-    <nav className="kbc-breadcrumbs" aria-label="Breadcrumb">
+    <nav className="kbc-breadcrumbs" aria-label="Breadcrumb" title={whole}>
       {crumbs.map((c, i) => (
         <span key={c.path} className="kbc-breadcrumbs__segment">
           {i > 0 && <span className="kbc-breadcrumbs__sep">/</span>}

@@ -4,8 +4,8 @@
 // TWO-PANE ARTIFACT COMPARE MODE, not an n-pane workspace. Only an ARTIFACT
 // may occupy a pane — no search pane, no gallery pane, no list pane. The
 // general "any view in any pane" version collides with four app singletons
-// (`useScrollRestoration` keys on pathname+search and assumes WINDOW scroll
-// — #31; `useRovingCursor` owns ONE unscoped window keydown listener;
+// (`useScrollRestoration` keys on pathname+search and assumes the page's one
+// scroller — #31; `useRovingCursor` owns ONE unscoped window keydown listener;
 // `useDocumentTitle`/`lastGalleryUrl` are app singletons; every route view
 // sits behind a `React.lazy` split boundary that exists to keep CodeMirror /
 // the atlas out of first paint). So the grammar below can only ever name an

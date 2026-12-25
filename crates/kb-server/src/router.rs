@@ -589,6 +589,9 @@ fn operator_router(state: Arc<KbHandles>) -> Router {
         // SEARCH — one text in every terminal, in the body (terminal tier;
         // the gate runs in the handler; a static path like `commands`).
         .route("/terms/search", post(terminal::search::search))
+        // How much of each plan on the host is used (terminal tier; the gate
+        // runs in the handler).
+        .route("/usage-limits", get(terminal::usage_limits::get))
         .route("/sessions/beat", post(routes::sessions::beat))
         // LIVEWORDS — kb's omp extension reports the message being written,
         // while somebody looks (the beat's posture; memory only, answered by

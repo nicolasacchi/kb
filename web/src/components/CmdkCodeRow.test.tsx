@@ -3,6 +3,13 @@ import { renderToString } from "react-dom/server";
 import CmdkCodeRow from "./CmdkCodeRow";
 
 const noop = () => {};
+const row = (selected: boolean) => ({
+  role: "option" as const,
+  id: "list-7",
+  "aria-selected": selected,
+  "data-cmdk-row": 7,
+  tabIndex: -1,
+});
 
 describe("CmdkCodeRow", () => {
   it("renders a new-tab link to kb-code's search with the query shown", () => {
@@ -10,8 +17,7 @@ describe("CmdkCodeRow", () => {
       <CmdkCodeRow
         href="https://kbc.example.com/search?q=theme"
         query=" theme "
-        active={false}
-        onHover={noop}
+        row={row(false)}
         onOpen={noop}
       />,
     );
@@ -27,7 +33,7 @@ describe("CmdkCodeRow", () => {
 
   it("marks the active cursor row", () => {
     const html = renderToString(
-      <CmdkCodeRow href="http://x/search?q=a" query="a" active onHover={noop} onOpen={noop} />,
+      <CmdkCodeRow href="http://x/search?q=a" query="a" row={row(true)} onOpen={noop} />,
     );
     expect(html).toContain("is-active");
     expect(html).toContain('aria-selected="true"');

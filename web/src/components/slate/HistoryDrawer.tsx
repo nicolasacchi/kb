@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { Icon } from "@kb/ui/icons";
 import { Sheet, type Detent } from "@kb/ui/Sheet";
 import { StateCard } from "@kb/ui/StateCard";
+import SlateIcon from "./SlateIcon";
+import { useReturnFocus } from "./useReturnFocus";
 import { glyphForKind } from "../../lib/slateGlyphs";
 import { relativeAge } from "../../lib/time";
 import type { SlateHistoryRow } from "../../api/slateTypes";
@@ -37,10 +39,16 @@ export default function HistoryDrawer({
   flashSeq = null,
 }: Props) {
   const ref = useRef<HTMLDivElement>(null);
+  const closeRef = useRef<HTMLButtonElement>(null);
   const [detent, setDetent] = useState<Detent>("peek");
   useEffect(() => {
     if (open) setDetent("peek");
   }, [open]);
+
+  useReturnFocus(open && !mobile);
+  useEffect(() => {
+    if (open && !mobile) closeRef.current?.focus();
+  }, [open, mobile]);
 
   // Phone: the Sheet owns Esc, Back and CloseWatcher (one close request).
   useEffect(() => {
@@ -74,6 +82,7 @@ export default function HistoryDrawer({
         <header className="slate-hist__head">
           <h2 className="slate-hist__title">History</h2>
           <button
+            ref={closeRef}
             type="button"
             className="slate-hist__close"
             onClick={onClose}
@@ -115,8 +124,7 @@ export default function HistoryDrawer({
                 data-hist-seq={r.post.seq}
               >
                 <span className="slate-hist__kind">
-                  {!mobile && <span aria-hidden="true">{k.glyph}</span>}
-                  {!mobile && " "}
+                  {!mobile && <SlateIcon name={k.icon} />}
                   {k.word}
                 </span>
                 <span className="slate-hist__seq">#{r.post.seq}</span>

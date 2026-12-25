@@ -1,8 +1,8 @@
 import { useCallback, useState } from "react";
 
-// OL R2 — Topics: the artifact's own headings as a jump list, collapsed by
-// default behind a "Topics (N)" header. The open state persists in
-// localStorage. Data still comes from the `kb:toc` postMessage subscription in
+// OL R2 — Topics: the artifact's own headings as a jump list, behind a
+// "Topics (N)" header: the phone sheet's contents (a wide window has the index
+// beside the page, TocSpy). The open state persists in localStorage. Data still comes from the `kb:toc` postMessage subscription in
 // PreviewInspector (origin-guarded there); this component only renders.
 
 export type TopicHeading = { id: string; text: string; level: number };
@@ -42,9 +42,9 @@ export default function TopicsSection({
       return next;
     });
   }, []);
-  // No headings (or the runtime hasn't posted `kb:toc` yet): render nothing,
-  // never a bare header.
-  if (items.length === 0) return null;
+  // One heading is the document's own title, and none may only mean that the
+  // runtime has not posted `kb:toc` yet: nothing to list, so no header.
+  if (items.length < 2) return null;
   return (
     <>
       <h4 className="kb-pinsp__topics-h">

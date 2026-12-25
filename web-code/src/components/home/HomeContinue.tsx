@@ -37,6 +37,9 @@ function ContinueHero({ loc }: { loc: ContinueLocation }) {
           className="kbc-home__hero-code"
         />
       )}
+      {/* The code arrives after the page: its place is held, so the sections
+          under it stay where they are. */}
+      {file.isLoading && <div className="kbc-home__hero-code kbc-home__hero-code--wait" aria-hidden="true" />}
     </div>
   );
 }

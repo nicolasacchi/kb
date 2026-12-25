@@ -30,6 +30,19 @@ type Props = {
   onToggle?: () => void;
 };
 
+/// The columns with nothing in them, in one quiet line. An empty column took a
+/// fifth of the width to say so, and the posts that are there got narrower.
+export function EmptyColumns({ names, all }: { names: readonly string[]; all: boolean }) {
+  if (names.length === 0) return null;
+  return (
+    <p className="slate-board__none" data-testid="slate-empty-columns">
+      {all
+        ? "No posts below the band yet. Use the post button to write the first one."
+        : `Nothing under ${names.join(", ")}.`}
+    </p>
+  );
+}
+
 export default function SlateColumn({
   id,
   name,

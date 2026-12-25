@@ -297,14 +297,15 @@ describe("SessionPage", () => {
     await waitFor(() =>
       expect(screen.getByTestId("session-sec-outcome")).toBeTruthy(),
     );
-    // Every heading is there from the first render: a late one would move those below it under a finger.
+    // Every heading but Images is there from the first render: a late one would move those below it under a
+    // finger. Images is known only after a read of the transcript, so it comes last.
+    await screen.findByTestId("session-sec-images");
     const ids = [...container.querySelectorAll('[data-testid^="session-sec-"]')].map(
       (el) => el.getAttribute("data-testid"),
     );
     expect(ids).toEqual([
       "session-sec-outcome",
       "session-sec-transcript",
-      "session-sec-images",
       "session-sec-children",
       "session-sec-files",
       "session-sec-decisions",
@@ -314,7 +315,56 @@ describe("SessionPage", () => {
       "session-sec-comments",
       "session-sec-segments",
       "session-sec-resume",
+      "session-sec-images",
     ]);
+    // Nothing is empty here, so nothing is listed as missing.
+    expect(screen.queryByTestId("session-nothing-recorded")).toBeNull();
+  });
+
+  it("renders the outcome as Markdown, once, and links a cut one to the whole answer", async () => {
+    const card = fullCard();
+    card.outcome.last_assistant_text = "Done with `a.rs`.\n\n**Still open:**\n- the second **part…";
+    vi.stubGlobal("fetch", mockFetch({ card }));
+    const { container } = renderPage();
+    const outcome = await screen.findByTestId("session-page-outcome-text");
+    expect(outcome.querySelector("strong")!.textContent).toBe("Still open:");
+    expect(outcome.querySelector("li")!.textContent).toBe("the second part…");
+    expect(container.textContent).not.toContain("**");
+    expect(container.textContent!.split("Still open:")).toHaveLength(2);
+    const whole = await screen.findByTestId("session-whole-answer");
+    expect(whole.getAttribute("href")).toBe("/a/demo/transcript.html?turn=end");
+  });
+
+  it("offers no link to the whole answer when the outcome is whole", async () => {
+    vi.stubGlobal("fetch", mockFetch({ card: fullCard() }));
+    renderPage();
+    await screen.findByTestId("session-checks");
+    expect(screen.queryByTestId("session-whole-answer")).toBeNull();
+  });
+
+  it("is not a second main landmark, and each section is a heading below the title", async () => {
+    vi.stubGlobal("fetch", mockFetch({ card: fullCard() }));
+    const { container } = renderPage();
+    await screen.findByTestId("session-sec-outcome");
+    expect(container.querySelector("main")).toBeNull();
+    expect(screen.getByRole("heading", { level: 2, name: "Outcome" })).toBeTruthy();
+  });
+
+  it("a link to a section scrolls to it once the page is here", async () => {
+    const had = Object.getOwnPropertyDescriptor(Element.prototype, "scrollIntoView");
+    const targets: string[] = [];
+    Element.prototype.scrollIntoView = function (this: Element) {
+      targets.push(this.id);
+    };
+    try {
+      vi.stubGlobal("fetch", mockFetch({ card: fullCard() }));
+      renderPage("#sec-children");
+      await screen.findByTestId("session-sec-children");
+      await waitFor(() => expect(targets).toEqual(["sec-children"]));
+    } finally {
+      if (had) Object.defineProperty(Element.prototype, "scrollIntoView", had);
+      else delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+    }
   });
 
   it("DK-SESS-A: on a desktop the sections sit in a main column and the id line and chips in a side card", async () => {
@@ -679,22 +729,23 @@ describe("SessionPage", () => {
     expect(screen.queryByText("Child two")).toBeNull();
   });
 
-  it("FXA4: zero-commits card shows an explicit caption, not an empty section", async () => {
+  it("what a session has none of is named in one line, not drawn as empty sections", async () => {
     vi.stubGlobal(
       "fetch",
       mockFetch({
         card: fullCard({
           commits: { available: true, commits: [], total: 0 },
+          children: { available: true, total: 0, items: [] },
         }),
       }),
     );
     renderPage();
-    await waitFor(() =>
-      expect(screen.getByTestId("session-sec-commits")).toBeTruthy(),
+    expect((await screen.findByTestId("session-nothing-recorded")).textContent).toBe(
+      "Nothing recorded for: subagents, commits.",
     );
-    expect(screen.getByTestId("session-commits-empty").textContent).toContain(
-      "no commits",
-    );
+    expect(screen.queryByTestId("session-sec-commits")).toBeNull();
+    expect(screen.queryByTestId("session-sec-children")).toBeNull();
+    expect(screen.getByTestId("session-sec-files")).toBeTruthy();
   });
 
   it("FXA4: research and live lanes are intentionally not sections", async () => {

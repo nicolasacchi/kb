@@ -14,6 +14,7 @@ import {
   tagsFor,
 } from "../lib/derive";
 import { cardMetaParts } from "../lib/cardMeta";
+import { dekOf } from "../lib/dek";
 import { navigateWithTitleTransition } from "../lib/viewTransition";
 import { Icon } from "@kb/ui/icons";
 import TagPill from "./TagPill";
@@ -59,9 +60,12 @@ type CardProps = {
   /// has paged in; the card then renders the session-shaped body instead of
   /// the generic title/excerpt/word-tape.
   session?: SessionRow;
+  /// false: this card's link and actions are reached with the arrow keys, not
+  /// with Tab (a virtualized grid is one tab stop). Default true.
+  tabStop?: boolean;
 };
 
-function Card({ doc, kb, progress, session }: CardProps) {
+function Card({ doc, kb, progress, session, tabStop = true }: CardProps) {
   const navigate = useNavigate();
   const confirm = useConfirm();
   const queryClient = useQueryClient();
@@ -69,9 +73,11 @@ function Card({ doc, kb, progress, session }: CardProps) {
   const tags = tagsFor(doc);
   const accentTag = tags[0];
   const accent = accentTag ? tagColor(accentTag) : "var(--accent)";
-  const age = relativeAge(doc.indexed_at_unix ?? doc.mtime_unix);
+  const age = relativeAge(doc.mtime_unix ?? doc.indexed_at_unix);
   const indexPage = isIndexPage(doc);
   const meta = cardMetaParts(doc.folder, doc.word_count);
+  const dek = isSession ? null : dekOf(doc.title, doc.summary);
+  const tab = tabStop ? undefined : -1;
 
   // Antilibrary read-state corner marks (W1.A wire fields). "unseen" and
   // "updated" are mutually exclusive by construction: a never-opened doc has
@@ -90,6 +96,18 @@ function Card({ doc, kb, progress, session }: CardProps) {
     rs.last_opened_unix != null &&
     doc.mtime_unix != null &&
     doc.mtime_unix > rs.last_opened_unix;
+
+  const fresh = isNew(doc);
+  // The corner marks in a word: the dots differ in side, fill and colour only.
+  const state = isSession
+    ? null
+    : updatedSinceRead
+      ? { word: "changed", title: "changed since you last opened it" }
+      : fresh
+        ? { word: "new", title: "added in the last day" }
+        : neverOpened
+          ? { word: "not opened", title: "you have not opened it yet" }
+          : null;
 
   // Progressive gallery→reader view transition (lib/viewTransition.ts) —
   // the clicked card's title is the one DOM node that gets the shared
@@ -142,17 +160,19 @@ function Card({ doc, kb, progress, session }: CardProps) {
       onBlur={cancelPrefetch}
     >
       {!isSession && <Illumination seed={doc.id} />}
-      {isNew(doc) && <span className="kb-card__new" aria-label="new" />}
+      {fresh && <span className="kb-card__new" role="img" aria-label="new" />}
       {neverOpened && (
         <span
           className="kb-card__readmark kb-card__readmark--unseen"
-          title="research reserve — not opened yet"
-          aria-label="not opened yet — part of your research reserve"
+          role="img"
+          title="you have not opened it yet"
+          aria-label="not opened yet"
         />
       )}
       {updatedSinceRead && (
         <span
           className="kb-card__readmark kb-card__readmark--updated"
+          role="img"
           title="changed since you last opened it"
           aria-label="changed since you last opened it"
         />
@@ -164,6 +184,7 @@ function Card({ doc, kb, progress, session }: CardProps) {
         <button
           type="button"
           className="kb-card__action kb-card__peek"
+          tabIndex={tab}
           aria-label={`Open ${doc.title || doc.id} in the reader`}
           title="open in the reader"
           onClick={(e) => {
@@ -179,6 +200,7 @@ function Card({ doc, kb, progress, session }: CardProps) {
         <button
           type="button"
           className="kb-card__action kb-card__download"
+          tabIndex={tab}
           aria-label={`Download ${doc.title || doc.id}`}
           title="download (raw source)"
           onClick={(e) => {
@@ -192,6 +214,7 @@ function Card({ doc, kb, progress, session }: CardProps) {
         <button
           type="button"
           className="kb-card__action kb-card__exclude"
+          tabIndex={tab}
           aria-label={`Exclude ${doc.title || doc.id} from the index`}
           title="exclude from index (comments + history survive; re-include from Settings → Excluded)"
           onClick={(e) => {
@@ -224,6 +247,7 @@ function Card({ doc, kb, progress, session }: CardProps) {
       <Link
         to={artifactHref(kb, doc.source_relative)}
         className={`kb-card__link${isSession ? " kb-card__link--session" : ""}`}
+        tabIndex={tab}
         aria-label={
           isSession
             ? `Open session: ${session.display_name}`
@@ -264,7 +288,7 @@ function Card({ doc, kb, progress, session }: CardProps) {
         <h3 className="kb-card__title" ref={titleRef}>
           {doc.title || "(untitled)"}
         </h3>
-        {doc.summary && <p className="kb-card__excerpt">{doc.summary}</p>}
+        {dek && <p className="kb-card__excerpt">{dek}</p>}
 
         {tags.length > 0 && (
           <div className="kb-card__tags">
@@ -275,6 +299,11 @@ function Card({ doc, kb, progress, session }: CardProps) {
         )}
 
         <div className="kb-card__meta">
+          {state && (
+            <span className="kb-card__state" title={state.title}>
+              {state.word}
+            </span>
+          )}
           {meta.folder && (
             <span className="kb-card__folder" title={meta.folder}>
               {meta.folder}
@@ -308,7 +337,8 @@ function cardPropsEqual(prev: CardProps, next: CardProps): boolean {
     prev.doc === next.doc &&
     prev.kb === next.kb &&
     prev.progress === next.progress &&
-    prev.session === next.session
+    prev.session === next.session &&
+    prev.tabStop === next.tabStop
   );
 }
 

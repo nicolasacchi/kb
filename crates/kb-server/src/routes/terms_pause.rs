@@ -377,7 +377,10 @@ pub async fn memory(
     if let Err(e) = gate_read(&state, &headers, &identity).await {
         return e;
     }
-    let mode = state.config.read().await.terminal.pause().mode();
+    let (mode, notify) = {
+        let p = state.config.read().await.terminal.pause();
+        (p.mode(), p.notify())
+    };
     let now = pause::now_unix();
     let mem = match pause::sample_memory(&state, now).await {
         Ok(m) => m,
@@ -393,9 +396,10 @@ pub async fn memory(
             .unwrap_or_else(|e| e.into_inner());
         (m.state(), m.brake_active(now))
     };
-    let v = pause::view(&state);
+    let v = pause::opened_view(&state).await;
     let view = TermMemoryView {
         mode: mode.as_str().to_string(),
+        notify,
         state: mstate,
         brake,
         nothing_idle: state

@@ -8,6 +8,7 @@ import {
   buildAllFilesTree,
   buildFolderTree,
   buildStatusSections,
+  compactFolders,
   countsText,
   flattenTree,
   flattenVisible,
@@ -66,6 +67,28 @@ describe("buildFolderTree", () => {
   it("keeps root files at the top level, after folders", () => {
     const tree = buildFolderTree([file("z.rs"), file("a/b.rs")]);
     expect(tree.map((n) => `${n.kind}:${n.name}`)).toEqual(["folder:a", "file:z.rs"]);
+  });
+});
+
+describe("compactFolders", () => {
+  it("joins a chain of single folders into one row that keeps the deepest path and the counts", () => {
+    const [row] = compactFolders(
+      buildFolderTree([
+        file("crates/cli/src/a.rs", { additions: 2 }),
+        file("crates/cli/src/cmd/b.rs", { additions: 3 }),
+      ]),
+    ) as FileTreeFolderNode[];
+    expect(row.name).toBe("crates/cli/src");
+    expect(row.path).toBe("crates/cli/src");
+    expect(row.counts).toEqual({ files: 2, additions: 5, deletions: 0 });
+    // `src` holds a file beside its folder, so the chain ends there.
+    expect(row.children.map((n) => `${n.kind}:${n.name}`)).toEqual(["folder:cmd", "file:a.rs"]);
+  });
+
+  it("leaves a folder with a choice in it alone", () => {
+    const [row] = compactFolders(buildFolderTree([file("a/b/x.rs"), file("a/c/y.rs")])) as FileTreeFolderNode[];
+    expect(row.name).toBe("a");
+    expect(row.children.map((n) => n.name)).toEqual(["b", "c"]);
   });
 });
 
@@ -139,8 +162,8 @@ describe("flattenVisible", () => {
     ]);
     const all = flattenVisible(sections, new Set(), new Set());
     expect(all.some((r) => r.node.kind === "file" && r.node.path === "app/models/a.rb")).toBe(true);
-    const collapsedApp = flattenVisible(sections, new Set(["app"]), new Set());
-    expect(collapsedApp.some((r) => r.key === "dir:app")).toBe(true);
+    const collapsedApp = flattenVisible(sections, new Set(["app/models"]), new Set());
+    expect(collapsedApp.some((r) => r.key === "dir:app/models")).toBe(true);
     expect(collapsedApp.some((r) => r.node.kind === "file" && r.node.path === "app/models/a.rb")).toBe(
       false,
     );

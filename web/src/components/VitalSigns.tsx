@@ -23,6 +23,10 @@ function fmt(n: number | undefined): string {
   return n == null ? "–" : String(n);
 }
 
+function count(n: number | undefined, one: string, many: string): string {
+  return `${fmt(n)} ${n === 1 ? one : many}`;
+}
+
 export type VitalSignsProps = { kb: string | null };
 
 export default function VitalSigns({ kb }: VitalSignsProps) {
@@ -73,7 +77,7 @@ export default function VitalSigns({ kb }: VitalSignsProps) {
         className="kb-vitals__n"
         title="Artifacts indexed in this kb"
       >
-        {fmt(docCount)} artifacts
+        {count(docCount, "artifact", "artifacts")}
       </Link>
       {" · "}
       <Link
@@ -89,15 +93,15 @@ export default function VitalSigns({ kb }: VitalSignsProps) {
         className="kb-vitals__n"
         title="Open comment threads across every kb on this daemon"
       >
-        {fmt(openThreads)} open threads
+        {count(openThreads, "open thread", "open threads")}
       </Link>
       {" · "}
       <Link
         to="/settings#census"
         className="kb-vitals__n"
-        title="Queries in this kb that returned zero hits since the daemon started (resets on restart) — see the census panel"
+        title="Searches in this kb that found nothing since the daemon started. Opens the list."
       >
-        {fmt(zeroHitCount)} zero-hit queries
+        {count(zeroHitCount, "search without a hit", "searches without a hit")}
       </Link>{" "}
       <span className="kb-vitals__hint">(since daemon start)</span>
     </div>

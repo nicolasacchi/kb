@@ -11,6 +11,7 @@ import { Link, useParams } from "react-router";
 import MetaLine from "../components/MetaLine";
 import PageHeader from "../components/PageHeader";
 import { useSeq } from "../hooks/useSeq";
+import { formatCount } from "../lib/format";
 import { COLLECTION_GROUPS, COLLECTION_ITEMS, seqCounts } from "../lib/navItems";
 import "../styles/collections.css";
 
@@ -20,12 +21,12 @@ export default function Collections() {
   const counts = seq.data ? seqCounts(seq.data.projections) : {};
 
   return (
-    <div className="kbc-collections kbc-page kbc-page--wide" data-kbc-collections>
+    <main className="kbc-collections kbc-page kbc-page--wide" id="main" data-kbc-collections>
       <PageHeader size="title" title={`Collections — ${repo}`} />
       <MetaLine
         items={[
-          `${COLLECTION_ITEMS.length} destinations`,
-          seq.isError ? "counts unavailable" : null,
+          "What is saved about this repo, and the tools that read it.",
+          seq.isError ? "The counts did not load." : null,
         ]}
       />
       {COLLECTION_GROUPS.map(({ group, label }) => (
@@ -54,7 +55,7 @@ export default function Collections() {
                       {item.label}
                       {count !== undefined && (
                         <span className="kbc-collections__count" data-kbc-collection-count>
-                          {count}
+                          {formatCount(count)}
                         </span>
                       )}
                     </span>
@@ -66,6 +67,6 @@ export default function Collections() {
           </ul>
         </section>
       ))}
-    </div>
+    </main>
   );
 }
