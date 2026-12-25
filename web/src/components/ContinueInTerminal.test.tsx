@@ -83,7 +83,7 @@ describe("which session has a door", () => {
       { id: "t2", session_id: "over", pane_dead: true },
       { id: "t3", session_id: "gone", stale: true },
       { id: "t4", session_id: null },
-    ] as TermRow[];
+    ] as Partial<TermRow>[] as TermRow[];
     expect([...openTerms(rows)]).toEqual([["runs", "t1"]]);
   });
 });

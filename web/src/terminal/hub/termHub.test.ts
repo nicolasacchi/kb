@@ -814,15 +814,15 @@ describe("round trip", () => {
         for (const harness of harnesses)
           for (const needs of [false, true])
             for (const launch of [false, true])
-              for (const resume of resumes) {
-                const u: HubUrl = { id, filter: { project, harness, needs }, launch, resume };
+              for (const [resume, past] of [...resumes.map((r) => [r, false] as const), [null, true] as const, ["s1", true] as const]) {
+                const u: HubUrl = { id, filter: { project, harness, needs }, launch, resume, past };
                 const url = buildHubUrl(u);
                 const [path, search = ""] = url.split("?");
-                const expected: HubUrl = { ...u, resume: launch ? resume : null };
+                const expected: HubUrl = { ...u, resume: launch ? resume : null, past: launch && past && resume === null };
                 expect(parseHubUrl(path, search)).toEqual(expected);
                 n++;
               }
-    expect(n).toBe(4 * 5 * 3 * 2 * 2 * 3);
+    expect(n).toBe(4 * 5 * 3 * 2 * 2 * 5);
   });
 });
 
