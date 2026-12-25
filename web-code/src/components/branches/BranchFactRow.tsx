@@ -37,9 +37,9 @@ function mergedTitle(row: Row): string {
   const m = row.merged;
   if (!m) return "";
   if (m.kind === "ancestry") {
-    return `merged into ${m.into} by ancestry${m.into_sha ? ` @${shortSha(m.into_sha)}` : ""} — 0 commits ahead of the base IS the proof`;
+    return `Merged into ${m.into}${m.into_sha ? ` at ${shortSha(m.into_sha)}` : ""}: it has no commit that ${m.into} lacks.`;
   }
-  return `merged into ${m.into} by patch-id — ${m.equivalent ?? 0} commit(s) had an equivalent patch upstream (what catches a squash, which ancestry cannot see)`;
+  return `Merged into ${m.into}: ${m.equivalent ?? 0} of its commits are there with the same change, as after a squash.`;
 }
 
 export default function BranchFactRow({
@@ -111,16 +111,15 @@ export default function BranchFactRow({
           ) : (
             // `unknown` is a REAL answer, and the row says so rather than
             // showing a blank where a base would be.
-            <span className="kbc-bfact__baseclass" title="no upstream, no fork point, no merge base">
+            <span className="kbc-bfact__baseclass" title="No upstream, and nothing in common with the default branch">
               base unknown
             </span>
           )}
         </span>
 
         <span className="kbc-bfact__ab">
-          <span data-kbc-bfact-ahead>{row.ahead ?? "–"}</span>
-          <span aria-hidden="true"> / </span>
-          <span data-kbc-bfact-behind>{row.behind ?? "–"}</span>
+          <span data-kbc-bfact-ahead>{row.ahead ?? "–"}</span> ahead,{" "}
+          <span data-kbc-bfact-behind>{row.behind ?? "–"}</span> behind
         </span>
       </div>
 

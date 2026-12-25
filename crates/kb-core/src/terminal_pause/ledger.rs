@@ -286,6 +286,8 @@ pub struct TermRecord {
     pub capture_flushed: Option<bool>,
     pub memory: TermDeathMemory,
     pub resumed_at: Option<i64>,
+    // When the runner last refused a pause the policy asked for.
+    pub refused_at: Option<i64>,
     pub why: Option<String>,
     // The last row that touched it.
     pub touched_at: i64,
@@ -316,6 +318,7 @@ impl TermRecord {
             capture_flushed: None,
             memory: TermDeathMemory::default(),
             resumed_at: None,
+            refused_at: None,
             why: None,
             touched_at: at,
         }
@@ -511,6 +514,9 @@ impl Folded {
                     r.by = None;
                 }
                 r.why = row.why.clone();
+                if row.kind == Kind::PauseFailed && row.by == Some(TermEndedBy::Policy) {
+                    r.refused_at = Some(row.at);
+                }
                 self.note_act(
                     row,
                     if row.kind == Kind::PauseCancelled {
@@ -1070,6 +1076,27 @@ mod tests {
         f.apply(&pause("t1", 300, TermEndedBy::Operator));
         f.apply(&Row::new(Kind::PauseCancelled, "t1", 301));
         assert_eq!(f.get("t1").unwrap().phase, Phase::Paused);
+    }
+
+    #[test]
+    fn only_a_refused_policy_pause_is_remembered_and_it_survives_a_reopen() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = paths(tmp.path());
+        let l = TermPauseLedger::open(&paths).unwrap();
+        for (term, kind, by) in [
+            ("op", Kind::PauseFailed, TermEndedBy::Operator),
+            ("cancelled", Kind::PauseCancelled, TermEndedBy::Policy),
+            ("refused", Kind::PauseFailed, TermEndedBy::Policy),
+        ] {
+            l.append(planned(term, 100, by)).unwrap();
+            let mut row = Row::new(kind, term, 125);
+            row.by = Some(by);
+            l.append(row).unwrap();
+        }
+        let v = TermPauseLedger::open(&paths).unwrap().view();
+        assert_eq!(v.get("op").unwrap().refused_at, None);
+        assert_eq!(v.get("cancelled").unwrap().refused_at, None);
+        assert_eq!(v.get("refused").unwrap().refused_at, Some(125));
     }
 
     #[test]

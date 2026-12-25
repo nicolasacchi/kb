@@ -386,6 +386,126 @@ impl Store {
         Ok(rows)
     }
 
+    /// What a symbol browser lists for `repo_id`: the types, and the
+    /// callables and constants nothing contains (`extract::TYPE_KINDS`,
+    /// `extract::TOP_LEVEL_KINDS`). Types come first, then by name (case
+    /// ignored), then by path. One row per path and name: a type wins over a
+    /// constant of the same name, then the first line wins.
+    ///
+    /// Every word of `needle` must be in the name or in the path, case
+    /// ignored; an empty needle matches all. Returns at most `cap` rows and
+    /// the number there were before the cap.
+    ///
+    /// The kinds are filtered in SQL and only the short columns are read for
+    /// the rest; signature and doc are read for the rows that are returned.
+    /// Same current-salt rule as [`Self::symbols_for_repo`].
+    pub fn top_symbols_for_repo(
+        &self,
+        repo_id: i64,
+        needle: &str,
+        cap: usize,
+    ) -> Result<(Vec<(String, Symbol)>, usize)> {
+        struct Hit {
+            not_type: bool,
+            folded: String,
+            name: String,
+            path: String,
+            line: u32,
+            rowid: i64,
+        }
+        let needle = needle.to_lowercase();
+        let words: Vec<&str> = needle.split_whitespace().collect();
+        let quoted = |kinds: &[&str]| {
+            kinds
+                .iter()
+                .map(|k| format!("'{k}'"))
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        let types = quoted(crate::extract::TYPE_KINDS);
+        let top_level = quoted(crate::extract::TOP_LEVEL_KINDS);
+        let (cte, salts) = current_salt_cte(crate::lang::SaltFamily::Symbol);
+        let sql = format!(
+            "{cte}
+             SELECT s.rowid, f.path, s.name, s.line_start, s.kind NOT IN ({types})
+             FROM files f
+             JOIN symbols s ON s.blob_hash = f.blob_hash
+             WHERE f.repo_id = ?
+               AND (
+                     s.kind IN ({types})
+                     OR (s.kind IN ({top_level}) AND COALESCE(s.container, '') = '')
+                   )
+               AND (
+                     s.salt IN (SELECT salt FROM cur)
+                     OR NOT EXISTS (
+                           SELECT 1 FROM symbols s2
+                           WHERE s2.blob_hash = s.blob_hash AND s2.salt IN (SELECT salt FROM cur)
+                         )
+                   )"
+        );
+        let mut bind: Vec<Box<dyn rusqlite::ToSql>> =
+            salts.iter().map(|s| Box::new(*s) as _).collect();
+        bind.push(Box::new(repo_id));
+
+        let conn = self.lock();
+        let mut hits: Vec<Hit> = Vec::new();
+        let mut stmt = conn.prepare(&sql)?;
+        let mut rows = stmt.query(rusqlite::params_from_iter(bind.iter()))?;
+        while let Some(r) = rows.next()? {
+            let path: String = r.get(1)?;
+            let name: String = r.get(2)?;
+            let folded = name.to_lowercase();
+            let mut folded_path: Option<String> = None;
+            let wanted = words.iter().all(|&w| {
+                folded.contains(w)
+                    || folded_path
+                        .get_or_insert_with(|| path.to_lowercase())
+                        .contains(w)
+            });
+            if !wanted {
+                continue;
+            }
+            hits.push(Hit {
+                not_type: r.get(4)?,
+                folded,
+                name,
+                path,
+                line: r.get(3)?,
+                rowid: r.get(0)?,
+            });
+        }
+
+        hits.sort_unstable_by(|a, b| {
+            a.path
+                .cmp(&b.path)
+                .then_with(|| a.name.cmp(&b.name))
+                .then(a.not_type.cmp(&b.not_type))
+                .then(a.line.cmp(&b.line))
+        });
+        hits.dedup_by(|later, kept| later.path == kept.path && later.name == kept.name);
+        hits.sort_unstable_by(|a, b| {
+            a.not_type
+                .cmp(&b.not_type)
+                .then_with(|| a.folded.cmp(&b.folded))
+                .then_with(|| a.name.cmp(&b.name))
+                .then_with(|| a.path.cmp(&b.path))
+        });
+        let total = hits.len();
+        hits.truncate(cap);
+
+        let mut full = conn.prepare(
+            "SELECT ordinal, name, kind, line_start, line_end, col_start, col_end,
+                    container, signature, doc, param_min, param_max
+             FROM symbols WHERE rowid = ?1",
+        )?;
+        let mut out = Vec::with_capacity(hits.len());
+        for hit in hits {
+            let symbol = full.query_row(params![hit.rowid], |r| symbol_from_row(r, 0))?;
+            out.push((hit.path, symbol));
+        }
+        Ok((out, total))
+    }
+
     // --- import graph (V3.G2) ----------------------------------------------
 
     /// Content-addressed cache-hit check for `import_specs`.

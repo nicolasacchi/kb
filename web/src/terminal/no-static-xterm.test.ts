@@ -89,7 +89,7 @@ describe("no static xterm imports", () => {
     const outside = new Set<string>();
     const routes = here("../../src/routes/");
     const queue = [
-      ...["termPage.tsx", "terminalsPage.tsx", "terminalsReview.tsx"].map((f) => routes + f),
+      ...["termPage.tsx", "terminalsPage.tsx", "terminalsReview.tsx", "terminalsCompare.tsx"].map((f) => routes + f),
       ...["notify/NotifyHost.tsx", "peek/PeekHost.tsx", "convfirst/ConvPanel.tsx"].map((f) => dir + f),
     ];
     for (let file = queue.pop(); file !== undefined; file = queue.pop()) {

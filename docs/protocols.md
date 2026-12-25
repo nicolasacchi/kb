@@ -129,15 +129,15 @@ any, pins its shape.
      `kb-guest-token/1` (`crates/kb-core/src/reader_tokens.rs`; the CLI writes
      them, the daemon reads them), `kb-dispatch/1` (the dispatch ledger),
      `kb-term-commands/1`, `kb-term-commands/2`, `kb-term-prompts/1`, `kb-term-prompts/2` and
-     `kb-term-launches/1` (the terminal command, prompt and saved-launch stores),
-     `kb-term-push/1` (the devices that get push messages; a secret), `kb-term/1` (the `kb-term` wire,
+     `kb-term-launches/1`, `kb-term-launches/2` (the terminal command, prompt and saved-launch stores),
+     `kb-term-push/1` (the devices that get push messages and their quiet hours; a secret), `kb-term/1` (the `kb-term` wire,
      golden-pinned in `crates/kb-term/tests`), and the session read models
      `kb-handoff/1`, `kb-session-brief/1`, `kb-session-card/1`,
      `kb-session-work/1`, `kb-conversation/1`, `kb-conv-tail/1` and
      `kb-live-touches/1`. None has a schema in `schemas/` yet.
    - kb-code daemon to its own CLI or SPA (same product, released
      together; the CLI is the protocol): `kbc-presence/1`,
-     `kbc-session-card/1`, `doclens-sync/1`, `fingerprint-verify/1`, `kbc-api-schemas/1`, `kbc-compose/1`, `kbc-legacy-import/1`, `kbc-prose-refs/1`, `kbc-review-base-explain/1`, `kbc-review-cat/1`, `kbc-review-diff/1`, `kbc-review-find/1`, `kbc-review-log/1`, `kbc-review-retrack-all/1`, `kbc-review-sync/1`, `kbc-seq/1`, `kbc-store-export-legacy/1`, `kbc-store-gc/1`, `kbc-store-legacy-refs/1`, `kbc-store-maintain/1`, `kbc-store-restore/1`, `kbc-store-sync/1`, `lane-ingest/1`, `outline/1`, `parity/1`, `reextract-bill/1`, `rehearsal/1`, `review-distill/1`, `review-findings-recurrence/1`, `review-lint/1`, `review-refs/1`, `review-render/1`, `usages/1`. They are response
+     `kbc-session-card/1`, `kbc-pulls/1`, `doclens-sync/1`, `fingerprint-verify/1`, `kbc-api-schemas/1`, `kbc-compose/1`, `kbc-legacy-import/1`, `kbc-prose-refs/1`, `kbc-review-base-explain/1`, `kbc-review-cat/1`, `kbc-review-diff/1`, `kbc-review-find/1`, `kbc-review-log/1`, `kbc-review-retrack-all/1`, `kbc-review-sync/1`, `kbc-seq/1`, `kbc-store-export-legacy/1`, `kbc-store-gc/1`, `kbc-store-legacy-refs/1`, `kbc-store-maintain/1`, `kbc-store-restore/1`, `kbc-store-sync/1`, `lane-ingest/1`, `outline/1`, `parity/1`, `reextract-bill/1`, `rehearsal/1`, `review-distill/1`, `review-findings-recurrence/1`, `review-lint/1`, `review-refs/1`, `review-render/1`, `usages/1`. They are response
      envelopes and are registered one at a time when something outside the
      product starts to read them; `unified-inbox/1` and `kbc-claim/1` are the
      pattern.

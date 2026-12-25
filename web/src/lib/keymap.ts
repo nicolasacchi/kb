@@ -50,6 +50,8 @@ export type Scope =
   // sibling nav in the reader, `j`/`k` is the roving cursor in the gallery)
   // and those surfaces are never mounted at the same time as this one.
   | "replay"
+  // The sessions list (`routes/sessions.tsx`), only while a row has the focus.
+  | "sessions"
   // SL4 — the slate board (`routes/slateBoard.tsx`). Its own scope for the
   // same reason `replay` has one: it reuses `j`/`k` (the gallery roving
   // cursor), `m` (marks) and `p` (the reading-list trail), and it is never
@@ -154,6 +156,12 @@ export const REGISTRY: readonly Binding[] = [
   { keys: "w l", scope: "reader", group: "Panes", label: "Focus the right pane", actionId: "panes.focusRight", when: "routes/detail.tsx — split open" },
   { keys: "w o", scope: "reader", group: "Panes", label: "Only — close the second pane and focus the first", actionId: "panes.only", when: "routes/detail.tsx — split open" },
 
+  // Sessions — doc-only: the list's own key handler (`hooks/useRowRoving.ts`)
+  // and the route's Escape own them, on the focused row.
+  { keys: "↑ / ↓", scope: "sessions", group: "Sessions", label: "Move between the sessions of the list", actionId: "sessions.rowMove", when: "hooks/useRowRoving.ts - a row of the list has the focus" },
+  { keys: "Home / End", scope: "sessions", group: "Sessions", label: "Jump to the first / last session shown", actionId: "sessions.rowEnds", when: "hooks/useRowRoving.ts - a row of the list has the focus" },
+  { keys: "Escape", scope: "sessions", group: "Sessions", label: "Close the session's details", actionId: "sessions.closeDetails", when: "routes/sessions.tsx - details open" },
+
   // Replay (W3.R-c) — the session-replay reader's playhead. Doc-only rows
   // (the W2.6a two-layer rule): `routes/replay.tsx` owns a single route-local
   // window keydown handler, guarded by `isEditableTarget`, and that route is
@@ -256,6 +264,8 @@ export const REGISTRY: readonly Binding[] = [
   // keyboard, since Tab, Shift+Tab and Esc are the program's. Handled by the pane and by its title bar.
   { keys: "F6", scope: "terminals", group: "Terminals", label: "Leave the terminal for its title bar, and back", actionId: "terminals.leavePane", when: "terminal/barFocus.ts, with the terminal or its title bar focused; never sent to the program" },
   { keys: "Shift+F6", scope: "terminals", group: "Terminals", label: "Go to the other terminal, with two on the page", actionId: "terminals.otherPane", when: "terminal/split/useOtherPaneKey.ts, /terminals/:id?beside=, also with the terminal focused; the program gets the key while one terminal is open" },
+  { keys: "← / →", scope: "terminals", group: "Terminals", label: "Compare answers: previous / next terminal", actionId: "terminals.compareStep", when: "terminal/compare/ComparePage.tsx, /terminals/_compare, never while the pane or a text field has focus" },
+  { keys: "Escape", scope: "terminals", group: "Terminals", label: "Compare answers: go back", actionId: "terminals.compareBack", when: "terminal/compare/ComparePage.tsx, /terminals/_compare, never while the pane or a text field has focus" },
 
   // Marks (W2.6b) — cross-kb bookmarks (`lib/marks.ts`, global — not
   // per-kb: a mark is meant to jump across corpora). `m` then a–z sets a

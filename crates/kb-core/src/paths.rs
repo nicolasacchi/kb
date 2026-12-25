@@ -290,8 +290,8 @@ impl KbPaths {
     }
 
     /// `<state>/term-launches.json` — the operator's saved terminal launches
-    /// (`kb-term-launches/1`): ONE daemon-wide file beside the command overlay,
-    /// for the same reasons.
+    /// (`kb-term-launches/1`, `/2` while one has a timer): ONE daemon-wide file
+    /// beside the command overlay, for the same reasons.
     pub fn term_launches_file(&self) -> PathBuf {
         self.state.join("term-launches.json")
     }

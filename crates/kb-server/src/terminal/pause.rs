@@ -235,6 +235,13 @@ pub(crate) fn view(state: &KbHandles) -> Folded {
         .unwrap_or_default()
 }
 
+/// [`view`] for a request that acts on one terminal: the ledger is opened when
+/// the first tick after a start has not done it yet, or a paused terminal would
+/// be answered as one nobody knows.
+pub(crate) async fn opened_view(state: &Arc<KbHandles>) -> Folded {
+    ledger(state).await.map(|l| l.view()).unwrap_or_default()
+}
+
 /// Whether the pause ledger holds a record of any terminal (false before it
 /// was ever opened).
 pub(crate) fn knows_a_terminal(state: &KbHandles) -> bool {
@@ -362,6 +369,10 @@ pub(crate) struct MemoryTerm {
     pub(crate) started_unix: Option<i64>,
     #[serde(default)]
     pub(crate) facts: Option<TermCgroupFacts>,
+    /// Viewers and streams attached: the runner refuses a policy pause while
+    /// there is one. Absent (an older runner) reads as none.
+    #[serde(default)]
+    pub(crate) viewers: Option<u32>,
 }
 
 impl MemoryTerm {
@@ -698,7 +709,8 @@ pub(crate) async fn begin_pause(
             detail: "this session could not be resumed afterwards",
         });
     }
-    if view(state)
+    if opened_view(state)
+        .await
         .get(id)
         .is_some_and(|r| matches!(r.phase, Phase::Paused | Phase::Ended))
     {
@@ -797,6 +809,16 @@ pub(crate) async fn execute(
             }
             if t.claimed {
                 events::emit_ended_with_reason(state, &id, d.exit_status, t.reason, t.by);
+            }
+            if t.by == TermEndedBy::Policy {
+                // Before the plan is dropped, so the next plan sees the count.
+                state
+                    .terminals
+                    .pause
+                    .monitor
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .note_pause(at);
             }
             state
                 .terminals
@@ -908,7 +930,7 @@ pub(crate) async fn do_resume(state: &Arc<KbHandles>, id: &str) -> Result<Resume
     let Some(_busy) = try_busy(state, id) else {
         return Err(ResumeFail::InProgress);
     };
-    let rec = view(state).get(id).cloned();
+    let rec = opened_view(state).await.get(id).cloned();
     let Some(rec) = rec else {
         return Err(ResumeFail::NotFound);
     };
@@ -1095,6 +1117,8 @@ mod tests {
         );
         assert_eq!(r.term("feed0002").unwrap().harness.as_deref(), Some("omp"));
         assert_eq!(r.term("feed0002").unwrap().pause_auto, Some(true));
+        assert_eq!(r.term("abcd1234").unwrap().viewers, Some(0));
+        assert_eq!(r.term("feed0002").unwrap().viewers, Some(1));
     }
 
     #[test]
@@ -1213,6 +1237,80 @@ mod tests {
         }
         let (items, dropped) = crate::routes::terms::parse_term_items_counted(&data).unwrap();
         assert_eq!((items.len(), dropped), (3, 0));
+    }
+
+    /// Only a pause that worked counts toward the brake; a refused one is
+    /// remembered on the terminal instead.
+    #[tokio::test]
+    async fn only_a_successful_policy_pause_feeds_the_brake() {
+        use kb_core::terminal_pause::policy::{Hold, Params};
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+        let ok = r#"{"status":"ok","data":{"state":"done"}}"#;
+        let refused = r#"{"status":"err","code":"aborted:composer","message":"x"}"#;
+        for (reply, held) in [(ok, true), (refused, false)] {
+            let tmp = tempfile::tempdir().unwrap();
+            let paths = Arc::new(kb_core::paths::KbPaths::rooted_at(tmp.path(), "pause"));
+            let state = Arc::new(KbHandles::new("pause".into(), paths, chrono::Utc::now()));
+            let sock = tmp.path().join("runner.sock");
+            state.config.write().await.terminal.runner_socket = Some(sock.clone());
+            let listener = tokio::net::UnixListener::bind(&sock).unwrap();
+            tokio::spawn(async move {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut reader = tokio::io::BufReader::new(stream);
+                let _ = reader.read_line(&mut String::new()).await;
+                let _ = reader
+                    .into_inner()
+                    .write_all(format!("{reply}\n").as_bytes())
+                    .await;
+            });
+
+            let now = now_unix();
+            let p = Params {
+                mode: kb_core::config::PauseMode::On,
+                ..Params::default()
+            };
+            {
+                let tight = Sample {
+                    psi_full_avg10: Some(90.0),
+                    ..Sample::default()
+                };
+                let mut m = state.terminals.pause.monitor.lock().unwrap();
+                m.observe(now - 60, &tight, &p);
+                m.observe(now - 40, &tight, &p);
+                // Two pauses already: one more is the brake's three.
+                m.note_pause(now - 30);
+                m.note_pause(now - 20);
+            }
+            let ticket = PauseTicket {
+                _busy: try_busy(&state, "t1").unwrap(),
+                id: "t1".into(),
+                reason: TermEndReason::PausedMemory,
+                by: TermEndedBy::Policy,
+                idle_secs: None,
+                trigger: Trigger::default(),
+                harness: "claude".into(),
+                cwd: Some("/work/proj".into()),
+                renderer: None,
+                started_unix: None,
+                session_id: "s1".into(),
+                memory: None,
+                claimed: false,
+                deadline_unix: now,
+            };
+            let done = execute(&state, ticket).await;
+            assert_eq!(done.is_ok(), held, "{done:?}");
+            let may =
+                state
+                    .terminals
+                    .pause
+                    .monitor
+                    .lock()
+                    .unwrap()
+                    .may_act(now, now - 100_000, &p, &[]);
+            assert_eq!(may, if held { Err(Hold::Settling) } else { Ok(()) });
+            let rec = view(&state).get("t1").cloned().unwrap();
+            assert_eq!(rec.refused_at.is_some(), !held);
+        }
     }
 
     #[test]

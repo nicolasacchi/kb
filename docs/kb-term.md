@@ -1100,6 +1100,15 @@ moves it up the order and puts a pin beside its name.
   (dead and stale alike, one tier) newest start first. Filters (project, harness,
   needs-you) live in the URL. A row
   opens `/terminals/:id`.
+- **Plan limits.** One line under the tally says how much of each plan signed in
+  on the host is used: the plan's fullest window with a bar, the percentage in
+  words and when it resets. **All limits** opens every window, each with the time
+  its figure was read, and **Refresh**. From 80% on a plan is "nearly full", and
+  one that lets nothing more through is "used up"; each state has its own mark,
+  colour and word. An allowance of one model family is listed there but does not
+  stand for the plan. The launcher shows the line of the chosen agent's plan
+  (Claude and Codex; omp's depends on the model). See [Plan
+  limits](#plan-limits) for where the figures come from.
 - **A row** has up to three lines. The first is the terminal's name (see [Run
   state and names](#run-state-and-names)), a pin when it is pinned, and the
   harness. The second is the run badge (mark, word, time in state), the
@@ -1190,9 +1199,14 @@ moves it up the order and puts a pin beside its name.
     sent stay chosen, and **Try again** sends to them. Nothing is sent again by itself,
     and the box for a whole project leaves out a terminal that has, or may have, this
     message. The field is emptied once every terminal took the text.
-  - The text is in the request body only: in no address, log, event or storage. It, the
+  - **Compare answers** stands beside what came of a message that at least two
+    terminals took: see [Compare answers](#compare-answers).
+  - The text goes in the request body only: it is in no address, log or event. It, the
     choice and the results are held in the page's memory, so they are still there on the
-    way back from a terminal. There are no attachments and no list of past messages.
+    way back from a terminal. The last message that two or more terminals took is also
+    kept in this browser (`kb.term.compare`), to find its answers by, until fewer than
+    two of these terminals are listed. There are no attachments and no list of past
+    messages.
 - **A stale row.** The daemon lists a stale terminal with every runner fact
   null (harness, directory, start time, pane pid, grid size) and without its
   label, pin and title. The list read
@@ -1275,7 +1289,7 @@ moves it up the order and puts a pin beside its name.
   `POST /api/terms`. There are no model, mode or autonomy fields. An optional
   one-line **first prompt** is held in memory, pasted into the terminal **without
   Enter** once it is live, and never appears in a URL, the launch request or a log
-  (only a saved launch stores one, below); a
+  (only a saved launch stores one, and one with a timer sends it, below); a
   multi-line prompt is refused with a caption. A launch over `[terminal]
   max_terms` is shown (429 `terminal-cap`), never worked around: the hub header
   reads "N of M terminals" from `live_count` and `max_terms` on `GET /api/terms`,
@@ -1304,15 +1318,47 @@ moves it up the order and puts a pin beside its name.
   text, shows a change on the other pages without a reload. A write based on an
   older list is refused: the page says that the list changed on another device,
   loads it again and overwrites nothing.
+- **A saved launch that starts by itself.** Tick **Start by itself at a set time** in
+  the save form, choose a time and the days: kb starts that terminal then, names it
+  like the saved launch, and sends its first prompt, Enter included, once the agent is
+  ready. No page has to be open. It is off until you tick it, needs a first prompt
+  and works for Claude and omp, which tell kb when they are ready.
+  - **The time** is that of the clock where you set it, also after the clocks change
+    and also when the daemon runs in another time zone. A time the clocks skip is the
+    moment they go on.
+  - **Once.** A start is written down before it happens, so a restart in the middle
+    starts nothing twice. When kb was not running at that time it makes up for it
+    within 15 minutes; later than that it says that the start was missed.
+  - **It leaves one out** while the terminal of the time before still works or asks
+    something. A terminal that has finished stays open and counts for
+    `[terminal] max_terms`: end it when you have read it.
+  - **It sends nothing** when the agent asks something first (whether it may trust the
+    folder), when somebody was faster and typed in the new terminal, or when the agent
+    was not ready within a minute. The terminal stays open for you.
+  - **When something went wrong** the Terminals page says what and why, with a link to
+    the terminal if there is one, until you dismiss it on any device; the devices with
+    [push messages](#push-messages) get one too. The row in the list shows the next
+    start and what came of the last, and **Turn the timer off** in its actions stops it.
 - **Deep links.** `/terminals?launch=1&resume=<sid>` opens the launcher prefilled;
   the harness and directory come from that session's own row, never from the URL,
   the two parameters are consumed at once, and a GET never launches anything.
   Session pages and list rows carry **Continue in terminal** doors to it (shown
   only when the session is resumable and has no live terminal). `/sessions` keeps
   one link to the hub.
+- **Pull requests.** Under the row of a terminal whose agent opened a pull request
+  with `gh pr create` stand its number, title and checks: "3 of 22 checks failed",
+  "14 of 22 checks done", "all 22 checks passed". Each is a link to GitHub. Open ones
+  come first; one that was merged or closed stays for a day; three at most, and the
+  rest is a number. It does not matter in which folder or worktree the agent works: kb
+  reads which pull requests a session opened from its capture, so a new one shows
+  when the turn it was opened in was captured. How they stand comes from kb-code
+  (`[kb.*] code_url`), which asks GitHub at most every 30 s while checks run, for
+  repos it is configured for. Without kb-code only the newest one is there, as a link.
+  One that a subagent opened, or that was opened on the GitHub site, is not known. The
+  cards of [To review](#to-review) have the same line.
 - **On a phone** the hub is one column. The header holds the title, **To review** and three icon
   buttons, **Search in all terminals** (it opens the field), **Upload a file** and **More** (a sheet headed "N of M terminals", warn at the cap,
-  holding Send to several and End all live). The filter strip is one scrolling line: the needs-you pill is the
+  holding Send to several, the way back to the answers compared last and End all live). The filter strip is one scrolling line: the needs-you pill is the
   Needs filter, and project chips lead with a folder icon. The state tally shows here too.
   A group is its header line and its rows; a row is a two-line card (the name and harness,
   then the run badge with its word for every state, the attention marks as icons and the
@@ -1368,6 +1414,42 @@ so the address is never a terminal's.
 - **With nothing to review** the page says so and lists the terminals that are
   still working, and for how long.
 
+#### Compare answers
+
+After **Send to several**, **Compare answers** beside the result opens
+`/terminals/_compare?t=<id>,<id>`: the terminals that took the message (2 to 6), one
+column each, with the question once above them. **Compare** in the header of the
+Terminals page (on a phone, a row of its More sheet) leads there again for the last
+question, as long as at least two of its terminals are listed.
+
+- **A column** shows the terminal's name (told apart from one that is called the
+  same), its harness, model and state, and the answer as the Conversation view draws
+  it. It grows while it is written: the page reads the same [live
+  tail](#the-conversation-view), with one timer for all columns, every 3 s and every
+  second for one whose message is being written. It reads only while an agent works
+  and the page is in sight, and once more when the turn ends.
+- **Which answer.** The text of the turn whose prompt is the question that was sent
+  from here (the same words, whatever the spaces), also when it is further up than
+  the last turns. When it is not found, the column shows the last answer and says so.
+  The question is kept in this browser only: opened in another one, the page shows
+  the last answer of each terminal and says that it does not know what was asked.
+- **No plain answer.** An agent that asks something shows its question and a link to
+  its terminal. A terminal that ended, is gone, has no linked session or cannot be
+  read says so; what it had answered still shows when its session is known.
+- **Copy** and **Save to kb** take the finished answer. **Go on here** opens that
+  terminal as its conversation, with the keyboard in the message field (not after a
+  finger's tap: there it would raise the soft keyboard).
+- **Ask all again** under the columns sends one message to all of them by the rules
+  of Send to several; the page then shows its answers. A terminal that was refused
+  says why in its column, and **Try again** sends to it alone.
+- **Reading.** Each column scrolls by itself; **Scroll together** moves all of them
+  by the same way. Columns are equally wide and at least 320 px; when not all fit,
+  they scroll sideways and a strip on top has every name and state. The arrow keys
+  left and right go from column to column, Escape goes back (in the field: to the
+  column).
+- **On a phone** one column shows at a time under the strip of names; a swipe or a
+  tap on a name goes to another.
+
 #### After a restart of the machine
 
 A restart ends every terminal, and the runner's own notes go with it. The daemon
@@ -1406,7 +1488,8 @@ session page's Terminal section is only a door to it.
   fallback (see [Run state and names](#run-state-and-names)), then harness and
   project (muted when the name leads), the state, the program's own title (left
   out when it says the same as the name), the
-  **status chips** (model, context %, cost, permission mode, branch; each absent
+  **status chips** (model, context %, cost, permission mode, branch, in front of
+  them the plan's limit from 80% on; each absent
   field is an absent chip), a caption and an **icon toolbar**. The chips are
   the single home of status and come from the typed `status` beat through
   `live-status` only.
@@ -2835,7 +2918,8 @@ or switched off.
   across a stale read is raised once, when the terminal answers again.
   The optional system Notification (tab hidden)
   is gated on a browser-local opt-in that defaults to off, set by the **Notify me
-  when another terminal needs me** switch in Settings > Terminal. System
+  when another terminal needs me** switch in Settings > Terminal, and does not come
+  in the [quiet hours](#quiet-hours). System
   notifications use the `Notification` constructor only where it works: with no
   `Notification` API, or on Android Chrome (constructor throws) while
   [push messages](#push-messages) are off and there is no service worker, the
@@ -2919,10 +3003,50 @@ me**, off by default and set on each device.
   open.
 - **Service worker.** `/push-sw.js`, registered only when this is turned on. It
   shows messages and has no fetch handler: no page and no request goes through it.
+- **A saved launch with a timer** that did not start, or whose first prompt did not go,
+  sends a message with the name of the saved launch: nobody was there to see it. In
+  the [quiet hours](#quiet-hours) it waits for the message at their end, and is left
+  out there when you have read it on the Terminals page meanwhile.
 - **After a restart of the machine** one message says how many terminals can be
   reopened (see [After a restart of the machine](#after-a-restart-of-the-machine)).
 - **Where it is kept.** `term-push.json` in the state dir, with the daemon's signing
   key: a secret, not in a backup. After a restore every device turns it on again.
+
+#### Quiet hours
+
+**Quiet hours** in Settings > Terminal, off by default: from one time of day to
+another, in steps of a quarter of an hour, also over midnight, the same every day.
+Set on one device, they count on all of them.
+
+- **In these hours** a device gets no message, not even a silent one. Notifications
+  that an open page raises follow the same hours; toasts, badges, the title of the
+  tab and all that is drawn inside the page stay as they are.
+- **Which clock.** Each device's own. The browser says its time zone when it is
+  registered and again when kb is opened in another one; summer time is followed.
+  A device registered before this was kept goes by the daemon's clock until kb is
+  opened on it again. An end that the clock skips in spring is the moment it goes
+  on; one that it shows twice in autumn is the first.
+- **When they end** one message says what came in: "While it was quiet: 3 finished,
+  1 asks you something", with up to three names. It counts terminals, not turns.
+  A question that was answered, a terminal that was looked at since on any device,
+  one whose agent works again and one that was closed are left out; when nothing is
+  left, nothing is sent. A tap opens [To review](#to-review), or the terminal when
+  it is only one.
+- **When it cannot be sent then**, because the daemon is down or the network is
+  away, it goes out as soon as it can, up to three hours late. After that it is
+  dropped.
+- **Questions ring also at night** lets questions through; the end of a turn waits.
+- **This device always rings** leaves one device out of the quiet hours. It is
+  ticked on that device.
+- **Send a test** works in the quiet hours too, and says that it is quiet.
+- **What is kept** of the things that wait: per device the kind, the time and the
+  ids of the terminal and its session, at most 200, in the same private file. No
+  name and no text. A restart of the daemon keeps them. Whether something is still
+  news is looked at once a minute; a question answered in the last minute before a
+  restart of the daemon can be counted all the same.
+- **An older daemon** passes over the quiet hours and sends at any hour. When it
+  writes the file, because a device was added or removed, they are off again
+  afterwards; the devices stay.
 
 ### Files and Keep in kb
 
@@ -3218,7 +3342,9 @@ browser-local preferences described above: the phone direct-typing checkbox
 **Notify me when another terminal needs me** switch (default off; it asks the
 browser for permission from the click and stores the choice only when granted).
 It also holds a **Command palette shortcut (this browser)** select (Alt+K by default,
-a short list of other safe Alt chords, or Off). Nothing in it is sent to the daemon.
+a short list of other safe Alt chords, or Off). None of these is sent to the daemon.
+Below them are the [push messages](#push-messages) and the [quiet hours](#quiet-hours),
+which the daemon keeps.
 
 ## Security model
 
@@ -4541,11 +4667,11 @@ ratchet upward); a dash means the lane has no kb-term-specific floor.
 | tmux integration | `term-int` | the pinned tmux 3.7c builds and passes a smoke test; real-tmux reseed equality and the end of a program (`term_int_reseed.rs`), the local mirror against a fake runner and tap (`term_int_attach.rs`) and the runner against real tmux with a fake harness, the search over all terminals included (the kb-term `integration` test); packaging and a real install of the archive with the real installer | `term-int` |
 | Real-stack end to end | `term-e2e` | real tmux, the compiled tap, `kb-termd`, three kb-server processes and the real SPA driven by synthetic harnesses (`spa-terminal-stack.spec.ts`), at device pixel ratios 1 and 2 | `term-e2e` |
 | Terminal specs (fake transport) | `e2e-shard` | the desktop panel (`spa-terminal.spec.ts`), phone Drive, the choice bar and its named Enter included (`spa-terminal-drive.spec.ts`), pictures drawn over placeholders at DPR 1, 2 and 3, and scrolling through a scroll-back with pictures (the contrast option does not change, the decorations stay bounded by the window, a wheel over a picture scrolls) (`spa-terminal-gfx.spec.ts`), the phone view on Pixel 7, iPhone 15 and WebKit emulation (`spa-terminal-phone.spec.ts`) | `e2e` |
-| Web terminal specs (fake transport) | `e2e-shard` | the hub: door, launcher, first prompt and row actions; the project groups in attention order with their state words, counts and Completed folds; a row's name, run badge, headline, facts and accessible name; the terminals column (the mini rail with no stored choice at each desktop width, a mark switching with a history push and no stored choice, one tab stop with arrows, Home, End and the foot links); the hover preview on the rail (name, state, headline, screen tail; Escape; none for the open terminal) (`spa-terminals-hub.spec.ts`); the saved launches: one click and one request, save, edit and delete, the menu beside New session, a change that shows on a second page (`spa-terminals-presets.spec.ts`); Clear completed under the groups and its tab order (`spa-terminals-hub-ended.spec.ts`); an answer given from the row of a terminal that asks and from its hover card, one per prompt, refused for a prompt that changed, no key without a prompt on the screen, and at a phone's width (`spa-terminals-answer.spec.ts`); one message to several terminals: the boxes, a refusal and its second try, the text kept after Escape, and at a phone's width (`spa-terminals-many.spec.ts`); the To review page: from its door, a long answer folded and opened, a reply refused and then taken, the next card's field, Seen and Undo, and on a phone the targets and the reading place when a card above leaves (`spa-terminals-review.spec.ts`); the search over all terminals, its words, a hit that opens its terminal with Find on the text, and the phone's field (`spa-terminals-search.spec.ts`); a terminal opened as its conversation: no ticket and no socket on desktop and phone, an answer and a message without them, Show terminal and the way back (`spa-terminal-convfirst.spec.ts`); an answer saved to kb as a note, on desktop and phone: the filled-in sheet, one request, the second time (`spa-terminal-save-answer.spec.ts`); the side panels giving the terminal its room in a narrow window: both shrunk and back with one take each, a panel opened by a click, the edge dragged over the limit, full screen, unfinished text (`spa-terminal-room.spec.ts`); two terminals side by side: one take per terminal for opening, closing, swapping and the divider, the pane that stays, Shift+F6, a window too narrow for two, links that name no second terminal, whose terminal the right panel and End mean (`spa-terminal-split.spec.ts`); who gets the keyboard after a click, a switch with the keys, Back and a held Enter (`spa-terminal-focus.spec.ts`); what is new since the operator looked: the line, its number, the way to it, the row of the Terminals page, on the desktop and the phone (`spa-terminal-since.spec.ts`); the phone hub (`spa-terminals-hub-phone.spec.ts`); the terminal page: the rail's open, mini and hidden modes and their stored keys, the title bar's state word for an idle terminal, the name from the harness's session title and from the program's own title, the tab title, the header switcher (`spa-term-shell.spec.ts`); the Now tab's pulse block and the mini strip's badge and needs-you jump (`spa-terminal-now.spec.ts`); layout probes and screenshots of the same surfaces (`spa-desktop-layout-probe.spec.ts`, `spa-terminal-phone-layout-probe.spec.ts`, `spa-terminal-visual.spec.ts`, `spa-terminal-vis2.spec.ts`, `spa-terminals-visual.spec.ts`) | `e2e` |
+| Web terminal specs (fake transport) | `e2e-shard` | the hub: door, launcher, first prompt and row actions; the project groups in attention order with their state words, counts and Completed folds; a row's name, run badge, headline, facts and accessible name; the terminals column (the mini rail with no stored choice at each desktop width, a mark switching with a history push and no stored choice, one tab stop with arrows, Home, End and the foot links); the hover preview on the rail (name, state, headline, screen tail; Escape; none for the open terminal) (`spa-terminals-hub.spec.ts`); the saved launches: one click and one request, save, edit and delete, the menu beside New session, a change that shows on a second page (`spa-terminals-presets.spec.ts`); Clear completed under the groups and its tab order (`spa-terminals-hub-ended.spec.ts`); an answer given from the row of a terminal that asks and from its hover card, one per prompt, refused for a prompt that changed, no key without a prompt on the screen, and at a phone's width (`spa-terminals-answer.spec.ts`); one message to several terminals: the boxes, a refusal and its second try, the text kept after Escape, and at a phone's width (`spa-terminals-many.spec.ts`); the To review page: from its door, a long answer folded and opened, a reply refused and then taken, the next card's field, Seen and Undo, and on a phone the targets and the reading place when a card above leaves (`spa-terminals-review.spec.ts`); the page that compares answers: from the result of a message to its answers, equal columns that scroll on their own and together, a wide table inside its column, the strip of names in a narrow window, and one column at a time on a phone (`spa-terminals-compare.spec.ts`); the search over all terminals, its words, a hit that opens its terminal with Find on the text, and the phone's field (`spa-terminals-search.spec.ts`); a terminal opened as its conversation: no ticket and no socket on desktop and phone, an answer and a message without them, Show terminal and the way back (`spa-terminal-convfirst.spec.ts`); an answer saved to kb as a note, on desktop and phone: the filled-in sheet, one request, the second time (`spa-terminal-save-answer.spec.ts`); the side panels giving the terminal its room in a narrow window: both shrunk and back with one take each, a panel opened by a click, the edge dragged over the limit, full screen, unfinished text (`spa-terminal-room.spec.ts`); two terminals side by side: one take per terminal for opening, closing, swapping and the divider, the pane that stays, Shift+F6, a window too narrow for two, links that name no second terminal, whose terminal the right panel and End mean (`spa-terminal-split.spec.ts`); who gets the keyboard after a click, a switch with the keys, Back and a held Enter (`spa-terminal-focus.spec.ts`); what is new since the operator looked: the line, its number, the way to it, the row of the Terminals page, on the desktop and the phone (`spa-terminal-since.spec.ts`); the phone hub (`spa-terminals-hub-phone.spec.ts`); the terminal page: the rail's open, mini and hidden modes and their stored keys, the title bar's state word for an idle terminal, the name from the harness's session title and from the program's own title, the tab title, the header switcher (`spa-term-shell.spec.ts`); the Now tab's pulse block and the mini strip's badge and needs-you jump (`spa-terminal-now.spec.ts`); layout probes and screenshots of the same surfaces (`spa-desktop-layout-probe.spec.ts`, `spa-terminal-phone-layout-probe.spec.ts`, `spa-terminal-visual.spec.ts`, `spa-terminal-vis2.spec.ts`, `spa-terminals-visual.spec.ts`) | `e2e` |
 | Rust workspace | `workspace-test` | the gate matrix (`terms_gate.rs`), the WebSocket relay and ticket rules (`terms_ws.rs`), media (`terms_media.rs`), upload (`terminal_upload.rs`), the runner wire goldens (`wire_golden.rs`), profiles, doctor decisions and the docs tests; tmux-dependent kb-term tests return early here and only run with `KB_REQUIRE_TMUX=1`, which `term-int` sets; after the sweep the same job builds the pinned tmux and the tap and runs the kb-server WebSocket round trip through the compiled tap (`terms_ws_int.rs`, `KB_REQUIRE_TERM_INT=1`) | `nextest` |
 | Generated bindings | `workspace-test` | the TypeScript wire bindings equal what the Rust types generate (its last step, `just types-check`) | - |
 | SPA unit | `web-unit` | the terminal panel, session machine, phone scroller, composer, key bar, choice bar (its keys per harness, the Enter that says the marked option, the prompt each key names, what the daemon refuses: `choiceKeys.test.ts`, `ChoiceBar.test.tsx`, `ChoiceBar.omp.test.tsx`), gfx renderer and media cache, Images strip (vitest, including `renderToString` and jsdom cases) | `web-vitest` |
-| Web terminal unit | `web-unit` | run state, names and the activity line (`termHub.test.ts`, `autoName.test.ts`, `activity.test.ts`, `termPrefs.test.ts`, `useSwitchRows.dom.test.tsx`, `useTermTitle.dom.test.tsx`, `RunBadge.dom.test.tsx`) and the state marks (`marks.test.ts`, `marks.contrast.test.ts` under `ui/src`); the hub page, its groups and the terminals column (`terminalsPage.dom.test.tsx`, `hubGroups.test.ts`, `HubFrame.dom.test.tsx`, `HubSwitcher.dom.test.tsx`, `switchModel.test.ts`, `useDisconnect.test.ts`, `railModel.test.ts`, `HubPhone.dom.test.tsx`); the saved launches (`savedLaunches.dom.test.tsx`);search over all terminals (`HubSearch.dom.test.tsx`, `termSearch.test.ts`, `findOffer.dom.test.ts`); how a terminal opens and what works without one (`convFirst.dom.test.tsx`, `openAs.dom.test.ts`);answers in a row and in the hover card (`answerModel.test.ts`, `TermAnswer.dom.test.tsx`, `HubItem.dom.test.tsx`); one message to several terminals (`many.dom.test.tsx`, `manyModel.test.ts`); the hover preview (`PeekHost.dom.test.tsx`, `peekControl.test.ts`, `peekStore.test.ts`, `peekPlace.test.ts`, `screenTail.test.ts`); when a session counts as looked at and what is new since (`visit.test.ts`, `looked.dom.test.tsx`, `ConvViewSince.dom.test.tsx`); the To review page, which terminals it lists, its cards, replies, Seen and Undo (`ReviewPage.dom.test.tsx`, `reviewModel.test.ts`); the room rule for the side panels (`paneRoom.test.ts`, `drafts.dom.test.tsx`, `usePaneRoom.dom.test.tsx`); the rail modes and the mini strip (`TermShell.dom.test.tsx`, `MiniRail.dom.test.tsx`, `miniModel.test.ts`); the pulse history, its view and the charts (`pulseStore.test.ts`, `PulseHost.dom.test.tsx`, `pulseView.test.ts`, `NowPulse.dom.test.tsx`, `geometry.test.ts`, `charts.dom.test.tsx`); the title bar, the header switcher and the tab title (`TermHeader.dom.test.tsx`, `TermSwitcher.dom.test.tsx`, `switcherModel.test.ts`, `termPage.dom.test.tsx`); write batching, the early ticket, the scroll keys and the chrome wheel, picture decorations and the contrast hold (`session.test.ts`, `ticketStash.test.ts`, `termWheel.test.ts`, `termWheel.dom.test.tsx`, `renderer.dom.test.ts`, `attach.dom.test.ts`); the `session.state` invalidation scope and the shared live rows (`queryClient.test.ts`, `useLiveSessions.dom.test.tsx`) | `web-vitest` |
+| Web terminal unit | `web-unit` | run state, names and the activity line (`termHub.test.ts`, `autoName.test.ts`, `activity.test.ts`, `termPrefs.test.ts`, `useSwitchRows.dom.test.tsx`, `useTermTitle.dom.test.tsx`, `RunBadge.dom.test.tsx`) and the state marks (`marks.test.ts`, `marks.contrast.test.ts` under `ui/src`); the hub page, its groups and the terminals column (`terminalsPage.dom.test.tsx`, `hubGroups.test.ts`, `HubFrame.dom.test.tsx`, `HubSwitcher.dom.test.tsx`, `switchModel.test.ts`, `useDisconnect.test.ts`, `railModel.test.ts`, `HubPhone.dom.test.tsx`); the saved launches (`savedLaunches.dom.test.tsx`);search over all terminals (`HubSearch.dom.test.tsx`, `termSearch.test.ts`, `findOffer.dom.test.ts`); how a terminal opens and what works without one (`convFirst.dom.test.tsx`, `openAs.dom.test.ts`);answers in a row and in the hover card (`answerModel.test.ts`, `TermAnswer.dom.test.tsx`, `HubItem.dom.test.tsx`); one message to several terminals (`many.dom.test.tsx`, `manyModel.test.ts`); the hover preview (`PeekHost.dom.test.tsx`, `peekControl.test.ts`, `peekStore.test.ts`, `peekPlace.test.ts`, `screenTail.test.ts`); when a session counts as looked at and what is new since (`visit.test.ts`, `looked.dom.test.tsx`, `ConvViewSince.dom.test.tsx`); the To review page, which terminals it lists, its cards, replies, Seen and Undo (`ReviewPage.dom.test.tsx`, `reviewModel.test.ts`); which answer a compared terminal shows, its polls, and asking all again (`ComparePage.dom.test.tsx`, `compareModel.test.ts`, `pace.test.ts`, `lastQuestion.dom.test.ts`); the room rule for the side panels (`paneRoom.test.ts`, `drafts.dom.test.tsx`, `usePaneRoom.dom.test.tsx`); the rail modes and the mini strip (`TermShell.dom.test.tsx`, `MiniRail.dom.test.tsx`, `miniModel.test.ts`); the pulse history, its view and the charts (`pulseStore.test.ts`, `PulseHost.dom.test.tsx`, `pulseView.test.ts`, `NowPulse.dom.test.tsx`, `geometry.test.ts`, `charts.dom.test.tsx`); the title bar, the header switcher and the tab title (`TermHeader.dom.test.tsx`, `TermSwitcher.dom.test.tsx`, `switcherModel.test.ts`, `termPage.dom.test.tsx`); write batching, the early ticket, the scroll keys and the chrome wheel, picture decorations and the contrast hold (`session.test.ts`, `ticketStash.test.ts`, `termWheel.test.ts`, `termWheel.dom.test.tsx`, `renderer.dom.test.ts`, `attach.dom.test.ts`); the `session.state` invalidation scope and the shared live rows (`queryClient.test.ts`, `useLiveSessions.dom.test.tsx`) | `web-vitest` |
 | Hook | `hook-omp` | the omp extension's beat and subagent guards (bun) | - |
 | Docs | `supply-chain` | doc line anchors, "pinned by" citations and the KT amendment text; this page is scanned | - |
 | Route table | `workspace-test` | `docs/api-routes.md` equals the router | `nextest` |
@@ -4599,6 +4725,61 @@ mismatched pin.
 - **Licences.** JetBrains Mono is SIL OFL 1.1. The powerline glyphs come from the
   Nerd Fonts symbols table under MIT. The licence texts are in
   `web/public/fonts/licenses/`. No other Nerd Fonts glyph set is shipped.
+
+## Plan limits
+
+`GET /api/usage-limits` answers from two sources; the newer reading of a window
+wins, and a window whose reset time has passed is left out.
+
+- **omp, for every provider.** The runner's `usage_limits` op runs `omp usage
+  --json --redact` on the host: a fixed argv, no shell, nothing from the caller,
+  in `/`, with the environment a pane gets. Only when a page asks, at most once in
+  5 minutes (a failure counts), one run for everybody who asks meanwhile, 20 s and
+  256 KiB at most, after which its process group is killed. The runner copies the
+  provider, the windows, their percentages and reset times out of omp's report and
+  drops the rest there: no address, organisation or error text crosses its socket.
+  Several accounts of one provider are told apart by omp's own mask (`ab*`), or a
+  number. After a run that failed the last figures stay, with their time.
+- **Claude Code's status line.** With `kb-status-tee.sh` set up, every answer of a
+  Claude session on a subscription brings the five-hour and the seven-day window
+  of its plan on the `status` beat. Within one window only a higher figure counts,
+  because an idle session draws old numbers again. If omp knows several Claude
+  accounts, these figures stand apart as "Claude Code": nothing says whose they
+  are. kb cannot tell two Claude Code logins on one host apart either; the window
+  that resets later is shown.
+
+`kb-termd --usage-limits false` (or `KB_TERM_USAGE_LIMITS=false` in the unit's
+drop-in) never runs omp; `--omp-bin` (`KB_TERM_OMP_BIN`) names the program when it
+is not on the runner's `PATH`. No omp, an omp that fails and an older runner show
+as "not available" with the reason. An omp from before the `usage` command is not
+recognised in advance: switch the reading off on such a host.
+
+A terminal's header has a chip from 80% on when the plan of its session is known:
+Claude, Codex, and omp once its status names the provider of its model. Used up,
+the chip says so with the time it resets. The figures are held in memory only and
+nothing uses them to order or choose an agent.
+
+### Who used it
+
+"Who used it" on the strip of the Terminals page (and beside each plan under "All
+limits") shows the tokens of the last 5 hours or 7 days by session and by project
+(`GET /api/usage-by-session`). kb counts tokens, the plan counts its own way: the
+shares are a guide, and neither figure is turned into the other.
+
+- **Where they come from.** When a session is captured, at the end of a turn, kb
+  sums the usage its messages carry in steps of ten minutes, per model and
+  provider, and stores the sums with the session. A session that has run for days
+  is cut by the time of its messages. Subagents count to their session, once.
+- **Which plan.** omp names the provider of every answer, and its capture hook
+  passes it on: with an older hook, omp's tokens are under "All plans" only.
+  Claude Code counts as Claude, Codex as Codex.
+- **What is not in them**, and the panel says so: the turn under way, agents that
+  report no usage (Grok, OpenCode) or none with a time (Codex reports one sum per
+  session), turns that were cleared or taken back, calls an agent makes on the
+  side (titles, compaction). A session that was forked repeats what it copied.
+- **After the upgrade** the captures of the last eight days are counted once in
+  the background, one file at a time with a pause. Until then they are "not
+  counted yet".
 
 ## Pause to free memory: the runner ops (BPH-S2 / BPH-S1)
 

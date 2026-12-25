@@ -18,13 +18,14 @@ import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import EmptyState from "../components/EmptyState";
 import { Icon } from "../components/iconSet";
+import LoadFailed from "../components/LoadFailed";
 import PageHeader from "../components/PageHeader";
 import { useTours } from "../hooks/useTours";
 import { useListScrollRestoration } from "../hooks/useScrollRestoration";
-import { boardsPageUrl, mergeCurrentSearch } from "../lib/codeUrl";
+import { boardsPageUrl, mergeCurrentSearch, toursPageUrl } from "../lib/codeUrl";
 import { parseToursStatus, tourHref } from "../lib/toursUrl";
 import { relativeTime } from "../lib/format";
-import { StateCard } from "@kb/ui/StateCard";
+import { LoadingRows } from "@kb/ui/LoadingRows";
 import "../styles/tours.css";
 
 export default function Tours() {
@@ -55,16 +56,10 @@ export default function Tours() {
   const list = query.data?.tours ?? [];
 
   return (
-    <div className="kbc-tours" data-kbc-tours>
+    <main className="kbc-tours" id="main" data-kbc-tours>
       <PageHeader
         title={`Tours — ${repo}`}
-        lede={
-          <>
-            A tour is a walk through references into this repo — prose, a blob and a camera per
-            step. Every step is re-resolved on every read, and a step whose code moved says{" "}
-            <em>carried</em> rather than pretending its line number still means what it meant.
-          </>
-        }
+        lede="A guided walk through the code, step by step. A step tells you when its code has moved."
         actions={
           <div className="kbc-tours__controls">
             <label>
@@ -101,17 +96,30 @@ export default function Tours() {
         }
       />
 
-      {query.isLoading ? (
-        <StateCard kind="loading" title="Loading tours…" />
-      ) : query.error ? (
-        <div className="kbc-reader__hint kbc-reader__hint--error" data-kbc-tours-error>
-          {(query.error as Error).message}
+      {query.error && (
+        <div data-kbc-tours-error>
+          <LoadFailed
+            what="the tours"
+            error={query.error}
+            onRetry={() => void query.refetch()}
+            stale={query.data !== undefined}
+          />
         </div>
+      )}
+      {query.isLoading ? (
+        <LoadingRows rows={5} rowHeight="38px" label="Loading the tours" />
+      ) : !query.data ? null : list.length === 0 && status ? (
+        <EmptyState
+          icon={<Icon.Spark />}
+          title={`No ${status} tours`}
+          hint="Tours with another status are hidden by the filter."
+          action={{ label: "Show every status", to: toursPageUrl(repo) }}
+        />
       ) : list.length === 0 ? (
         <EmptyState
           icon={<Icon.Spark />}
           title="No tours yet"
-          hint="Record one from where you have been — walk a few files, then Space k r to start and Space k s to stop — or apply a document with kb-code tour apply -f tour.json."
+          hint="Record one in the reader: Space k r starts, open a few files, Space k s stops."
         />
       ) : (
         <ul className="kbc-tours__list" data-kbc-tours-list>
@@ -139,17 +147,18 @@ export default function Tours() {
         </ul>
       )}
 
-      <footer className="kbc-tours__sibling" data-kbc-tours-sibling>
-        <h2>Nearby</h2>
-        <p>
-          <Link to={boardsPageUrl(repo)} data-kbc-tours-boards-link>
-            Boards
-          </Link>{" "}
-          — the same reference model, laid out rather than walked. A tour <em>is</em> a board
-          whose nodes are its steps (the daemon stores them in one table), which is why a card
-          resolves identically on both surfaces.
-        </p>
-      </footer>
-    </div>
+      {/* Below the list, so not before the list is there. */}
+      {!query.isLoading && (
+        <footer className="kbc-tours__sibling" data-kbc-tours-sibling>
+          <h2>Nearby</h2>
+          <p>
+            <Link to={boardsPageUrl(repo)} data-kbc-tours-boards-link>
+              Boards
+            </Link>{" "}
+            show the same kind of cards side by side, instead of one after the other.
+          </p>
+        </footer>
+      )}
+    </main>
   );
 }

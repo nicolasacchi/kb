@@ -961,6 +961,50 @@ pub async fn launch(
     resp
 }
 
+/// A launch no request asks for ([`crate::terminal::timers`]): the checks, the
+/// cap and the audit line of `POST /api/terms`. The id of the new terminal, or
+/// the sentence that route would have answered with.
+pub(crate) async fn launch_by_timer(
+    state: &Arc<KbHandles>,
+    harness: &str,
+    cwd: &str,
+    renderer: Option<&str>,
+) -> Result<String, String> {
+    let body = serde_json::json!({ "harness": harness, "cwd": cwd, "renderer": renderer });
+    let mut facts = LaunchFacts::default();
+    let (resp, outcome) = launch_admitted(state, &body.to_string().into(), &mut facts).await;
+    emit_audit(&audit_fields(
+        facts.harness,
+        facts.cwd.as_deref(),
+        None,
+        "timer",
+        outcome,
+    ));
+    let launched = resp.status().is_success();
+    let answer = axum::body::to_bytes(resp.into_body(), MAX_BODY_BYTES).await;
+    let answer: serde_json::Value = answer
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+    let field = |name: &str| answer[name].as_str().map(str::to_string);
+    match field("id").filter(|_| launched) {
+        Some(id) => Ok(id),
+        None => Err(field("detail").unwrap_or_else(|| "The terminal did not start.".to_string())),
+    }
+}
+
+/// Write the label of terminal `id`. Best-effort: a runner may be too old for it.
+pub(crate) async fn name_terminal(state: &Arc<KbHandles>, id: &str, label: &str) {
+    let req = RunnerRequest::SetMeta {
+        id: id.to_string(),
+        label: Some(label.to_string()),
+        pinned: None,
+    };
+    if matches!(call(state, &req).await, Ok(RunnerReply::Ok { .. })) {
+        crate::terminal::events::emit_row_changed(state, id);
+    }
+}
+
 /// What the audit line may know about a launch request (reduced further by
 /// `audit_fields`). Prompt/handoff text is deliberately not recorded here.
 #[derive(Default)]
@@ -1338,8 +1382,8 @@ pub(crate) enum Unseen {
 }
 
 /// The paste and the Enter of a `paste` with `enter` and `if_free`, for the
-/// daemon's own sending ([`crate::terminal::when_done`]). The caller has waited
-/// for `turn`, opened the hidden client and asked [`why_not_free`].
+/// daemon's own sending ([`crate::terminal::when_done`],
+/// [`crate::terminal::timers`]). The caller has waited for `turn`, opened the hidden client and asked [`why_not_free`].
 pub(crate) async fn send_unseen(
     state: &Arc<KbHandles>,
     id: &str,
@@ -1862,7 +1906,8 @@ pub async fn kill(
     // once the runner no longer holds it, or the ledger would bring the row
     // back (and a ledger-only row after a reboot has nothing to reap, so the
     // runner answers `not-found` and the ledger is still the thing to clear).
-    let had_ended_record = crate::terminal::pause::view(&state)
+    let had_ended_record = crate::terminal::pause::opened_view(&state)
+        .await
         .get(&id)
         .is_some_and(|r| r.is_ended());
     let reply = match call(&state, &req).await {

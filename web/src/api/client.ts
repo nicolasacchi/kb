@@ -38,6 +38,7 @@ import type { RecallHit } from "./generated/RecallHit";
 import type { RecallResponse } from "./generated/RecallResponse";
 import type { EbookPreview } from "./generated/EbookPreview";
 import type { EbookSent } from "./generated/EbookSent";
+import type { MemoryListResponse } from "./generated/MemoryListResponse";
 import type { MemoryPinResponse } from "./generated/MemoryPinResponse";
 import type { MemorySalienceResponse } from "./generated/MemorySalienceResponse";
 import type { MemoryPromoteResponse } from "./generated/MemoryPromoteResponse";
@@ -85,6 +86,7 @@ import type { UserEntry } from "./generated/UserEntry";
 import type { CodeRefsResponse } from "./generated/CodeRefsResponse";
 import type { CodeRefsFeedResponse } from "./generated/CodeRefsFeedResponse";
 import { CODEREF_FEED_PAGE_LIMIT } from "../lib/codeRefCounts";
+import type { MemorySort } from "../lib/memorySort";
 export type {
   ExclusionEntry,
   ExcludeResponse,
@@ -104,6 +106,7 @@ export type {
   ErrorEntry,
   RecallHit,
   RecallResponse,
+  MemoryListResponse,
   MemoryFromRow,
   MemoriesFromResponse,
   MemoryLinks,
@@ -821,6 +824,23 @@ export function fetchRecall(
   if (opts.forKb) p.set("for_kb", opts.forKb);
   if (opts.withWeekly) p.set("with_weekly", "true");
   return get<RecallResponse>(`/api/memory/recall?${p.toString()}`, signal);
+}
+
+/// One page of every memory recall may return, in one of the daemon's orders.
+/// `cursor` is the `next_cursor` of the page before; null asks for the first.
+export function fetchMemoryList(
+  opts: { scope: MemoryScope; sort: MemorySort; forKb?: string; cursor: string | null; limit: number },
+  signal?: AbortSignal,
+): Promise<MemoryListResponse> {
+  const p = new URLSearchParams({
+    scope: opts.scope,
+    sort: opts.sort,
+    limit: String(opts.limit),
+    with_weekly: "true",
+  });
+  if (opts.forKb) p.set("for_kb", opts.forKb);
+  if (opts.cursor) p.set("cursor", opts.cursor);
+  return get<MemoryListResponse>(`/api/memory/recall?${p.toString()}`, signal);
 }
 
 // === CT-A1 (U3 parse-back) — reverse provenance =========================

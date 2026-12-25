@@ -366,6 +366,7 @@ export default function SplitHunks({
                 <DiffLineComposerV2
                   side={compose.side}
                   line={compose.line}
+                  keepKey={`${comments.reviewId}:${path}:${compose.side}:${compose.line}`}
                   onSubmit={(body, intent) =>
                     comments.onCreate(compose.side, compose.line, undefined, body, intent)
                   }

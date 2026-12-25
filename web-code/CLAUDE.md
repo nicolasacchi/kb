@@ -464,6 +464,18 @@ be before, which is what makes a double-click reset exactly reproducible. A
 human drag marks the desk dirty; a preset never silently overrides a dirty
 desk.
 
+**A narrow window shows one side at a time, and saves none of it**
+(`desk/room.ts`). Below 1180 px the rail gives way to the code, below 960 px
+the dock does too; opening one puts the other away. That is a view of the
+desk, not a change to it: `DeskState` keeps what was saved, and a wide window
+brings it back. So never read `regions.dock.collapsed` or
+`regions.rail.collapsed` to learn what is on screen; ask
+`desk.isCollapsed(region)`, and open or close with `showRegion` /
+`hideRegion`. A side dragged to nothing is hidden and keeps its width. The
+rail keeps its room while a file loads and gives it back only once there is
+nothing to inspect (`railUnavailable`). The desk's own controls (save the
+workspace, the layout menu) stand in the drawer's strip, never over it.
+
 Two e2e goldens gate any shell change (`e2e/desk-landmarks.spec.ts`,
 `e2e/desk-viewport.spec.ts`): the **landmark golden** (region identity,
 order and `data-region` addressing are identical across every center mode —
@@ -1069,6 +1081,25 @@ a MIXED prefix and a vim arm would fire the step twice. V76-R2c adds
 (expand all) on the same `z` prefix; uppercase `O`/`V` so they are not
 `z o`/`z v`.
 
+**Only a moved cursor scrolls, and a landing holds.** File bodies load as
+they near the view, so the page grows for seconds and every effect that
+depends on the parsed hunks runs once per file. `lib/diffLanding.ts` is the
+rule for who may scroll: `showCursor` lets the hunk cursor scroll when it
+moved, or once more when its hunk replaces the file head it stood on and the
+reader has not acted; `holdInPlace` keeps a linked thread, line or file at
+its place while the content around it settles, and ends at the reader's
+first wheel, touch, press or key. A link that names a place
+(`?finding=`/`?thread=`/`?line=`) wins over `?hunk=` and over the first-hunk
+scroll; one whose file the diff does not list opens that file on its own.
+A body that has not loaded keeps the room its counts predict
+(`lib/diffRoom.ts`). Do not add a bare `scrollIntoView` to an effect here:
+it will run again when the next file loads.
+
+**A thread with no row is drawn above the file.** A thread about a whole
+file, or on a line the shown hunks leave out, has no diff row to hang on.
+`threadsOffRows` (`lib/reviewComments.ts`) collects them and `DiffFile`
+renders them above the hunks, so nothing the page counts is invisible.
+
 **Collapse-on-tick (V76-R2c).** Ticking a hunk viewed (the K2a checkbox /
 `Space h`) collapses that hunk to its one-line strip (range · ± · thread
 count · "viewed"); ticking a FILE viewed collapses the whole file. Un-ticking
@@ -1098,7 +1129,12 @@ three status groups; mixing them into one folder walk would hide
 `lib/reviewFileTree.ts`'s `fileIconKind`, V80-F1 — a closed `lang` →
 `"doc"|"shell"|"config"|"generic"` mapping over the cached `GET
 /api/syntax` registry's `lang`, never a 2-letter mark). Paths are
-middle-truncated, never a leading ellipsis. On the MAP column (this
+middle-truncated, never a leading ellipsis. A folder that holds only one
+folder is one row with it (`compactFolders`: `app/models`), and THAT label
+gives way at its start, because its last folder is the one that matters.
+The tree is one tab stop; `j`/`k`, the arrows and Enter work inside it, and
+a file row holds a button (the name) beside its checkbox and badge rather
+than being one. On the MAP column (this
 page's own tree), click/Enter writes `?file=` and opens that file's diff
 in the center on its first hunk, staying on this page; `]f`/`[f` stay in
 sync with the tree cursor. The map pane is resized with the Desk's
@@ -1281,7 +1317,7 @@ by every unrelated handler sharing that thread. `highlight_route` and
 `highlight_batch_route` now wrap their work in
 `tokio::task::spawn_blocking`
 (`crates/kb-code-server/src/highlight.rs:798-835`) — the same discipline
-`routes::diff_route` (`crates/kb-code-server/src/routes.rs:2282`) already used for its
+`routes::diff_route` (`crates/kb-code-server/src/routes.rs:2333`) already used for its
 `git diff` subprocess: there blocking I/O, here CPU. The caps are checked
 INSIDE the hop, not in front of it, so every oversize, duplicate-id and
 over-total refusal is still the same 400 out of `highlight_batch` with the
@@ -2185,8 +2221,12 @@ described the pre-OL shape.
   minus the dead param, and `parseDeskParam` no longer returns `"legacy"`.
 - **`PageHeader` renders a `<div>`, not a banner.** The top bar is the page's one
   `banner`; the hand-maintained regions `.aria.yml` goldens list one banner per
-  page (Home keeps its separate third). A second `<header>` per page re-breaks
-  every golden. Pinned by `PageHeader.test.ts`.
+  page. A second `<header>` per page re-breaks every golden. Pinned by
+  `PageHeader.test.ts`.
+- **A page's root is `<main id="main">`**, in its loading and failed states too:
+  the skip link and a screen reader land there. Landmarks inside it (Canvas's and
+  Recipes' `complementary`, Home's named region) nest under `main` in the golden;
+  a `<footer>` inside it is no landmark at all.
 - **New repo-less / repo routes:** `/r/:repo/~collections` and `/~settings`
   (`settingsUrl()`, golden in `codeUrl.test.ts`, in the location round-trip
   table). Both have hand-authored ARIA goldens (`regions-routes.ts`; these are not
@@ -2197,8 +2237,19 @@ described the pre-OL shape.
 - **Review diff layout.** Above 860px the review title is its own row above the
   toolbar (`--rdiff-toolbar-h` is three lines). `kbc-rdiff--drafts-open` pads the
   diff body by `min(60vh, 620px)` while the drafts tray is open.
-- **Loading and failure go through `StateCard`** (`kind` loading / empty / refused
-  / degraded / mismatch, `size="inline"` in panels); no ad-hoc strings.
+- **Loading and failure have one look each.** A list or page that loads draws
+  `LoadingRows` (`@kb/ui/LoadingRows`) at its own row height, so nothing jumps when
+  the answer comes. A failed read is `components/LoadFailed`: what, why, "Try
+  again", and with `stale` one line above the rows that loaded before. Everything
+  else goes through `StateCard` (`size="inline"` in panels); no ad-hoc strings.
+- **Blocks that load apart are drawn from the top down.** A block that lands late
+  may not push one that is already being read: hold its place, or hold the blocks
+  under it (`settledPrefix` in `lib/comments.ts`).
+- **A long list is one tab stop** (`hooks/useRowKeys`): arrows, Home and End walk
+  it. It takes only those keys, unmodified and from a focused row, so every other
+  key still reaches `CommandRoot`.
+- **The search preview never opens a file by itself.** `GET /api/file` counts as
+  "opened", so previewing the first hit unasked would fill the recent files.
 - **The visual spec is opt-in, but the golden dispatch renders it.**
   `e2e/visual.spec.ts` is skipped unless `KBC_VISUAL=1` and is not part of the
   normal CI run. `ci.yml`'s `update_snapshots` dispatch sets `KBC_VISUAL=1` and
@@ -2258,9 +2309,10 @@ fetched 3 s or more after it, and then frozen (`freezeTouches`), so a later
 session can never relabel it. A touch on the file already open is seen as it
 lands. A single frame naming more than 20 paths is a checkout, rebase or mass
 rewrite: it is never marked per path, and the tree shows one muted line for two
-minutes (an ordinary touch replaces it sooner). The `repo.head_moved` banner is
+minutes (an ordinary touch replaces it sooner). The lane's lines stand under the
+tree's list, so they never push its rows. The `repo.head_moved` banner is
 separate and appears only if HEAD actually moved. Row text for assistive tech is
-a visually hidden span (`PresenceGlyph`), since tree rows carry no role.
+a visually hidden span (`PresenceGlyph`): a `treeitem` is named by its text.
 
 Polling exception (#23-style): kb has no event that reaches this daemon, so
 `usePresence` carries a finite `staleTime`, a 10 s `refetchInterval`, no

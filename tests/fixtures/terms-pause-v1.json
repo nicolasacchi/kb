@@ -565,6 +565,7 @@
   "path": "GET /api/terms/memory",
   "body": {
    "mode": "on",
+   "notify": true,
    "state": "tight",
    "brake": false,
    "nothing_idle": false,

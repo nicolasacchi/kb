@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import HygieneQueue from "./HygieneQueue";
+import ConfirmProvider from "./ConfirmProvider";
 import {
   fetchMemoryTriage,
   forgetMemory,
@@ -24,6 +25,11 @@ vi.mock("../api/client", async (importOriginal) => {
   };
 });
 
+// Not every jsdom has a working <dialog>: the question before a forget is one.
+HTMLDialogElement.prototype.showModal = function (this: HTMLDialogElement) {
+  this.open = true;
+};
+
 function renderQueue() {
   // retry:false — the failure-path tests below need an immediate `isError`
   // transition, not TanStack's default 3-retry exponential backoff.
@@ -32,9 +38,11 @@ function renderQueue() {
   });
   return render(
     <QueryClientProvider client={queryClient}>
-      <MemoryRouter>
-        <HygieneQueue />
-      </MemoryRouter>
+      <ConfirmProvider>
+        <MemoryRouter>
+          <HygieneQueue />
+        </MemoryRouter>
+      </ConfirmProvider>
     </QueryClientProvider>,
   );
 }
@@ -123,12 +131,18 @@ describe("HygieneQueue", () => {
     expect(screen.getByText("Old Fact")).toBeTruthy();
   });
 
-  it("forget action calls forgetMemory", async () => {
+  it("forget asks first, and only a yes calls forgetMemory", async () => {
     vi.mocked(fetchMemoryTriage).mockResolvedValue(triageResponse([ITEM], 1));
     vi.mocked(forgetMemory).mockResolvedValueOnce(undefined);
     renderQueue();
     await waitFor(() => expect(screen.getByText("Old Fact")).toBeTruthy());
     fireEvent.click(screen.getByText("forget"));
+    fireEvent.click(document.querySelector(".confirm__cancel")!);
+    await waitFor(() => expect(document.querySelector(".confirm__go")).toBeNull());
+    expect(forgetMemory).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByText("forget"));
+    fireEvent.click(document.querySelector(".confirm__go")!);
     await waitFor(() => {
       expect(forgetMemory).toHaveBeenCalledWith("globalmem", "aaaaaaaaaaaa");
     });

@@ -11,6 +11,28 @@ function read(event) {
   }
 }
 
+const number = (v) => (Number.isInteger(v) && v > 0 ? v : 0);
+
+/** What came in during the quiet hours: "3 finished, 1 asks you something". */
+function digest(m) {
+  const finished = number(m.finished);
+  const asks = number(m.asks);
+  const reopen = number(m.reopen);
+  const said = [];
+  if (finished) said.push(`${finished} finished`);
+  if (asks) said.push(asks === 1 ? "1 asks you something" : `${asks} ask you something`);
+  if (reopen) said.push(`the machine restarted (${reopen === 1 ? "1 terminal" : `${reopen} terminals`} can be reopened)`);
+  if (m.timer === true) said.push("a timed launch went wrong");
+  return said.length ? said.join(", ") : "something in kb needs you";
+}
+
+/** The names it has, and how many more there are. */
+function named(m) {
+  const names = Array.isArray(m.names) ? m.names.filter((n) => typeof n === "string" && n) : [];
+  const more = number(m.finished) + number(m.asks) - names.length;
+  return names.join(", ") + (names.length && more > 0 ? ` and ${more} more` : "");
+}
+
 function sentence(m) {
   const name = (m && typeof m.name === "string" && m.name) || "A terminal";
   switch (m && m.kind) {
@@ -23,6 +45,12 @@ function sentence(m) {
       const what = n === null ? "its terminals" : n === 1 ? "1 terminal" : `${n} terminals`;
       return `The machine restarted: ${what} can be reopened`;
     }
+    case "notstarted":
+      return `${name} did not start at its time`;
+    case "unsent":
+      return `${name} started, but its message was not sent`;
+    case "quiet":
+      return `While it was quiet: ${digest(m)}`;
     case "test":
       return "This device gets messages from kb";
     default:
@@ -37,24 +65,27 @@ function mustShow() {
 
 async function show(event) {
   const m = read(event);
-  // An open page says it itself, with a toast. Of a restart it says nothing by itself.
-  if (m && m.kind !== "test" && m.kind !== "restarted" && !mustShow()) {
+  // An open page says it itself, with a toast. Of a restart, a timed launch and the quiet hours it says nothing.
+  if (m && !["test", "restarted", "notstarted", "unsent", "quiet"].includes(m.kind) && !mustShow()) {
     const pages = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
     if (pages.some((p) => p.visibilityState === "visible" && p.focused)) return;
   }
   const term = m && typeof m.term === "string" ? m.term : null;
+  const quiet = m !== null && m.kind === "quiet";
+  // Several terminals: the page that shows them one under the other.
+  const review = quiet && term === null && number(m.finished) + number(m.asks) > 0;
   await self.registration.showNotification(sentence(m), {
-    body: (m && typeof m.project === "string" && m.project) || "",
+    body: quiet ? named(m) : (m && typeof m.project === "string" && m.project) || "",
     // One per terminal: a newer one takes the place of the older, and rings again.
-    tag: term ? `kb-term-${term}` : "kb-term",
+    tag: term ? `kb-term-${term}` : quiet ? "kb-term-quiet" : "kb-term",
     renotify: true,
     icon: "/icon-192.png",
-    data: { term },
+    data: { term, review },
   });
 }
 
-async function open(term) {
-  const path = term ? `/terminals/${encodeURIComponent(term)}` : "/terminals";
+async function open(term, review) {
+  const path = term ? `/terminals/${encodeURIComponent(term)}` : review ? "/terminals/_review" : "/terminals";
   const pages = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
   const at = (p) => new URL(p.url).pathname;
   const there = pages.find((p) => at(p) === path);
@@ -62,7 +93,7 @@ async function open(term) {
   // The page goes there itself (NotifyHost), so drafts and open terminals stay.
   const page = pages.find((p) => at(p).startsWith("/terminals"));
   if (page) {
-    page.postMessage({ type: "kb-open-terminal", term });
+    page.postMessage({ type: "kb-open-terminal", term, ...(review ? { review } : {}) });
     return void (await page.focus());
   }
   await self.clients.openWindow(path);
@@ -71,5 +102,6 @@ async function open(term) {
 self.addEventListener("push", (event) => event.waitUntil(show(event)));
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
-  event.waitUntil(open((event.notification.data && event.notification.data.term) || null));
+  const to = event.notification.data || {};
+  event.waitUntil(open(to.term || null, to.review === true));
 });

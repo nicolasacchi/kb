@@ -1,4 +1,11 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
+} from "react";
 import { createPortal } from "react-dom";
 import { LongPressLabelView, useLongPressLabel } from "@kb/ui/useLongPressLabel";
 import { useIsMobile } from "../hooks/useIsMobile";
@@ -25,6 +32,8 @@ import {
 } from "../hooks/useInspectorTab";
 import { Icon } from "@kb/ui/icons";
 import { IconBtn } from "@kb/ui/IconBtn";
+import { LoadingRows } from "@kb/ui/LoadingRows";
+import { rovingIndex, rovingStop } from "@kb/ui/rowKeys";
 import CapabilityGlyphs, { glyphsFor } from "./CapabilityGlyphs";
 import ReadingChip from "./ReadingChip";
 import type { ReadingSummary } from "../api/reading";
@@ -63,6 +72,7 @@ import {
 } from "../lib/siblingSort";
 import type { ChildFolder } from "../lib/folderTree";
 import { compactDate } from "../lib/time";
+import { toast } from "../lib/toast";
 import { useLiveTailPortal } from "../context/LiveTailPortalContext";
 import { useArtifactHostSuffix } from "../hooks/useArtifactHost";
 import { isOriginOfArtifact } from "../lib/artifactHost";
@@ -322,7 +332,7 @@ export default function PreviewInspector({
   // length back up here for the rail badge rather than PreviewInspector
   // duplicating the sessions/review/versions fetch just for a count.
   const [storyCount, setStoryCount] = useState(0);
-  // D1 — corpus-wide facet counts for the "Explore from here" chip strip.
+  // D1 — corpus-wide facet counts: how many documents share a tag or the category.
   const facetCounts = useFacetCounts(kb);
   const [outlinks, setOutlinks] = useState<NeighborRow[]>([]);
   const [backlinks, setBacklinks] = useState<NeighborRow[]>([]);
@@ -519,6 +529,8 @@ export default function PreviewInspector({
   // `onMetaChange` (the Detail rail does); edits PATCH the source file and
   // the response carries the effective values after re-parse.
   const canEdit = typeof onMetaChange === "function";
+  const shownDocRef = useRef(doc);
+  shownDocRef.current = doc;
   const [tagSaving, setTagSaving] = useState(false);
   const [catSaving, setCatSaving] = useState(false);
   const [metaErr, setMetaErr] = useState<string | null>(null);
@@ -585,9 +597,6 @@ export default function PreviewInspector({
     setToc([]);
     setActiveSection(null);
   }, [doc.id]);
-  // Same ~20-row cap TocSpy applies, for the same reason: keep the rail
-  // compact rather than unbounded for a deeply-nested artifact.
-  const tocItems = useMemo(() => toc.slice(0, 20), [toc]);
   const pane2Loc = useMemo(
     () => parsePane2(searchParams.get("pane2")),
     [searchParams],
@@ -628,43 +637,10 @@ export default function PreviewInspector({
   // Derived from the deduped edge scan (uncapped) so the badge is correct
   // without the doc fan-out; the rendered neighbor rows below stay capped at 8.
   const linkCount = outIds.length + backIds.length;
-  // D1 — "Explore from here": every facet of this artifact (folder · category ·
-  // each tag) becomes a chip that pivots into the pre-filtered gallery, badged
-  // with the corpus-wide count (how many artifacts share it). Counts intersect
-  // the doc's facets with the cached /folders, /facets, /tags rollups.
-  const exploreChips: {
-    key: string;
-    label: string;
-    count?: number;
-    to: string;
-  }[] = [];
-  if (doc.folder) {
-    exploreChips.push({
-      key: "folder",
-      label: doc.folder.split("/").filter(Boolean).pop() ?? doc.folder,
-      count: facetCounts.folder(doc.folder),
-      to: galleryUrl(kb, { folder: doc.folder }),
-    });
-  }
-  if (doc.kb_category) {
-    exploreChips.push({
-      key: "cat",
-      label: doc.kb_category,
-      count: facetCounts.category(doc.kb_category),
-      to: galleryUrl(kb, { category: doc.kb_category }),
-    });
-  }
-  for (const t of tags) {
-    exploreChips.push({
-      key: `tag:${t}`,
-      label: `#${t}`,
-      count: facetCounts.tag(t),
-      to: galleryUrl(kb, { tags: [t] }),
-    });
-  }
   // v0.22 — ONE badge grammar across every rail icon: a numeric count when
-  // >0, else nothing (the meta tab keeps its separate error DOT). The folder
-  // count tracks what the Folder tab shows (siblings, only meaningful when >1);
+  // >0, else nothing (the meta tab keeps its separate error DOT). In the desktop
+  // rail only the open comments, which wait for somebody, get the filled pill.
+  // The folder count tracks what the Folder tab shows (siblings, only meaningful when >1);
   // sessions badges the related-memories count; links is neighbors+backlinks.
   // Comments + versions are badged on their own icons below (own counts).
   const itabBadge = (t: InspectorTab): number => {
@@ -698,12 +674,19 @@ export default function PreviewInspector({
   // immediately, PATCH, then reconcile with the server's effective values
   // (or revert + surface the error). `tags` above is the current effective
   // set; saving any edit promotes it to explicit in the source.
-  const commitTags = (next: string[], prev: string[]) => {
+  const commitTags = (
+    next: string[],
+    prev: string[],
+    onSaved?: (effective: string[]) => void,
+  ) => {
     setMetaErr(null);
     setTagSaving(true);
     onMetaChange?.({ tags: next });
     updateArtifactMeta(kb, doc.id, { tags: next })
-      .then((res) => onMetaChange?.({ tags: res.tags, kb_category: res.kb_category }))
+      .then((res) => {
+        onMetaChange?.({ tags: res.tags, kb_category: res.kb_category });
+        onSaved?.(res.tags);
+      })
       .catch((e) => {
         onMetaChange?.({ tags: prev });
         setMetaErr(e instanceof Error ? e.message : String(e));
@@ -718,9 +701,21 @@ export default function PreviewInspector({
   };
   const removeTag = (t: string) => {
     if (tagSaving) return;
-    commitTags(
-      tags.filter((x) => x !== t),
-      tags,
+    const before = tags;
+    const after = tags.filter((x) => x !== t);
+    // The click writes the file, so it can be taken back for a moment: the old
+    // set, or the one tag beside whatever was changed since.
+    commitTags(after, before, (effective) =>
+      toast.info(`tag ${t} removed`, {
+        label: "Undo",
+        onClick: () => {
+          const shown = shownDocRef.current;
+          const left = tagsFor({ ...doc, tags: effective });
+          const now = shown.id === doc.id ? tagsFor(shown) : left;
+          if (now.join("\n") === left.join("\n")) commitTags(before, now);
+          else if (!now.includes(t)) commitTags([...now, t], now);
+        },
+      }),
     );
   };
   const commitCategory = () => {
@@ -764,14 +759,32 @@ export default function PreviewInspector({
       : panelMode === "versions"
         ? "Versions"
         : TAB_META[tab].label;
+  // One Tab stop for the rail, the arrows move inside it (a collapsed rail is a
+  // column, an open one a row: both pairs work in both). Focus alone selects
+  // nothing: a click on the shown panel's icon would hide it.
+  const onRailKey = (e: ReactKeyboardEvent<HTMLElement>) => {
+    const key =
+      e.key === "ArrowRight" ? "ArrowDown" : e.key === "ArrowLeft" ? "ArrowUp" : e.key;
+    const tabs = [...e.currentTarget.querySelectorAll<HTMLElement>('[role="tab"]')];
+    const next = rovingIndex(key, tabs.findIndex((el) => el === document.activeElement), tabs.length);
+    if (next === null) return;
+    e.preventDefault();
+    e.stopPropagation();
+    tabs[next]?.focus();
+  };
+  const countCls = desk ? "kb-pinsp__itab-n" : "kb-pinsp__itab-badge";
+  const shownCount = (n: number) => (n > 99 ? "99+" : n);
   const railNav = (
     <nav
         className="kb-pinsp__icons"
         role="tablist"
         aria-label="inspector & panels"
+        aria-orientation={deskCollapsed ? "vertical" : undefined}
+        onKeyDown={onRailKey}
       >
         {INSPECTOR_TABS.map((t) => {
           const sel = panelMode === "inspect" && tab === t;
+          const n = itabBadge(t);
           return (
             <button
               key={t}
@@ -779,6 +792,7 @@ export default function PreviewInspector({
               role="tab"
               data-kb-itab={t}
               aria-selected={sel}
+              tabIndex={sel ? 0 : -1}
               className={`kb-pinsp__itab ${sel ? "is-on" : ""}`}
               onClick={() => {
                 if (deskCollapsed) setCollapsed(false);
@@ -786,14 +800,12 @@ export default function PreviewInspector({
                 setTab(t);
               }}
               title={TAB_META[t].label}
-              aria-label={TAB_META[t].label}
+              aria-label={n > 0 ? `${TAB_META[t].label} (${n})` : TAB_META[t].label}
               {...(phoneSheet ? railPress : {})}
             >
               <span className="kb-pinsp__itab-ico">
                 {desk ? (DESK_TAB_ICON[t] ?? TAB_META[t].icon) : TAB_META[t].icon}
-                {itabBadge(t) > 0 && (
-                  <span className="kb-pinsp__itab-badge">{itabBadge(t)}</span>
-                )}
+                {n > 0 && <span className={countCls}>{shownCount(n)}</span>}
               </span>
               {t === "meta" && metaErr && (
                 <span className="kb-pinsp__itab-dot" aria-hidden />
@@ -824,6 +836,7 @@ export default function PreviewInspector({
             role="tab"
             data-kb-act="dock-comments"
             aria-selected={panelMode === "comments"}
+            tabIndex={panelMode === "comments" ? 0 : -1}
             className={`kb-pinsp__itab ${panelMode === "comments" ? "is-on" : ""}`}
             onClick={() => {
               // A collapsed dock opens first; the click that opens it never also hides the open panel.
@@ -856,6 +869,7 @@ export default function PreviewInspector({
             role="tab"
             data-kb-act="dock-versions"
             aria-selected={panelMode === "versions"}
+            tabIndex={panelMode === "versions" ? 0 : -1}
             className={`kb-pinsp__itab ${panelMode === "versions" ? "is-on" : ""}`}
             onClick={() => {
               if (deskCollapsed) {
@@ -871,11 +885,8 @@ export default function PreviewInspector({
             <span className="kb-pinsp__itab-ico">
               <Icon.History />
               {versionCount > 0 && (
-                <span
-                  className="kb-pinsp__itab-badge"
-                  data-kb-act="versions-badge"
-                >
-                  {versionCount}
+                <span className={countCls} data-kb-act="versions-badge">
+                  {shownCount(versionCount)}
                 </span>
               )}
             </span>
@@ -892,6 +903,8 @@ export default function PreviewInspector({
             "aria-modal": true,
             id: "kb-reader-sheet",
             "aria-label": "reader tools",
+            tabIndex: -1,
+            onKeyDown: keepTabInside,
           }
         : { "aria-label": "artifact inspector" })}
     >
@@ -965,51 +978,29 @@ export default function PreviewInspector({
         {/* PH2-TOOLS-A - on the phone sheet Contents leads the About stack, open by default. */}
         {phoneSheet && (
           <TopicsSection
-            items={tocItems}
+            items={toc}
             activeId={activeSection}
             onJump={jumpToSection}
             defaultOpen
           />
         )}
-        {exploreChips.length > 0 && (
-          <>
-            <h4>Explore from here</h4>
-            <div className="kb-pinsp__chips">
-              {exploreChips.map((c) => (
-                <Link
-                  key={c.key}
-                  className="kb-pinsp__chip"
-                  to={c.to}
-                  title={`explore ${c.label} in the gallery`}
-                >
-                  <span className="kb-pinsp__chip-lbl">{c.label}</span>
-                  {c.count !== undefined && (
-                    <span className="kb-pinsp__chip-n">{c.count}</span>
-                  )}
-                </Link>
-              ))}
-            </div>
-          </>
-        )}
-        {/* OL R2 — the rail reads top-down: where next (Explore), what is
-            this (Passport), how far along (Reading), then Topics collapsed.
-            Topics is the reader sheet's only section-nav affordance on mobile
-            (TocSpy's floating rail is hidden at <=860px, SH.B2). */}
+        {/* OL R2 — the rail reads top-down: what is this (Passport), how far
+            along (Reading), then what it is filed under. Folder, category, date
+            and tags each lead to the filtered gallery from where they are
+            shown, once. Topics is only in the phone sheet: a wide window has
+            the index beside the page (TocSpy, hidden at <=860px, SH.B2). */}
         <h4>Passport</h4>
-        <Passport kb={kb} doc={doc} />
+        <Passport
+          kb={kb}
+          doc={doc}
+          categoryCount={doc.kb_category ? facetCounts.category(doc.kb_category) : undefined}
+        />
         <ReadingLine
           readMin={readMin}
           progress={progress}
           summary={summary}
           readMark={readMark}
         />
-        {!phoneSheet && (
-          <TopicsSection
-            items={tocItems}
-            activeId={activeSection}
-            onJump={jumpToSection}
-          />
-        )}
           </>
         )}
 
@@ -1022,21 +1013,28 @@ export default function PreviewInspector({
               {tags.length === 0 && (
                 <span className="kb-pinsp__tags-empty">no tags</span>
               )}
-              {tags.map((t) => (
+              {tags.map((t) => {
+                const n = facetCounts.tag(t);
+                return (
                 <span
                   key={t}
                   className="kb-pinsp__tagchip"
-                  style={{ borderColor: tagColor(t), color: tagColor(t) }}
+                  style={{ borderColor: tagColor(t) }}
                 >
                   {/* v0.22 — the chip LABEL deep-links to the tag-filtered
                       gallery; the × still removes it (two distinct targets). */}
                   <Link
                     className="kb-pinsp__tagchip-link"
                     to={galleryUrl(kb, { tags: [t] })}
-                    title={`filter the gallery by #${t}`}
+                    title={`filter the gallery by #${t}${
+                      n === undefined ? "" : ` (${n})`
+                    }`}
                   >
                     {t}
                   </Link>
+                  <span className="kb-pinsp__tagchip-n" aria-hidden="true">
+                    {n ?? ""}
+                  </span>
                   <button
                     type="button"
                     className="kb-pinsp__tagx"
@@ -1048,7 +1046,8 @@ export default function PreviewInspector({
                     <Icon.X />
                   </button>
                 </span>
-              ))}
+                );
+              })}
             </div>
             <input
               className="kb-pinsp__taginput"
@@ -1239,89 +1238,16 @@ export default function PreviewInspector({
                 <span>subfolders</span>
               </label>
             </div>
-            <div className="kb-pinsp__folder-list">
-              {/* Subfolder rows first (ambient — no checkbox gate). */}
-              {subfolders.map((sf) => (
-                <button
-                  key={sf.path}
-                  type="button"
-                  className="kb-pinsp__folder-row kb-pinsp__folder-row--dir"
-                  onClick={() => onFolderCwd?.(sf.path)}
-                  title={`${sf.path} (${sf.count})`}
-                >
-                  <span className="kb-pinsp__folder-text">
-                    <span className="kb-pinsp__folder-name">
-                      <span className="kb-pinsp__folder-glyph" aria-hidden>
-                        ▸
-                      </span>
-                      {sf.name}
-                    </span>
-                  </span>
-                  <span className="kb-pinsp__folder-aside">
-                    <span className="kb-pinsp__folder-count">{sf.count}</span>
-                  </span>
-                </button>
-              ))}
-              {folderRows.map((row) => {
-                const isCurrent = row.id === doc.id;
-                const nested = row.folder !== cwd;
-                const subPrefix = nested
-                  ? row.subPath.slice(0, row.subPath.length - row.filename.length)
-                  : "";
-                const dateUnix = siblingDateUnix(row, siblingsPrefs.sort);
-                const dateLabel =
-                  dateUnix != null ? compactDate(dateUnix) : null;
-                return (
-                  <Link
-                    key={row.id}
-                    to={artifactHref(kb, row.sourceRelative)}
-                    className={`kb-pinsp__folder-row${isCurrent ? " is-current" : ""}${nested ? " kb-pinsp__folder-row--nested" : ""}`}
-                    title={row.title || row.filename}
-                    aria-current={isCurrent ? "page" : undefined}
-                  >
-                    <span className="kb-pinsp__folder-text">
-                      <span className="kb-pinsp__folder-name">
-                        {subPrefix && (
-                          <span className="kb-pinsp__folder-prefix">
-                            {subPrefix}
-                          </span>
-                        )}
-                        {row.filename}
-                      </span>
-                      {row.title && row.title !== row.filename && (
-                        <span className="kb-pinsp__folder-title">
-                          {row.title}
-                        </span>
-                      )}
-                    </span>
-                    <span className="kb-pinsp__folder-aside">
-                      {dateLabel && (
-                        <span className="kb-pinsp__folder-date">{dateLabel}</span>
-                      )}
-                      {row.progress && (
-                        <span className="kb-pinsp__folder-chip">
-                          <ReadingChip
-                            pct={row.progress.pct}
-                            isDone={row.progress.isDone}
-                            compact
-                          />
-                        </span>
-                      )}
-                    </span>
-                  </Link>
-                );
-              })}
-              {/* Empty states only once the browse query resolved —
-                  `descendants` is undefined while loading (no flash). */}
-              {descendants && folderRows.length === 0 && subfolders.length > 0 && (
-                <div className="kb-pinsp__folder-empty">no files here</div>
-              )}
-              {descendants &&
-                folderRows.length === 0 &&
-                subfolders.length === 0 && (
-                  <div className="kb-pinsp__folder-empty">empty folder</div>
-                )}
-            </div>
+            <FolderList
+              kb={kb}
+              docId={doc.id}
+              cwd={cwd}
+              subfolders={subfolders}
+              rows={folderRows}
+              sort={siblingsPrefs.sort}
+              loaded={descendants !== undefined}
+              onFolderCwd={onFolderCwd}
+            />
           </>
         )}
 
@@ -1427,6 +1353,168 @@ export default function PreviewInspector({
       )}
     </aside>
   );
+}
+
+/// The Folder browser's rows: subfolders, then files. One Tab stop (the row
+/// with focus, else the open document), the arrows move inside it.
+function FolderList({
+  kb,
+  docId,
+  cwd,
+  subfolders,
+  rows,
+  sort,
+  loaded,
+  onFolderCwd,
+}: {
+  kb: string;
+  docId: string;
+  cwd: string;
+  subfolders: readonly ChildFolder[];
+  rows: readonly FolderEntry[];
+  sort: SiblingSortKey;
+  /** The folder's files are known (an empty state before that would be a guess). */
+  loaded: boolean;
+  onFolderCwd?: (path: string) => void;
+}) {
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const [focusId, setFocusId] = useState<string | null>(null);
+  const ids = useMemo(
+    () => [...subfolders.map((sf) => `dir:${sf.path}`), ...rows.map((r) => r.id)],
+    [subfolders, rows],
+  );
+  const stop = rovingStop(ids, focusId, docId);
+  // Going into a folder replaces the row that was pressed: the keyboard goes on
+  // from the first row of what opened.
+  const entering = useRef(false);
+  useEffect(() => {
+    if (!entering.current || !loaded) return;
+    entering.current = false;
+    listRef.current?.querySelector<HTMLElement>(".kb-pinsp__folder-row")?.focus();
+  }, [cwd, loaded, ids]);
+
+  const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    const els = [...e.currentTarget.querySelectorAll<HTMLElement>(".kb-pinsp__folder-row")];
+    const next = rovingIndex(e.key, els.findIndex((el) => el === document.activeElement), els.length);
+    if (next === null) return;
+    e.preventDefault();
+    e.stopPropagation();
+    els[next]?.focus();
+  };
+  const rowProps = (id: string) => ({
+    tabIndex: id === stop ? 0 : -1,
+    onFocus: () => setFocusId(id),
+  });
+
+  return (
+    <div
+      ref={listRef}
+      className="kb-pinsp__folder-list"
+      onKeyDown={onKeyDown}
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget)) setFocusId(null);
+      }}
+    >
+      {subfolders.map((sf) => (
+        <button
+          key={sf.path}
+          type="button"
+          className="kb-pinsp__folder-row kb-pinsp__folder-row--dir"
+          onClick={() => {
+            entering.current = true;
+            onFolderCwd?.(sf.path);
+          }}
+          title={`${sf.path} (${sf.count})`}
+          {...rowProps(`dir:${sf.path}`)}
+        >
+          <span className="kb-pinsp__folder-text">
+            <span className="kb-pinsp__folder-name">
+              <span className="kb-pinsp__folder-glyph" aria-hidden>
+                ▸
+              </span>
+              {sf.name}
+            </span>
+          </span>
+          <span className="kb-pinsp__folder-aside">
+            <span className="kb-pinsp__folder-count">{sf.count}</span>
+          </span>
+        </button>
+      ))}
+      {!loaded && <LoadingRows rows={4} rowHeight="31px" label="Loading the folder" />}
+      {rows.map((row) => {
+        const isCurrent = row.id === docId;
+        const nested = row.folder !== cwd;
+        const subPrefix = nested
+          ? row.subPath.slice(0, row.subPath.length - row.filename.length)
+          : "";
+        const dateUnix = siblingDateUnix(row, sort);
+        const dateLabel = dateUnix != null ? compactDate(dateUnix) : null;
+        return (
+          <Link
+            key={row.id}
+            to={artifactHref(kb, row.sourceRelative)}
+            className={`kb-pinsp__folder-row${isCurrent ? " is-current" : ""}${nested ? " kb-pinsp__folder-row--nested" : ""}`}
+            title={row.title || row.filename}
+            aria-current={isCurrent ? "page" : undefined}
+            {...rowProps(row.id)}
+          >
+            <span className="kb-pinsp__folder-text">
+              <span className="kb-pinsp__folder-name">
+                {subPrefix && (
+                  <span className="kb-pinsp__folder-prefix">{subPrefix}</span>
+                )}
+                {row.filename}
+              </span>
+              {row.title && row.title !== row.filename && (
+                <span className="kb-pinsp__folder-title">{row.title}</span>
+              )}
+            </span>
+            <span className="kb-pinsp__folder-aside">
+              {dateLabel && (
+                <span className="kb-pinsp__folder-date">{dateLabel}</span>
+              )}
+              {row.progress && (
+                <span className="kb-pinsp__folder-chip">
+                  <ReadingChip
+                    pct={row.progress.pct}
+                    isDone={row.progress.isDone}
+                    compact
+                  />
+                </span>
+              )}
+            </span>
+          </Link>
+        );
+      })}
+      {loaded && rows.length === 0 && (
+        <div className="kb-pinsp__folder-empty">
+          {subfolders.length > 0 ? "no files here" : "empty folder"}
+        </div>
+      )}
+    </div>
+  );
+}
+
+const TABBABLE =
+  'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), summary, [contenteditable="true"], [tabindex="0"]';
+
+/// The phone sheet is modal: Tab goes round inside it, never to the page under the scrim.
+function keepTabInside(e: ReactKeyboardEvent<HTMLElement>) {
+  if (e.key !== "Tab" || e.defaultPrevented) return;
+  const els = [...e.currentTarget.querySelectorAll<HTMLElement>(TABBABLE)].filter(
+    (el) => el.tabIndex >= 0 && (typeof el.checkVisibility !== "function" || el.checkVisibility()),
+  );
+  const first = els[0];
+  const last = els[els.length - 1];
+  if (!first || !last) return;
+  const cur = document.activeElement;
+  if (e.shiftKey && (cur === first || cur === e.currentTarget)) {
+    e.preventDefault();
+    last.focus();
+  } else if (!e.shiftKey && cur === last) {
+    e.preventDefault();
+    first.focus();
+  }
 }
 
 // F2 — compact panel-local breadcrumb for the Folder browser. Each segment

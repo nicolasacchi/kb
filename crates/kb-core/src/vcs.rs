@@ -659,7 +659,29 @@ pub struct TouchedFile {
 /// files.
 pub const TOUCHED_FILES_CAP: usize = 25;
 
-/// The files `sha` touched (via `git show --name-only -z`), each annotated with
+/// The paths `sha` touched, relative to the repo root and unquoted, in
+/// `git show`'s own order. Empty when git cannot answer.
+pub async fn commit_paths(git_root: &Path, sha: &str) -> Vec<String> {
+    if !is_hex_sha(sha) {
+        return Vec::new();
+    }
+    let mut names = git_command(git_root, "show");
+    // `-z`: names come back as they are, never quoted.
+    names
+        .args(["--name-only", "-z", "--pretty=format:"])
+        .arg(sha);
+    match git_output(names).await {
+        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
+            .split('\0')
+            .map(|l| l.trim_start_matches('\n'))
+            .filter(|l| !l.is_empty())
+            .map(str::to_string)
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The files `sha` touched ([`commit_paths`]), each annotated with
 /// [`TouchedFile::changed_since`]/`last_touched_unix` (one extra `git log`
 /// call per file, capped at `cap`). Returns `(files, truncated)` —
 /// `truncated` is `true` when the commit touched more than `cap` files (only
@@ -672,7 +694,8 @@ pub async fn commit_touched_files(
     sha: &str,
     cap: usize,
 ) -> (Vec<TouchedFile>, bool) {
-    if !is_hex_sha(sha) {
+    let paths = commit_paths(git_root, sha).await;
+    if paths.is_empty() {
         return (Vec::new(), false);
     }
     // The commit's OWN time — used as `last_touched_unix` for a file nothing
@@ -683,22 +706,6 @@ pub async fn commit_touched_files(
         .await
         .and_then(|s| s.parse().ok());
 
-    let mut names = git_command(git_root, "show");
-    // `-z`: names come back as they are, never quoted, so each one can be handed
-    // to the `git log -- <path>` below.
-    names
-        .args(["--name-only", "-z", "--pretty=format:"])
-        .arg(sha);
-    let names_output = match git_output(names).await {
-        Ok(o) if o.status.success() => o,
-        _ => return (Vec::new(), false),
-    };
-    let paths: Vec<String> = String::from_utf8_lossy(&names_output.stdout)
-        .split('\0')
-        .map(|l| l.trim_start_matches('\n'))
-        .filter(|l| !l.is_empty())
-        .map(str::to_string)
-        .collect();
     let truncated = paths.len() > cap;
 
     let mut files = Vec::with_capacity(paths.len().min(cap));

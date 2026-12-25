@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { Icon } from "@kb/ui/icons";
 
 export type TabSpec = {
   id: string;
@@ -7,6 +8,8 @@ export type TabSpec = {
   /** Heading the tab is listed under. Consecutive tabs sharing a group form
    * one labelled section; an ungrouped list renders flat. */
   group?: string;
+  /** The body opens with its own `<h2>`; every other panel gets a hidden one. */
+  headed?: boolean;
   body: () => ReactNode;
 };
 
@@ -35,23 +38,29 @@ function readStoredTab(tabs: TabSpec[]): string | null {
 export default function Tabs({
   tabs,
   label,
+  navKey,
 }: {
   tabs: TabSpec[];
   label: string;
+  /** Changes on every in-app navigation (the router's location key). A link to
+   * `#errors` from inside the app fires no `hashchange`. */
+  navKey?: string;
 }) {
   const [active, setActiveState] = useState<string>(
     () => readHashTab(tabs) ?? readStoredTab(tabs) ?? tabs[0]?.id ?? "",
   );
 
-  // Follow the URL hash when the user uses bf/fwd or types a hash.
+  // Follow the URL hash when the user uses bf/fwd, types a hash or follows a
+  // link inside the app.
   useEffect(() => {
     const onHash = () => {
       const next = readHashTab(tabs);
-      if (next && next !== active) setActiveState(next);
+      if (next) setActiveState(next);
     };
+    onHash();
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
-  }, [tabs, active]);
+  }, [tabs, navKey]);
 
   // Persist the latest active tab + reflect it into the URL. `replace`
   // (not push) keeps tab clicks from polluting browser history with one
@@ -69,7 +78,7 @@ export default function Tabs({
     window.history.replaceState(null, "", url.toString());
   }, []);
 
-  const body = tabs.find((t) => t.id === active)?.body;
+  const current = tabs.find((t) => t.id === active);
 
   const move = (id: string | undefined) => {
     if (!id) return;
@@ -142,22 +151,25 @@ export default function Tabs({
 
   return (
     <div className="settings__layout">
-      <select
-        className="settings__select"
-        aria-label={label}
-        value={active}
-        onChange={(e) => setActive(e.target.value)}
-      >
-        {groups.map((g) =>
-          g.label ? (
-            <optgroup key={g.label} label={g.label}>
-              {g.tabs.map(option)}
-            </optgroup>
-          ) : (
-            g.tabs.map(option)
-          ),
-        )}
-      </select>
+      <div className="settings__pick">
+        <select
+          className="settings__select"
+          aria-label={label}
+          value={active}
+          onChange={(e) => setActive(e.target.value)}
+        >
+          {groups.map((g) =>
+            g.label ? (
+              <optgroup key={g.label} label={g.label}>
+                {g.tabs.map(option)}
+              </optgroup>
+            ) : (
+              g.tabs.map(option)
+            ),
+          )}
+        </select>
+        <Icon.ChevDown />
+      </div>
       <div
         className="settings__tabs"
         role="tablist"
@@ -172,7 +184,8 @@ export default function Tabs({
         aria-labelledby={`settings-tab-${active}`}
         className="settings__panel"
       >
-        {body ? body() : null}
+        {current && !current.headed && <h2 className="settings__panel-name">{current.label}</h2>}
+        {current?.body()}
       </div>
     </div>
   );

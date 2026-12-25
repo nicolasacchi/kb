@@ -1,7 +1,12 @@
 import { useCallback } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { fetchInbox, type InboxItem, type InboxResponse } from "../api/inbox";
-import { excludeArtifact, resolveComment as apiResolveComment } from "../api/client";
+import { readInbox, type InboxItem, type InboxResponse } from "../api/inbox";
+import {
+  addReply as apiAddReply,
+  excludeArtifact,
+  resolveComment as apiResolveComment,
+  unresolveComment as apiUnresolveComment,
+} from "../api/client";
 
 // Z4 — fleet-wide open-comments inbox, invariant #23 shaped: ONE shared
 // ["inbox"] cache entry serves both the Header badge (`totalOpen`) and the
@@ -31,11 +36,24 @@ export type UseInboxResult = {
   /// server capped the page). Drives the Header badge.
   totalOpen: number;
   loading: boolean;
+  /// The last read failed. `items` still holds the last good answer, if any.
   error: string | null;
+  /// Read again now (the error states offer it).
+  retry: () => void;
   /// Resolve one open comment. Optimistically drops its row (and decrements
   /// `totalOpen`); on failure, invalidates `["inbox"]` to resync and
   /// rethrows so the caller can toast.err (#32).
   resolveItem: (kb: string, artifactId: string, commentId: string) => Promise<void>;
+  /// Take a resolve back. The row returns with the next read, not before.
+  reopenItem: (kb: string, artifactId: string, commentId: string) => Promise<void>;
+  /// Answer one comment as the operator. Nothing is shown as sent before the
+  /// daemon took it: the caller keeps the text until this resolves.
+  answerItem: (
+    kb: string,
+    artifactId: string,
+    commentId: string,
+    body: string,
+  ) => Promise<void>;
   /// Archive the WHOLE artifact (every open comment on it) via the existing
   /// per-file exclusion. Optimistically drops every row sharing
   /// `(kb, artifactId)`; on failure, invalidates to resync and rethrows.
@@ -50,8 +68,10 @@ export function useInbox(): UseInboxResult {
   const queryClient = useQueryClient();
   const q = useQuery({
     queryKey: KEY,
-    queryFn: ({ signal }) => fetchInbox({}, signal),
+    queryFn: ({ signal }) => readInbox({}, signal),
   });
+  const { refetch } = q;
+  const retry = useCallback(() => void refetch(), [refetch]);
 
   const resolveItem = useCallback(
     async (kb: string, artifactId: string, commentId: string) => {
@@ -69,6 +89,36 @@ export function useInbox(): UseInboxResult {
         void queryClient.invalidateQueries({ queryKey: KEY });
         throw e;
       }
+    },
+    [queryClient],
+  );
+
+  const reopenItem = useCallback(
+    async (kb: string, artifactId: string, commentId: string) => {
+      try {
+        await apiUnresolveComment(kb, artifactId, commentId);
+      } finally {
+        void queryClient.invalidateQueries({ queryKey: KEY });
+      }
+    },
+    [queryClient],
+  );
+
+  const answerItem = useCallback(
+    async (kb: string, artifactId: string, commentId: string, body: string) => {
+      await apiAddReply(kb, artifactId, commentId, { author: "you", body });
+      // The row stops waiting at once; the event stream brings the rest.
+      queryClient.setQueryData<InboxResponse>(KEY, (prev) =>
+        prev
+          ? {
+              ...prev,
+              items: prev.items.map((i) =>
+                i.comment_id === commentId ? { ...i, reply_count: i.reply_count + 1 } : i,
+              ),
+            }
+          : prev,
+      );
+      void queryClient.invalidateQueries({ queryKey: ["review", kb, artifactId] });
     },
     [queryClient],
   );
@@ -102,7 +152,10 @@ export function useInbox(): UseInboxResult {
     totalOpen: q.data?.total_open ?? 0,
     loading: q.isPending,
     error: q.error ? String(q.error) : null,
+    retry,
     resolveItem,
+    reopenItem,
+    answerItem,
     archiveArtifact,
   };
 }

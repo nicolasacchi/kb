@@ -74,7 +74,9 @@ re-checks the host-side half at the moment of the pause):
 9. Runner side: nobody is looking at it or typing in it (5 min), it is not
    burning CPU, the foreground command in the pane is the harness itself
    (a shell or `tail -f` in the pane vetoes), exactly one pane, an empty prompt
-   line.
+   line. The daemon already skips a terminal with a viewer attached (`viewed`).
+   When the runner refuses, the policy leaves that terminal alone for 10 minutes
+   (`recently_refused`) and tries the next one.
 
 ### Which harnesses pause automatically
 
@@ -134,7 +136,8 @@ restart is needed (invariant #13).
 
 The thresholds (arm at user-slice memory pressure 30 for 15 s, or swap 70% with
 under 6 GiB available; release at 10 for 60 s; at most 6 policy pauses an hour;
-a brake after three pauses that did not relieve pressure) and presets
+a brake for 30 minutes after three pauses that did not relieve pressure within
+180 s; a refused pause does not count) and presets
 (Early, Balanced, Late) are the keys in `[terminal.pause]`; see
 [`configuration.md`](configuration.md). The trigger signal is the one the host's
 killer itself uses (the user slice's memory pressure), not the host-wide one.

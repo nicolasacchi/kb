@@ -19,6 +19,8 @@ export type UseSessionReplay = {
   data: SessionReplayResponse | undefined;
   loading: boolean;
   error: string | null;
+  /** Read the timeline again after an error. */
+  retry: () => void;
 };
 
 /// Fetch one session's replay timeline. `artifactId` (optional) asks the
@@ -42,5 +44,6 @@ export function useSessionReplay(
     data: q.data,
     loading: q.isPending && !!sessionId,
     error: q.error ? String(q.error) : null,
+    retry: () => void q.refetch(),
   };
 }

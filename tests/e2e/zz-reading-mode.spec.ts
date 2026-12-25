@@ -147,13 +147,13 @@ test.describe("reading mode", () => {
     });
     expect(width).toBeLessThanOrEqual(ch + 1);
     expect(await f.evaluate(() => getComputedStyle(document.querySelector("pre")!).fontFamily)).toMatch(/mono|Courier/i);
-    await expect(await readingRow(page)).toHaveAttribute("aria-pressed", "true");
+    await expect(await readingRow(page)).toHaveAttribute("aria-checked", "true");
     await closeMenu(page);
 
     await page.keyboard.press("r");
     await expect.poll(() => bodyFont(f)).toMatch(/Verdana/);
     expect(await styleCount(f)).toBe(0);
-    await expect(await readingRow(page)).toHaveAttribute("aria-pressed", "false");
+    await expect(await readingRow(page)).toHaveAttribute("aria-checked", "false");
   });
 
   test("r pressed inside the iframe toggles (key-forward lane); typing r in an input does not", async ({ page }) => {
@@ -288,7 +288,7 @@ test.describe("reading mode", () => {
     });
     const f = await open(page, "ugly.html");
     await expect.poll(() => bodyFont(f)).toMatch(SERIF);
-    await expect(await readingRow(page)).toHaveAttribute("aria-pressed", "true");
+    await expect(await readingRow(page)).toHaveAttribute("aria-checked", "true");
     await closeMenu(page);
     await page.keyboard.press("r"); // an explicit off beats the default
     await expect.poll(() => bodyFont(f)).toMatch(/Verdana/);
@@ -310,11 +310,11 @@ test.describe("reading mode", () => {
   test("a page the daemon styled at serve time starts ON: the row is pressed and the first r turns it off", async ({ page }) => {
     const f = await open(page, "plain.html");
     expect(await styleCount(f)).toBe(1); // applied at serve time, no keypress
-    await expect(await readingRow(page)).toHaveAttribute("aria-pressed", "true");
+    await expect(await readingRow(page)).toHaveAttribute("aria-checked", "true");
     await closeMenu(page);
     await page.keyboard.press("r");
     await expect.poll(() => styleCount(f)).toBe(0);
-    await expect(await readingRow(page)).toHaveAttribute("aria-pressed", "false");
+    await expect(await readingRow(page)).toHaveAttribute("aria-checked", "false");
     await closeMenu(page);
     await page.keyboard.press("r");
     await expect.poll(() => styleCount(f)).toBe(1);

@@ -318,6 +318,24 @@ const SESSIONS_CHILDREN_COUNT_SQL: &str = "SELECT COUNT(*) FROM sessions
          OR (?2 IS NOT NULL AND parent_session_id = ?2)
      ))";
 
+/// [`Db::sessions_usage_since`]. The activity expression is the one
+/// `idx_sessions_newest_activity` (V0049) is built on.
+const SESSIONS_USAGE_SQL: &str = "SELECT session_id,
+            COALESCE(root_session_id, segment_of, session_id),
+            title, first_user_prompt, harness, project_key, repo_root, cwd,
+            MAX(ended_at, started_at), usage_json
+     FROM sessions
+     WHERE is_newest = 1 AND MAX(ended_at, started_at) >= ?1
+     ORDER BY MAX(ended_at, started_at) DESC, session_id ASC, artifact_id ASC
+     LIMIT ?2";
+
+/// [`Db::sessions_usage_missing`], over the same index.
+const SESSIONS_USAGE_MISSING_SQL: &str = "SELECT artifact_id, source_relative
+     FROM sessions
+     WHERE is_newest = 1 AND MAX(ended_at, started_at) >= ?1 AND usage_json IS NULL
+     ORDER BY MAX(ended_at, started_at) DESC, session_id ASC, artifact_id ASC
+     LIMIT ?2";
+
 /// The exclusive upper bound of the BINARY range that holds every string
 /// starting with `prefix`: the prefix with its last byte bumped. `None` when
 /// the prefix is empty or not plain ASCII, which no stored id starts with.
@@ -5800,10 +5818,15 @@ impl Db {
     /// Live-serve rows (`artifact_id` LIKE 'served-%') are OR'd in beside
     /// that filter so a hit recorded at serve time counts; the newest
     /// predicate on capture rows is unchanged.
+    ///
+    /// `until_unix` leaves out recalls after that instant, so a list ordered
+    /// by them keeps its order while it is read page by page. An undated
+    /// recall always counts.
     pub fn memory_recalls_counts_for_ids(
         &self,
         memory_kb: Option<&str>,
         memory_ids: &[String],
+        until_unix: Option<i64>,
     ) -> Result<Vec<MemoryRecallCount>> {
         if memory_ids.is_empty() {
             return Ok(Vec::new());
@@ -5813,7 +5836,7 @@ impl Db {
             "SELECT memory_id, COUNT(*), MAX(recalled_at), SUM(used)
              FROM memory_recalls
              WHERE memory_id IN ({placeholders})
-               AND ({} OR {}){}
+               AND ({} OR {}){}{}
              GROUP BY memory_id",
             // The correlation target MUST be qualified by the outer table's
             // own name (`memory_recalls.session_id`), never a bare
@@ -5833,10 +5856,15 @@ impl Db {
                 " AND memory_kb = ?"
             } else {
                 ""
+            },
+            if until_unix.is_some() {
+                " AND (recalled_at IS NULL OR recalled_at <= ?)"
+            } else {
+                ""
             }
         );
         let mut stmt = self.conn.prepare(&sql)?;
-        let mut binds: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(memory_ids.len() + 1);
+        let mut binds: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(memory_ids.len() + 2);
         for id in memory_ids {
             binds.push(id);
         }
@@ -5844,9 +5872,13 @@ impl Db {
         // the borrow outlives `query_map` below — `Option<&str>: ToSql`
         // (rusqlite's blanket `Option<T: ToSql>` impl) serialises `Some` as
         // the value; the `is_some()` guard keeps the bind COUNT matching
-        // the conditional `AND memory_kb = ?` clause in `sql` above.
+        // the conditional `AND memory_kb = ?` clause in `sql` above. Same for
+        // `until_unix`, whose clause comes last.
         if memory_kb.is_some() {
             binds.push(&memory_kb);
+        }
+        if until_unix.is_some() {
+            binds.push(&until_unix);
         }
         let rows = stmt
             .query_map(binds.as_slice(), |r| {
@@ -6557,6 +6589,71 @@ impl Db {
              ORDER BY MAX(ended_at, started_at) DESC, session_id ASC, artifact_id ASC \
              LIMIT ?2"
         )
+    }
+
+    /// V0053 — store what a capture used by time (the text of
+    /// `usage_time::SessionUsage::to_column`). Not in `SessionRow`'s upsert,
+    /// like the recall census: a list read has no use for it. `only_missing`
+    /// leaves a row that has it alone, so the background count never puts an
+    /// older reading over a capture that landed meanwhile. Returns the rows
+    /// written.
+    pub fn sessions_set_usage(
+        &mut self,
+        artifact_id: &str,
+        usage_json: &str,
+        only_missing: bool,
+    ) -> Result<usize> {
+        let n = self.conn.execute(
+            "UPDATE sessions SET usage_json = ?2 \
+             WHERE artifact_id = ?1 AND (NOT ?3 OR usage_json IS NULL)",
+            params![artifact_id, usage_json, only_missing],
+        )?;
+        Ok(n)
+    }
+
+    /// V0053 — the newest captures active at or after `since_unix` with their
+    /// usage by time, latest activity first, at most `limit`. The order is only
+    /// which rows a cut list keeps.
+    pub fn sessions_usage_since(
+        &self,
+        since_unix: i64,
+        limit: u32,
+    ) -> Result<Vec<SessionUsageRow>> {
+        let mut stmt = self.conn.prepare_cached(SESSIONS_USAGE_SQL)?;
+        let rows = stmt
+            .query_map(params![since_unix, i64::from(limit)], |r| {
+                Ok(SessionUsageRow {
+                    session_id: r.get(0)?,
+                    root_id: r.get(1)?,
+                    title: r.get(2)?,
+                    first_user_prompt: r.get(3)?,
+                    harness: r.get(4)?,
+                    project_key: r.get(5)?,
+                    repo_root: r.get(6)?,
+                    cwd: r.get(7)?,
+                    active_at: r.get(8)?,
+                    usage_json: r.get(9)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// V0053 — `(artifact_id, source_relative)` of the newest captures active
+    /// at or after `since_unix` whose usage was never counted, latest activity
+    /// first, at most `limit`.
+    pub fn sessions_usage_missing(
+        &self,
+        since_unix: i64,
+        limit: u32,
+    ) -> Result<Vec<(String, String)>> {
+        let mut stmt = self.conn.prepare_cached(SESSIONS_USAGE_MISSING_SQL)?;
+        let rows = stmt
+            .query_map(params![since_unix, i64::from(limit)], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
     }
 
     /// [`Self::sessions_list_with`] with the default (show every part)
@@ -8991,6 +9088,25 @@ pub struct FolderStats {
     pub earliest: i64,
     pub edited_total: i64,
     pub token_total: i64,
+}
+
+/// V0053 — one capture as "who used the plan" reads it. SURFACED, never scored
+/// (invariant #11).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SessionUsageRow {
+    pub session_id: String,
+    /// The session this one's tokens count to: the root of its tree, else the
+    /// first part of its chain, else itself.
+    pub root_id: String,
+    pub title: Option<String>,
+    pub first_user_prompt: Option<String>,
+    pub harness: String,
+    pub project_key: Option<String>,
+    pub repo_root: Option<String>,
+    pub cwd: Option<String>,
+    pub active_at: i64,
+    /// `None` = not counted yet.
+    pub usage_json: Option<String>,
 }
 
 /// W3.A/P4 — one `COALESCE(project_key, cwd)` group's rollup, PRE-registry-
@@ -12183,6 +12299,64 @@ mod tests {
     }
 
     #[test]
+    fn usage_by_time_reads_the_newest_captures_of_the_window_only() {
+        let mut db = db();
+        let mut rows = Vec::new();
+        for (aid, sid, start, end) in [
+            ("old", "sid-old", 100, 1_999),
+            ("long", "sid-long", 100, 2_000),
+            ("first", "sid-two", 2_100, 2_200),
+            ("second", "sid-two", 2_150, 2_300),
+        ] {
+            let mut r = session_row(aid, sid, start);
+            r.ended_at = end;
+            rows.push(r);
+        }
+        rows[1].segment_of = Some("raw".into());
+        rows[3].segment_of = Some("raw".into());
+        rows[3].root_session_id = Some("root".into());
+        for r in &rows {
+            db.sessions_upsert(r).unwrap();
+        }
+        assert_eq!(db.sessions_set_usage("long", "a", false).unwrap(), 1);
+        let got: Vec<_> = db
+            .sessions_usage_since(2_000, 50)
+            .unwrap()
+            .into_iter()
+            .map(|r| (r.session_id, r.root_id, r.active_at, r.usage_json))
+            .collect();
+        let row = |sid: &str, root: &str, at: i64, usage: Option<&str>| {
+            (
+                sid.to_string(),
+                root.to_string(),
+                at,
+                usage.map(str::to_string),
+            )
+        };
+        assert_eq!(
+            got,
+            [
+                row("sid-two", "root", 2_300, None),
+                row("sid-long", "raw", 2_000, Some("a")),
+            ]
+        );
+        assert_eq!(db.sessions_usage_since(0, 1).unwrap().len(), 1);
+        // What is missing is the newest capture without it, in the window.
+        let missing = db.sessions_usage_missing(2_000, 50).unwrap();
+        assert_eq!(missing.len(), 1);
+        assert_eq!(missing[0].0, "second");
+        assert_eq!(missing[0].1, rows[3].source_relative);
+        // The background count never writes over a capture's own.
+        assert_eq!(db.sessions_set_usage("long", "b", true).unwrap(), 0);
+        assert_eq!(db.sessions_set_usage("second", "c", true).unwrap(), 1);
+        assert!(db.sessions_usage_missing(2_000, 50).unwrap().is_empty());
+        // And a list row that is written again keeps it.
+        db.sessions_upsert(&rows[1]).unwrap();
+        let long = db.sessions_usage_since(2_000, 50).unwrap().remove(1);
+        assert_eq!(long.usage_json.as_deref(), Some("a"));
+    }
+
+    #[test]
     fn sessions_backfill_project_key_dry_run_leaves_rows_apply_fills_nulls() {
         let mut db = db();
 
@@ -12967,6 +13141,9 @@ mod tests {
             &query_plan(&db, &Db::sessions_active_since_sql()),
             "idx_sessions_newest_activity",
         );
+        for sql in [SESSIONS_USAGE_SQL, SESSIONS_USAGE_MISSING_SQL] {
+            assert_seeks(&query_plan(&db, sql), "idx_sessions_newest_activity");
+        }
         assert_seeks(
             &query_plan(&db, &Db::session_files_for_artifact_sql()),
             "idx_session_files_target_artifact",
@@ -14100,7 +14277,7 @@ mod tests {
             1
         );
         let counts = db
-            .memory_recalls_counts_for_ids(Some("notes"), &["aaaaaaaaaaaa".to_string()])
+            .memory_recalls_counts_for_ids(Some("notes"), &["aaaaaaaaaaaa".to_string()], None)
             .unwrap();
         assert_eq!(
             counts[0].count, 2,
@@ -14227,7 +14404,7 @@ mod tests {
             .unwrap();
         assert_eq!(rows, 3);
         let counts = db
-            .memory_recalls_counts_for_ids(Some("notes"), &["aaaaaaaaaaaa".to_string()])
+            .memory_recalls_counts_for_ids(Some("notes"), &["aaaaaaaaaaaa".to_string()], None)
             .unwrap();
         assert_eq!(counts[0].count, 2, "the covered serve is not counted twice");
     }
@@ -14348,6 +14525,37 @@ mod tests {
             .unwrap();
         assert_eq!(back.len(), 1);
         assert_eq!(back[0].pos, None);
+    }
+
+    /// A recall after `until_unix` neither counts nor dates the memory; an
+    /// undated one counts either way.
+    #[test]
+    fn memory_recalls_counts_for_ids_stops_at_until() {
+        let mut db = db();
+        let row = |turn: &str, at: Option<i64>| {
+            memory_recall_row("notes", "aaaaaaaaaaaa", "sid-a", turn, at, "cap-1")
+        };
+        db.sessions_upsert(&session_row("cap-1", "sid-a", 1_700_000_000))
+            .unwrap();
+        db.memory_recalls_replace(
+            "cap-1",
+            &[
+                row("t-1", Some(100)),
+                row("t-2", Some(200)),
+                row("t-3", Some(300)),
+                row("t-4", None),
+            ],
+        )
+        .unwrap();
+        let ids = ["aaaaaaaaaaaa".to_string()];
+        let read = |until: Option<i64>| {
+            let rows = db
+                .memory_recalls_counts_for_ids(Some("notes"), &ids, until)
+                .unwrap();
+            (rows[0].count, rows[0].last_recalled_at)
+        };
+        assert_eq!(read(None), (4, Some(300)));
+        assert_eq!(read(Some(200)), (3, Some(200)));
     }
 
     /// V0042 — a live serve appends rows and must not delete any other
@@ -14612,7 +14820,7 @@ mod tests {
             "the covered serve must not duplicate the capture row; the uncovered one stays"
         );
         let counts = |db: &Db, id: &str| -> u32 {
-            db.memory_recalls_counts_for_ids(None, &[id.to_string()])
+            db.memory_recalls_counts_for_ids(None, &[id.to_string()], None)
                 .unwrap()
                 .first()
                 .map_or(0, |c| c.count)
@@ -15299,7 +15507,7 @@ mod tests {
         .unwrap();
 
         let counts = db
-            .memory_recalls_counts_for_ids(Some("notes"), &["aaaaaaaaaaaa".to_string()])
+            .memory_recalls_counts_for_ids(Some("notes"), &["aaaaaaaaaaaa".to_string()], None)
             .unwrap();
         assert_eq!(counts.len(), 1);
         assert_eq!(counts[0].memory_id, "aaaaaaaaaaaa");
@@ -15321,7 +15529,7 @@ mod tests {
 
         // No filter — widens to also count sid-b's live "other-kb" row.
         let unfiltered = db
-            .memory_recalls_counts_for_ids(None, &["aaaaaaaaaaaa".to_string()])
+            .memory_recalls_counts_for_ids(None, &["aaaaaaaaaaaa".to_string()], None)
             .unwrap();
         assert_eq!(
             unfiltered[0].count, 3,
@@ -15339,7 +15547,7 @@ mod tests {
 
         // An id with zero rows is simply absent, not a zero-count entry.
         let empty = db
-            .memory_recalls_counts_for_ids(Some("notes"), &["zzzzzzzzzzzz".to_string()])
+            .memory_recalls_counts_for_ids(Some("notes"), &["zzzzzzzzzzzz".to_string()], None)
             .unwrap();
         assert!(empty.is_empty());
     }
@@ -18460,7 +18668,7 @@ mod tests {
         );
         // And the census-shaped aggregate reads the same rekeyed rows.
         let counts = db
-            .memory_recalls_counts_for_ids(Some("notes"), &["aaaaaaaaaaaa".to_string()])
+            .memory_recalls_counts_for_ids(Some("notes"), &["aaaaaaaaaaaa".to_string()], None)
             .unwrap();
         assert_eq!(counts.len(), 1);
         assert_eq!(counts[0].count, 1);

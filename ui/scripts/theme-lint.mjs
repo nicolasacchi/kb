@@ -18,6 +18,11 @@
 //     age-band backgrounds are in the sets: a comment inside an added line
 //     is a real, reachable pair, and it is exactly the pair a naive
 //     "fg on bg" check misses.
+//     The three inks have a second, higher bar (`INK_FLOORS`): 5.8, 5.1 and
+//     4.5:1 on every one of those grounds AND on `--accent-bg`, the ground of a
+//     selected row. That is what keeps every label readable and keeps ink,
+//     mute and dim visibly apart. A colour from outside the theme (a tag's own
+//     hue) is checked at the lightness `hueInk` clamps it to.
 //  2. APCA Lc (warn). Reported for every pair checked in (1). WCAG 2.x is
 //     known to mis-model light-text-on-dark; APCA is the better predictor,
 //     but it is not a normative floor, so a low Lc is surfaced, never fatal.
@@ -44,6 +49,9 @@ import { fileURLToPath } from "node:url";
 import {
   deriveTheme,
   toHex,
+  toOklch,
+  clipOklch,
+  hslToRgb,
   contrastRatio,
   oklabDistance,
   SYNTAX_ROLES,
@@ -53,6 +61,8 @@ import {
   CODE_BG_ROLES,
   INK_BG_ROLES,
   CODE_TEXT_ROLES,
+  INK_FLOORS,
+  HUE_INK_SOURCES,
   CHROME_TEXT_ROLES,
   DECORATIVE_ROLES,
   EXEMPT_ROLES,
@@ -218,6 +228,36 @@ function lintTheme(def) {
         if (r < floor) push("warn", `cvd:${kind}`, pair, r, floor, ":1");
       }
     }
+  }
+
+  // The inks' own floors, and everything that is read on a selected row. A
+  // theme whose `--accent-bg` cannot be measured fails rather than passing blind.
+  const selected = Object.entries(d.accentGrounds);
+  if (selected.length === 0) push("fail", "ink", "--accent-bg is neither a hex nor an rgba()", 0, FLOOR_TEXT, ":1");
+  const inkGrounds = [...CODE_BG_ROLES.map((role) => [`--${role}`, at(role)]), ...selected];
+  for (const { role, floor } of INK_FLOORS) {
+    const need = Math.max(floor, FLOOR_TEXT);
+    for (const [name, ground] of inkGrounds) {
+      const ratio = contrastRatio(at(role), ground);
+      if (ratio < need) push("fail", "ink", `--${role} on ${name}`, ratio, need, ":1");
+    }
+  }
+  for (const [name, ground] of selected) {
+    const ratio = contrastRatio(at("accent-soft"), ground);
+    if (ratio < FLOOR_TEXT) push("fail", "ink", `--accent-soft on ${name}`, ratio, FLOOR_TEXT, ":1");
+  }
+  // `hueInk` promises AA for every tag and session hue, in both modes.
+  const [min, max] = [Number(d.roles["hue-ink-min"]), Number(d.roles["hue-ink-max"])];
+  const tags = [];
+  for (const { s, l } of HUE_INK_SOURCES) {
+    for (let h = 0; h < 360; h++) {
+      const t = toOklch(hslToRgb(h, s, l));
+      tags.push(clipOklch({ ...t, l: Math.max(min, Math.min(max, t.l)) }));
+    }
+  }
+  for (const [name, ground] of inkGrounds) {
+    const worst = Math.min(...tags.map((t) => contrastRatio(t, ground)));
+    if (!(worst >= 4.5)) push("fail", "ink", `a hueInk() colour on ${name}`, worst, 4.5, ":1");
   }
 
   // Solid fills carry their own foreground.

@@ -377,7 +377,7 @@ exemption), absent from the public-mirror allowlist. GETs use `gate_read`
 `GET /api/term-push`); mutations use
 `gate` (`/files`, `/files/keep`, `PUT`/`DELETE /api/terms/commands`, the POST,
 PATCH and DELETE of the prompt queue and of the saved launches, the POSTs and the
-DELETE of the push devices). The static path
+DELETE of the push devices, the PUT of their quiet hours). The static path
 `/terms/commands` cannot be read as a terminal id: the router prefers a static
 path, and the one bare `/terms/{id}` route is the label and pin PATCH below.
 Files: an upload is a raw body
@@ -399,7 +399,8 @@ env or setting: the profile owns `CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN`,
 `CLAUDE_CODE_NO_FLICKER` and the omp overlay. Prompt text and catalogue text
 are never logged, evented or indexed; `term.prompts` (`{project, rev}`) and
 `term.commands` (`{rev}`) carry no text. The server never sends a queued prompt
-to a terminal, with one exception, *Send when done* (2026-12): a message the
+to a terminal, with one exception, *Send when done* (2026-12, and the first prompt
+of a timed launch, below): a message the
 operator wrote AND marked for it goes once, at the end of a turn, into the same
 terminal and the same verified session it was marked for. Nothing else is ever
 sent by itself: no text the daemon made, no unmarked item, no second try, nothing
@@ -412,6 +413,16 @@ each says that it is on its way before it looks for the other
 (`TargetFacts::operator_sending`, `DeliveryService::has_text_in`). The mark is set only
 through the gated routes of the queue, so no token caller, hook or agent can
 set it (`terminal::when_done`).
+
+*Timed launches (2026-12).* The daemon starts a terminal by itself in one case: a
+saved launch to which the operator gave a timer, through the gated routes of that
+list. It is the launch of `POST /api/terms` (`routes::terms::launch_by_timer`: its
+checks, `max_terms`, the launch lock and one audit line, whose identity is `timer`),
+and the only thing typed into the new terminal is the first prompt he saved with it,
+once, under the rules above: a verified session, nothing while it asks something or
+somebody typed. The due time is on disk as taken before anything starts, so no
+restart starts it twice, and a time long past is reported, not made up for
+(`terminal::timers`). No token caller, hook or agent can set a timer.
 
 *KBT2 addendum (2026-11-30): later routes, same gate.* `GET /api/terms/files/kept`
 (the kept-files list) and `GET /api/terms/{id}/diff?path=` (a per-file diff of the
@@ -471,6 +482,21 @@ callers refused, no loopback bypass, no CLI verb, `Cache-Control: no-store`, and
 a refused or malformed request never dials the runner. Its session comes only
 from the live registry's verified binding (#11), never from the client. The
 posture it carries, and exactly in what sense, is written in #11.
+
+*Plan limits addendum (2026-12-25): one more `gate_read` read.* `GET
+/api/usage-limits` (how much of each plan signed in on the host is used; runner op
+`usage_limits`) is one more `gate_read` route with the same first statement, no
+CLI verb and `Cache-Control: no-store`. The runner runs one fixed command (`omp
+usage --json --redact`, no shell, no argument from the request, at most once in 5
+minutes, bounded in time and output) and passes on figures only: account names
+(but for a mask where a provider has several), organisations and provider error
+texts are dropped before its socket. The second source, the two windows of Claude
+Code's plan on the `status` beat, arrives through the beat's own posture and is
+answered here alone, never on `live-status`. Both are in memory only, never
+logged or evented, and SURFACED, NEVER SCORED: nothing ranks or picks an agent by
+them. Every expected failure, an older runner included, is a 200 with a closed
+`reason`. `GET /api/usage-by-session` (whose tokens the last hours were) is one more
+`gate_read` route beside it; it dials no runner, and what it reads is written in #11.
 
 *EXEC addendum (2026-12-22): one more mutation, and the first free-form input.*
 `POST /api/terms/{id}/exec` (runner op `exec`) runs ONE command line on the
@@ -816,16 +842,21 @@ reader search. On the way in, a guest drop whose parsed text carries raw HTML
   helpers: `launches_lock`, `If-Match` required on a PATCH, `term.launches`
   `{rev}`, at most 50 items. It is one file, so an emptied list keeps it and
   `rev` never goes back. Storing one launches nothing: the page starts it through
-  `POST /api/terms` with that route's checks.
+  `POST /api/terms` with that route's checks, or `terminal::timers` does at the time
+  of an item that has a `timer`. For as long as one has, the file is stamped
+  `kb-term-launches/2`, derived from the content at save time: an older daemon would
+  write the list back without the timers and without the record of what already ran.
+  It refuses the file instead.
   *Addendum (2026-12-25): what was looked at.* `<state>/term-looked.json`
   (`kb-term-looked/1`, the newest look per session, at most 200: a session id, a
   turn id, a time) follows the same file and lock rules (`looked_lock`,
   `term.looked` `{rev}`). Looks commute, so a write needs no `If-Match`. The daemon
-  decides nothing with it: no ranking, no registry state, no message reads it.
+  decides one thing with it: what the message at the end of the quiet hours leaves
+  out. No ranking and no registry state reads it.
   *Addendum (2026-12-24): the push devices.* `<state>/term-push.json`
   (`kb-term-push/1`) holds the daemon's signing key and one subscription per
   device, at most 20. It has the same file helper and its own lock (`push_lock`),
-  no `rev` and no event. It is a SECRET, so it is registered as regenerable: never
+  no `rev` and no event for the devices. It is a SECRET, so it is registered as regenerable: never
   packed into a backup, and a device's address and keys are never served or logged.
   It is the second thing the daemon dials out for (the first is `[webhooks]`), and
   only once a device was registered: `terminal::push::send` resolves under the
@@ -834,6 +865,14 @@ reader search. On the way in, a guest drop whose parsed text carries raw HTML
   terminal's id, its name and its project, encrypted for the browser (RFC 8291);
   no text of the session may be added to it. After a restart of the machine one
   message says how many terminals can be reopened, and names none.
+  *Addendum (2026-12-25): the quiet hours.* The same file holds the operator's quiet
+  hours (one `rev`, `If-Match` required, `term.quiet` `{rev}`) and per device its
+  time zone, whether it is left out, and what it was not told: kind, terminal id,
+  session id and time, at most 200, never a name or a text. Every message but the
+  test goes through `terminal::push::say`, which is where the hours are kept; a
+  second way to a device would ring at night. The fields are additive under
+  `kb-term-push/1`: an older daemon reads the file and drops them at its next write,
+  where a new schema would make it refuse the key and the devices too.
   *Addendum (2026-12-25): the note of what runs.* `<state>/term-open.json`
   (`kb-term-open/1`) is replaced whole by the pause tick alone, when the set of
   running terminals changed: ids, harness, folder, session id, label, pin and the
@@ -2405,6 +2444,26 @@ text, with paths and entropy scrubbed on top of the secrets floor and without
 reasoning, memory notes or kb's own output (full rules in #4). The route's gate,
 `/presence` and `/{id}/live` are unchanged.
 
+*Usage by time amendment (2026-12-25): who used the plan.* `sessions.usage_json`
+(V0053) holds the tokens of a capture in steps of ten minutes, per model and
+provider (`kb_core::sessions::usage_time`), at most eight days back from its newest
+step. It is folded in the one activity parse of a capture, with the ledger's own
+reading and dedupe key, so it is a cut of `token_total`'s messages and not a second
+count. A subagent's steps ride the capture's subagent block (`SubagentDigest.usage`)
+and count to the session; a block from before that is read from the stored sidecar
+text. `includes` names the omp subagents a capture has counted, so a capture of
+their own is not counted again. NULL is "not counted yet", never zero: the captures
+of the last eight days are counted once after a boot by a slow background task that
+never writes over a capture's own figures. `GET /api/usage-by-session` (terminal
+tier, #4) reads those sums for the newest captures active in the window, bounded per
+kb, folds them by `COALESCE(root_session_id, segment_of, session_id)` and opens no
+transcript. What it does not cover is a field of the answer, never an estimate; a
+cost is there only where the harness reported one per answer. SURFACED, NEVER
+SCORED: no index on the column, no log, no event, not in the R1 digest, and no other
+reader sorts, filters or ranks sessions by it (pinned by
+`usage_time::no_ranking_module_reads_usage_by_time` and
+`usage_by_session::no_ranking_route_reads_usage_by_session`).
+
 *LIVEWORDS amendment (2026-12-24): the message being written.* omp writes a
 message to its transcript when it is finished. While somebody looks, kb's omp
 extension reports the text and the reasoning so far to `POST
@@ -2590,7 +2649,10 @@ in-memory and come back empty after the in-process restart, while the prompt and
 command-catalogue files on disk are untouched by it. The task that sends the
 messages marked "send when done" watches the shutdown signal and is joined in
 `teardown_tasks`; the marks are on disk and go on waiting. Which turns are over is
-memory, so after a restart a mark waits for the next end of a turn it hears of.
+memory, so after a restart a mark waits for the next end of a turn it hears of. The
+task that starts the timed launches (`terminal::timers`) is watched and joined in the
+same way; what it was starting is `starting` on disk, and the next daemon tells it as
+interrupted and does not start it again.
 
 *GUEST amendment (2026-12): runtime, tickers and ledgers across a restart.* The
 guest runtime (`guest_runtime.rs`) is built once per boot by
@@ -3161,7 +3223,11 @@ Links tab already makes, and the chip then stays hint-worded.
 The session-card query `["sessionCard", "code", sid, repo]` joins the same
 category under the same rules (`staleTime` 30 s, `retry: false`, manual
 refresh): kb's SPA fetches kb-code cross-origin, so there is likewise no
-bridge invalidation to forward.
+bridge invalidation to forward. `["term","pull-standings",…]` (how the pull requests
+stand that the agents in the terminals opened, kb-code's `/api/pulls`) is the one of
+them that polls: 30 s while a check runs, else 60 s, only while the page is in sight and
+only with a pull request to ask for. Which ones there are is kb's own
+(`["term","pulls"]`, invalidated by `session.captured`).
 
 Neither category is a licence to skip the bridge: a same-origin, same-daemon
 query whose invalidation the bridge CAN express belongs on the bridge with
@@ -3188,7 +3254,8 @@ editor draft lives in component state outside TanStack; `["term","prompts",
 project]` is invalidated by `term.prompts` (any `rev` change is a reload), and
 `["term","when-done"]` (the marked messages of all projects) by the same event,
 which also comes, with an unchanged `rev`, when one waits for another reason;
-`["term","launches"]` (the saved launches) by `term.launches`;
+`["term","launches"]` (the saved launches) by `term.launches`,
+`["term","push"]` (the push devices and their quiet hours) by `term.quiet`;
 `["term","files",termId,root,path]` is a no-SSE-tie exception with a finite
 `staleTime` (30 s) and a manual refresh, no polling, and uploads and downloads
 are imperative; the Conversation, Changes and Knowledge tabs read capture-scoped
@@ -3222,6 +3289,16 @@ the listing key) after a write. Turn notes (CONV3), the palette chord (CMDKEYS)
 and the quick-reply fallback list are browser-local like bookmarks and never
 enter the cache.
 
+*Plan limits addendum (2026-12-25).* `["term","limits"]` (`GET
+/api/usage-limits`, `web/src/terminal/limits/useUsageLimits.ts`) is a no-SSE-tie
+exception: finite `staleTime` (5 min, as often as the runner asks omp), a 5 min
+interval only while the hub's strip or the header of a terminal whose plan is
+known is mounted, none while the page is hidden, one read when it is shown again
+if the answer is stale, and a manual Refresh. The launcher reads the same key and
+never polls. `["term","who-used",span,provider]` (`GET /api/usage-by-session`,
+`web/src/terminal/limits/useUsageBySession.ts`) is one more: finite `staleTime`
+(1 min), read only while "Who used it" is open, no poll, a manual Refresh.
+
 *TAILCORE addendum (2026-12-11): the tail poll.* `["term","conversation","tail",
 termId, sid, after]` (the Conversation view's live tail, `GET
 /api/terms/{id}/conversation/tail`, `web/src/hooks/useConvTail.ts`) is a
@@ -3230,7 +3307,10 @@ visible and the session working; one read when a finished turn is not captured
 yet; none for 60 s after an answer that says there is no tail. `after` is the
 newest captured turn, so a capture that lands is a new key and an immediate read.
 A card of the To review page (`/terminals/_review`) uses the same key for that one
-read, when its capture is older than the end of the turn, and never polls.
+read, when its capture is older than the end of the turn, and never polls. A column
+of the page that compares answers (`/terminals/_compare`) polls it like the view, but
+all columns share one timer (`ConvTailOpts.pace`), which exists only while an agent of
+one of them works and the tab is visible.
 The tail is merged by turn id under the held capture windows and dropped when a
 capture lands. The server answers idle polls from a cache and reads the runner at
 most once a second per terminal. Terminal bytes still never enter the cache; the
@@ -3288,10 +3368,14 @@ size and window mode (`kb-term-convview-font`, `kb-term-convview-full`), and whe
 looked at (`kb-term-looked`: a moment and a turn id, never text) are
 browser-local like the other reader preferences and never enter the cache;
 which terminals have their reader open is module memory for one page load, and so
-are the text, the choice and the results of a message to several terminals. The
+are the text, the choice and the results of a message to several terminals. The last
+such message that two or more terminals took is browser-local too
+(`kb.term.compare`: its text, its time and the terminals' ids), so that its answers can
+be found after a reload; it goes when fewer than two of these terminals are listed. The
 reader still reads only the capture-scoped keys named above, mounted only
 while it is open. The To review page registers no key: each of its cards reads the
-same ones once it is near the screen, three cards at a time, and which cards there
+same ones once it is near the screen, three cards at a time (the page that compares
+answers registers none either), and which cards there
 are comes from the terminals list, `live-status` and the marks of `kb-term-looked`.
 
 *GUEST (2026-12):* the Guests board (`/guests`) reads `GET /api/guest` under
@@ -3387,7 +3471,7 @@ left. Only `useOpenView` decides which of the two is mounted.
 *KBT2 amendment (2026-11): no new stream.* The switcher, the needs-you
 banner, the badge and the notifications add no stream and no SSE kind of their
 own; the kinds of the daemon's own terminal ledgers (`term.prompts`,
-`term.commands`, `term.launches`) and `session.status`
+`term.commands`, `term.launches`, `term.quiet`) and `session.status`
 arrive through the one SharedWorker connection like every other. Key handling is
 capture-phase on mounted terminal chrome only (Alt chords, Alt+K) or a
 documentation-only keymap scope that never fires while the pane has focus, so a
@@ -3889,8 +3973,9 @@ Every reader-chrome feature has exactly ONE home, by altitude:
   menu). Mobile keeps `inspect` visible. Copy-link shows a 1.5 s inline
   "copied ✓" swap (`is-ok`/`is-fail`); the failure path surfaces via the F1
   toast. The six inspector sub-tabs and every other `data-kb-act` value are
-  unchanged; OL-R2 only reordered the About stack (Explore from here → Passport
-  → one Reading line → collapsed Topics). **Mark as read / unread**
+  unchanged; the About stack reads Passport → one Reading line → Tags →
+  Category and on (the phone sheet leads with an open Topics; a wide window has
+  the TocSpy index beside the page instead). **Mark as read / unread**
   (`data-kb-act="mark-read"`, `x`) has its one home under that Reading line, not
   in the ContextBar: it changes the state the line shows. `useReadMark` owns the
   state and the key, for the focused pane. The frame forwards nine bare keys
@@ -3906,8 +3991,11 @@ Every reader-chrome feature has exactly ONE home, by altitude:
   `.kb-pinsp__rail-gap` divider. **v0.22 reshaped the rail**: the standalone
   `about` sub-tab was dropped and the merged stack-everything tab (internal key
   still `"all"`, so `show()` + persisted localStorage are unchanged) is now
-  FIRST and relabeled **About**. Badges follow ONE grammar (`itabBadge(t)` →
-  `.kb-pinsp__itab-badge` count when >0, else the meta error `.kb-pinsp__itab-dot`):
+  FIRST and relabeled **About**. Counts follow ONE grammar (`itabBadge(t)`, shown
+  when >0, else the meta error `.kb-pinsp__itab-dot`; on desktop a quiet
+  `.kb-pinsp__itab-n`, with the filled `.kb-pinsp__itab-badge` for open comments
+  only, on the phone the filled badge for all). The tablist is one Tab stop with
+  the arrows inside; focus alone switches nothing:
   folder (sibling count) · links (out+back) · sessions (related-memories count)
   · comments (`comments-badge`, open count) · versions (`versions-badge`, index-
   snapshot count). The comments/versions PANELS no longer carry their own ✕
@@ -3930,8 +4018,13 @@ Every reader-chrome feature has exactly ONE home, by altitude:
     **v0.23** collapsed the mobile surface to ONE `kb-ctxbar__act--mobile` button
     (the surviving `data-kb-act="inspect"`) that raises the SAME merged rail as a
     single bottom sheet — see the v0.23 subsection below.
-  - The inspector column is `360px` (was 320 — matched to the comments/versions
-    width so the persistent rail doesn't reflow when you switch body).
+  - The dock column is `360px` until the reader drags its edge (`DockGrip`,
+    `lib/dockWidth.ts`: 300 to 640 px, never over half the window, kept as
+    `kb:dock-width`), the same for the inspector and both panels, so the rail
+    doesn't reflow when you switch body. In a window up to 1100 px wide it starts
+    as the icon rail (`useInspectorCollapsed` keeps that choice under
+    `kb:inspector-collapsed.detail.narrow`); whatever asks for a panel (an anchor,
+    a marker, `?panel=`, View changes, the pencil) opens it (`raisePanel`).
 - **v0.22 — metadata is navigation; three explicit viewing modes.** The reader
   became a faceted-discovery surface (see also the gallery deep-link grammar in
   #35):
@@ -3940,10 +4033,10 @@ Every reader-chrome feature has exactly ONE home, by altitude:
     `FolderCrumbLinks`, root → "(root)"), category + mtime + each tag deep-link
     via `galleryUrl()`, the id copies to clipboard, and a `created` row was
     added. `TagPill` gained an optional `to` (renders a `<Link>` when set).
-  - **"Explore from here"** chip strip (top of About): every facet (folder ·
-    category · each tag) pivots into the gallery, badged with the corpus-wide
-    count from `useFacetCounts(kb)` — ONE cached fetch each of /tags + /facets +
-    /folders, intersected client-side (never per-facet count queries).
+  - **Each facet leads to the gallery from the one place it is shown**: folder,
+    category and mtime in the Passport, each tag from its chip. Tag and category
+    counts come from `useFacetCounts(kb)`: ONE cached fetch each of /tags +
+    /facets + /folders, intersected client-side (never per-facet count queries).
   - **Links tab is a directed graph**: Outlinks → (`src===self`) + ← Backlinks
     (`dst===self`), both from the corpus-local edge graph (#29). The dead
     `doc.backlinks/outlinks` Metrics rows (null on the single-doc GET) are gone.
@@ -4024,7 +4117,7 @@ focus-keyed rather than pane-local:
     golden string is byte-unchanged when it is absent.
   - **Only an ARTIFACT may occupy a pane.** No search/gallery/list pane: four
     singletons block the general case (`useScrollRestoration` keys on
-    `pathname+search` and assumes WINDOW scroll (#31); `useRovingCursor` owns one
+    `pathname+search` and assumes the page's own scroller (#31); `useRovingCursor` owns one
     unscoped window keydown listener; `useDocumentTitle`/`lastGalleryUrl` are app
     singletons; every route sits behind a `React.lazy` boundary that exists to
     keep CodeMirror/atlas out of first paint).
@@ -4066,8 +4159,11 @@ focus-keyed rather than pane-local:
 ### 31. Scroll restoration keys on the full URL; the in-app back must replay it (X1)
 
 `useScrollRestoration(key)` (`web/src/hooks/useScrollRestoration.ts`) persists
-the **window** scroll offset (gallery + search both window-scroll —
-`useWindowVirtualizer` / a plain list, no inner overflow container) in
+the scroll offset of the page. The page scrolls in the shell's `#main > .view`
+(`web/src/lib/pageScroller.ts`), never in the window: the shell is one viewport
+tall and clips, so `window.scrollY` stays 0 and the window fires no scroll
+event. The Library's virtual lists read the same element
+(`usePageVirtualizer`); search is a plain list. The offset is kept in
 sessionStorage keyed on `location.pathname + location.search`. Load-bearing:
 
 - **The key is the FULL filtered URL** (every view/filter/query keeps its own
@@ -4106,6 +4202,20 @@ bare `/sessions` misses the saved offset entirely. `sessions.tsx` declares
 strict superset of the pre-amendment contract. A future ephemeral param
 (e.g. a sheet-open flag with no URL correlate) would extend the SAME
 declared list, never grow a second mechanism.
+
+**A page that scrolls an element of its own** (the desktop `/review-notes`)
+passes it as the third argument, `{ ref, ready }`: the same
+full-URL key and the same `dirty` guard, its own `kb:scroll-in:` prefix. The two
+offsets never share a slot, because on a phone the same URL scrolls the page
+and in a wide window it scrolls the element. `ready` = the rows are drawn; before
+that the element is too short to be put back.
+
+**A list that loads page by page with rows of unequal height** (`/memory`) keeps
+a row, not an offset: `useListPlace` (`web/src/hooks/useListPlace.ts`), the same
+full-URL key and `dirty` guard under `kb:row-at:`. Only drawn rows have a
+measured height, so after a return the same offset is another row. It stores how
+many rows were loaded and loads that many again, never more. It replaces
+`useScrollRestoration` on that page: the two must not run on one scroller.
 
 ### 32. Resilience: one promise-based confirm host, one toast surface, route ErrorBoundary (v0.20)
 
@@ -4225,7 +4335,7 @@ paths green.
 ### 35. Reader→gallery deep-links go through ONE builder; the gallery filter grammar is SPA↔wire↔server lock-step (v0.22)
 
 Every clickable metadata atom in the reader (tag pill · category · folder
-breadcrumb segment · mtime pivot · "Explore from here" chip) builds its URL
+breadcrumb segment · mtime pivot) builds its URL
 through the single `galleryUrl(kb, {tags, category, folder, from, to, sort, dir})`
 helper (`web/src/lib/galleryUrl.ts`, golden-test-pinned) — never ad-hoc string
 concatenation — so the gallery's URL grammar has one source of truth and can't
@@ -4241,7 +4351,7 @@ branch (route-injected, no DSL atom), unit-pinned in `docs_query.rs`. These
 filters are PER-KB (every reader deep-link carries `?kb=`); a fleet variant
 would be NEW work under #28. The category facet that makes a deep-link
 refinable comes from `GET /api/kb/{kb}/facets` (the gallery Sidebar's Category
-control + the reader's Explore chips both read it). **W1.A** extends the same
+control + the reader's category count both read it). **W1.A** extends the same
 builder/wire grammar with a fourth flat param, `?read=` (csv over
 `never-opened|unread|in_progress|read`) — unlike `category`/`from`/`to` it is
 enforced as a route-side set-membership filter in `routes/docs.rs::list` over
@@ -4362,11 +4472,12 @@ together, with goldens.
 | SPA Share button + modal | `web/src/components/chrome/ContextBar.tsx` + `web/src/components/ShareModal.tsx` + `web/src/api/client.ts` (`createShare`/`listShares`/`revokeShare`) |
 | Agent-memory rerank + `render_artifact` | `crates/kb-core/src/memory.rs` (pure `rerank` on rank-position×salience×decay; shared HTML builder) |
 | Recall fan-out route (`GET /api/memory/recall`) | `crates/kb-server/src/routes/memory.rs` (scope resolution, embed-once-per-model, tombstone scan) |
+| Paged list of every memory (`?sort=` / `?cursor=` on the same route) | `crates/kb-server/src/routes/memory/list.rs` (keyset cursor over the gallery snapshot; the scorer is the same, at rank 0) |
 | Context pack (`GET /api/context`, CT-D1) | `crates/kb-server/src/routes/context.rs` (the ONE context assembler — composes `memory::recall_compose` + `sessions::recollect_compose` + `inbox::collect_open` + `code_refs_of`; pure `fit_lane`/`lane_budget`/`scent_line` budget core) + `crates/kb-cli/src/commands/context.rs` (`Cmd::Context`, pure `render_human`) + `plugins/kb-memory/hooks/kb-recall.sh` (the turn-1 SCENT branch + `tests/test-recall-scent.sh`) + `plugins/kb-memory/skills/kb-distill/SKILL.md` (Step 5 arm 1 / Step 8 visibility). **Both engines were split out of their axum handlers for this** (`recall`/`recollect` are now thin `Ok → Json` wrappers) — extend those `*_compose` fns, never fork a second copy of the fan-out |
 | Memory ingest + forget routes | `crates/kb-server/src/routes/artifacts.rs` (`POST` write-only + collision-safe slug; `DELETE`) |
 | Supersede tombstone scan | `crates/kb-core/src/storage/lance.rs` (`list_supersede_targets`) + `actor.rs` (`ListSupersedeTargets`) |
 | Memory CLI verbs | `crates/kb-cli/src/commands/memory.rs` (`Cmd::{Remember,Recall,Forget}` in `main.rs`) |
-| SPA `/memory` view | `web/src/routes/memory.tsx` + `hooks/useMemories.ts` + `components/MemoryActions.tsx` |
+| SPA `/memory` view | `web/src/routes/memory.tsx` + `hooks/useMemories.ts` + `hooks/useListPlace.ts` + `components/MemoryActions.tsx` |
 | Claude Code plugin marketplace | `.claude-plugin/marketplace.json` (lists `kb-memory` + `kb-research` + `kb-comments`) — each self-contained under `plugins/<name>/`. The repo is a *marketplace*, not a single root plugin. |
 | Claude Code memory hooks (LLM-free) + plugin | `plugins/kb-memory/` — `hooks/` (`kb-recall`/`kb-wake`/`kb-capture`.sh + `hooks.json` + `CLAUDE.memory.md`) + `.claude-plugin/plugin.json` |
 | Claude Code research/comments plugins | `plugins/kb-research/` (`kb-artifact` authoring skill + `/kb-tools` command) + `plugins/kb-comments/` (`/kb-comments` + `/kb-comments-watch` commands). Packaging only — every command drives the `kb` CLI; see `docs/extending.md`. |

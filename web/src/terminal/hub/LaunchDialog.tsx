@@ -41,6 +41,7 @@ import {
 import { pressOf, type Press } from "../focusIntent";
 import { agentName } from "../harnessCaps";
 import type { TermLaunch } from "../launches/launchesApi";
+import { LaunchPlanLimit } from "../limits/PlanLimits";
 import { SavedLaunchList } from "../launches/SavedLaunchList";
 import { SaveLaunch } from "../launches/SaveLaunch";
 import {
@@ -111,6 +112,8 @@ function LaunchBody({ onClose, onLaunched, prefill }: LaunchDialogProps) {
   const [editing, setEditing] = useState<TermLaunch | null>(null);
   // 0: the name field of "Save this launch" is closed. Each press of the button starts it anew.
   const [saving, setSaving] = useState(0);
+  // The form of that field is on screen and not saved yet: the button saves it then.
+  const [naming, setNaming] = useState(false);
   const listId = useId();
   const inflight = useRef<AbortController | null>(null);
   const dlg = useRef<HTMLDialogElement | null>(null);
@@ -253,6 +256,7 @@ function LaunchBody({ onClose, onLaunched, prefill }: LaunchDialogProps) {
     if (!target) return;
     setError(null);
     setSaving(0);
+    setNaming(false);
     setView("confirm");
   };
 
@@ -343,6 +347,7 @@ function LaunchBody({ onClose, onLaunched, prefill }: LaunchDialogProps) {
     setPicked({ harness: r.harness, cwd: r.cwd as string, sid: r.session_id, name: r.display_name });
     setError(null);
     setSaving(0);
+    setNaming(false);
     setView("confirm");
   };
 
@@ -430,6 +435,8 @@ function LaunchBody({ onClose, onLaunched, prefill }: LaunchDialogProps) {
           // The renderer as chosen, also while this runner cannot offer it.
           target={fullscreen ? { ...target, renderer: "fullscreen" } : target}
           prompt={prompt}
+          formId={`${listId}-save`}
+          onSaved={() => setNaming(false)}
           editing={editing}
           onEditing={setEditing}
         />
@@ -439,17 +446,35 @@ function LaunchBody({ onClose, onLaunched, prefill }: LaunchDialogProps) {
           Back
         </button>
         {/* A resumed session is one conversation, not a launch to repeat. */}
-        {target.sid === undefined && (
-          <button
-            type="button"
-            className="kb-launch__btn"
-            data-testid="launch-save"
-            disabled={promptIssue !== null}
-            onClick={() => setSaving(saving + 1)}
-          >
-            {editing === null ? "Save this launch" : "Save changes"}
-          </button>
-        )}
+        {target.sid === undefined &&
+          (naming ? (
+            <button
+              key="save"
+              type="submit"
+              form={`${listId}-save`}
+              className="kb-launch__btn"
+              data-testid="launch-save-go"
+              disabled={promptIssue !== null}
+            >
+              {editing === null ? "Save" : "Save changes"}
+            </button>
+          ) : (
+            <button
+              key="save"
+              type="button"
+              className="kb-launch__btn"
+              data-testid="launch-save"
+              disabled={promptIssue !== null}
+              onClick={(e) => {
+                // The same button becomes the one that submits: this press must not be the one that does.
+                e.preventDefault();
+                setSaving(saving + 1);
+                setNaming(true);
+              }}
+            >
+              {editing === null ? "Save this launch" : "Save changes"}
+            </button>
+          ))}
         <button
           type="button"
           className="kb-launch__btn kb-launch__btn--go"
@@ -605,6 +630,7 @@ function LaunchBody({ onClose, onLaunched, prefill }: LaunchDialogProps) {
           ))}
         </div>
       </div>
+      <LaunchPlanLimit harness={harness} />
       {canFullscreen && (
         <div className="kb-launch__renderer" data-testid="launch-renderer">
           <label className="kb-launch__check">

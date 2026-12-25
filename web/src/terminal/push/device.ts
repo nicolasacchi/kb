@@ -1,10 +1,11 @@
 // This browser as a device that gets push messages: whether it can, how it subscribes, and what it remembers.
 //
 // The subscription lives in the browser and its copy in the daemon. What is stored here (`kb-term-push`) is only the
-// id it got there, the address it registered and its own choice, so that a subscription the browser renewed by
-// itself is registered again the next time kb is open (`keepSubscribed`).
+// id it got there, the address and the time zone it registered and its own choice, so that a subscription the browser
+// renewed by itself, or a device that travelled, is registered again the next time kb is open (`keepSubscribed`).
 
 import { fetchPush, registerPush, removePush } from "./pushApi";
+import { alwaysRings } from "./quietHours";
 
 export const WORKER_URL = "/push-sw.js";
 export const PUSH_KEY = "kb-term-push";
@@ -56,13 +57,25 @@ export interface Registered {
   readonly id: string;
   readonly endpoint: string;
   readonly finished: boolean;
+  /** The time zone the daemon was told; absent when it keeps none. */
+  readonly zone?: string;
+}
+
+/** `Europe/Rome`: on this clock the daemon reads the quiet hours of this device. */
+export function deviceZone(): string | undefined {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export function registered(): Registered | null {
   try {
     const v = JSON.parse(window.localStorage.getItem(PUSH_KEY) ?? "null") as Partial<Registered> | null;
     if (typeof v?.id !== "string" || typeof v.endpoint !== "string") return null;
-    return { id: v.id, endpoint: v.endpoint, finished: v.finished === true };
+    const zone = typeof v.zone === "string" ? { zone: v.zone } : {};
+    return { id: v.id, endpoint: v.endpoint, finished: v.finished === true, ...zone };
   } catch {
     return null;
   }
@@ -105,24 +118,34 @@ async function subscribe(worker: ServiceWorkerRegistration, publicKey: string): 
   return worker.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
 }
 
-async function register(subscription: PushSubscription, finished: boolean): Promise<Registered> {
+/** `quiet`: the daemon knows quiet hours. One that does not refuses a registration that says more than it knows. */
+async function register(subscription: PushSubscription, finished: boolean, quiet: boolean): Promise<Registered> {
   const { endpoint, keys } = subscription.toJSON();
   if (endpoint === undefined || keys?.p256dh === undefined || keys.auth === undefined) {
     throw new Error("the browser gave no usable subscription");
   }
-  const id = await registerPush({ name: deviceName(), endpoint, p256dh: keys.p256dh, auth: keys.auth, finished });
-  const now = { id, endpoint, finished };
+  const zone = quiet ? deviceZone() : undefined;
+  const id = await registerPush({
+    name: deviceName(),
+    endpoint,
+    p256dh: keys.p256dh,
+    auth: keys.auth,
+    finished,
+    ...(zone === undefined ? {} : { zone }),
+    ...(quiet ? { always: alwaysRings() } : {}),
+  });
+  const now = { id, endpoint, finished, ...(zone === undefined ? {} : { zone }) };
   remember(now);
   return now;
 }
 
 /** From the reader's own click: the browser asks for the permission only then. `publicKey` is known already. */
-export async function turnOn(publicKey: string, finished: boolean): Promise<Registered> {
+export async function turnOn(publicKey: string, finished: boolean, quiet: boolean): Promise<Registered> {
   const permission = await Notification.requestPermission();
   if (permission !== "granted") throw new PushDenied(permission);
   const worker = await navigator.serviceWorker.register(WORKER_URL, { scope: "/" });
   await navigator.serviceWorker.ready;
-  return register(await subscribe(worker, publicKey), finished);
+  return register(await subscribe(worker, publicKey), finished, quiet);
 }
 
 /** The daemon first: a device it no longer knows gets nothing, whatever the browser keeps. */
@@ -147,10 +170,15 @@ export async function keepSubscribed(): Promise<void> {
   try {
     const worker = await navigator.serviceWorker.register(WORKER_URL, { scope: "/" });
     const has = await worker.pushManager.getSubscription();
-    if (has !== null && has.endpoint === was.endpoint) return;
-    const { public_key, devices } = await fetchPush();
+    const same = has !== null && has.endpoint === was.endpoint;
+    const here = deviceZone();
+    if (same && (here === undefined || was.zone === here)) return;
+    const { public_key, devices, quiet } = await fetchPush();
     if (!devices.some((d) => d.id === was.id)) return forgotten();
-    const now = await register(await subscribe(worker, public_key), was.finished);
+    const knows = quiet !== undefined;
+    // Only the zone is new, and this daemon keeps none.
+    if (same && !knows) return;
+    const now = await register(await subscribe(worker, public_key), was.finished, knows);
     if (now.id !== was.id) await removePush(was.id);
   } catch {
     // Offline, or a browser that wants a click: see above.

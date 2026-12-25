@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import Admin from "../components/settings/Admin";
 import DaemonConfig from "../components/settings/DaemonConfig";
 import Errors from "../components/settings/Errors";
@@ -61,7 +61,7 @@ const CENSUS_ZERO_HIT_LIMIT = 100;
 
 type ZeroHitRow = { kb: string; query: string; count: number; lastSeen: string };
 
-// W1.pulse — "Feature census — local only". Standing rule 3's evidence
+// W1.pulse — the feature census. Standing rule 3's evidence
 // surface: local-only usage counters from `lib/census.ts` (never leave
 // this machine — the panel says so) plus the zero-hit query list (per-kb
 // + fleet-wide), each query a one-click link back into search. Lives as
@@ -120,18 +120,16 @@ function CensusSection() {
   return (
     <>
       <section className="settings__section" id="census" aria-label="feature census">
-        <h2 className="settings__h2">Feature census — local only</h2>
+        <h2 className="settings__h2">Feature census (this browser only)</h2>
         <p className="settings__hint">
           Counts of how often you reach for a handful of in-progress
           features (atlas opens, saved/recalled cameras, resurface review
-          sessions, zero-hit retries, lobby explores). Roadmap calls — e.g.
-          promoting a surface to a home tab — get made from this evidence
-          instead of appetite.
+          sessions, zero-hit retries, lobby explores). They help decide what
+          to build next, for example which page earns its own tab.
         </p>
         <p className="settings__hint">
-          Stored in this browser's localStorage. It never leaves this
-          machine — nothing here is sent anywhere, and this is the only
-          place it's shown.
+          Stored in this browser's localStorage. It is never sent anywhere,
+          and this is the only place it is shown.
         </p>
         {entries.length === 0 ? (
           <p className="kb-census__empty">No feature usage recorded yet.</p>
@@ -166,15 +164,14 @@ function CensusSection() {
         </button>
       </section>
 
-      <section className="settings__section" aria-label="zero-hit queries">
-        <h2 className="settings__h2">Zero-hit queries</h2>
+      <section className="settings__section" aria-label="searches without a hit">
+        <h2 className="settings__h2">Searches without a hit</h2>
         <p className="settings__hint">
-          Queries that returned nothing, since this daemon started — the
-          in-memory ring resets on restart, so this is a live corpus-gap
-          signal, not a durable log.
+          Searches that found nothing since this daemon started. The list is
+          kept in memory only, so a restart empties it.
         </p>
         {rows.length === 0 ? (
-          <p className="kb-census__empty">No zero-hit queries recorded yet.</p>
+          <p className="kb-census__empty">No search came up empty yet.</p>
         ) : (
           <ul className="kb-census__list">
             {rows.map((r) => (
@@ -204,6 +201,7 @@ function CensusSection() {
 // "Pipeline" (Pipeline/Traffic) and "You" (browser-local Preferences/Census).
 export default function Settings() {
   useDocumentTitle("Settings");
+  const { key: navKey } = useLocation();
   const activeKb = useActiveKb();
   const [identity, setIdentity] = useState<Identity | null>(null);
   // CMDSETTINGS — the Terminal commands tab exists only for an admitted caller.
@@ -251,8 +249,8 @@ export default function Settings() {
       },
       { id: "excluded", label: "Excluded", group: GROUP_DAEMON, body: () => <Excluded /> },
       { id: "shares", label: "Shares", group: GROUP_DAEMON, body: () => <Shares /> },
-      { id: "config", label: "Config", group: GROUP_DAEMON, body: () => <DaemonConfig /> },
-      { id: "users", label: "Users", group: GROUP_DAEMON, body: () => <Users /> },
+      { id: "config", label: "Config", group: GROUP_DAEMON, headed: true, body: () => <DaemonConfig /> },
+      { id: "users", label: "Users", group: GROUP_DAEMON, headed: true, body: () => <Users /> },
       { id: "admin", label: "Admin", group: GROUP_DAEMON, body: () => <Admin /> },
       { id: "pipeline", label: "Pipeline", group: GROUP_PIPELINE, body: () => <Pipeline /> },
       { id: "traffic", label: "Traffic", group: GROUP_PIPELINE, body: () => <Traffic /> },
@@ -260,15 +258,17 @@ export default function Settings() {
         id: "preferences",
         label: "Preferences",
         group: GROUP_YOU,
+        headed: true,
         body: () => <Preferences />,
       },
-      { id: "census", label: "Census", group: GROUP_YOU, body: () => <CensusSection /> },
+      { id: "census", label: "Census", group: GROUP_YOU, headed: true, body: () => <CensusSection /> },
       ...(terminalAdmitted
         ? [
             {
               id: "terminal-commands",
               label: "Terminal commands",
               group: GROUP_YOU,
+              headed: true,
               body: () => <TerminalCommandsSection />,
             },
             // PHINPREF: browser-local terminal prefs (phone direct typing, notifications), then the devices
@@ -367,7 +367,12 @@ export default function Settings() {
 
       {/* Keyed on admission: the identity arrives after first paint, and a
           remount re-reads `#terminal-commands` once that tab exists. */}
-      <Tabs key={terminalAdmitted ? "term" : "base"} tabs={tabs} label="settings sections" />
+      <Tabs
+        key={terminalAdmitted ? "term" : "base"}
+        tabs={tabs}
+        label="settings sections"
+        navKey={navKey}
+      />
     </div>
   );
 }

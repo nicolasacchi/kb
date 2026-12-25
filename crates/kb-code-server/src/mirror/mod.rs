@@ -98,7 +98,7 @@ use std::collections::{HashSet, VecDeque};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::RecvTimeoutError;
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Default debounce window (`notify-debouncer-full`'s coalescing window).
@@ -209,6 +209,7 @@ pub fn parse_watch_mode(s: &str) -> WatchMode {
 pub struct MirrorWatcher {
     _debouncer: Arc<Mutex<HeldDebouncer>>,
     _drain_thread: std::thread::JoinHandle<()>,
+    armed: Arc<OnceLock<()>>,
 }
 
 enum HeldDebouncer {
@@ -267,12 +268,16 @@ impl WatchHandle {
 }
 
 impl MirrorWatcher {
-    /// Start watching. Computes the watch-set, arms the debouncer, then
-    /// spawns a dedicated `std::thread` (not a tokio worker — the sink's
-    /// calls are plain sync fns, and `gix::Repository` isn't `Send`, so
-    /// each repo's `GitRepo` is opened fresh ON that thread, never moved
-    /// into it) that runs the startup reconcile and then drains live
-    /// events for the lifetime of the returned guard.
+    /// Start watching. Spawns a dedicated `std::thread` (not a tokio worker —
+    /// the sink's calls are plain sync fns, and `gix::Repository` isn't
+    /// `Send`, so each repo's `GitRepo` is opened fresh ON that thread, never
+    /// moved into it) that computes the watch-set, arms the debouncer, runs
+    /// the startup reconcile and then drains live events for the lifetime of
+    /// the returned guard.
+    ///
+    /// Arming reads every directory of every repo, a minute from a cold disk,
+    /// so it is not done before this returns: see [`Self::wait_armed`]. The
+    /// reconcile comes after it and finds what changed in between.
     pub fn start(config: MirrorConfig, sink: Arc<dyn MirrorSink>) -> anyhow::Result<Self> {
         // Resolve git_dir/common_dir per repo up front on the CALLING
         // thread (a transient GitRepo — dropped before the spawn below, so
@@ -305,29 +310,40 @@ impl MirrorWatcher {
             });
             entries.extend(watchset::git_dir_watch_set(git_dir, common_dir));
         }
-        let (mut debouncer, rx) = new_held_debouncer(&config)?;
-        debouncer.arm(&watchset::dedup(entries));
-        // Listed after the roots are watched, so a top-level directory that
-        // appears in between is seen by one of the two.
-        let dirs: Vec<WatchEntry> = boot
-            .iter()
-            .flat_map(|(repo, ..)| watchset::working_tree_watch_set(&repo.root))
-            .filter(|entry| entry.recursive)
-            .collect();
-        debouncer.arm(&dirs);
+        let (debouncer, rx) = new_held_debouncer(&config)?;
         let debouncer = Arc::new(Mutex::new(debouncer));
         let watches = WatchHandle(Arc::downgrade(&debouncer));
         let settle = config.debounce * 2;
 
+        let armed = Arc::new(OnceLock::new());
+        let on_armed = armed.clone();
         let drain_thread = std::thread::Builder::new()
             .name("kb-code-mirror".to_string())
-            .spawn(move || drain_loop(rx, boot, sink, watches, settle))
+            .spawn(move || {
+                watches.arm(&watchset::dedup(entries));
+                // Listed after the roots are watched, so a top-level directory
+                // that appears in between is seen by one of the two.
+                for (repo, ..) in &boot {
+                    let mut dirs = watchset::working_tree_watch_set(&repo.root);
+                    dirs.retain(|entry| entry.recursive);
+                    watches.arm(&dirs);
+                }
+                let _ = on_armed.set(());
+                drain_loop(rx, boot, sink, watches, settle)
+            })
             .context("mirror watcher thread spawn")?;
 
         Ok(Self {
             _debouncer: debouncer,
             _drain_thread: drain_thread,
+            armed,
         })
+    }
+
+    /// Block until every repo is watched. A test that changes a file right
+    /// after the start needs it.
+    pub fn wait_armed(&self) {
+        self.armed.wait();
     }
 }
 

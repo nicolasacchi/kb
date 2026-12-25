@@ -29,9 +29,30 @@
   :root:root .inbox-rail__btn--archive {
     color: var(--warn);
   }
-  :root:root .inbox-comment__body .kb-attmark {
-    margin-inline-start: var(--pad-2);
-    vertical-align: middle;
+
+  /* The whole title, on as many lines as it needs; its padding makes one line a full target. */
+  :root:root .inbox-card__head {
+    align-items: center;
+    padding-block: 0;
+  }
+  :root:root .inbox-card__title {
+    padding-block: 11px;
+    overflow: visible;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  :root:root .inbox-answer__btn,
+  :root:root .inbox-answer__open,
+  :root:root .inbox-view__retry,
+  :root:root .inbox-answer .cp__quick-btn {
+    min-height: var(--touch-min);
+    padding-inline: var(--pad-3);
+  }
+  :root:root .inbox-answer__field {
+    font-size: var(--fs-input);
+  }
+  :root:root .inbox-answer__open {
+    margin-left: 0;
   }
 
   /* ---- proposals: Approve and Reject at 44 px with Check and X ------- */

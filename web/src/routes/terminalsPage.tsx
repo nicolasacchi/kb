@@ -42,6 +42,7 @@ import { isLaunchHarness } from "../lib/termLaunch";
 import { useTerms } from "../terminal/useTerms";
 import { LaunchDialog } from "../terminal/hub/LaunchDialog";
 import { SavedLaunchMenu } from "../terminal/launches/SavedLaunchMenu";
+import { TimerNews } from "../terminal/launches/TimerNews";
 import { launchUnderWay, useLaunchUnderWay } from "../terminal/launches/startTerminal";
 import { useTermLaunches } from "../terminal/launches/useLaunches";
 import { useConfirm } from "../components/ConfirmProvider";
@@ -59,12 +60,16 @@ import { RunTally } from "../terminal/charts";
 import { prefetchTerminalPanel } from "../terminal/prefetchPanel";
 import { splitChips } from "../terminal/hub/splitChips";
 import { PressureStrip } from "../terminal/pause/PressureStrip";
+import { PlanLimitsStrip } from "../terminal/limits/PlanLimits";
 import { pauseCopy } from "../terminal/pause/pauseCopy";
 import { groupHub as groupByPause, pausedGroupOpen, resumeAllOffered, resumeAllTargets } from "../terminal/pause/pauseModel";
 import { markKilledSeen } from "../terminal/pause/killedSeen";
 import { usePauseActions, useTermMemory } from "../terminal/pause/usePause";
 import { RestartedGroup } from "../terminal/pause/RestartedGroup";
 import { HubFab, HubMenuSheet } from "../terminal/hub/HubPhone";
+import { CompareDoor } from "../terminal/compare/CompareDoor";
+import { forgetQuestion } from "../terminal/compare/lastQuestion";
+import { PullsProvider } from "../terminal/pulls/Pulls";
 import { ReviewDoor } from "../terminal/review/ReviewDoor";
 import { ManyBar, ManyDoor } from "../terminal/many/ManyBar";
 import { canChoose } from "../terminal/many/manyModel";
@@ -200,6 +205,7 @@ function HubList(): ReactElement {
     lastPruned.current = idKey;
     prunePrefs(idKey.split(","));
     pruneLeftSuppressed(idKey.split(","));
+    forgetQuestion(idKey.split(","));
   }, [idKey, isLoading, isError, fetching]);
   const needsCount = useMemo(() => all.filter((r) => r.tier === "needs").length, [all]);
   const options = useMemo(() => hubFilterOptions(all), [all]);
@@ -366,6 +372,7 @@ function HubList(): ReactElement {
       <header className={`kb-hub__head${phone ? " kb-hub__head--phone" : ""}`}>
         <h1 className="kb-hub__title">Terminals</h1>
         <ReviewDoor rows={all} />
+        {phone ? null : <CompareDoor />}
         {phone ? (
           <>
             {state === null ? (
@@ -416,6 +423,7 @@ function HubList(): ReactElement {
           </>
         )}
       </header>
+      <TimerNews now={now} />
       {state}
       {state === null && (
       <>
@@ -424,6 +432,7 @@ function HubList(): ReactElement {
         <RunTally counts={tally} label="Terminals by state" />
       </div>
       <PressureStrip rows={all} phone={phone} />
+      <PlanLimitsStrip now={now} rows={all} />
       <nav className="kb-hub__filters" aria-label="Filter terminals">
         {needsPill}
         {phone && (options.projects.length > 0 || options.harnesses.filter(isLaunchHarness).length > 0) ? (
@@ -581,12 +590,19 @@ export default function TerminalsPageRoute(): ReactElement {
   if (identity === null) return <StateCard kind="loading" title="Loading terminals" />;
   if (identity.terminal_admitted !== true) {
     return (
-      <StateCard
-        kind="refused"
-        title="Terminals are not enabled"
-        reason="This daemon does not admit terminal access for this caller."
-      />
+      <div className="kb-page kb-page--pad">
+        <StateCard
+          kind="refused"
+          headingLevel={1}
+          title="Terminals are not enabled"
+          reason="Either terminals are off in this daemon's config ([terminal] enabled), or the daemon does not accept them from this browser."
+        />
+      </div>
     );
   }
-  return <HubList />;
+  return (
+    <PullsProvider>
+      <HubList />
+    </PullsProvider>
+  );
 }

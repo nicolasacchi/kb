@@ -118,7 +118,7 @@ import type {
   CanvasView,
   TimeseriesOut,
   SymbolsFileOut,
-  SymbolsSearchOut,
+  TopSymbolsOut,
   CodeLensOut,
   ScorecardOut,
   DocLensPinOut,
@@ -1631,10 +1631,10 @@ export function fetchSymbolsFile(
   return getJson<SymbolsFileOut>("/api/symbols", { repo, path, ref });
 }
 
-/// `GET /api/symbols?repo=&q=` — repo-wide case-insensitive substring (cap 200).
-/// Empty `q` matches every indexed symbol name (server `contains("")`).
-export function fetchSymbolsSearch(repo: string, q: string): Promise<SymbolsSearchOut> {
-  return getJson<SymbolsSearchOut>("/api/symbols", { repo, q });
+/// `GET /api/symbols?repo=&q=&top=1`: the types and top-level names of a repo.
+/// Every word of `q` must be in the name or the path; an empty `q` matches all.
+export function fetchTopSymbols(repo: string, q: string, signal?: AbortSignal): Promise<TopSymbolsOut> {
+  return getJson<TopSymbolsOut>("/api/symbols", { repo, q, top: "1" }, signal);
 }
 
 /// `GET /api/reviews/{id}/risk` — B2 review-risk composite. 404 when the

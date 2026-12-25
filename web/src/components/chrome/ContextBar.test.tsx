@@ -138,7 +138,7 @@ describe("ContextBar desktop bar (DK-READER)", () => {
     fireEvent.click(more);
     expect(more.getAttribute("aria-expanded")).toBe("true");
     const menu = container.querySelector('[role="menu"]')!;
-    const rows = Array.from(menu.querySelectorAll<HTMLElement>('[role="menuitem"]'));
+    const rows = Array.from(menu.querySelectorAll<HTMLElement>('[role^="menuitem"]'));
     expect(rows.map((r) => r.getAttribute("data-kb-act"))).toEqual([
       "reading",
       "anchor",
@@ -151,6 +151,13 @@ describe("ContextBar desktop bar (DK-READER)", () => {
       "ebook",
       "exclude",
     ]);
+    // On/off rows are checkboxes: aria-pressed is not allowed inside a menu.
+    expect(menu.querySelector("[aria-pressed]")).toBeNull();
+    expect(
+      Array.from(menu.querySelectorAll('[role="menuitemcheckbox"][aria-checked="false"]')).map((r) =>
+        r.getAttribute("data-kb-act"),
+      ),
+    ).toEqual(["reading", "anchor", "folio"]);
     const row = (a: string) => menu.querySelector(`[data-kb-act="${a}"]`);
     expect(iconOf(row("exclude"))).toBe(svg(<Icon.EyeOff aria-hidden="true" />));
     expect(iconOf(row("split"))).toBe(svg(<Icon.SplitView aria-hidden="true" />));
@@ -309,7 +316,7 @@ describe("ContextBar reading-mode row (OL READ2)", () => {
     const onToggle = vi.fn();
     const { container, rerender } = bar({ reading: { pressed: false, onToggle } });
     open(container);
-    expect(row(container).getAttribute("aria-pressed")).toBe("false");
+    expect(row(container).getAttribute("aria-checked")).toBe("false");
     fireEvent.click(row(container));
     expect(onToggle).toHaveBeenCalledTimes(1);
     expect(container.querySelector('[role="menu"]')).toBeNull();
@@ -328,7 +335,7 @@ describe("ContextBar reading-mode row (OL READ2)", () => {
       </MemoryRouter>,
     );
     open(container);
-    expect(row(container).getAttribute("aria-pressed")).toBe("true");
+    expect(row(container).getAttribute("aria-checked")).toBe("true");
     expect(row(container).className).toContain("is-on");
   });
 
@@ -356,9 +363,9 @@ describe("ContextBar reading-mode row (OL READ2)", () => {
     });
     open(container);
     expect(
-      container.querySelector('[data-kb-act="folio"]')!.getAttribute("aria-pressed"),
+      container.querySelector('[data-kb-act="folio"]')!.getAttribute("aria-checked"),
     ).toBe("true");
-    expect(row(container).getAttribute("aria-pressed")).toBe("false");
+    expect(row(container).getAttribute("aria-checked")).toBe("false");
     fireEvent.click(row(container));
     expect(onToggle).toHaveBeenCalledTimes(1);
     expect(onToggleFolio).not.toHaveBeenCalled();
@@ -538,6 +545,14 @@ describe("ContextBar phone bar (PH2-BAR)", () => {
       expect(container.querySelector("[data-kb-sheet]")).toBeNull();
     });
   }
+
+  it("shows the whole title in More and names no keys", () => {
+    const { container } = phoneBar({ title: "A title longer than the bar" });
+    openMore(container);
+    expect(sheet(container).querySelector(".kb-more__heading")!.textContent).toBe("A title longer than the bar");
+    const captions = Array.from(sheet(container).querySelectorAll(".kb-more__caption")).map((c) => c.textContent);
+    expect(captions.filter((c) => (c ?? "").length < 2)).toEqual([]);
+  });
 
   it("prev/next carry the position caption", () => {
     const { container } = phoneBar();

@@ -70,11 +70,11 @@
 }
 
 /* A row with a line under it is a grid, as one that shows its answers is. */
-.kb-hub__item:has(> .kb-many__note) {
+.kb-hub__item:has(> :is(.kb-many__note, .kb-pulls)) {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
 }
-.kb-hub__item.kb-hub__item:is(.kb-hub__item--asks, :has(> .kb-many__note)):has(> .kb-many__check) {
+.kb-hub__item.kb-hub__item:is(.kb-hub__item--asks, :has(> :is(.kb-many__note, .kb-pulls))):has(> .kb-many__check) {
   grid-template-columns: auto minmax(0, 1fr) auto;
 }
 .kb-many__note {
@@ -117,6 +117,22 @@
 /* The line is always in the page, so that its first words are read out; empty, it takes no room. */
 .kb-many__said:empty {
   margin-top: calc(var(--pad-1) * -1);
+}
+/* Beside what came of the message: the way to its answers. */
+.kb-many__said:has(+ .kb-many__compare) {
+  grid-column: 1;
+  align-self: center;
+}
+.kb-many__compare {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  text-decoration: none;
+}
+.kb-many__compare:hover {
+  color: var(--ink);
+  text-decoration: none;
 }
 .kb-many__hint {
   color: var(--ink-mute);

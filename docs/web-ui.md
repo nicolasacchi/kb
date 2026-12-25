@@ -14,13 +14,14 @@ For the component/hook reference, see
 | `/` | Library — the filterable artifact browser (Front page / Shelf / Index / Atlas / Timeline / Canvas, chosen with the View control; see below). |
 | `/a/<kb>/<path>` | Detail — one artifact, rendered in a sandboxed iframe. The path is the source-relative path, so these are stable, shareable permalinks. |
 | `/search` | The full search page: query, one labelled control row (mode, scope, sort), results. Cmd+K is the quick version. |
-| `/memory` | Agent memory — recall-ranked memories with decay, salience and recall counts. |
+| `/memory` | Agent memory — every memory agents can recall, in the order you pick, with decay, salience and recall counts. |
 | `/sessions` | Worklog — captured agent sessions as title, outcome and one facts line each. |
 | `/sessions/<sid>` | One session's page. With `#t-<id>` (the id of one turn) it opens the captured transcript at that turn; a session with no capture yet shows its page. |
 | `/dispatch` | The Dispatch board (only when `[dispatch]` is on; linked from the Worklog head): one row per act with who sent it (operator or claimed), the verb, the target, state and age, threads indented; a Needs-you section of CONSENT CARDS for acts waiting on the operator (DISP31): who (harness, session, claimed), what, to whom (a start shows the cwd basename), the full scrubbed text, the age and the time left of the five-minute window, and Approve / Edit / Deny (an INTERRUPT card, DISP33, carries one more plain, warning-styled line, "This will STOP what the target is doing right now (its current turn), then deliver the message. Anything unsaved in that turn is lost.": an interrupt is never free, so every one waits here, and the Approve tap is the only thing that ever sends the Esc); Approve RELEASES the act (it is delivered through the same path as a free act, re-checked at that moment), Edit rewrites the text first (the target's marker line then says `edited by operator`), one tap releases ONE message (there is no approve-all), an expired card is disabled, and an act whose raw text was lost in a daemon restart says so (`text-lost`) and can only be denied or approved with your own words; when kb hid a part of the text because it looks like a secret, the card says so and Approve (or Allow once, on a permission card) is off: approve your own words, answer in the terminal, or deny; a permission card also says when it cannot tell which file a call acts on, and shows invisible characters as `\u{202E}`; the sessions head shows a small "N waiting" chip next to the Dispatch link, linking to `/dispatch?pending=1`, which narrows the Acts list to the acts waiting for you; a global Pause toggle and per-session Hands-off toggles. `?view=columns` shows Waiting for you, Queued, Delivered, Done and Closed (the choice is remembered in this browser); `?act=d-N` scrolls to one act. Needs-you also holds permission cards (Allow once, Deny, Always allow this for…), one-tap answer cards for Claude questions and a keys fallback card. Standing rules (exact or prefix match, at most 24 hours) are listed with Create and Revoke. Approve, Deny, Pause, Hands-off and Stop chain ride the terminal-tier gate, so they need `[terminal]` on too; with it off the board is read-only. A stopped chain cancels only what was not yet delivered. Each chain has a summary row (who started it, children, open acts, depth) that holds Stop chain; its confirm dialog states how many undelivered acts stop and that running terminals are not killed. `?session=<sid>` or `?root=<act id>` narrows the Acts list to one session's chains or one chain, with a chip that clears it (Needs-you is never filtered). |
 | `/guests` | The Guests board (only when `[guest]` is on; linked from the Worklog head and from the More sheet, and present nowhere else: with the tier off no page carries the link and no page but `/guests` asks for `/api/guest`; with it on, the two doors and an `/inbox` section also read the overview for the count of drops that wait, and show a number only). A tier header with Pause all / Resume all and the notices the daemon raises; one card per key with four blocks, CAN REACH, DID, LEFT THIS MACHINE and ENDS, and a Pause or Resume button; a Calls and Decisions feed below, filterable by key, verb and refused, with consecutive reads of one document folded into one row. A key that may follow your sessions in progress says so, with the projects, under CAN REACH, and each session it read is a row that links to that session. A guest's search query is shown as quoted plain text with control and bidi characters made visible, never as Markdown or HTML. Pause is always available to the operator; Resume is disabled with its caption unless the browser session is admitted (`GET /api/identity` `guest.admitted`), and a refused resume is never retried. The overview refreshes on `guest.updated`, every 30 s (a key's last call is not an event), when the page is entered and when the window is focused again; if a refresh fails the board stays on screen with a line saying so and a retry. The cards keep the order they had when the page opened, so a button never moves under a tap, and a Resume that has just replaced a Pause is disabled for a second so a double tap cannot undo the stop. Numbers the daemon does not have (budgets not built, call log unreadable) read "not known", never 0. The feed is read on demand: only a gap in the event stream or a daemon restart re-reads it. **Drops (GSPA2):** a "Waiting for you (N)" block between the tier header and the key cards, absent when nothing is pending: the pending drops oldest first with the order fixed for the visit, each row the quoted title, the key's name and id, when and size; opening one expands it in place (one at a time, `?drop=<id>`) with who filed it, the verbatim source in a scrolling block (control and bidi characters made visible) or a Preview that shows links as text and address and images as text (a text over 64 KiB, over 2,000 lines or nested more than 200 deep on a line is not previewed and says to read the source; a Preview that cannot be drawn says so and leaves the rest of the page alone), and Promote and Reject side by side. Promote needs a corpus chosen (none is preselected), warns when the corpus is also open to reader links or guest keys, confirms with the title, corpus, folder and audience, and sends the hash of the text on screen; a 412 reloads and decides nothing. Reject takes an optional reason the agent can read and has no confirm. A "Decided" block under the activity feeds, collapsed, lists promoted, rejected (with Restore while the text is kept, 30 days) and withdrawn drops, paged by the server's cursor (when the newest pages hold only waiting drops it reads on by itself, up to five pages, then says how far it looked). A row says what the daemon says: a Restored drop is a normal Waiting row again, counted and openable. Promote and Restore are disabled when the session is not admitted; Reject is not. |
 | `/terminals` | The Terminals hub (only for a caller the terminal tier admits; see [kb-term.md](kb-term.md#the-terminals-hub)). |
 | `/terminals/_review` | To review: every terminal whose agent finished a turn since you last looked, one card each with its last answer and a field to reply (same callers as `/terminals`; see [kb-term.md](kb-term.md#to-review)). |
+| `/terminals/_compare?t=<id>,<id>` | Compare answers: 2 to 6 terminals next to each other with their answers to the last question sent to several (same callers as `/terminals`; see [kb-term.md](kb-term.md#compare-answers)). |
 | `/terminals/<id>` | One terminal's page: the terminals column (a list or a 44 px mini rail), the pane, the header with its switcher, and the seven-tab right rail (open, mini or hidden). With `?beside=<id>` a second terminal stands beside it on desktop (see [kb-term.md](kb-term.md#two-terminals-side-by-side)). `/term/<id>` and `/sessions?term=<id>` redirect here. |
 | `/send-file` | Confirm page for files picked with the **Upload a file** entry (capture sheet or Terminals hub header): choose a terminal, upload, then paste the path (terminal-admitted callers only; SPA-only, no server route; see [kb-term.md](kb-term.md#files-and-keep-in-kb)). |
 | `/replay/<kb>/<sid>` | Session replay — one captured session, scrubbed beat by beat (see below). |
@@ -31,7 +32,7 @@ For the component/hook reference, see
 | `/board/<kb>/<listId>` | A reading list laid out as a board. |
 | `/notes` | Notes (Markdown artifacts). Sits under the Lists door. An agent's answer becomes one with **Save to kb** in the Conversation view (see [kb-term.md](kb-term.md#the-conversation-view)). |
 | `/review-notes` | Your private review notes (operator-only comments). |
-| `/inbox` | The attention inbox: what needs you across comments, lists and sessions. |
+| `/inbox` | The attention inbox: open comments across every kb, newest first. **Reply** opens the thread in place and sends an answer (or answers and resolves); an unsent answer is kept and is the same draft the reader shows. **Resolve** offers an undo. Comments that came since your last visit are marked "new". It lists the newest 50 and says so. |
 | `/anchors` | Two tabs: **All** (pinned artifacts, the default) and **Stale** (`?filter=stale`, comments whose anchors broke on reindex). |
 | `/stale-anchors` | Redirects to `/anchors?filter=stale`. |
 | `/ambient` | The desk radiator: a glanceable, low-chrome daycard for a spare monitor. |
@@ -87,8 +88,10 @@ with kb-code), plus a per-view control row. It replaced the old 52px header,
   replaced the footer status bar. On desktop this is the one status home: the
   popover also carries the per-daemon rows (phase, open errors, in-flight work,
   open comments) and the fleet metrics (requests per second, total, storage
-  queue depth, per-route p50/p95), and the word reads "warn" while the fleet
-  has open errors. On a phone the status row in the menu sheet opens the same detail.
+  queue depth, per-route p50/p95). When something is wrong the word says what:
+  "2 errors", "1 warning", "limited search", or "3 problems" when there are
+  several causes, which the tooltip and the popover list. Open errors link to
+  Settings, Errors. On a phone the status row in the menu sheet opens the same detail.
 - **Five doors, six for a terminal-admitted caller.** The nav is five labelled
   doors with `aria-current="page"`:
   **Library** (`/`, and the reader), **Search**, **Memory**, **Worklog**
@@ -152,18 +155,32 @@ with kb-code), plus a per-view control row. It replaced the old 52px header,
   active, add to list, share, **More**). More holds Reading mode (`r`), Anchor
   (`a`), Copy link, Open beside or Close this pane (`w v` / `w q`), Folio
   reading, Full screen (`o`), Open bare (`b`), Download and Exclude from index. The
-  rail's About tab reads top-down: Explore from here, a two-line Passport (folder
+  rail's About tab reads top-down: a two-line Passport (folder
   · category · mtime, then the id; a Details disclosure holds the rest), one
   Reading line with the read state and **Mark as read / unread** (`x`) under it,
-  and a collapsed "Topics (N)". The rail's count badges sit on
-  the tab icon, not on the stretched tab button. Block highlights are clipped to
+  then tags (with how many documents share each), category and folder. The rail's
+  counts sit on the tab icon, not on the stretched tab button. Drag the dock's
+  left edge, or use the arrow keys on it, to change its width; double click for
+  the usual one. In a window up to 1100 px wide the dock starts as its icon rail.
+- **Topics index.** With room beside the page it stands in its own gutter (`g t`
+  shrinks it to a thin rail). Without room it is the thin rail; opened there it
+  lies over the page until you jump, press Escape or press outside. A page with
+  fewer than two headings has none. Block highlights are clipped to
   their scroll container: a table taller than its `overflow: auto` wrapper no
   longer paints a band over the next heading.
 - **Memory, Worklog, Search, Settings.** Memory rows lead with the memory (a
   two-line title, a gloss, one meta line); their actions appear on hover or
   focus, and the decay policy and half-life are said once in the page header.
   The Health column appears only once some memory
-  has been recalled. Worklog uses one control row (View · Filters · Find) with
+  has been recalled. The list holds every memory agents can get, 50 at a time:
+  more load as you near the end, or with the button there. The order is yours
+  (strongest, newest, last recalled, least recalled or unverified first), and a
+  memory you open brings you back to its row. The filter searches all memories,
+  not only the loaded ones, and answers with the 50 best. Each number says what
+  it counts: all corpora, this list, or the rows loaded so far. The tools under
+  the list are one press away in the statistics column (on a phone, in the bar);
+  after that jump the list waits for its button before it loads more. Worklog
+  uses one control row (View · Filters · Find) with
   the funnel as a muted line; rows are title, outcome and one facts line, which
   ends in the server's one sentence about the checks after the session's last
   edit ("cargo test passed after the last edit", words only; the inspector's
@@ -460,35 +477,39 @@ A **slate** is one project's coordination surface: an append-only ledger of
 short posts that every agent reads as a text digest (`kb slate open`) and
 that this view renders as a board. The board is a *second presenter over the
 same projection* — it adds every visual device the injected digest refuses
-(emoji, colour, two card sizes, an age fade, columns, swimlanes, drawings)
+(icons, colour, two card sizes, a quieter ink with age, columns, swimlanes, drawings)
 and **not one fact the CLI cannot print**.
 
 `/slates` lists every slate ranked by **attention** — unacknowledged hands +
 open asks + contested takes + stale takes — then by recency, with closed
 slates last. That same sum is the badge on the Slates nav row (hidden at
-zero). `g b` opens the list. Each row also carries a quiet **`served N`**
+zero). A row says it as "3 waiting", or as "2 questions for you" when
+questions to you are all that waits. `g b` opens the list. Each row also carries a quiet **`served N`**
 count (v0.42, D27): how many sessions have reported a cursor on that slate.
 It is attribution, never a read receipt, and it is never a rank term.
 
 `/slates/<slug>` is the board:
 
-- A full-width **NOW band** (`role="status"`) on top: one row per topic with
-  its now line, then the WARN rows. A warn never ages out; it only fades.
+- A full-width **NOW band** (`role="status"`) on top: the slate's name and a
+  link back to all slates, one row per topic with its now line, then the WARN
+  rows. A warn never ages out. The band stays in view while you scroll, unless
+  it has more than four rows: then it scrolls away with the rest.
 - Five columns below it — **HANDS · ASKS · TAKES · FOUND + IDEA · TRIED** —
-  each a `role="region"` with its name. A **swimlane** toggle turns them into
-  a grid with one row per topic plus a general lane (`—`).
+  each a `role="region"` with its name. An empty column takes no room; one line
+  names the empty ones. A **swimlane** toggle turns them into
+  a grid with one row per topic plus a general lane (`—`), and keeps all five.
 - Inside a column: **pinned first, then marks descending, then newest** — the
   same order the digest uses, so the two never disagree.
-- **Cards** carry the kind emoji *and* the kind word (nothing is conveyed by
-  glyph or colour alone), the line, the author chip (`[you]` · `codex/8f2a` ·
+- **Cards** carry the kind's icon *and* its word (nothing is conveyed by
+  icon or colour alone), the line, the author chip (`[you]` · `codex/8f2a` ·
   `job:01M11…`), age, a liveness badge on takes (live · stale? · expired), a
   `contested` badge, a mark ring with its count (who marked, on hover),
   `(was #n)` linking to the superseded ancestor in the history drawer, refs as
   chips (`path:` → kb-code when the kb has a `code_url`, `kb:` → the artifact,
   `post:#n` scrolls and flashes, `session:` → `/sessions`), and a body toggle.
   Card size comes from the projection's `tier` (whole → large, folded →
-  compact); opacity fades by age (under 1 h full, under 8 h .85, under 2 d .7,
-  older .55, with a floor that keeps AA contrast).
+  compact). Age is a step in ink (under 8 h, under 2 d, older), never opacity,
+  so an old post keeps readable contrast.
 - **`seen by N`** (v0.42, D27) rides whole-tier **NOW · HAND · ASK**
   cards (WARN is left out on purpose) — in the NOW band and in the columns, from one helper, so the two can
   never disagree — and hovers as *served to codex/8f2a, claude/4b7e*. The
@@ -524,7 +545,10 @@ It is attribution, never a read receipt, and it is never a rank term.
   There is no in-place rewrite anywhere — every one of these is an append.
 - The **composer** (`post` on the NOW band, or `c`) takes a kind (default
   `found`), a 200-character line with a counter, a topic, refs, a subject for
-  take/hand, a failed reason for tried, and a Markdown body. A
+  take/hand, a failed reason for tried, and a Markdown body. Text that was not
+  posted is kept in this browser, one draft per slate and per post it answers
+  or rewrites: closing the form, a reload or a refusal does not lose it, and
+  **Start over** drops it. A
   ` ```mermaid ` fence in a body renders as a **drawing** inside
   `<iframe sandbox="allow-scripts">` — no `allow-same-origin`, so the frame has
   an opaque origin (no cookies, no storage, no parent DOM) and the SPA
@@ -532,11 +556,11 @@ It is attribution, never a read receipt, and it is never a rank term.
 - The **history drawer** (`h`, or `?history=1`) is the one place a wiped post
   still exists: dropped and superseded posts, struck through, with who hid
   them and why.
-- **Keyboard**: `j`/`k` move across cards in reading order, `Enter` unfolds,
+- **Keyboard**: `j`/`k` move the focus across NOW rows and cards in reading order, `Enter` unfolds,
   `m` mark, `x` drop, `e` edit, `p` pin, `c` compose, `t` topic filter,
   `h` history.
 - **Mobile (≤860 px)** is a reader with a capture slot: one column of
-  accordions with counts, the NOW band sticky, the composer and the history
+  accordions with counts, the same NOW band, the composer and the history
   drawer as bottom sheets (✕ / scrim tap / Esc). The mobile composer posts
   kind, line and topic only, and the card actions are mark, drop and done —
   edit and pin are desktop-only.
@@ -620,7 +644,9 @@ a box on every running agent's row, one for a whole project, and a line at the
 bottom with the text. Each terminal gets it once and its row says what came of it.
 One that asks something, or that somebody typed in a moment ago, gets nothing and
 can be tried again; a command that opens a menu is not sent (see
-[kb-term.md](kb-term.md#the-terminals-hub)).
+[kb-term.md](kb-term.md#the-terminals-hub)). **Compare answers** then shows what each
+of them says to it next to each other, as it is written, with Copy, Save to kb, **Go
+on here** and a field to ask all again (see [kb-term.md](kb-term.md#compare-answers)).
 
 Resting the pointer on another terminal (a hub row, a mark or row of the
 column, a row of the header switcher) or focusing it from the keyboard shows a

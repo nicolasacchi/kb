@@ -4,6 +4,7 @@ import { fetchSet } from "../api/client";
 import type { SetGroupOut, SetSummary } from "../api/types";
 import EmptyState from "../components/EmptyState";
 import { Icon } from "../components/iconSet";
+import LoadFailed from "../components/LoadFailed";
 import PageHeader from "../components/PageHeader";
 import { IconBtn, iconBtnClass } from "@kb/ui/IconBtn";
 import { MoreSheet, type MoreRow } from "@kb/ui/MoreSheet";
@@ -13,8 +14,9 @@ import { useCreateSet, useDeleteSet, usePatchSet, useWorkspaceGroups } from "../
 import { codeUrl } from "../lib/codeUrl";
 import { relativeTime } from "../lib/format";
 import { toast } from "../lib/toast";
+import { workspacesUrl } from "../lib/setsUrl";
 import { parseWorkspaceSnapshot } from "../lib/workspaceSnapshot";
-import { StateCard } from "@kb/ui/StateCard";
+import { LoadingRows } from "@kb/ui/LoadingRows";
 import "../styles/sets.css";
 
 /// Append `?workspace=<id>` (or `&workspace=<id>` when the URL already has
@@ -96,7 +98,7 @@ export default function Workspaces() {
   async function removeWorkspace(w: SetSummary) {
     const ok = await confirm({
       title: `Delete "${w.name}"?`,
-      body: "This removes its notes too — this can't be undone.",
+      body: "Its notes go too. You can't undo this.",
       confirmLabel: "Delete",
     });
     if (!ok) return;
@@ -136,19 +138,14 @@ export default function Workspaces() {
   }
 
   return (
-    <div className="kbc-sets kbc-page" id="main">
+    <main className="kbc-sets kbc-page" id="main">
       <PageHeader
         size="title"
         title={`Workspaces — ${repo}`}
         lede={
           // PH2-CSHELL — the desktop-action lede names a desk command that a
           // phone cannot run; it is not rendered there.
-          isMobile ? undefined : (
-            <>
-              Saved open-file sets — the "Save workspace" action in the reader (
-              <code>desk.save-workspace</code>) creates one.
-            </>
-          )
+          isMobile ? undefined : 'Open files, saved from the reader with "Save workspace".'
         }
         actions={
           refFilter && (
@@ -170,15 +167,28 @@ export default function Workspaces() {
         }
       />
 
+      {groups.error && (
+        <LoadFailed
+          what="the workspaces"
+          error={groups.error}
+          onRetry={() => void groups.refetch()}
+          stale={groups.data !== undefined}
+        />
+      )}
       {groups.isLoading ? (
-        <StateCard kind="loading" title="Loading workspaces…" />
-      ) : groups.error ? (
-        <div className="kbc-reader__hint kbc-reader__hint--error">{(groups.error as Error).message}</div>
+        <LoadingRows rows={5} rowHeight="56px" label="Loading the workspaces" />
+      ) : !groups.data ? null : visibleGroups.length === 0 && refFilter && allGroups.length > 0 ? (
+        <EmptyState
+          icon={<Icon.Layers />}
+          title={`No workspace for ${refFilter}`}
+          hint="Workspaces of other branches are hidden by the filter."
+          action={{ label: "Show all workspaces", to: workspacesUrl(repo) }}
+        />
       ) : visibleGroups.length === 0 ? (
         <EmptyState
           icon={<Icon.Layers />}
           title="No workspaces yet"
-          hint="Save one from the reader — open a few files, then Save workspace."
+          hint="In the reader, open a few files, then choose Save workspace."
         />
       ) : (
         visibleGroups.map((g: SetGroupOut) => (
@@ -287,7 +297,7 @@ export default function Workspaces() {
           rows={moreFor ? workspaceMoreRows(moreFor, { startRename, duplicateWorkspace, removeWorkspace }) : []}
         />
       )}
-    </div>
+    </main>
   );
 }
 

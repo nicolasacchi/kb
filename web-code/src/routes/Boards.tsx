@@ -19,14 +19,15 @@ import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import EmptyState from "../components/EmptyState";
 import { Icon } from "../components/iconSet";
+import LoadFailed from "../components/LoadFailed";
 import MetaLine from "../components/MetaLine";
 import PageHeader from "../components/PageHeader";
 import { useBoardSweep, useBoards } from "../hooks/useBoards";
 import { useListScrollRestoration } from "../hooks/useScrollRestoration";
 import { boardHref, parseBoardsStatus } from "../lib/boardsUrl";
-import { canvasPageUrl, mergeCurrentSearch } from "../lib/codeUrl";
+import { boardsPageUrl, canvasPageUrl, mergeCurrentSearch } from "../lib/codeUrl";
 import { relativeTime } from "../lib/format";
-import { StateCard } from "@kb/ui/StateCard";
+import { LoadingRows } from "@kb/ui/LoadingRows";
 import "../styles/boards.css";
 
 export default function Boards() {
@@ -59,10 +60,10 @@ export default function Boards() {
   const query = status ? filtered : boards;
 
   return (
-    <div className="kbc-boards" data-kbc-boards>
+    <main className="kbc-boards" id="main" data-kbc-boards>
       <PageHeader
         title={`Boards — ${repo}`}
-        lede="A board is an ordered set of REFERENCES into this repo — never a copy of it. Every card is re-resolved on every read, and an orphan is shown with its last-known text rather than dropped."
+        lede="Pinned places in the code, with your notes. A card always shows the code as it is now."
         actions={
           <div className="kbc-boards__controls">
             <label>
@@ -99,7 +100,7 @@ export default function Boards() {
               type="button"
               onClick={() => setSweeping((v) => !v)}
               data-kbc-boards-sweep
-              title="Re-resolve every node of every board and report drift. A read: it never repairs what it finds."
+              title="Look at every card of every board and list the ones whose code moved or is gone. Changes nothing."
             >
               <Icon.Refresh /> {sweeping ? "Hide drift" : "Check drift"}
             </button>
@@ -110,13 +111,13 @@ export default function Boards() {
       {sweeping && (
         <section className="kbc-boards__sweep" data-kbc-boards-sweep-panel>
           {sweep.isLoading ? (
-            <p>Sweeping — every query card is executed, so this is slower than a page load…</p>
+            <p role="status">Checking every card of every board. This takes a moment.</p>
           ) : sweep.error ? (
-            <p className="kbc-boards__error">{(sweep.error as Error).message}</p>
+            <LoadFailed what="the drift check" error={sweep.error} onRetry={() => void sweep.refetch()} />
           ) : sweep.data ? (
             <>
               <p data-kbc-boards-sweep-summary>
-                {sweep.data.checked} board{sweep.data.checked === 1 ? "" : "s"} checked —{" "}
+                {sweep.data.checked} board{sweep.data.checked === 1 ? "" : "s"} checked:{" "}
                 {sweep.data.drifted ? "drift found" : "no drift"}
               </p>
               <ul>
@@ -124,7 +125,7 @@ export default function Boards() {
                   .filter((b) => b.drifted)
                   .map((b) => (
                     <li key={b.slug} data-kbc-boards-sweep-row={b.slug}>
-                      <Link to={boardHref(repo, b.slug)}>{b.title}</Link> — {b.orphans} orphan
+                      <Link to={boardHref(repo, b.slug)}>{b.title}</Link>: {b.orphans} orphan
                       {b.orphans === 1 ? "" : "s"} · {b.carried} carried · {b.query_deltas} query
                       delta{b.query_deltas === 1 ? "" : "s"} · {b.stale_pins} stale pin
                       {b.stale_pins === 1 ? "" : "s"}
@@ -136,17 +137,28 @@ export default function Boards() {
         </section>
       )}
 
+      {query.error && (
+        <LoadFailed
+          what="the boards"
+          error={query.error}
+          onRetry={() => void query.refetch()}
+          stale={query.data !== undefined}
+        />
+      )}
       {query.isLoading ? (
-        <StateCard kind="loading" title="Loading boards…" />
-      ) : query.error ? (
-        <div className="kbc-reader__hint kbc-reader__hint--error">
-          {(query.error as Error).message}
-        </div>
+        <LoadingRows rows={5} rowHeight="38px" label="Loading the boards" />
+      ) : !query.data ? null : list.length === 0 && status ? (
+        <EmptyState
+          icon={<Icon.Grid />}
+          title={`No ${status} boards`}
+          hint="Boards with another status are hidden by the filter."
+          action={{ label: "Show every status", to: boardsPageUrl(repo) }}
+        />
       ) : list.length === 0 ? (
         <EmptyState
           icon={<Icon.Grid />}
           title="No boards yet"
-          hint="A board never starts empty — add a card from the reader's action panel (.) and pick “New board…”, or run kb-code canvas apply -f board.json."
+          hint="A board starts with its first card: in the reader, press . on a line and pick “New board…”."
         />
       ) : (
         <ul className="kbc-boards__list" data-kbc-boards-list>
@@ -176,17 +188,19 @@ export default function Boards() {
         </ul>
       )}
 
-      <footer className="kbc-boards__legacy" data-kbc-boards-legacy>
-        <h2>Legacy</h2>
-        <p>
-          <Link to={canvasPageUrl(repo)} data-kbc-boards-legacy-link>
-            Working-set canvas
-          </Link>{" "}
-          — the older free-form surface (a <code>canvas_sets</code> row with an opaque payload).
-          It is frozen, not migrated: its payload cannot be re-resolved, which is the whole point
-          of a board. Nothing here reads it and nothing there reads this.
-        </p>
-      </footer>
-    </div>
+      {/* Below the list, so not before the list is there: it would be pushed
+          down by it. */}
+      {!query.isLoading && (
+        <footer className="kbc-boards__legacy" data-kbc-boards-legacy>
+          <h2>Older canvas</h2>
+          <p>
+            <Link to={canvasPageUrl(repo)} data-kbc-boards-legacy-link>
+              Canvas
+            </Link>{" "}
+            is a free surface for symbols. It is kept apart: boards do not show up there, nor its symbols here.
+          </p>
+        </footer>
+      )}
+    </main>
   );
 }

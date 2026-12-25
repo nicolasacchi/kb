@@ -114,10 +114,13 @@ test.describe("memory (390x760)", () => {
     const input = page.getByLabel("filter memories", { exact: true }).and(page.locator("input"));
     await expect(input).toBeVisible();
     expect(await input.evaluate((el) => getComputedStyle(el).fontSize)).toBe("16px");
-    const sort = page.getByTestId("memory-sort-unverified");
-    await expect(sort).toHaveAttribute("aria-pressed", "false");
-    await sort.tap();
-    await expect(sort).toHaveAttribute("aria-pressed", "true");
+    await page.getByTestId("memory-sort").tap();
+    const order = page.getByTestId("memory-sort-unverified");
+    await expect(order).toHaveAttribute("aria-checked", "false");
+    const b = await box(page, '[data-testid="memory-sort-unverified"]');
+    expect(b.height, "an order in the menu").toBeGreaterThanOrEqual(43.5);
+    await order.tap();
+    await expect(page).toHaveURL(/[?&]sort=unverified(&|$)/);
   });
 
   test("no owned target is under 44 px", async ({ page }) => {

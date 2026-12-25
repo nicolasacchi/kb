@@ -4,6 +4,9 @@ import { codeUrl } from "../../lib/codeUrl";
 import { groupFrameworkEdges, frameworkEdgeGroupsAreEmpty, type FrameworkEdgeRow } from "../../lib/frameworkEdges";
 import TrustBadge from "../TrustBadge";
 
+/// Ruby and the template kinds Rails renders.
+const RAILS_FILE = /\.(rb|rake|ru|erb|haml|slim|jbuilder)$/i;
+
 export interface FrameworkCardProps {
   repo: string;
   path: string;
@@ -23,10 +26,11 @@ export interface FrameworkCardProps {
 ///
 /// Renders NOTHING while unfetched / no file open (`!data`, mirrors
 /// `CitedBy`'s own `null` return) — but once the fetch lands with a genuine
-/// zero-edge result, it renders the card with a NAMED absence line ("no
-/// framework edges for this file") rather than disappearing, so a Rails
-/// operator can tell "this lens ran and found nothing" apart from "this
-/// panel hasn't loaded yet."
+/// zero-edge result on a file that COULD have edges, it renders the card
+/// with a NAMED absence line ("no framework edges for this file") rather
+/// than disappearing, so a Rails operator can tell "this lens ran and found
+/// nothing" apart from "this panel hasn't loaded yet." On any other file the
+/// answer is always no, and a card that says so only takes room.
 export default function FrameworkCard({ repo, path }: FrameworkCardProps) {
   const { data } = useFrameworkEdges(repo, path);
 
@@ -34,6 +38,7 @@ export default function FrameworkCard({ repo, path }: FrameworkCardProps) {
 
   const groups = groupFrameworkEdges(data.edges);
   const empty = frameworkEdgeGroupsAreEmpty(groups);
+  if (empty && !RAILS_FILE.test(path)) return null;
 
   return (
     <div className="kbc-framework" data-kbc-framework>

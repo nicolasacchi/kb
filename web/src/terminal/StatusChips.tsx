@@ -18,6 +18,7 @@ export function StatusChips({ chips }: { chips: StatusChip[] }) {
           key={c.id}
           className={`kb-term__schip kb-term__schip--${c.id}`}
           data-chip={c.id}
+          data-level={c.level}
           title={c.title}
           dir={c.id === "branch" ? "auto" : undefined}
         >

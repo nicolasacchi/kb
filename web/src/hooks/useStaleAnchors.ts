@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { fetchStaleAnchors } from "../api/client";
 import { sse } from "../api/sse";
 
@@ -24,6 +24,15 @@ export type StaleAnchor = {
   firstSeen: number;
 };
 
+export type UseStaleAnchorsResult = {
+  stale: StaleAnchor[];
+  /// The first answer is still on its way: an empty `stale` means nothing yet.
+  loading: boolean;
+  /// The list could not be read; `stale` then holds only what live events brought.
+  error: string | null;
+  reload: () => void;
+};
+
 // useStaleAnchors — subscribes to comment.anchor_stale +
 // comment.anchor_resolved across all configured daemons and exposes
 // the current set of stale anchors. Cold-loads from
@@ -32,8 +41,10 @@ export type StaleAnchor = {
 // `.anchors-stale.json` sidecar. Live SSE events take over from there;
 // they're the source of truth for `anchorKind` / `fuzzyScore`, which
 // the cold-load shape doesn't include (those are session-scoped).
-export function useStaleAnchors(): StaleAnchor[] {
+export function useStaleAnchors(): UseStaleAnchorsResult {
   const [stale, setStale] = useState<Map<string, StaleAnchor>>(new Map());
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
   // Load (or reload) the set from the persisted `.anchors-stale.json`
   // sidecar via `GET /api/anchors/stale`. `replace` REPLACES the Map (used on
@@ -43,6 +54,8 @@ export function useStaleAnchors(): StaleAnchor[] {
   const coldLoad = useCallback((signal: AbortSignal, replace: boolean) => {
     fetchStaleAnchors(signal)
       .then((resp) => {
+        setLoading(false);
+        setError(null);
         // Merge of nothing into a non-empty map is a no-op — skip the
         // setState. On a resync we must still run (to clear), so don't skip.
         if (resp.anchors.length === 0 && !replace) return;
@@ -72,20 +85,29 @@ export function useStaleAnchors(): StaleAnchor[] {
           return next;
         });
       })
-      .catch(() => {
-        // Daemon unreachable on cold load → keep the current map (session-only
-        // mode, the pre-Q1 behavior). Live events still populate it.
+      .catch((e: unknown) => {
+        if (signal.aborted) return;
+        // Daemon unreachable → keep the current map (session-only mode, the
+        // pre-Q1 behavior). Live events still populate it.
+        setLoading(false);
+        setError(e instanceof Error ? e.message : String(e));
       });
   }, []);
 
-  // Cold load — runs once on mount. AbortController guards the
-  // unmount-during-fetch case so React 18's StrictMode double-mount
-  // doesn't leak in dev.
+  // Cold load — on mount, and again when the reader asks for it.
+  // AbortController guards the unmount-during-fetch case so React 18's
+  // StrictMode double-mount doesn't leak in dev.
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     const ac = new AbortController();
     coldLoad(ac.signal, false);
     return () => ac.abort();
-  }, [coldLoad]);
+  }, [coldLoad, attempt]);
+  const reload = useCallback(() => {
+    setLoading(true);
+    setError(null);
+    setAttempt((n) => n + 1);
+  }, []);
 
   useEffect(() => {
     // comment.anchor_stale — add to the set.
@@ -152,7 +174,11 @@ export function useStaleAnchors(): StaleAnchor[] {
   // Stable order: oldest-first by firstSeen. Newly-stale anchors
   // appear at the bottom so the operator's eye stays anchored on
   // the things they've been ignoring longest.
-  return Array.from(stale.values()).sort((a, b) => a.firstSeen - b.firstSeen);
+  const sorted = useMemo(
+    () => Array.from(stale.values()).sort((a, b) => a.firstSeen - b.firstSeen),
+    [stale],
+  );
+  return { stale: sorted, loading, error, reload };
 }
 
 function stringField(v: unknown): string | null {
