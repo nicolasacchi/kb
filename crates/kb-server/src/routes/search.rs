@@ -728,44 +728,35 @@ fn snippet_terms(query: &str) -> Vec<String> {
         .collect()
 }
 
-/// Truncate `body` to at most `cap_chars` chars, snapped to a char
-/// boundary via `char_indices` (never a byte slice). Returns the slice
-/// and whether it was actually shortened — the caller uses that to know
-/// a trailing ellipsis is owed even when the snippet window itself
-/// reaches the (capped) slice's own edge.
-fn cap_to_chars(body: &str, cap_chars: usize) -> (&str, bool) {
-    for (count, (i, _)) in body.char_indices().enumerate() {
-        if count == cap_chars {
-            return (&body[..i], true);
-        }
-    }
-    (body, false)
-}
-
-/// Case-insensitive first-occurrence search for `term_lower` (already
-/// lowercased) in `haystack`, returning the match's CHAR index (not a
-/// byte offset — the caller re-derives byte offsets via `haystack`'s own
-/// `char_indices`, so this never slices `haystack` directly).
-///
-/// Lowers `haystack` via `char::to_lowercase().next()` — a single-char
-/// approximation. This keeps exact char-count parity between the lowered
-/// copy and `haystack` (each char maps to exactly one char), which is
-/// what lets a byte offset found in the lowered copy translate safely
-/// back to a char index. It's exact for the shapes this module is tested
-/// against (Latin scripts incl. accented Italian, emoji — case-neutral);
-/// a handful of multi-char case expansions (e.g. Turkish İ) may miss a
-/// match. Acceptable for a display snippet, which is never a ranking
-/// signal.
-fn find_ci_char_idx(haystack: &str, term_lower: &str) -> Option<usize> {
-    if term_lower.is_empty() {
+/// What finds the terms of `query` in a body, whatever their case. `None` when
+/// the query has no term to look for.
+fn snippet_matcher(query: &str) -> Option<regex::Regex> {
+    let terms: Vec<String> = snippet_terms(query)
+        .iter()
+        .map(|term| regex::escape(term))
+        .collect();
+    if terms.is_empty() {
         return None;
     }
-    let lowered: String = haystack
-        .chars()
-        .map(|c| c.to_lowercase().next().unwrap_or(c))
-        .collect();
-    let byte_idx = lowered.find(term_lower)?;
-    Some(lowered[..byte_idx].chars().count())
+    regex::RegexBuilder::new(&terms.join("|"))
+        .case_insensitive(true)
+        .build()
+        .ok()
+}
+
+/// Truncate `body` to at most `cap_chars` chars. Returns the slice and whether
+/// it was actually shortened — the caller uses that to know a trailing
+/// ellipsis is owed even when the snippet window itself reaches the (capped)
+/// slice's own edge.
+fn cap_to_chars(body: &str, cap_chars: usize) -> (&str, bool) {
+    // A char is at least a byte, so a short body need not be counted.
+    if body.len() <= cap_chars {
+        return (body, false);
+    }
+    match body.char_indices().nth(cap_chars) {
+        Some((i, _)) => (&body[..i], true),
+        None => (body, false),
+    }
 }
 
 /// Collapse any run of whitespace (incl. newlines) to a single space and
@@ -787,43 +778,27 @@ fn collapse_whitespace(s: &str) -> String {
     out
 }
 
-/// Q-track (board B1) — extract a match-context snippet from `body` for
-/// `query`, or `None` for a pure-semantic hit with no literal term match
-/// (the SPA falls back to the doc summary). `body` is scanned only up to
-/// `SNIPPET_SCAN_CAP_CHARS`; the returned window is ~`SNIPPET_WINDOW_CHARS`
-/// wide, snapped to char boundaries (`char_indices` — never a byte
-/// slice, so this is safe on multibyte text), whitespace-collapsed, with
-/// a leading/trailing ellipsis whenever the window doesn't reach the
-/// (possibly capped) body's edge.
-fn extract_snippet(body: &str, query: &str) -> Option<String> {
-    let terms = snippet_terms(query);
-    if terms.is_empty() {
-        return None;
-    }
+/// Q-track (board B1) — extract a match-context snippet from `body` around the
+/// earliest match of `terms` ([`snippet_matcher`]), or `None` for a
+/// pure-semantic hit with no literal term match (the SPA falls back to the doc
+/// summary). `body` is scanned only up to `SNIPPET_SCAN_CAP_CHARS`; the
+/// returned window is ~`SNIPPET_WINDOW_CHARS` wide, snapped to char boundaries
+/// (`char_indices` — never a byte slice, so this is safe on multibyte text),
+/// whitespace-collapsed, with a leading/trailing ellipsis whenever the window
+/// doesn't reach the (possibly capped) body's edge.
+fn extract_snippet(body: &str, terms: &regex::Regex) -> Option<String> {
     let (scan, capped) = cap_to_chars(body, SNIPPET_SCAN_CAP_CHARS);
-    // Earliest occurrence across every term — "the first occurrence of
-    // any term", not just the first term that happens to match anywhere.
-    let match_char = terms
-        .iter()
-        .filter_map(|t| find_ci_char_idx(scan, t))
-        .min()?;
-
+    let found = terms.find(scan)?.start();
     let half = SNIPPET_WINDOW_CHARS / 2;
-    let start_char = match_char.saturating_sub(half);
-    let end_char = match_char + half;
-
-    let mut start_byte = None;
-    let mut end_byte = None;
-    for (idx, (b, _)) in scan.char_indices().enumerate() {
-        if idx == start_char {
-            start_byte = Some(b);
-        }
-        if idx == end_char {
-            end_byte = Some(b);
-            break;
-        }
-    }
-    let start_b = start_byte.unwrap_or(0);
+    let start_b = scan[..found]
+        .char_indices()
+        .rev()
+        .nth(half - 1)
+        .map_or(0, |(i, _)| i);
+    let end_byte = scan[found..]
+        .char_indices()
+        .nth(half)
+        .map(|(i, _)| found + i);
     let end_b = end_byte.unwrap_or(scan.len());
     let collapsed = collapse_whitespace(&scan[start_b..end_b]);
     if collapsed.is_empty() {
@@ -1318,7 +1293,7 @@ pub async fn get(
     // returned page (already ≤ SEARCH_MAX_LIMIT via `limit`). One extra
     // body round-trip for just these ids — never widens the candidate
     // pool the way `detail=full`'s other fields do.
-    if !params.q.trim().is_empty() {
+    if let Some(terms) = snippet_matcher(&params.q) {
         let ids: Vec<String> = hits.iter().map(|h| h.id.clone()).collect();
         let body_by_id: std::collections::HashMap<String, String> = ctx
             .storage
@@ -1330,7 +1305,7 @@ pub async fn get(
         for hit in &mut hits {
             hit.snippet = body_by_id
                 .get(&hit.id)
-                .and_then(|b| extract_snippet(b, &params.q));
+                .and_then(|b| extract_snippet(b, &terms));
         }
     }
 
@@ -2223,7 +2198,8 @@ async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String)
     // same-id body from a different corpus can never overwrite this one's.
     let mut body_by_id: std::collections::HashMap<String, String> =
         std::collections::HashMap::new();
-    if !params.q.trim().is_empty() && !fused.is_empty() {
+    let terms = snippet_matcher(&params.q);
+    if terms.is_some() && !fused.is_empty() {
         let kb_by_name: std::collections::HashMap<&str, &crate::state::KbContext> =
             state.kbs.iter().map(|(k, v)| (k.as_str(), v)).collect();
         let mut ids_by_kb: std::collections::BTreeMap<&str, Vec<String>> =
@@ -2273,7 +2249,8 @@ async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String)
                 vec_rank: vec_rank_by_id.get(&key).copied(),
                 snippet: body_by_id
                     .get(&key)
-                    .and_then(|b| extract_snippet(b, &params.q)),
+                    .zip(terms.as_ref())
+                    .and_then(|(body, terms)| extract_snippet(body, terms)),
                 kb: Some(kb),
                 ..Default::default()
             };
@@ -2809,12 +2786,16 @@ mod tests {
         assert!(snippet_terms("").is_empty());
     }
 
+    fn snippet(body: &str, query: &str) -> Option<String> {
+        extract_snippet(body, &snippet_matcher(query)?)
+    }
+
     #[test]
     fn extract_snippet_returns_none_for_a_pure_semantic_hit() {
         // No term of the query literally appears in the body.
-        assert!(extract_snippet("completely unrelated text here", "borrow checker").is_none());
+        assert!(snippet("completely unrelated text here", "borrow checker").is_none());
         // A DSL-only query has no snippet-matchable terms at all.
-        assert!(extract_snippet("the borrow checker runs at compile time", "tag:rust").is_none());
+        assert!(snippet("the borrow checker runs at compile time", "tag:rust").is_none());
     }
 
     #[test]
@@ -2827,7 +2808,7 @@ mod tests {
             "intro ".repeat(40),
             " outro".repeat(40)
         );
-        let snip = extract_snippet(&body, "borrow").unwrap();
+        let snip = snippet(&body, "borrow").unwrap();
         assert!(
             snip.to_lowercase().contains("borrow"),
             "snippet must contain the match: {snip:?}"
@@ -2844,7 +2825,7 @@ mod tests {
         // returned window covers "checker" and excludes "borrow" entirely.
         let filler = "y ".repeat(200);
         let body = format!("{}checker {filler}borrow end", "x".repeat(300));
-        let snip = extract_snippet(&body, "borrow checker").unwrap();
+        let snip = snippet(&body, "borrow checker").unwrap();
         assert!(snip.to_lowercase().contains("checker"), "got: {snip:?}");
         assert!(
             !snip.to_lowercase().contains("borrow"),
@@ -2856,14 +2837,14 @@ mod tests {
     fn extract_snippet_no_cut_omits_ellipsis() {
         // A short body entirely inside the window needs no ellipsis at all.
         let body = "short borrow checker body";
-        let snip = extract_snippet(body, "borrow").unwrap();
+        let snip = snippet(body, "borrow").unwrap();
         assert_eq!(snip, "short borrow checker body");
     }
 
     #[test]
     fn extract_snippet_collapses_whitespace() {
         let body = "before\n\n  borrow    checker\t\tafter";
-        let snip = extract_snippet(body, "borrow").unwrap();
+        let snip = snippet(body, "borrow").unwrap();
         assert!(!snip.contains('\n'), "got: {snip:?}");
         assert!(!snip.contains("  "), "double space survived: {snip:?}");
     }
@@ -2874,14 +2855,14 @@ mod tests {
     #[test]
     fn extract_snippet_multibyte_italian_and_emoji_stays_on_char_boundaries() {
         let body = "Perché l'articolo è così complesso? 🎉🎉🎉 il borrow checker è severissimo ma è giusto così, però à volte è frustrante 😅 e richiede pazienza".to_string();
-        let snip = extract_snippet(&body, "borrow").unwrap();
+        let snip = snippet(&body, "borrow").unwrap();
         // Must be valid UTF-8 (a `String` guarantees this if constructed
         // without unsafe — the real assertion is that building it didn't
         // panic on a byte-boundary slice) and must contain the match.
         assert!(snip.to_lowercase().contains("borrow"), "got: {snip:?}");
 
         // A query term that only matches inside the emoji-adjacent text.
-        let snip2 = extract_snippet(&body, "severissimo").unwrap();
+        let snip2 = snippet(&body, "severissimo").unwrap();
         assert!(
             snip2.to_lowercase().contains("severissimo"),
             "got: {snip2:?}"
@@ -2889,7 +2870,7 @@ mod tests {
 
         // Accented terms round-trip too (case-insensitive on Latin-1
         // supplement chars, no length-changing lowercasing involved).
-        let snip3 = extract_snippet(&body, "PERCHÉ").unwrap();
+        let snip3 = snippet(&body, "PERCHÉ").unwrap();
         assert!(snip3.to_lowercase().contains("perché"), "got: {snip3:?}");
     }
 
@@ -2907,11 +2888,14 @@ mod tests {
     }
 
     #[test]
-    fn find_ci_char_idx_is_case_insensitive_and_returns_a_char_index() {
-        assert_eq!(find_ci_char_idx("Hello World", "world"), Some(6));
-        assert_eq!(find_ci_char_idx("Hello World", "xyz"), None);
-        assert_eq!(find_ci_char_idx("", "a"), None);
-        assert_eq!(find_ci_char_idx("a", ""), None);
+    fn snippet_matcher_takes_a_term_literally_in_any_case() {
+        let at = |body: &str, query: &str| Some(snippet_matcher(query)?.find(body)?.start());
+        assert_eq!(at("Hello World", "WORLD"), Some(6));
+        assert_eq!(at("Hello World", "xyz"), None);
+        assert_eq!(at("", "hello"), None);
+        assert_eq!(at("axb a.b", "a.b"), Some(4));
+        assert_eq!(at("CITTÀ", "città"), Some(0));
+        assert!(snippet_matcher("a tag:rust").is_none());
     }
 
     #[test]
