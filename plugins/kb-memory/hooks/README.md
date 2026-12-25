@@ -1097,6 +1097,11 @@ grok hook's `sessionId` equals the `grok_session_id` the capture adapter
 resolves; until checked, treat a grok live row and its landed capture as
 possibly distinct ids.
 
+A recall or wake hook registered there runs, but its output never reaches the
+model: grok discards it (checked in the 1.0.13 hooks manual). An agent in grok
+must call `kb recall` itself, and `kb doctor --hooks` does not warn about the
+missing recall markers.
+
 ## omp (Oh My Pi) registration
 
 omp extensions are TypeScript modules with a default factory that registers
