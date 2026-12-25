@@ -96,6 +96,7 @@ describe("section 9.2 the ended card", () => {
     expect(pauseCopy.cardTitle).toEqual({
       paused: "Paused to free memory",
       killed: "Stopped by the out-of-memory killer",
+      restarted: "The machine restarted",
       ended: "Session ended",
     });
     expect(pauseCopy.reasonPolicy("2 h 10 min", "4.5 GB")).toBe(

@@ -294,6 +294,70 @@
    }
   },
   {
+   "name": "host_restart_ledger_only",
+   "from_runner": null,
+   "ledger": [
+    {
+     "kind": "ended_seen",
+     "term": "feed0007",
+     "at": 1766499900,
+     "by": "host",
+     "reason": "host_restart",
+     "harness": "omp",
+     "cwd": "/work/proj",
+     "session_id": "sid-7",
+     "started_unix": 1766470000,
+     "label": "tests",
+     "pinned": true,
+     "end_at": 1766499600
+    }
+   ],
+   "row": {
+    "id": "feed0007",
+    "harness": "omp",
+    "cwd": "/work/proj",
+    "started_unix": 1766470000,
+    "resume_sid": "sid-7",
+    "pane_pid": null,
+    "cols": null,
+    "rows": null,
+    "bracket_paste_flag": false,
+    "pane_dead": false,
+    "exit_code": null,
+    "grid_owner": null,
+    "conf_version": 0,
+    "anchor_pid": null,
+    "stale": true,
+    "session_id": null,
+    "state": null,
+    "blocked": false,
+    "session_hint": null,
+    "label": "tests",
+    "pinned": true,
+    "keep_running": false,
+    "ended": {
+     "reason": "host_restart",
+     "by": "host",
+     "at_unix": 1766499600,
+     "exit_status": null,
+     "forced": null,
+     "memory": null,
+     "freed_bytes_est": null,
+     "idle_secs": null,
+     "capture_flushed": null,
+     "dirty_cwd": null,
+     "resume": {
+      "available": true,
+      "unavailable": null,
+      "harness": "omp",
+      "cwd": "/work/proj",
+      "renderer": null,
+      "resume_sid": "sid-7"
+     }
+    }
+   }
+  },
+  {
    "name": "oom_kill_resumable",
    "from_runner": "list_gone_row_oom_kill",
    "ledger": [

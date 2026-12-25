@@ -1368,6 +1368,34 @@ so the address is never a terminal's.
 - **With nothing to review** the page says so and lists the terminals that are
   still working, and for how long.
 
+#### After a restart of the machine
+
+A restart ends every terminal, and the runner's own notes go with it. The daemon
+keeps a note of what runs, so the Terminals page opens with **Running when the
+machine restarted (n)** above the projects: each of those terminals with its name,
+its pin and when it ended.
+
+- **Reopen all** brings them back one after the other, each under its own address
+  with the conversation it had, and says how many came back and why one did not.
+  It goes on when you leave the page, not when you close it. Nothing starts by
+  itself.
+- **What does not come back.** A server, a build or a shell command that ran inside
+  a terminal; text that stood half typed in its prompt; its size, which is the
+  default until something fits it. A plain shell, and a terminal whose session was
+  never reported, have no Resume: open one and **Start fresh here** begins anew in
+  the same folder.
+- **One at a time** is Resume on the row, or in the card a terminal's page shows.
+- **Remove all** takes them off the list; the conversations stay in Sessions. Rows
+  nobody touches go after `[terminal.pause] retention_days` (14).
+- **On the phone.** Every device with [push messages](#push-messages) gets one:
+  "The machine restarted: 6 terminals can be reopened".
+- **How it knows.** `term-open.json` in the state dir holds the ids, folders,
+  session ids, labels and pins of the running terminals and the kernel's boot id.
+  It follows a start, an end, a rename or another session within seconds and is
+  otherwise checked once a minute. A daemon that finds another boot id than its own
+  takes what the note names and the runner no longer lists as ended with the
+  machine. A restart of the daemon or of `kb-termd` alone changes nothing.
+
 ### One page per terminal
 
 `/terminals/:id` is the terminal's own page; `/term/:id` and the old
@@ -2828,6 +2856,8 @@ me**, off by default and set on each device.
   open.
 - **Service worker.** `/push-sw.js`, registered only when this is turned on. It
   shows messages and has no fetch handler: no page and no request goes through it.
+- **After a restart of the machine** one message says how many terminals can be
+  reopened (see [After a restart of the machine](#after-a-restart-of-the-machine)).
 - **Where it is kept.** `term-push.json` in the state dir, with the daemon's signing
   key: a secret, not in a backup. After a restore every device turns it on again.
 
@@ -4431,8 +4461,8 @@ the 10 s window above).
   this tab observed. The hover preview shows plain text without colours or
   styles, refreshed no more often than every 2 s, and does not exist on a phone
   or a device without hover. Completed terminals are only
-  those the runner still holds: a removed terminal is gone and no record of
-  past terminals is kept anywhere.
+  those the runner still holds, the paused ones and those a restart of the machine
+  took: a removed terminal is gone and no record of it is kept anywhere.
 - **No local verification.** Every claim on this page that says "verified" rests
   on a GitHub-hosted CI lane named in the next section.
 
