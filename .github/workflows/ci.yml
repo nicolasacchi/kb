@@ -152,11 +152,11 @@ permissions: {}
 # (embedder), 0.69 (the old e2e-fast), ~0.3 for each of the two Playwright
 # browser entries (`playwright-…` and `playwright-code-…`), 0.24 for the
 # browsers' system packages (`browser-debs-…`, four entries per runner image,
-# written and read by .github/actions/browser-deps), plus
-# bench-nightly.yml's own family. If the total ever does tip over again,
-# GitHub evicts LRU — and the least recently used entry is by construction
-# the nightly bench's (touched once a day, versus every PR for these), so the
-# overflow lands on a non-blocking nightly rather than on the PR path. Every
+# written and read by .github/actions/browser-deps). The total was 9.2 GB on
+# 2026-12-24, 0.8 of it the nightly bench's own family, which is gone since. A
+# changed Cargo.lock or compiler writes every family again beside the old one;
+# cache-gc.yml then deletes each old entry within a minute, before GitHub
+# evicts by LRU, which took the new `code` entry on 2026-12-25. Every
 # family also saves ONLY on main (`save-if`): a cache written on a PR branch
 # is scoped to that branch, restorable by nobody else, and still counts
 # against the cap — PRs restore main's entry instead. The Playwright browser
