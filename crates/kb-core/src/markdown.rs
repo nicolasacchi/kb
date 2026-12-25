@@ -22,9 +22,9 @@ use comrak::options::Plugins;
 use comrak::plugins::syntect::SyntectAdapter;
 use comrak::{markdown_to_html_with_plugins, Options};
 
-/// Inlined reading-theme stylesheet (kb tokens, serif prose, mono code, the
-/// "markdown" accent bar). Self-contained so the cross-origin iframe needs no
-/// parent-SPA assets — mirrors `session_render.css`.
+/// Inlined reading-theme stylesheet (kb tokens, serif prose, mono code).
+/// Self-contained so the cross-origin iframe needs no parent-SPA assets —
+/// mirrors `session_render.css`.
 pub const PROSE_CSS: &str = include_str!("markdown_prose.css");
 
 /// The house `@font-face` set (Source Serif 4 + JetBrains Mono) shared by this
@@ -450,14 +450,10 @@ pub fn first_h1(body_md: &str) -> Option<String> {
     })
 }
 
-/// The decorative bar [`render_page`] puts above the document. Not content:
-/// `kb get --format text` removes it.
-pub const MD_BAR: &str = r#"<div class="kb-md-bar" aria-hidden="true"><span class="kb-md-bar__dot"></span>markdown</div>"#;
-
-/// Full serve-time render: frontmatter + body → a self-contained, styled HTML
-/// document (reading theme + the "markdown" accent bar). The result enters the
-/// existing artifact serve pipeline (scrub → probe → runtime → annotator)
-/// exactly like a hand-authored HTML artifact.
+/// Full serve-time render: frontmatter + body → a self-contained HTML document
+/// in the reading theme. The result enters the existing artifact serve pipeline
+/// (scrub → probe → runtime → annotator) exactly like a hand-authored HTML
+/// artifact.
 pub fn render_page(src: &str) -> String {
     let (fm, body) = parse_frontmatter(src);
     let title = fm
@@ -476,7 +472,6 @@ pub fn render_page(src: &str) -> String {
     out.push_str(PROSE_CSS);
     out.push_str("\n</style>\n</head>\n");
     out.push_str(r#"<body class="kb-md-prose">"#);
-    out.push_str(MD_BAR);
     out.push_str(r#"<main class="kb-md-doc">"#);
     out.push_str(&fragment);
     out.push_str("</main></body></html>");
@@ -788,12 +783,11 @@ mod tests {
     }
 
     #[test]
-    fn render_page_is_self_contained_with_bar_and_shell() {
+    fn render_page_is_self_contained_with_shell() {
         let src = "---\ntitle: Hello\n---\n# Hello\n\nworld\n";
         let page = render_page(src);
         assert!(page.starts_with("<!doctype html>"));
         assert!(page.contains("<title>Hello</title>"));
-        assert!(page.contains("kb-md-bar"), "accent bar present");
         assert!(page.contains(r#"class="kb-md-doc""#));
         assert!(page.contains("<h1>Hello</h1>") || page.contains("Hello</h1>"));
         // Frontmatter is consumed, not rendered as body text.
