@@ -150,6 +150,17 @@
   margin: 2px 0;
 }
 
+.kbc-bviews__rules summary {
+  cursor: pointer;
+}
+
+@media (pointer: coarse) {
+  .kbc-bviews__rules summary {
+    min-height: var(--touch-min);
+    line-height: var(--touch-min);
+  }
+}
+
 /* --- one row ---------------------------------------------------------- */
 
 .kbc-bfact {

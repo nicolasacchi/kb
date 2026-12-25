@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate, useParams } from "react-router";
+import { Link, useNavigate, useParams } from "react-router";
 import { useStickyOffset } from "../hooks/useStickyOffset";
 import type { ReviewDetailPr, ReviewFileRow } from "../api/types";
 import {
@@ -58,6 +58,7 @@ import {
   withDeepLinkTarget,
   type DeepLinkCourtesyState,
 } from "../lib/collapseOnTick";
+import { cursorAt, holdInPlace, READER_ACTS, showCursor, type ShownCursor } from "../lib/diffLanding";
 import { hunkId } from "../lib/diffHunks";
 import {
   buildMovedIndex,
@@ -107,6 +108,7 @@ import { rangeFileRows } from "../lib/reviewSince";
 import type { ReviewFileTreeHandle } from "../components/reviews/ReviewFileTree";
 import type { ReviewMapSplitHandle } from "../components/reviews/ReviewMapSplit";
 import { StateCard } from "@kb/ui/StateCard";
+import DiffPageSkeleton from "./reviewDiff/DiffPageSkeleton";
 
 /// `/r/:repo/~reviews/:id/diff` and `/r/:repo/~reviews/:id/diff/*`.
 /// Query: `ps` `view` `line` `side` `file` `thread` `finding` `overlay`
@@ -122,6 +124,17 @@ import { StateCard } from "@kb/ui/StateCard";
 // whole app on vim's policy — a prefix never expires by itself, Escape
 // cancels — and this route owns HANDLERS, not keys.
 
+
+/// How long the page waits for the reading order before it shows the files in the order it has.
+const ORDER_WAIT_MS = 600;
+
+/// Tries, 150 ms apart, for a linked thread or line to appear. A big file takes a few seconds to load.
+const LAND_TRIES = 40;
+
+function flash(el: HTMLElement) {
+  el.classList.add("kbc-rdiff__flash");
+  window.setTimeout(() => el.classList.remove("kbc-rdiff__flash"), 1400);
+}
 
 export default function ReviewDiff() {
   const rootRef = useStickyOffset();
@@ -205,6 +218,13 @@ export default function ReviewDiff() {
   // one request for the whole page, not one per file.
   const reviewPrNumber = (reviewQ.data as ReviewDetailPr | undefined)?.pr_number;
   const reviewGithubThreadsQ = useGithubThreads(repo, idOk ? id : undefined, reviewPrNumber);
+  // The reading order sorts the files. Showing them before it arrives moves every file once.
+  const [orderLate, setOrderLate] = useState(false);
+  useEffect(() => {
+    const t = window.setTimeout(() => setOrderLate(true), ORDER_WAIT_MS);
+    return () => window.clearTimeout(t);
+  }, []);
+  const loading = reviewQ.isLoading || filesQ.isLoading || (orderQ.isLoading && !orderLate);
 
   // PRR-U3 — findings joined by annotation id / slug (see
   // `lib/diffFindings.ts`'s module doc for the join rationale).
@@ -405,15 +425,69 @@ export default function ReviewDiff() {
   }
   const draftsByPath = useMemo(() => draftCountByPath(drafts), [drafts]);
 
+  // Who may scroll this page: see `lib/diffLanding.ts`.
+  const cursorMoved = useRef(false);
+  const shownCursor = useRef<ShownCursor | null>(null);
+  const readerActs = useRef(0);
+  const endHold = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    const acted = () => {
+      readerActs.current += 1;
+    };
+    for (const type of READER_ACTS) {
+      window.addEventListener(type, acted, { passive: true, capture: true });
+    }
+    return () => {
+      for (const type of READER_ACTS) window.removeEventListener(type, acted, true);
+      endHold.current?.();
+    };
+  }, []);
+
+  /// Put the page on an element a link named, and keep it there while the files around it load. The hunk
+  /// cursor goes along without a scroll of its own.
+  const landOn = useCallback(
+    (find: () => HTMLElement | null, block: "center" | "start") => {
+      const el = find();
+      if (!el) return;
+      endHold.current?.();
+      el.scrollIntoView({ block });
+      const scroller = el.closest<HTMLElement>(".kbc-approute");
+      const page = el.closest<HTMLElement>("[data-kbc-rdiff]");
+      endHold.current = scroller && page ? holdInPlace(find, scroller, page) : null;
+
+      const file = el.closest("[data-kbc-rdiff-file]");
+      const path = file?.getAttribute("data-kbc-rdiff-file") ?? "";
+      const hunk = el.closest(".kbc-diff__hunk, .kbc-sdiff__hunk");
+      const hunkIdx =
+        file && hunk
+          ? Math.max(0, [...file.querySelectorAll(".kbc-diff__hunk, .kbc-sdiff__hunk")].indexOf(hunk))
+          : 0;
+      cursorMoved.current = true;
+      shownCursor.current = { at: cursorAt(mode, path, hunkIdx), part: "hunk", acts: readerActs.current };
+      setKeys((s) => {
+        const fileIdx = s.files.indexOf(path);
+        if (fileIdx < 0 || (s.cursor.fileIdx === fileIdx && s.cursor.hunkIdx === hunkIdx)) return s;
+        return { ...s, cursor: { fileIdx, hunkIdx } };
+      });
+    },
+    [mode],
+  );
+
   const apply = useCallback(
     (action: DiffKeysAction) => {
+      cursorMoved.current = true;
       setKeys((s) => reduceDiffKeys(s, action, hunkCounts));
     },
     [hunkCounts],
   );
 
   useEffect(() => {
-    setKeys((s) => reduceDiffKeys(s, { type: "setFiles", files: paths }, hunkCounts));
+    const moved = cursorMoved.current;
+    setKeys((s) => {
+      const next = reduceDiffKeys(s, { type: "setFiles", files: paths }, hunkCounts);
+      // A cursor nobody has moved belongs to the top of the list, also after the list was sorted.
+      return moved ? next : { ...next, cursor: { fileIdx: 0, hunkIdx: 0 } };
+    });
     // hunkCounts omitted: setFiles ignores them; listing them would reset the cursor on every fetch.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [paths]);
@@ -576,9 +650,15 @@ export default function ReviewDiff() {
   function openFileInCenter(path: string) {
     const idx = paths.indexOf(path);
     if (idx >= 0) apply({ type: "gotoFile", fileIdx: idx });
-    navigate(reviewDiffHref(repo, id, path) + mergeCurrentSearch((p) => p.set("file", path)), {
-      replace: true,
-    });
+    navigate(
+      reviewDiffHref(repo, id, path) +
+        mergeCurrentSearch((p) => {
+          p.set("file", path);
+          // These named a place in the file being left.
+          for (const key of ["finding", "thread", "line", "side"]) p.delete(key);
+        }),
+      { replace: true },
+    );
   }
 
   /// V73-K2c (kbc-pseudo/1) — "the map column's chapter zero" opener. A
@@ -588,7 +668,12 @@ export default function ReviewDiff() {
   /// `single = focusPath.length > 0` above) rather than reusing `goFile`'s
   /// index-based lookup.
   function openPseudo(name: string) {
-    navigate(reviewDiffHref(repo, id, pseudoPath(name)) + mergeCurrentSearch(() => undefined));
+    navigate(
+      reviewDiffHref(repo, id, pseudoPath(name)) +
+        mergeCurrentSearch((p) => {
+          for (const key of ["finding", "thread", "line", "side"]) p.delete(key);
+        }),
+    );
   }
 
   /// `] p` / `[ p` — step the HEAD patchset. A range keeps its base and
@@ -797,6 +882,7 @@ export default function ReviewDiff() {
       seededFocus.current = true;
       const f = findingsSlugMap.get(findingParam);
       if (f) setFocusThreadId(f.annotation_id);
+      else toast.err("This finding is not part of the patchset shown here.");
     }
   }, [threadId, findingParam, findingsQ.data, findingsSlugMap]);
 
@@ -818,6 +904,23 @@ export default function ReviewDiff() {
     if (!findingParam) return null;
     return findingsSlugMap.get(findingParam)?.location.path ?? null;
   }, [findingParam, findingsSlugMap]);
+  // A link to a thread or a finding names no file, so the cursor follows once its file is known. A file the
+  // diff does not list has no section in the stream: it opens on its own instead.
+  const linkedPath = threadId ? focusThreadPath : findingPath;
+  const seededLinked = useRef(false);
+  useEffect(() => {
+    if (seededLinked.current || single || !linkedPath || paths.length === 0) return;
+    seededLinked.current = true;
+    const fileIdx = paths.indexOf(linkedPath);
+    if (fileIdx >= 0) apply({ type: "gotoFile", fileIdx });
+    else {
+      navigate(reviewDiffHref(repo, id, linkedPath) + mergeCurrentSearch(() => undefined), {
+        replace: true,
+      });
+    }
+  }, [single, linkedPath, paths, apply, navigate, repo, id]);
+  /// The link names a place inside a file, so that place is where the page lands and no other rule scrolls.
+  const linksToPlace = threadId !== null || findingParam !== null || line !== null;
   const deepLinkFile = useMemo(
     () =>
       deepLinkFileTarget({
@@ -966,12 +1069,18 @@ export default function ReviewDiff() {
   const seededHunk = useRef(false);
   useEffect(() => {
     if (seededHunk.current || !hunkParam || parsedByPath.size === 0) return;
+    if (linksToPlace) {
+      // The landing picks the hunk that holds the linked place.
+      seededHunk.current = true;
+      return;
+    }
     for (const [path, parsed] of parsedByPath) {
       const idx = parsed.hunks.findIndex((h) => hunkId(path, h) === hunkParam);
       if (idx === -1) continue;
       seededHunk.current = true;
       const fileIdx = paths.indexOf(path);
       if (fileIdx >= 0) {
+        cursorMoved.current = true;
         setKeys((st) => {
           const at = reduceDiffKeys(st, { type: "gotoFile", fileIdx }, hunkCounts);
           return { ...at, cursor: { fileIdx, hunkIdx: idx } };
@@ -979,7 +1088,7 @@ export default function ReviewDiff() {
       }
       return;
     }
-  }, [hunkParam, parsedByPath, paths, hunkCounts]);
+  }, [hunkParam, parsedByPath, paths, hunkCounts, linksToPlace]);
 
   // Cursor → URL. Deliberately `replace`, like every other view writer on
   // this route: stepping hunks must not fill the history stack.
@@ -1392,7 +1501,8 @@ export default function ReviewDiff() {
     "help.keys": () => live.current.setHelpOpen(!live.current.helpOpen),
   });
 
-  // Cursor row: mark + scroll. Collapsed / unfetched files mark the section header.
+  // Cursor row: mark, and scroll only when the cursor moved (`showCursor`). This runs again for every file
+  // body that loads. Collapsed / unfetched files mark the section header.
   useEffect(() => {
     const path = keys.files[keys.cursor.fileIdx];
     if (!path) return;
@@ -1403,13 +1513,18 @@ export default function ReviewDiff() {
     });
     const hunks = root.querySelectorAll(".kbc-diff__hunk, .kbc-sdiff__hunk");
     const header = root.querySelector("[data-kbc-rdiff-section]");
-    const target =
-      (hunks[keys.cursor.hunkIdx] as HTMLElement | undefined) ??
-      (header as HTMLElement | null) ??
-      (root as HTMLElement);
+    const hunk = hunks[keys.cursor.hunkIdx] as HTMLElement | undefined;
+    const target = hunk ?? (header as HTMLElement | null) ?? (root as HTMLElement);
     target.setAttribute("data-kbc-diff-current", "");
-    target.scrollIntoView({ block: "nearest" });
-  }, [keys.cursor.fileIdx, keys.cursor.hunkIdx, keys.files, hunkCounts, mode, keys.collapsed]);
+    const next: ShownCursor = {
+      at: cursorAt(mode, path, keys.cursor.hunkIdx),
+      part: hunk ? "hunk" : "head",
+      acts: readerActs.current,
+    };
+    const { scroll, shown } = showCursor(shownCursor.current, next, cursorMoved.current);
+    shownCursor.current = shown;
+    if (scroll) target.scrollIntoView({ block: "nearest" });
+  }, [keys.cursor.fileIdx, keys.cursor.hunkIdx, keys.files, hunkCounts, mode, keys.collapsed, loading]);
 
   // `?thread=`/`?finding=` deep-link + PRR-U3's `t`/`T` stepping: scroll to
   // the focused thread (or its resolved line), expand it (DiffThread
@@ -1434,33 +1549,50 @@ export default function ReviewDiff() {
   useEffect(() => {
     if (!focusThreadId || lastFlashed.current === focusThreadId) return;
     const tid = focusThreadId;
+    const actsBefore = readerActs.current;
     let cancelled = false;
     let retryTimer: number | undefined;
-    let flashTimer: number | undefined;
+    const find = () =>
+      document.querySelector<HTMLElement>(`[data-kbc-review-thread="${cssAttr(tid)}"]`);
 
     function attempt(remaining: number) {
       if (cancelled || lastFlashed.current === tid) return;
-      const el = document.querySelector(`[data-kbc-review-thread="${cssAttr(tid)}"]`);
+      const el = find();
       if (!el) {
-        if (remaining > 0) retryTimer = window.setTimeout(() => attempt(remaining - 1), 150);
+        if (remaining > 0) {
+          retryTimer = window.setTimeout(() => attempt(remaining - 1), 150);
+        } else if (focusThreadPath && readerActs.current === actsBefore) {
+          // The thread is not drawn here, for example because its kind is hidden. Its file is the next best.
+          document
+            .querySelector(`[data-kbc-rdiff-file="${cssAttr(focusThreadPath)}"]`)
+            ?.scrollIntoView({ block: "start" });
+        }
         return;
       }
       const section = el.closest("[data-kbc-rdiff-file]");
       if (section?.getAttribute("data-kbc-rdiff-collapsed") === "1") return;
       lastFlashed.current = tid;
-      el.classList.add("kbc-rdiff__flash");
-      el.scrollIntoView({ block: "center" });
-      flashTimer = window.setTimeout(() => el.classList.remove("kbc-rdiff__flash"), 1400);
+      flash(el);
+      // The top of a long thread says what it is about; its middle does not.
+      landOn(find, el.offsetHeight > window.innerHeight / 2 ? "start" : "center");
     }
-    // 20 × 150ms ≈ 3s, the same budget the `?line=` effect below uses.
-    attempt(20);
+    attempt(LAND_TRIES);
 
     return () => {
       cancelled = true;
       window.clearTimeout(retryTimer);
-      window.clearTimeout(flashTimer);
     };
-  }, [focusThreadId, commentsQ.data, hunkCounts, mode, derivedExpandedFiles]);
+  }, [
+    focusThreadId,
+    focusThreadPath,
+    focusPath,
+    commentsQ.data,
+    hunkCounts,
+    mode,
+    derivedExpandedFiles,
+    landOn,
+    loading,
+  ]);
 
   // `?line=N&side=` deep-link: scroll + flash. Works in both unified and split
   // (rows carry data-old-line / data-new-line).
@@ -1483,35 +1615,32 @@ export default function ReviewDiff() {
     const attr = side === "old" ? "data-old-line" : "data-new-line";
     let cancelled = false;
     let retryTimer: number | undefined;
-    let flashTimer: number | undefined;
+    const find = () => {
+      const root = document.querySelector(`[data-kbc-rdiff-file="${cssAttr(path)}"]`);
+      return root && root.getAttribute("data-kbc-rdiff-collapsed") !== "1"
+        ? root.querySelector<HTMLElement>(`[${attr}="${line}"]`)
+        : null;
+    };
 
     function attempt(remaining: number) {
       if (cancelled || flashed.current) return;
-      const root = document.querySelector(`[data-kbc-rdiff-file="${cssAttr(path)}"]`);
-      const row =
-        root && root.getAttribute("data-kbc-rdiff-collapsed") !== "1"
-          ? root.querySelector(`[${attr}="${line}"]`)
-          : null;
+      const row = find();
       if (row) {
         flashed.current = true;
-        row.classList.add("kbc-rdiff__flash");
-        row.scrollIntoView({ block: "center" });
-        flashTimer = window.setTimeout(() => row.classList.remove("kbc-rdiff__flash"), 1400);
+        flash(row);
+        landOn(find, "center");
         return;
       }
       if (remaining > 0) {
         retryTimer = window.setTimeout(() => attempt(remaining - 1), 150);
       }
     }
-    // 20 × 150ms ≈ 3s — comfortably past a same-host `/api/file` round
-    // trip; the fast (already-rendered) case still flashes on this very
-    // first, synchronous call, exactly as before this unit.
-    attempt(20);
+    // A row that is already drawn flashes on this first, synchronous call.
+    attempt(LAND_TRIES);
 
     return () => {
       cancelled = true;
       window.clearTimeout(retryTimer);
-      window.clearTimeout(flashTimer);
     };
   }, [
     line,
@@ -1524,22 +1653,26 @@ export default function ReviewDiff() {
     mode,
     derivedExpandedFiles,
     derivedExpandedHunks,
+    landOn,
+    loading,
   ]);
 
   // `?file=` all-files scroll hint (once the section exists).
   const fileScrolled = useRef(false);
   useEffect(() => {
     if (fileScrolled.current || single || !fileHint) return;
-    const el = document.querySelector(`[data-kbc-rdiff-file="${cssAttr(fileHint)}"]`);
-    if (!el) return;
+    const find = () =>
+      document.querySelector<HTMLElement>(`[data-kbc-rdiff-file="${cssAttr(fileHint)}"]`);
+    if (!find()) return;
     fileScrolled.current = true;
-    el.scrollIntoView({ block: "start" });
-  }, [fileHint, single, paths]);
+    if (!linksToPlace) landOn(find, "start");
+  }, [fileHint, single, paths, linksToPlace, landOn, loading]);
 
   // V76-R2b — after a tree click lands in SINGLE-file focus, put the
   // FIRST hunk in view. All-files `?file=` keeps the older section-scroll
   // above — it must not steal the first hunk of file 0, which
   // review-diff-v2.spec.ts clicks.
+  const openedOn = useRef(focusPath);
   const hunkScrolledFor = useRef<string | null>(null);
   useEffect(() => {
     const path = focusPath;
@@ -1553,33 +1686,61 @@ export default function ReviewDiff() {
       root.querySelector(".kbc-diff__hunk");
     if (!hunk) return;
     hunkScrolledFor.current = path;
-    hunk.scrollIntoView({ block: "start" });
+    // The link that opened this file may name a line or a thread in it. That is where the page lands.
+    if (!(linksToPlace && path === openedOn.current)) hunk.scrollIntoView({ block: "start" });
     if (root instanceof HTMLElement) {
       if (!root.hasAttribute("tabindex")) root.tabIndex = -1;
       root.focus({ preventScroll: true });
     }
-  }, [focusPath, hunkCounts, mode, paths]);
+  }, [focusPath, hunkCounts, mode, paths, linksToPlace, loading]);
 
+  const roomLink = { label: "Open the review", href: reviewUrl(repo, id), key: "room" };
   if (!idOk) {
-    return <div className="kbc-reader__hint kbc-reader__hint--error">Invalid review id.</div>;
-  }
-  if (reviewQ.isLoading || filesQ.isLoading) {
-    return <StateCard kind="loading" title="Loading review…" />;
-  }
-  if (reviewQ.error || !review) {
     return (
-      <div className="kbc-reader__hint kbc-reader__hint--error">
-        {(reviewQ.error as Error | undefined)?.message ?? "Review not found"}
+      <div id="main">
+        <StateCard kind="empty" title="No such review" reason="The number in this link is not a review number." />
       </div>
     );
   }
-  if (filesQ.error) {
+  if (loading) {
+    return <DiffPageSkeleton backHref={reviewUrl(repo, id)} title={review ? title : null} />;
+  }
+  const failed = (reviewQ.error ?? filesQ.error) as Error | null;
+  if (failed || !review) {
     return (
-      <div className="kbc-reader__hint kbc-reader__hint--error">{(filesQ.error as Error).message}</div>
+      <div id="main">
+        <StateCard
+          kind="degraded"
+          title="This review did not load"
+          reason={failed?.message ?? "Review not found"}
+          actions={[
+            {
+              label: "Try again",
+              key: "retry",
+              onClick: () => {
+                void reviewQ.refetch();
+                void filesQ.refetch();
+              },
+            },
+            roomLink,
+          ]}
+          renderLink={(href, children) => <Link to={href}>{children}</Link>}
+        />
+      </div>
     );
   }
   if (!baseSha || !tipSha) {
-    return <div className="kbc-reader__hint">No patchset to diff.</div>;
+    return (
+      <div id="main">
+        <StateCard
+          kind="empty"
+          title="Nothing to compare yet"
+          reason="This review has no captured patchset."
+          actions={[roomLink]}
+          renderLink={(href, children) => <Link to={href}>{children}</Link>}
+        />
+      </div>
+    );
   }
 
   const cursorIdx = keys.cursor.fileIdx;

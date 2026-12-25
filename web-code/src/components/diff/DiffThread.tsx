@@ -13,6 +13,7 @@ import {
   type FindingDisposition,
 } from "../../lib/diffFindings";
 import { relativeTime } from "../../lib/format";
+import { useKeptText } from "../../lib/keptText";
 import { questionStateForThread } from "../../lib/questionState";
 import type { DiffCommentsApi } from "../../lib/reviewComments";
 import {
@@ -96,7 +97,8 @@ export default function DiffThread({ thread, comments, orphaned = false, classNa
   const finding = comments.findingsById.get(thread.id) ?? null;
   const forceOpen = comments.flashThreadId === thread.id;
   const [expanded, setExpanded] = useState(() => !thread.resolved || forceOpen);
-  const [reply, setReply] = useState("");
+  // A reply on the way out is kept: following a link or folding the hunk unmounts this thread.
+  const [reply, setReply] = useKeptText(`reply:${thread.id}`);
   const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState(false);
   const canSuggest = threadAcceptsSuggestion(thread);
@@ -247,11 +249,12 @@ export default function DiffThread({ thread, comments, orphaned = false, classNa
             data-kbc-question-state={questionState}
             title={
               questionState === "awaiting-agent"
-                ? "Waiting on the agent"
-                : "Waiting on you — the agent replied"
+                ? "A question the agent has not answered yet"
+                : "The agent replied. It is your turn"
             }
           >
-            {questionState === "awaiting-agent" ? "❓ awaiting agent" : "❓ awaiting you"}
+            <Icon.Question aria-hidden="true" />
+            {questionState === "awaiting-agent" ? "waiting for the agent" : "waiting for you"}
           </span>
         )}
         <span className="kbc-rthread__meta">

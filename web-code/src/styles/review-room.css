@@ -84,7 +84,7 @@
   color: var(--ink);
 }
 .kbc-prchip-row .sep {
-  color: var(--ink-faint);
+  color: var(--ink-mute);
 }
 .kbc-prchip-row .gh {
   display: inline-flex;
@@ -136,14 +136,14 @@
 /* ── verdict dialectic strip ──────────────────────────────────────────── */
 .kbc-verdicts {
   display: grid;
-  grid-template-columns: 1fr 320px;
+  grid-template-columns: minmax(0, 1fr) 320px;
   gap: 12px;
   margin: 14px 0;
   align-items: start;
 }
 @media (max-width: 860px) {
   .kbc-verdicts {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 .kbc-averdict {
@@ -306,7 +306,7 @@
   color: var(--green);
 }
 .kbc-report__drift-caption {
-  color: var(--ink-faint);
+  color: var(--ink-mute);
   font-size: var(--fs-sm);
   margin: 4px 0 0;
   cursor: help;
@@ -403,7 +403,7 @@
 .kbc-finding__slug {
   font-family: var(--font-mono);
   font-size: var(--fs-xs);
-  color: var(--ink-faint);
+  color: var(--ink-mute);
   background: var(--bg-panel);
   border: 1px solid var(--rule);
   padding: 1px 7px;
@@ -485,7 +485,7 @@
   flex: 1;
 }
 .kbc-finding__foot-loopback {
-  color: var(--ink-faint);
+  color: var(--ink-mute);
   font-size: var(--fs-sm);
 }
 .kbc-finding__thread-count {
@@ -683,12 +683,12 @@
 }
 .kbc-ci-row .dur {
   margin-left: auto;
-  color: var(--ink-faint);
+  color: var(--ink-mute);
   font-size: var(--fs-sm);
   font-variant-numeric: tabular-nums;
 }
 .kbc-ci-cap {
-  color: var(--ink-faint);
+  color: var(--ink-mute);
   font-size: var(--fs-sm);
   margin-top: 6px;
 }
@@ -779,10 +779,6 @@
   display: flex;
   gap: 5px;
   flex-wrap: wrap;
-  padding: 3px 6px;
-  border: 1px solid var(--rule-hi);
-  border-radius: var(--radius-pill);
-  background: var(--bg-panel);
 }
 .kbc-filters button {
   padding: 2px 10px;
@@ -800,72 +796,80 @@
   color: var(--accent-soft);
   font-weight: 600;
 }
+/* One finding in the rail: severity and your answer, the title, the place. The severity has its own mark and
+   word; the hue only repeats them, on the edge and the mark. */
 .kbc-frow {
+  --frow-hue: var(--ink-mute);
   display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 2px;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 2px 6px 10px;
+  border-left: 3px solid var(--frow-hue);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
   font-size: var(--fs-md);
-  border-radius: var(--radius-sm);
-  cursor: pointer;
+  color: var(--ink);
   text-decoration: none;
-  color: inherit;
 }
 .kbc-frow:hover {
   background: var(--bg-card-hi);
 }
-.kbc-frow .bar {
-  width: 3px;
-  align-self: stretch;
-  border-radius: 2px;
-  flex: 0 0 auto;
+.kbc-frow--blocker {
+  --frow-hue: var(--red);
 }
-.kbc-frow .bar--blocker {
-  background: var(--red);
+.kbc-frow--concern {
+  --frow-hue: var(--warn);
 }
-.kbc-frow .bar--concern {
-  background: var(--warn);
+.kbc-frow--ok {
+  --frow-hue: var(--green);
 }
-.kbc-frow .bar--ok {
-  background: var(--green);
-}
-.kbc-frow .slug {
-  font-family: var(--font-mono);
+.kbc-frow__top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+  /* The publish mark sits over the end of this line (`.kbc-frow-row`). */
+  min-height: 24px;
+  padding-right: 84px;
   font-size: var(--fs-sm);
-  color: var(--ink);
 }
-/* V80-R3 — the rail's own smallest text (the "Why"'s "paths 10px"): bumped
-   one step, matching the slug line above it. Overridden again below (same
-   value) where the two-line layout rule restates it — see that rule's own
-   note. */
-.kbc-frow .loc {
-  color: var(--ink-faint);
-  font-size: var(--fs-sm);
-  font-family: var(--font-mono);
+.kbc-frow__sev {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 600;
+}
+.kbc-frow__sev svg {
+  color: var(--frow-hue);
 }
 .kbc-frow .state {
-  margin-left: auto;
+  color: var(--ink-mute);
+  white-space: nowrap;
+}
+.kbc-frow__title {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  line-height: 1.4;
+}
+/* The end of a path is what tells it apart, so the start is what gives way: the box is right-to-left, the
+   text inside it is not. */
+.kbc-frow__loc {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl;
+  text-align: left;
+  color: var(--ink-mute);
+  font-family: var(--font-mono);
   font-size: var(--fs-xs);
 }
-.kbc-frow .state--agree {
-  color: var(--green);
+.kbc-frow__loc bdi {
+  direction: ltr;
 }
-.kbc-frow .state--dispute {
-  color: var(--red);
-}
-.kbc-frow .state--waive,
-.kbc-frow .state--fix-later {
-  color: var(--warn);
-}
-.kbc-frow .state--open {
-  color: var(--ink-dim);
-}
-.kbc-frow--done {
-  opacity: 0.6;
-}
-.kbc-frow--done .slug {
-  text-decoration: line-through;
-  text-decoration-color: var(--ink-faint);
+.kbc-frow--done .kbc-frow__title {
+  color: var(--ink-mute);
 }
 
 /* ── PRR-U56 — kb v0.39 "The PR Room," combined unit U5+U6 (publish
@@ -897,18 +901,28 @@
   font-weight: 600;
 }
 .kbc-frow-row {
+  position: relative;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
+  margin-bottom: 6px;
 }
 .kbc-frow-row .kbc-frow {
-  flex: 1;
+  flex: 1 1 100%;
   min-width: 0;
 }
 .kbc-frow-row .kbc-publish-mark {
-  flex: 0 0 auto;
+  position: absolute;
+  top: 6px;
+  right: 2px;
   padding: 1px 7px;
   font-size: var(--fs-xs);
+}
+@media (pointer: coarse) {
+  .kbc-frow__top {
+    min-height: var(--touch-min);
+  }
 }
 
 /* publish card (side panel) */
@@ -992,7 +1006,7 @@
 }
 .kbc-publish-preview__list .side {
   margin-left: auto;
-  color: var(--ink-faint);
+  color: var(--ink-mute);
   font-size: var(--fs-xs);
   text-transform: uppercase;
 }
@@ -1155,7 +1169,7 @@
   text-decoration: underline;
 }
 .kbc-timeline__external {
-  color: var(--ink-faint);
+  color: var(--ink-mute);
   display: inline-flex;
 }
 .kbc-timeline__detail {
@@ -1164,7 +1178,7 @@
   margin-top: 2px;
 }
 .kbc-timeline__at {
-  color: var(--ink-faint);
+  color: var(--ink-mute);
   font-size: var(--fs-xs);
   margin-top: 2px;
   cursor: help;
@@ -1193,18 +1207,18 @@
   gap: 4px;
 }
 .kbc-timeline__lane--hidden {
-  opacity: 0.45;
+  background: transparent;
   text-decoration: line-through;
 }
 .kbc-timeline__lane--ok {
   border-color: color-mix(in srgb, var(--green) 40%, var(--rule-hi));
 }
 .kbc-timeline__lane--skipped {
-  color: var(--ink-faint);
+  color: var(--ink-mute);
 }
 .kbc-timeline__lane--refused {
   border-style: dashed;
-  color: var(--ink-faint);
+  color: var(--ink-mute);
 }
 .kbc-timeline__lane--degraded {
   border-color: color-mix(in srgb, var(--warn) 50%, var(--rule-hi));
@@ -1222,7 +1236,7 @@
   border-radius: var(--radius-sm);
   border: 1px dashed var(--rule-hi);
   background: none;
-  color: var(--ink-faint);
+  color: var(--ink-mute);
   cursor: pointer;
 }
 .kbc-timeline__filters {
@@ -1253,7 +1267,7 @@
 }
 .kbc-timeline__author {
   font-size: var(--fs-xs);
-  color: var(--ink-faint);
+  color: var(--ink-mute);
   margin-top: 2px;
 }
 .kbc-timeline__drift {
@@ -1268,7 +1282,7 @@
   gap: 10px;
   margin-top: 10px;
   font-size: var(--fs-sm);
-  color: var(--ink-faint);
+  color: var(--ink-mute);
 }
 
 /* ── V76-R2a — the Review Room for humans: full-width layout, resizable
@@ -1406,11 +1420,16 @@
   border-radius: var(--radius-pill);
   border: 1px solid color-mix(in srgb, var(--kbc-room-chip-color, var(--ink-dim)) 40%, transparent);
   background: color-mix(in srgb, var(--kbc-room-chip-color, var(--ink-dim)) 13%, transparent);
-  color: var(--kbc-room-chip-color, var(--ink-dim));
+  /* The hue on its own pale wash is too faint for words in a light theme, so the words lean to ink. The mark
+     keeps the full hue. */
+  color: color-mix(in srgb, var(--kbc-room-chip-color, var(--ink-dim)) 45%, var(--ink));
   font-size: var(--fs-sm);
   font-weight: 600;
   white-space: nowrap;
   max-width: 100%;
+}
+.kbc-room-chip > svg {
+  color: var(--kbc-room-chip-color, var(--ink-dim));
 }
 .kbc-room-chip--btn {
   font: inherit;
@@ -1498,7 +1517,7 @@
   flex-wrap: wrap;
 }
 .kbc-room-hero__arrow {
-  color: var(--ink-faint);
+  color: var(--ink-mute);
 }
 .kbc-room-hero__src {
   color: var(--ink-dim);
@@ -1628,35 +1647,6 @@
 .kbc-filerow .path,
 .kbc-room-chip {
   overflow-wrap: anywhere;
-}
-
-/* rail rows: the two-line layout, disposition chip pinned right, no
-   mid-token wrap */
-.kbc-frow {
-  align-items: stretch;
-}
-.kbc-frow__body {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-}
-.kbc-frow .slug {
-  font-size: var(--fs-sm);
-  overflow-wrap: anywhere;
-}
-.kbc-frow .loc {
-  font-size: var(--fs-sm);
-  overflow-wrap: anywhere;
-}
-.kbc-frow .state {
-  flex: 0 0 auto;
-  align-self: center;
-  white-space: nowrap;
-  padding: 2px 8px;
-  border: 1px solid var(--rule);
-  border-radius: var(--radius-pill);
-  background: var(--bg-panel);
 }
 
 /* ── density: compact tightens the Room's spacing, never its facts ──

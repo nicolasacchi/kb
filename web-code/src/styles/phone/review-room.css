@@ -364,17 +364,20 @@
     padding: var(--pad-2h) var(--pad-3);
   }
   :root:root .kbc-inbox__reason {
-    font-size: var(--fs-xs);
-    color: var(--warn);
-    text-transform: uppercase;
-    letter-spacing: 0.03em;
+    display: inline-flex;
+    align-items: center;
+    gap: var(--pad-1);
+    color: var(--ink);
   }
-  :root:root .kbc-inbox__reason[data-kbc-inbox-reason="head_drift"],
-  :root:root .kbc-inbox__reason[data-kbc-inbox-reason="verdict_stale"] {
+  :root:root .kbc-inbox__reason svg {
+    color: var(--warn);
+  }
+  :root:root .kbc-inbox__reason[data-kbc-inbox-reason="head_drift"] svg,
+  :root:root .kbc-inbox__reason[data-kbc-inbox-reason="verdict_stale"] svg {
     color: var(--red);
   }
-  :root:root .kbc-inbox__reason[data-kbc-inbox-reason="awaiting"] {
-    color: var(--accent-soft);
+  :root:root .kbc-inbox__reason[data-kbc-inbox-reason="awaiting"] svg {
+    color: var(--accent);
   }
 
   /* ── Dialog contents (placement is CSHELL's `.confirm` rule) ───────── */

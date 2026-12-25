@@ -15,6 +15,7 @@ import "../styles/branches.css";
 import "../styles/history.css";
 import "../styles/landing.css";
 import { useListScrollRestoration } from "../hooks/useScrollRestoration";
+import { LoadingRows } from "@kb/ui/LoadingRows";
 import { StateCard } from "@kb/ui/StateCard";
 
 /// `/r/:repo/~branches`.
@@ -52,18 +53,26 @@ export default function Branches() {
     return map;
   }, [workspaceGroups.data]);
 
-  // The Review sub-nav rides the loading and error states too, so a failed
-  // load does not strand the reader without the other tabs.
+  // The tabs and the heading ride the loading and error states too, so the
+  // reader sees where they are and a failed load does not strand them.
   const withTabs = (body: ReactNode) => (
-    <div className="kbc-branches">
+    <div className="kbc-branches" id="main">
       <ReviewTabs />
+      <PageHeader title="Branches" />
       {body}
     </div>
   );
-  if (branches.isLoading) return withTabs(<StateCard kind="loading" title="Loading branches…" />);
+  if (branches.isLoading) {
+    return withTabs(<LoadingRows rows={8} rowHeight="64px" label="Loading branches" />);
+  }
   if (branches.error) {
     return withTabs(
-      <div className="kbc-reader__hint kbc-reader__hint--error">{(branches.error as Error).message}</div>,
+      <StateCard
+        kind="degraded"
+        title="The branches did not load"
+        reason={(branches.error as Error).message}
+        actions={[{ label: "Try again", key: "retry-branches", onClick: () => void branches.refetch() }]}
+      />,
     );
   }
   if (!branches.data) return null;
@@ -71,13 +80,11 @@ export default function Branches() {
   const { default: defaultBranch, branches: rows, truncated } = branches.data;
   const defaultRow = defaultBranch ? rows.find((b) => b.name === defaultBranch) : undefined;
 
-  return (
-    <div className="kbc-branches">
-      <ReviewTabs />
-      <PageHeader title="Branches" />
+  return withTabs(
+    <>
       {truncated && (
         <div className="kbc-branches__truncated" data-kbc-branches-truncated>
-          Showing a bounded subset of branches.
+          There are more branches than this list shows.
         </div>
       )}
       <BranchesHero repo={repo} defaultBranch={defaultBranch} defaultRow={defaultRow} />
@@ -85,7 +92,7 @@ export default function Branches() {
         <EmptyState
           icon={<Icon.Branch />}
           title="Only one branch"
-          hint={`${repo} has a single branch — nothing to compare yet. Push a feature branch to see ahead/behind here.`}
+          hint={`There is nothing to compare in ${repo} yet. Another branch shows up here with how far it is ahead and behind.`}
           action={{ label: "Back to files", to: readerUrl(repo, "") }}
         />
       ) : (
@@ -106,6 +113,6 @@ export default function Branches() {
           />
         </>
       )}
-    </div>
+    </>,
   );
 }

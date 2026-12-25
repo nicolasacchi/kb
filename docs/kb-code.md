@@ -102,7 +102,7 @@ can never disagree with the timeline). Unlike `unanswered_questions`
 covers every intent and only asks "did a human raise something here that is
 still open" — a resolved question or an agent-opened question both excluded,
 a still-open plain note included. The `~reviews`/`~inbox` landing pages'
-"Reviews awaiting you" rows surface it as a "🙋 N from you" chip
+"Reviews awaiting you" rows surface it as an "N open from you" chip
 (`lib/reviewInbox.ts`'s `inboxReasonChips`), deliberately placed LAST among
 that row's chips since — unlike the others — it plays no part in
 `inbox_score` at all (surfaced-never-scored).
@@ -1445,18 +1445,19 @@ fact of its own.
 | `track` | `tracking <branch>` | healthy |
 | `local` | `local <branch>` | healthy |
 | `pin` | `pinned <merge-base>` | amber — a deliberate freeze |
-| absent (a row `classify_base` could not turn into a policy) | `legacy` | amber |
+| absent (a row `classify_base` could not turn into a policy) | `fixed base` | neutral: it only follows no branch |
 
 The `merge-base <sha>` suffix rides beside the chip for every mode EXCEPT
 `pin`, whose own label is already the pinned commit; `base.source` is the
 chip's hover title, spelled with the same labels the CLI's stderr line
 uses, and an unrecognised slug degrades to dashes-turned-spaces rather
-than a guess. A Retrack button is offered for exactly the `pin` and
-`legacy` variants — an actively tracked base needs no fixing — and, on a
-loopback session (`GET /api/repos` says so), it calls the shipped
-`POST /api/reviews/{id}/retrack` with a dry-run toggle (default on); the
-route is loopback-only, so any other session keeps the copy-the-CLI-line
-fallback.
+than a guess. For exactly the `pin` and `fixed base` variants the chip is a
+menu (an actively tracked base needs no fixing): what the state means, then
+"Check what an update would change" (`dry_run`) and "Update the base". On a
+phone the same verbs are in the review's action sheet. Both call
+`POST /api/reviews/{id}/retrack`, which is loopback-only, so they are offered
+only when `GET /api/repos` says this session is on loopback; any other
+session gets a verb that copies the CLI line.
 
 `warnings[]` render as one chip per entry, all on the same amber tone,
 because `BaseWarningOut` carries no severity axis on the wire: the short
@@ -2466,8 +2467,8 @@ Both of the other recurrence reads ship as verbs, not route-only reads:
 [--repo R] [--from UNIX] [--to UNIX] [--json]` (`GET
 /api/reviews/analytics`).
 
-The SPA's Retrack affordance reflects the same boundary: `BaseChip`'s
-button calls `POST /api/reviews/{id}/retrack` on a loopback session and
+The SPA's base menu reflects the same boundary: `BaseChip`'s verbs call
+`POST /api/reviews/{id}/retrack` on a loopback session and
 otherwise COPIES the `kb-code review retrack <id> --dry-run` line — the
 same "copy the exact line an agent would run" posture
 `lib/reviewDoc.ts`'s `composeCommandLine` documents for the loopback-only

@@ -24,7 +24,9 @@ import "../styles/review-room.css";
 import "../styles/review-analytics.css";
 import { useIsMobile } from "../hooks/useIsMobile";
 import { useListScrollRestoration } from "../hooks/useScrollRestoration";
+import { LoadingRows } from "@kb/ui/LoadingRows";
 import { StateCard } from "@kb/ui/StateCard";
+import { tellApart } from "@kb/ui/tellApart";
 
 /// V3.R2 → PRR-U1 (kb v0.39 "The PR Room," design-ui.md §2 S1) — `/r/{repo}/
 /// ~reviews`: the Review Room landing. Four tiers, top to bottom:
@@ -63,6 +65,10 @@ export default function Reviews() {
   const stateFilter = showClosed ? null : ("open" as const);
   const reviews = useReviews(repo, stateFilter);
   const list = reviews.data?.reviews ?? [];
+  // Two reviews of one branch carry the same title: the branch or the number tells them apart.
+  const apart = tellApart(
+    list.map((r) => ({ name: reviewRowTitle(r), hints: [r.head_ref, `review ${r.id}`] })),
+  );
 
   const allReviewsQ = useReviews(repo, null);
   // `ReviewSummary` doesn't declare R4's additive fields — the wire DOES
@@ -103,7 +109,7 @@ export default function Reviews() {
       />
       <PageHeader
         size={isMobile ? undefined : "title"}
-        title={`Review Room — ${repo}`}
+        title={`Reviews in ${repo}`}
         // PH2CREVROOM - a phone drops the lede and the all-PRs link (the tab row above already names the
         // family) and shows Start review as an icon button in the title row.
         actions={
@@ -123,15 +129,16 @@ export default function Reviews() {
       />
 
       <section className="kbc-inbox" data-kbc-inbox>
-        <h2 className="kbc-inbox__title">Inbox — needs a human</h2>
+        <h2 className="kbc-inbox__title">Needs you</h2>
         {inboxQ.isLoading ? (
-          <StateCard kind="loading" title="Loading inbox…" />
+          <LoadingRows rows={3} rowHeight="72px" label="Loading the inbox" />
         ) : inboxQ.error ? (
-          isMobile ? (
-            <StateCard kind="degraded" title="Couldn't load the inbox" reason={(inboxQ.error as Error).message} />
-          ) : (
-            <div className="kbc-reader__hint kbc-reader__hint--error">{(inboxQ.error as Error).message}</div>
-          )
+          <StateCard
+            kind="degraded"
+            title="The inbox did not load"
+            reason={(inboxQ.error as Error).message}
+            actions={[{ label: "Try again", key: "retry-inbox", onClick: () => void inboxQ.refetch() }]}
+          />
         ) : inboxRows.length === 0 ? (
           isMobile ? (
             <StateCard
@@ -169,31 +176,32 @@ export default function Reviews() {
         </label>
 
         {reviews.isLoading ? (
-          <StateCard kind="loading" title="Loading reviews…" />
+          <LoadingRows rows={4} rowHeight="72px" label="Loading reviews" />
         ) : reviews.error ? (
-          isMobile ? (
-            <StateCard kind="degraded" title="Couldn't load the reviews" reason={(reviews.error as Error).message} />
-          ) : (
-            <div className="kbc-reader__hint kbc-reader__hint--error">{(reviews.error as Error).message}</div>
-          )
+          <StateCard
+            kind="degraded"
+            title="The reviews did not load"
+            reason={(reviews.error as Error).message}
+            actions={[{ label: "Try again", key: "retry-reviews", onClick: () => void reviews.refetch() }]}
+          />
         ) : list.length === 0 ? (
           isMobile ? (
             <StateCard
               kind="empty"
               title={showClosed ? "No reviews yet" : "No open reviews"}
-              reason='Tap + to open a local review session against a branch tip.'
+              reason="Tap + to start a review of a branch."
             />
           ) : (
             <EmptyState
               icon={<Icon.List />}
               title={showClosed ? "No reviews yet" : "No open reviews"}
-              hint='Click "Start review" to open a local review session against a branch tip.'
+              hint="Choose Start review to review a branch."
             />
           )
         ) : (
           <ul className="kbc-reviews__list" data-kbc-reviews-list>
-            {list.map((r) => (
-              <ReviewRow key={r.id} repo={repo} review={r} />
+            {list.map((r, i) => (
+              <ReviewRow key={r.id} repo={repo} review={r} apart={apart[i] ?? null} />
             ))}
           </ul>
         )}
@@ -215,8 +223,12 @@ export default function Reviews() {
   );
 }
 
-function ReviewRow({ repo, review }: { repo: string; review: ReviewSummary }) {
-  const title = review.title?.trim() || review.head_ref;
+function reviewRowTitle(review: ReviewSummary): string {
+  return review.title?.trim() || review.head_ref;
+}
+
+function ReviewRow({ repo, review, apart }: { repo: string; review: ReviewSummary; apart: string | null }) {
+  const title = reviewRowTitle(review);
   const files = review.files_count;
   const viewed = review.viewed_count;
   const pct = files > 0 ? Math.round((viewed / files) * 100) : 0;
@@ -238,7 +250,8 @@ function ReviewRow({ repo, review }: { repo: string; review: ReviewSummary }) {
           <code>{review.base_ref}</code>
         </span>
         <span className="kbc-reviews__row-meta">
-          {review.latest_ps != null ? `ps${review.latest_ps}` : "no ps"}
+          {apart && `${apart} · `}
+          {review.latest_ps != null ? `ps${review.latest_ps}` : "no patchset yet"}
           {review.state === "closed" && <span className="kbc-reviews__badge kbc-reviews__badge--closed">closed</span>}
           {review.verdict && (
             <span

@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { LoadingRows } from "@kb/ui/LoadingRows";
 import { StateCard } from "@kb/ui/StateCard";
 import { Link } from "react-router";
 import { Icon } from "../iconSet";
@@ -9,6 +10,7 @@ import { useDiff } from "../../hooks/useDiff";
 import { useDiffHighlights } from "../../hooks/useDiffHighlights";
 import { readerUrl } from "../../lib/breadcrumbs";
 import { parseUnifiedDiff } from "../../lib/diff";
+import { estimateDiffRows } from "../../lib/diffRoom";
 import { loadDiffMode, saveDiffMode } from "../../lib/prefs";
 import type { DiffMode } from "../../lib/prefs";
 import type { FileChange } from "../../api/types";
@@ -101,11 +103,24 @@ export default function FileChangeRow({ repo, file, from, to, disabledNote, brow
       {expanded &&
         !disabled &&
         (diff.isLoading ? (
-          <div className="kbc-diff kbc-diff--loading">
-            <StateCard size="inline" kind="loading" title="Loading diff…" />
-          </div>
+          <LoadingRows
+            rows={Math.min(
+              40,
+              estimateDiffRows({ status: file.status, additions: file.insertions, deletions: file.deletions }),
+            )}
+            rowHeight="21px"
+            label="Loading the changes"
+          />
         ) : diff.error ? (
-          <div className="kbc-diff kbc-diff--error">Failed to load diff</div>
+          <div className="kbc-diff kbc-diff--error">
+            <StateCard
+              size="inline"
+              kind="degraded"
+              title="This file's changes did not load"
+              reason={(diff.error as Error).message}
+              actions={[{ label: "Try again", key: "retry-diff", onClick: () => void diff.refetch() }]}
+            />
+          </div>
         ) : parsed ? (
           <>
             <DiffFile

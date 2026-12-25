@@ -1081,6 +1081,25 @@ a MIXED prefix and a vim arm would fire the step twice. V76-R2c adds
 (expand all) on the same `z` prefix; uppercase `O`/`V` so they are not
 `z o`/`z v`.
 
+**Only a moved cursor scrolls, and a landing holds.** File bodies load as
+they near the view, so the page grows for seconds and every effect that
+depends on the parsed hunks runs once per file. `lib/diffLanding.ts` is the
+rule for who may scroll: `showCursor` lets the hunk cursor scroll when it
+moved, or once more when its hunk replaces the file head it stood on and the
+reader has not acted; `holdInPlace` keeps a linked thread, line or file at
+its place while the content around it settles, and ends at the reader's
+first wheel, touch, press or key. A link that names a place
+(`?finding=`/`?thread=`/`?line=`) wins over `?hunk=` and over the first-hunk
+scroll; one whose file the diff does not list opens that file on its own.
+A body that has not loaded keeps the room its counts predict
+(`lib/diffRoom.ts`). Do not add a bare `scrollIntoView` to an effect here:
+it will run again when the next file loads.
+
+**A thread with no row is drawn above the file.** A thread about a whole
+file, or on a line the shown hunks leave out, has no diff row to hang on.
+`threadsOffRows` (`lib/reviewComments.ts`) collects them and `DiffFile`
+renders them above the hunks, so nothing the page counts is invisible.
+
 **Collapse-on-tick (V76-R2c).** Ticking a hunk viewed (the K2a checkbox /
 `Space h`) collapses that hunk to its one-line strip (range · ± · thread
 count · "viewed"); ticking a FILE viewed collapses the whole file. Un-ticking
@@ -1110,7 +1129,12 @@ three status groups; mixing them into one folder walk would hide
 `lib/reviewFileTree.ts`'s `fileIconKind`, V80-F1 — a closed `lang` →
 `"doc"|"shell"|"config"|"generic"` mapping over the cached `GET
 /api/syntax` registry's `lang`, never a 2-letter mark). Paths are
-middle-truncated, never a leading ellipsis. On the MAP column (this
+middle-truncated, never a leading ellipsis. A folder that holds only one
+folder is one row with it (`compactFolders`: `app/models`), and THAT label
+gives way at its start, because its last folder is the one that matters.
+The tree is one tab stop; `j`/`k`, the arrows and Enter work inside it, and
+a file row holds a button (the name) beside its checkbox and badge rather
+than being one. On the MAP column (this
 page's own tree), click/Enter writes `?file=` and opens that file's diff
 in the center on its first hunk, staying on this page; `]f`/`[f` stay in
 sync with the tree cursor. The map pane is resized with the Desk's

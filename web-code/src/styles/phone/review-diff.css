@@ -173,6 +173,41 @@
     margin: 0;
   }
 
+  /* --- Hunk strip: one touch row. The range gives way first; labels of a busy hunk may take a second row. */
+  :root:root .kbc-rdiff .kbc-hunkstrip {
+    gap: 0;
+    min-height: var(--touch-min);
+    padding: 0;
+  }
+  :root:root .kbc-rdiff .kbc-hunkstrip__header {
+    flex: 1 1 8ch;
+    font-size: var(--fs-sm);
+  }
+  :root:root .kbc-rdiff .kbc-hunkstrip__stats {
+    padding: 0 var(--pad-1);
+    font-size: var(--fs-xs);
+    white-space: nowrap;
+  }
+  :root:root .kbc-rdiff .kbc-hunkstrip__chip {
+    margin-right: var(--pad-1);
+  }
+  :root:root .kbc-rdiff .kbc-hunkstrip__spacer {
+    display: none;
+  }
+  :root:root .kbc-rdiff .kbc-hunkstrip__fold,
+  :root:root .kbc-rdiff .kbc-hunkstrip__expand,
+  :root:root .kbc-rdiff .kbc-hunkstrip__viewed,
+  :root:root .kbc-rdiff .kbc-hunkstrip__turns {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+    padding: 0;
+    border-color: transparent;
+  }
+
   /* --- Line pill --------------------------------------------------------- */
   :root:root .kbc-diff-pill button {
     gap: var(--pad-1);

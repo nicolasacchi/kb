@@ -10,6 +10,7 @@ import RefTypeahead from "../components/RefTypeahead";
 import { useRangeDiff } from "../hooks/useRangeDiff";
 import { useRefs } from "../hooks/useRefs";
 import { rangeDiffUrl } from "../lib/codeUrl";
+import { LoadingRows } from "@kb/ui/LoadingRows";
 import { StateCard } from "@kb/ui/StateCard";
 import "../styles/history.css";
 
@@ -72,11 +73,11 @@ export default function RangeDiff() {
   }, [data]);
 
   return (
-    <div className="kbc-rangediff">
+    <div className="kbc-rangediff" id="main">
       <ReviewTabs />
       <PageHeader
         title="Range-diff"
-        lede="Which commits in two overlapping ranges — typically the same topic branch before/after a rebase or amend — are equal, modified, added, or removed relative to each other."
+        lede="What a rebase or an amend did to a branch: which commits are the same, changed, new or gone."
       />
       <form className="kbc-rangediff__head" onSubmit={onSubmit}>
         <RefTypeahead
@@ -114,19 +115,24 @@ export default function RangeDiff() {
 
       {!oldParam || !newParam ? (
         <div className="kbc-reader__hint" data-kbc-rangediff-empty>
-          Enter both an old and a new range — the same topic branch's two range endpoints, before and after a
-          rebase/amend (e.g. old <code>main..topic-v1</code>, new <code>main..topic-v2</code>).
+          Enter the branch as it was and as it is now, each as a range. For example old{" "}
+          <code>main..topic-v1</code> and new <code>main..topic-v2</code>.
         </div>
       ) : rangeDiff.isLoading ? (
-        <StateCard kind="loading" title="Loading range-diff…" />
+        <LoadingRows rows={8} rowHeight="32px" label="Loading the range-diff" />
       ) : rangeDiff.error ? (
-        <div className="kbc-reader__hint kbc-reader__hint--error">{(rangeDiff.error as Error).message}</div>
+        <StateCard
+          kind="degraded"
+          title="These ranges could not be compared"
+          reason={(rangeDiff.error as Error).message}
+          actions={[{ label: "Try again", key: "retry-rangediff", onClick: () => void rangeDiff.refetch() }]}
+        />
       ) : data ? (
         data.pairs.length === 0 ? (
           <EmptyState
             icon={<Icon.Branch />}
             title="No pairs"
-            hint="These two ranges have nothing to compare — double-check the range syntax on each side."
+            hint="These two ranges have no commits to compare. Check what you typed on each side."
           />
         ) : (
           <>
