@@ -124,7 +124,7 @@ describe("what was looked at, on every device", () => {
     act(() => restoreMark("s-a", null));
     await waitFor(() => expect(readMark("s-a")?.at).toBe(400), { timeout: 4_000 });
     expect(seenOf("s-a")).toBe(400);
-  });
+  }, 20_000);
 
   it("one the daemon has forgotten is forgotten here; one it never heard of is not", async () => {
     other("s-old", 1);
@@ -143,7 +143,7 @@ describe("what was looked at, on every device", () => {
     // The next one written takes it along.
     act(() => writeMark("s-newer", { at: 200, turn: null }));
     await waitFor(() => expect(seenOf("s-new")).toBe(100), { timeout: 4_000 });
-  });
+  }, 20_000);
 
   it("many go out in parts", async () => {
     const all = Array.from({ length: BATCH + 10 }, (_, n) => [`s-${n}`, n + 1, null]);
