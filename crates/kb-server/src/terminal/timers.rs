@@ -277,13 +277,28 @@ async fn ran(state: &Arc<KbHandles>, item: &TermLaunch, run: TermLaunchRun) {
     tell(state, item, &run).await;
 }
 
+fn went_wrong(outcome: Outcome) -> bool {
+    match outcome {
+        Outcome::Starting | Outcome::Sent => false,
+        Outcome::Unsent
+        | Outcome::Refused
+        | Outcome::Missed
+        | Outcome::Skipped
+        | Outcome::Interrupted => true,
+    }
+}
+
+/// Whether the last run of `item` went wrong and nobody has read that yet.
+pub(super) fn is_news(item: &TermLaunch) -> bool {
+    let last = item.last.as_ref();
+    last.is_some_and(|l| went_wrong(l.outcome) && l.seen != Some(true))
+}
+
 async fn tell(state: &Arc<KbHandles>, item: &TermLaunch, run: &TermLaunchRun) {
-    let started = match run.outcome {
-        Outcome::Starting | Outcome::Sent => return,
-        Outcome::Unsent => true,
-        Outcome::Refused | Outcome::Missed | Outcome::Skipped | Outcome::Interrupted => false,
-    };
-    super::push::tell_timer(state, &item.name, run.term.as_deref(), started).await;
+    if went_wrong(run.outcome) {
+        let unsent = run.outcome == Outcome::Unsent;
+        super::push::say_timer(state, &item.name, run.term.as_deref(), unsent).await;
+    }
 }
 
 // ---------------------------------------------------------------------------

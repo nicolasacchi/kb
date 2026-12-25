@@ -2866,7 +2866,8 @@ or switched off.
   across a stale read is raised once, when the terminal answers again.
   The optional system Notification (tab hidden)
   is gated on a browser-local opt-in that defaults to off, set by the **Notify me
-  when another terminal needs me** switch in Settings > Terminal. System
+  when another terminal needs me** switch in Settings > Terminal, and does not come
+  in the [quiet hours](#quiet-hours). System
   notifications use the `Notification` constructor only where it works: with no
   `Notification` API, or on Android Chrome (constructor throws) while
   [push messages](#push-messages) are off and there is no service worker, the
@@ -2951,11 +2952,49 @@ me**, off by default and set on each device.
 - **Service worker.** `/push-sw.js`, registered only when this is turned on. It
   shows messages and has no fetch handler: no page and no request goes through it.
 - **A saved launch with a timer** that did not start, or whose first prompt did not go,
-  sends a message with the name of the saved launch: nobody was there to see it.
+  sends a message with the name of the saved launch: nobody was there to see it. In
+  the [quiet hours](#quiet-hours) it waits for the message at their end, and is left
+  out there when you have read it on the Terminals page meanwhile.
 - **After a restart of the machine** one message says how many terminals can be
   reopened (see [After a restart of the machine](#after-a-restart-of-the-machine)).
 - **Where it is kept.** `term-push.json` in the state dir, with the daemon's signing
   key: a secret, not in a backup. After a restore every device turns it on again.
+
+#### Quiet hours
+
+**Quiet hours** in Settings > Terminal, off by default: from one time of day to
+another, in steps of a quarter of an hour, also over midnight, the same every day.
+Set on one device, they count on all of them.
+
+- **In these hours** a device gets no message, not even a silent one. Notifications
+  that an open page raises follow the same hours; toasts, badges, the title of the
+  tab and all that is drawn inside the page stay as they are.
+- **Which clock.** Each device's own. The browser says its time zone when it is
+  registered and again when kb is opened in another one; summer time is followed.
+  A device registered before this was kept goes by the daemon's clock until kb is
+  opened on it again. An end that the clock skips in spring is the moment it goes
+  on; one that it shows twice in autumn is the first.
+- **When they end** one message says what came in: "While it was quiet: 3 finished,
+  1 asks you something", with up to three names. It counts terminals, not turns.
+  A question that was answered, a terminal that was looked at since on any device,
+  one whose agent works again and one that was closed are left out; when nothing is
+  left, nothing is sent. A tap opens [To review](#to-review), or the terminal when
+  it is only one.
+- **When it cannot be sent then**, because the daemon is down or the network is
+  away, it goes out as soon as it can, up to three hours late. After that it is
+  dropped.
+- **Questions ring also at night** lets questions through; the end of a turn waits.
+- **This device always rings** leaves one device out of the quiet hours. It is
+  ticked on that device.
+- **Send a test** works in the quiet hours too, and says that it is quiet.
+- **What is kept** of the things that wait: per device the kind, the time and the
+  ids of the terminal and its session, at most 200, in the same private file. No
+  name and no text. A restart of the daemon keeps them. Whether something is still
+  news is looked at once a minute; a question answered in the last minute before a
+  restart of the daemon can be counted all the same.
+- **An older daemon** passes over the quiet hours and sends at any hour. When it
+  writes the file, because a device was added or removed, they are off again
+  afterwards; the devices stay.
 
 ### Files and Keep in kb
 
@@ -3251,7 +3290,9 @@ browser-local preferences described above: the phone direct-typing checkbox
 **Notify me when another terminal needs me** switch (default off; it asks the
 browser for permission from the click and stores the choice only when granted).
 It also holds a **Command palette shortcut (this browser)** select (Alt+K by default,
-a short list of other safe Alt chords, or Off). Nothing in it is sent to the daemon.
+a short list of other safe Alt chords, or Off). None of these is sent to the daemon.
+Below them are the [push messages](#push-messages) and the [quiet hours](#quiet-hours),
+which the daemon keeps.
 
 ## Security model
 

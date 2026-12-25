@@ -301,6 +301,7 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | POST | `/api/term-prompts/{project}/{item}/send` | `terminal::prompts::send` |
 | GET | `/api/term-push` | `terminal::push::list` |
 | POST | `/api/term-push` | `terminal::push::add` |
+| PUT | `/api/term-push/quiet` | `terminal::push::set_quiet` |
 | DELETE | `/api/term-push/{id}` | `terminal::push::delete` |
 | POST | `/api/term-push/{id}/test` | `terminal::push::test` |
 | GET | `/api/terms` | `routes::terms::list` |

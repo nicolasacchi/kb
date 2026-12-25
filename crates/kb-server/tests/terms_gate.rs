@@ -3669,8 +3669,9 @@ async fn term_launches_emit_exactly_one_text_free_event_per_durable_mutation() {
 }
 
 // ---------------------------------------------------------------------------
-// The devices that get push messages — `/api/term-push[/{id}[/test]]`. Same
-// gate; registering one dials neither the runner nor a push service.
+// The devices that get push messages — `/api/term-push[/{id}[/test]]` and the
+// quiet hours, `/api/term-push/quiet`. Same gate; registering one dials neither
+// the runner nor a push service.
 // ---------------------------------------------------------------------------
 
 const TP_ITEM: &str = "d_0123456789ab";
@@ -3699,7 +3700,9 @@ fn tp_req(
         .header("Content-Type", "application/json")
 }
 
-/// The four routes as `(method, suffix, body)`, each otherwise acceptable.
+const TP_NIGHT: &str = r#"{"on":true,"from":1380,"to":420,"questions":false}"#;
+
+/// The five routes as `(method, suffix, body)`, each otherwise acceptable.
 fn tp_routes() -> Vec<(reqwest::Method, String, String)> {
     vec![
         (reqwest::Method::GET, String::new(), String::new()),
@@ -3708,6 +3711,7 @@ fn tp_routes() -> Vec<(reqwest::Method, String, String)> {
             String::new(),
             tp_body(TP_ENDPOINT, false),
         ),
+        (reqwest::Method::PUT, "/quiet".into(), TP_NIGHT.into()),
         (
             reqwest::Method::DELETE,
             format!("/{TP_ITEM}"),
@@ -3829,6 +3833,89 @@ async fn term_push_registers_a_browser_once_and_never_tells_its_address() {
     let (status, text) = body_text(resp).await;
     assert_eq!(status, 404);
     assert_problem(&text, "push-device-not-found");
+    assert_eq!(fake.conns.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn quiet_hours_are_one_setting_for_every_device() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path(), Default::default());
+    let (_tmp, addr) = boot(enabled_terminal(), &fake, false).await;
+    let c = client();
+    let put = |if_match: Option<&str>, body: &str| {
+        let mut req = tp_req(&c, reqwest::Method::PUT, addr, "/quiet").body(body.to_string());
+        if let Some(rev) = if_match {
+            req = req.header("If-Match", rev);
+        }
+        req.send()
+    };
+    let list = || async {
+        let resp = tp_req(&c, reqwest::Method::GET, addr, "")
+            .send()
+            .await
+            .unwrap();
+        resp.json::<serde_json::Value>().await.unwrap()
+    };
+    assert_eq!(
+        list().await["quiet"],
+        serde_json::json!({"rev": 0, "on": false, "from": 1380, "to": 420, "questions": false}),
+        "off until somebody turns them on"
+    );
+    let mut stream = c
+        .get(format!("{}/api/events?types=term.quiet", base_url(addr)))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stream.status().as_u16(), 200);
+
+    let odd = r#"{"on":true,"from":1385,"to":420,"questions":false}"#;
+    let longer = r#"{"on":true,"from":1380,"to":480,"questions":true}"#;
+    for (if_match, body, want, urn) in [
+        (None, TP_NIGHT, 428, "precondition-required"),
+        (Some("\"0\""), odd, 400, "bad-quiet-hours"),
+        (Some("\"0\""), TP_NIGHT, 200, ""),
+        (Some("\"0\""), longer, 412, "quiet-hours-stale"),
+        // The same again changes nothing.
+        (Some("\"1\""), TP_NIGHT, 200, ""),
+        (Some("\"1\""), longer, 200, ""),
+    ] {
+        let (status, text) = body_text(put(if_match, body).await.unwrap()).await;
+        assert_eq!(status, want, "{if_match:?} {body}: {text}");
+        if want != 200 {
+            assert_problem(&text, urn);
+        }
+    }
+    assert_eq!(
+        list().await["quiet"],
+        serde_json::json!({"rev": 2, "on": true, "from": 1380, "to": 480, "questions": true})
+    );
+
+    let mut raw = String::new();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !(raw.contains("\"rev\":2") && raw.ends_with("\n\n")) {
+        match tokio::time::timeout_at(deadline, stream.chunk()).await {
+            Ok(Ok(Some(b))) => raw.push_str(&String::from_utf8_lossy(&b)),
+            other => panic!("the stream ended early ({other:?}): {raw}"),
+        }
+    }
+    let revs: Vec<serde_json::Value> = raw
+        .lines()
+        .filter_map(|line| line.strip_prefix("data:"))
+        .filter_map(|data| serde_json::from_str::<serde_json::Value>(data.trim()).ok())
+        .map(|event| event["payload"].clone())
+        .filter(|payload| payload["rev"].is_number())
+        .collect();
+    let want = [serde_json::json!({"rev": 1}), serde_json::json!({"rev": 2})];
+    assert_eq!(revs, want, "one event per change: {raw}");
+
+    // A device says its zone, and whether it is left out of them.
+    let known = tp_body(TP_ENDPOINT, false);
+    let mut device: serde_json::Value = serde_json::from_str(&known).unwrap();
+    device["zone"] = "Europe/Rome".into();
+    device["always"] = true.into();
+    let add = tp_req(&c, reqwest::Method::POST, addr, "").body(device.to_string());
+    assert_eq!(add.send().await.unwrap().status().as_u16(), 200);
+    assert_eq!(list().await["devices"][0]["always"], true);
     assert_eq!(fake.conns.load(Ordering::SeqCst), 0);
 }
 

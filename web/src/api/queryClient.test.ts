@@ -325,6 +325,11 @@ describe("SSE → TanStack invalidation bridge (invariant #23)", () => {
     queryClient.removeQueries({ queryKey: ["term", "looked"] });
   });
 
+  it("term.quiet reads the push devices again, with the quiet hours in them", () => {
+    emit("term.quiet", { rev: 3 });
+    expect(keys()).toEqual([["term", "push"]]);
+  });
+
   // PQUI — a project's queue event invalidates that project's queue only, and the marked messages of all of them.
   it("term.prompts invalidates exactly [\"term\", \"prompts\", project] and the marked messages", () => {
     emit("term.prompts", { project: "demo", rev: 3 });
