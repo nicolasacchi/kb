@@ -19,7 +19,7 @@ import { useSessionCard } from "../../hooks/useSessionCard";
 import { launchBody } from "../../lib/termLaunch";
 import { toast } from "../../lib/toast";
 import { buildHubUrl } from "../hub/termHub";
-import { formatBytes, formatIdle, pauseCopy } from "./pauseCopy";
+import { formatBytes, formatIdle, formatWhen, pauseCopy } from "./pauseCopy";
 import { canResume, canStartFresh, endedKind, type EndedKind } from "./pauseModel";
 import { resumeFailureText, runResume, useTermMemory } from "./usePause";
 import "./pause.css";
@@ -43,6 +43,8 @@ export function reasonText(term: Pick<TermRow, "ended">): string {
       return pauseCopy.reasonManual(formatBytes(e.freed_bytes_est));
     case "oom_kill":
       return pauseCopy.reasonKilled(formatBytes(e.memory?.peak_bytes ?? e.memory?.anon_bytes));
+    case "host_restart":
+      return pauseCopy.reasonRestarted(formatWhen(e.at_unix, Date.now()));
     case "signal":
       return pauseCopy.reasonExited("was stopped by a signal");
     case "failed":
@@ -108,7 +110,7 @@ export function EndedCard({ term, name, sessionId, hubHref = buildHubUrl({}), on
 
   const remove = async (): Promise<void> => {
     if (confirm === null || busy) return;
-    const ok = await confirm({ title: pauseCopy.removeTitle, body: pauseCopy.removeBody, confirmLabel: pauseCopy.removeConfirm });
+    const ok = await confirm({ title: kind === "paused" ? pauseCopy.removeTitle : pauseCopy.removeTitleEnded, body: pauseCopy.removeBody, confirmLabel: pauseCopy.removeConfirm });
     if (!ok) return;
     try {
       await killTerm(term.id);
@@ -138,10 +140,14 @@ export function EndedCard({ term, name, sessionId, hubHref = buildHubUrl({}), on
   return (
     <section className={`kb-pausecard kb-pausecard--${kind}`} data-testid="pause-card" data-kind={kind} data-reason={e.reason} aria-labelledby={titleId}>
       <div className="kb-pausecard__announce" role="status" aria-live="polite" data-testid="pause-card-announce">
-        {kind === "ended" && offerResume ? pauseCopy.announceEndedResumable : pauseCopy.announce[kind]}
+        {offerResume && kind === "ended"
+          ? pauseCopy.announceEndedResumable
+          : offerResume && kind === "restarted"
+            ? pauseCopy.announceRestartedResumable
+            : pauseCopy.announce[kind]}
       </div>
       <div className="kb-pausecard__icon" aria-hidden="true">
-        {kind === "paused" ? <Icon.Pause /> : <Icon.Warn />}
+        {kind === "paused" ? <Icon.Pause /> : kind === "restarted" ? <Icon.Refresh /> : <Icon.Warn />}
       </div>
       <h2 className="kb-pausecard__title" id={titleId}>
         {pauseCopy.cardTitle[kind]}

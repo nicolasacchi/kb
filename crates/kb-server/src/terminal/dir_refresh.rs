@@ -215,6 +215,7 @@ where
                 now,
                 Some(started),
             );
+            crate::terminal::open_terms::note_list(state, &data, now);
             crate::terminal::events::emit_bound(state, &bound.unwrap_or_default(), now);
             crate::terminal::events::end_sessions_from_list(state, &data, now);
         }

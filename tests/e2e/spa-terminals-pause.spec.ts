@@ -109,6 +109,36 @@ test.describe("BPH-S3 hub", () => {
   });
 });
 
+test.describe("after a restart of the machine", () => {
+  test("the terminals that ran stand on top and come back with one press, one after the other", async ({ page }) => {
+    await installFakeTerminal(page, { total: 300, seedLines: 100 });
+    const IDS = ["feed0007", "feed0008"];
+    const back: string[] = [];
+    await page.route("**/api/terms", (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      const terms = IDS.map((t) =>
+        back.includes(t) ? { ...goldenRow("live_with_memory"), id: t, session_id: `sid-${t}` } : fresh("host_restart_ledger_only", { id: t, label: `job ${t}` }),
+      );
+      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ terms }) });
+    });
+    await page.route("**/api/terms/memory", (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(memory()) }));
+    await page.route("**/api/terms/*/resume", (route) => {
+      back.push(new URL(route.request().url()).pathname.split("/")[3]);
+      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(goldenReply("resume_ok").body) });
+    });
+    await page.goto(`${BASE}/terminals`);
+    const group = page.locator(id("hub-restarted"));
+    await expect(group).toContainText("Running when the machine restarted (2)", { timeout: 20_000 });
+    await expect(group).toContainText("job feed0007");
+    // Above every project, and not swept up by "Clear completed".
+    await expect(page.locator(id("hub-clear-ended"))).toHaveCount(0);
+    await group.locator(id("hub-reopen-all")).click();
+    await expect.poll(() => [...back].sort()).toEqual(IDS);
+    await expect(group).toHaveCount(0);
+    await expect(page.locator(id("hub-item"))).toHaveCount(2);
+  });
+});
+
 test.describe("BPH-S3 ended card", () => {
   test("Resume lands on the same URL and swaps the card for the terminal", async ({ page }) => {
     await installFakeTerminal(page, { total: 300, seedLines: 100 });

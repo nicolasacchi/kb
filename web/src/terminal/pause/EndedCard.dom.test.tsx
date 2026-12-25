@@ -141,6 +141,15 @@ describe("ended with a resumable session", () => {
     expect(screen.getByTestId("pause-card-announce").textContent).toBe("Session ended, resume available");
     expect(screen.queryByText(/out-of-memory/)).toBeNull();
   });
+  it("one the restart of the machine took says so and offers Resume", () => {
+    mount(term(ended({ reason: "host_restart", by: "host", at_unix: Math.floor(new Date(2025, 0, 2, 9, 5).getTime() / 1000) })));
+    expect(screen.getByRole("heading").textContent).toBe("The machine restarted");
+    expect(screen.getByTestId("pause-card-reason").textContent).toBe(
+      "It was running when the machine restarted (Jan 2, 09:05). A server or a build that ran inside it does not come back.",
+    );
+    expect(screen.getByTestId("pause-card-resume")).toBeTruthy();
+    expect(screen.getByTestId("pause-card-announce").textContent).toBe("The machine restarted, resume available");
+  });
   it("a plain exit never offers Resume even when the wire says it could", () => {
     mount(term(ended({ reason: "exited", exit_status: 0 })));
     expect(screen.queryByTestId("pause-card-resume")).toBeNull();

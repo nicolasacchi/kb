@@ -73,6 +73,12 @@ describe("terms-pause-v1 golden", () => {
     expect(sig.ended?.reason).toBe("signal");
     expect(canResume(sig)).toBe(false);
   });
+  it("a terminal a restart of the machine took keeps its label and pin and can be resumed", () => {
+    const r = decoded("host_restart_ledger_only");
+    expect(r.ended?.reason).toBe("host_restart");
+    expect([r.label, r.pinned]).toEqual(["tests", true]);
+    expect(canResume(r)).toBe(true);
+  });
   it("a row nothing was recorded for is Ended with no Resume", () => {
     const r = decoded("nothing_recorded_is_unknown");
     expect(r.ended?.reason).toBe("unknown");

@@ -73,6 +73,7 @@ describe("the kind of a row is the reason, never a missing process", () => {
     expect(endedKind(term("a", { ended: ended({ reason: "paused_memory" }) }))).toBe("paused");
     expect(endedKind(term("a", { ended: ended({ reason: "paused_manual" }) }))).toBe("paused");
     expect(endedKind(term("a", { ended: ended({ reason: "oom_kill" }) }))).toBe("killed");
+    expect(endedKind(term("a", { ended: ended({ reason: "host_restart" }) }))).toBe("restarted");
     for (const reason of ["exited", "signal", "failed", "unknown"] as const) {
       expect(endedKind(term("a", { ended: ended({ reason }) }))).toBe("ended");
     }
@@ -80,7 +81,7 @@ describe("the kind of a row is the reason, never a missing process", () => {
   it("Resume is offered whenever resume is available, except after a plain exit", () => {
     expect(canResume(term("a", { ended: ended() }))).toBe(true);
     expect(canResume(term("a", { ended: ended({ reason: "oom_kill" }) }))).toBe(true);
-    for (const reason of ["signal", "failed", "unknown"] as const) {
+    for (const reason of ["signal", "failed", "host_restart", "unknown"] as const) {
       expect(canResume(term("a", { ended: ended({ reason }) }))).toBe(true);
     }
     expect(canResume(term("a", { ended: ended({ reason: "exited" }) }))).toBe(false);
@@ -105,14 +106,18 @@ describe("the kind of a row is the reason, never a missing process", () => {
 describe("rows", () => {
   it("the line of a paused and of a killed row", () => {
     const at = Math.floor(new Date(2026, 11, 23, 14, 20).getTime() / 1000);
-    expect(endedLine(term("a", { ended: ended({ at_unix: at, idle_secs: 7800, freed_bytes_est: 4.5 * GB }) }))).toBe(
+    const now = at * 1000 + 60_000;
+    expect(endedLine(term("a", { ended: ended({ at_unix: at, idle_secs: 7800, freed_bytes_est: 4.5 * GB }) }), now)).toBe(
       "Paused 14:20 · idle 2 h 10 min · freed about 4.5 GB",
     );
-    expect(endedLine(term("a", { ended: ended({ reason: "oom_kill", at_unix: at, memory: { peak_bytes: 6.1 * GB, anon_bytes: 0, swap_bytes: 0 } }) }))).toBe(
+    expect(endedLine(term("a", { ended: ended({ reason: "oom_kill", at_unix: at, memory: { peak_bytes: 6.1 * GB, anon_bytes: 0, swap_bytes: 0 } }) }), now)).toBe(
       "Stopped by the out-of-memory killer 14:20 · was using 6.1 GB",
     );
-    expect(endedLine(term("a"))).toBeNull();
-    expect(endedLine(term("a", { ended: ended({ reason: "exited" }) }))).toBeNull();
+    const restarted = term("a", { ended: ended({ reason: "host_restart", at_unix: at }) });
+    expect(endedLine(restarted, now)).toBe("Ended when the machine restarted, 14:20");
+    expect(endedLine(restarted, now + 86_400_000)).toBe("Ended when the machine restarted, Dec 23, 14:20");
+    expect(endedLine(term("a"), now)).toBeNull();
+    expect(endedLine(term("a", { ended: ended({ reason: "exited" }) }), now)).toBeNull();
   });
   it("an ended row is in the Ended tier whatever the pane says, newest ended first", () => {
     const rows = hub([
@@ -123,12 +128,13 @@ describe("rows", () => {
     expect(rows.map((r) => r.term.id)).toEqual(["live", "new", "old"]);
     expect(rows.every((r) => (r.term.ended !== undefined) === isEndedRow(r))).toBe(true);
   });
-  it("four groups, each in order; legacy ended rows stay in Ended", () => {
+  it("every group in its order; legacy ended rows stay in Ended", () => {
     const rows = hub([
       term("live"),
       term("p1", { ended: ended({ at_unix: 10 }) }),
       term("p2", { ended: ended({ at_unix: 20 }) }),
       term("k", { ended: ended({ reason: "oom_kill" }) }),
+      term("r", { ended: ended({ reason: "host_restart" }) }),
       term("dead", { pane_dead: true }),
       term("exited", { ended: ended({ reason: "exited" }) }),
     ]);
@@ -136,6 +142,7 @@ describe("rows", () => {
     expect(g.live.map((r) => r.term.id)).toEqual(["live"]);
     expect(g.paused.map((r) => r.term.id)).toEqual(["p2", "p1"]);
     expect(g.killed.map((r) => r.term.id)).toEqual(["k"]);
+    expect(g.restarted.map((r) => r.term.id)).toEqual(["r"]);
     expect(g.ended.map((r) => r.term.id).sort()).toEqual(["dead", "exited"]);
   });
   it("the paused group opens while any row is under 24 h old", () => {

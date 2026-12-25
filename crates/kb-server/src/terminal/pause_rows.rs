@@ -156,10 +156,27 @@ fn fill_identity(item: &mut TermItem, rec: &TermRecord) {
     if item.renderer.is_none() {
         item.renderer = rec.renderer.clone();
     }
+    if !item.extra.contains_key("label") {
+        put_meta(&mut item.extra, rec);
+    }
+}
+
+/// The label and the pin a terminal had. They were options of its holder, so
+/// the runner cannot say them any more.
+fn put_meta(extra: &mut serde_json::Map<String, serde_json::Value>, rec: &TermRecord) {
+    if let Some(label) = &rec.label {
+        let label = Some(label).filter(|l| !l.is_empty());
+        extra.insert("label".to_string(), serde_json::json!(label));
+    }
+    if let Some(pinned) = rec.pinned {
+        extra.insert("pinned".to_string(), serde_json::json!(pinned));
+    }
 }
 
 /// A row for an id only the ledger still knows (the runner lost it).
 fn ledger_only_item(rec: &TermRecord, ended: TermEnded) -> TermItem {
+    let mut extra = serde_json::Map::new();
+    put_meta(&mut extra, rec);
     TermItem {
         id: rec.term.clone(),
         harness: rec.harness.clone(),
@@ -188,7 +205,7 @@ fn ledger_only_item(rec: &TermRecord, ended: TermEnded) -> TermItem {
         unresponsive: None,
         // A terminal the runner lost has no grid any browser could hold.
         grid_browser: None,
-        extra: serde_json::Map::new(),
+        extra,
     }
 }
 
@@ -382,7 +399,7 @@ mod tests {
             assert_eq!(out[0], case["row"], "{name}");
             checked += 1;
         }
-        assert_eq!(checked, 9);
+        assert_eq!(checked, 10);
     }
 
     /// The same row must come out when the ledger has nothing and the runner's

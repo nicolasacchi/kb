@@ -329,6 +329,12 @@ impl KbPaths {
             .join(format!("ledger.{generation}.jsonl"))
     }
 
+    /// `<state>/term-open.json` — the terminals that run on this machine now
+    /// (`kb-term-open/1`), read once after a restart of it.
+    pub fn term_open_file(&self) -> PathBuf {
+        self.state.join("term-open.json")
+    }
+
     /// `<state>/guest/` — the guest tier's daemon-wide state (GCONF): the
     /// acts ledger (`acts.jsonl` plus rotated archives) and the drop store.
     /// A persistent state member: packed into backups.
@@ -574,6 +580,8 @@ impl KbPaths {
                 Daemon,
                 Persistent(Copy),
             ),
+            // Not packed: it says what runs on this machine at this moment.
+            member("term-open.json", self.term_open_file(), Daemon, Regenerable),
             member("guest", self.guest_dir(), Daemon, Persistent(Copy)),
             // The access log: an operational audit window. Kept across
             // restarts (nothing deletes it), never packed, never an input of

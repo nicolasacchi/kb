@@ -59,9 +59,9 @@ function sameProps(a: HubItemProps, b: HubItemProps): boolean {
 
 export const HubItem = memo(function HubItem({ row, now, phone, onBusy, offHint = false }: HubItemProps): ReactElement {
   const { term, activity } = row;
-  // BPH-S3: a paused or killed row says what happened in words and offers Resume; any other row is unchanged.
+  // BPH-S3: a paused, killed or restarted row says what happened in words and offers Resume; any other row is unchanged.
   const kind = endedKind(term);
-  const pauseLine = kind === "paused" || kind === "killed" ? endedLine(term) : null;
+  const pauseLine = endedLine(term, now);
   const { run } = row;
   const { headline } = activity;
   // While the row shows its answers it says more than the preview, which would lie over them.

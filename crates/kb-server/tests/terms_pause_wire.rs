@@ -293,9 +293,8 @@ async fn removing_an_ended_row_writes_the_ledger_remove_row() {
     let before: serde_json::Value = get_terms(addr).send().await.unwrap().json().await.unwrap();
     assert!(row_of(&before, "c0ffee01").is_some());
     let resp = post(addr, "/api/terms/c0ffee01/kill").send().await.unwrap();
-    // The runner has no such terminal: its own answer is relayed, and the
-    // ledger row is still cleared.
-    assert_eq!(resp.status().as_u16(), 404);
+    // The runner has no such terminal: the ledger's row was all there was.
+    assert_eq!(resp.status().as_u16(), 200);
     let after: serde_json::Value = get_terms(addr).send().await.unwrap().json().await.unwrap();
     assert!(
         row_of(&after, "c0ffee01").is_none(),
@@ -505,4 +504,102 @@ async fn pause_refuses_a_shell_and_an_unknown_terminal_and_a_bad_body() {
         .await
         .unwrap();
     assert_eq!(resp.status().as_u16(), 403);
+}
+
+/// The machine restarted while two terminals ran: the runner knows nothing of
+/// them any more, and the note the daemon kept makes them rows that say so and
+/// come back under their own id, with the name and the pin they had.
+#[tokio::test]
+async fn terminals_that_ran_when_the_machine_restarted_can_be_reopened() {
+    let mut replies = HashMap::new();
+    replies.insert("list".to_string(), list_reply(&[]));
+    replies.insert("launch".to_string(), runner_row("launch_reply").to_string());
+    replies.insert(
+        "set_meta".to_string(),
+        serde_json::json!({"status": "ok", "data": {"label": "tests", "pinned": true}}).to_string(),
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path(), replies);
+    let note = |paths: &KbPaths| {
+        std::fs::create_dir_all(&paths.state).unwrap();
+        let term = |id: &str, more: serde_json::Value| {
+            let mut t = serde_json::json!({
+                "id": id, "harness": "omp", "cwd": "/work/proj", "started_unix": 1_766_470_000,
+            });
+            t.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            t
+        };
+        std::fs::write(
+            paths.term_open_file(),
+            serde_json::json!({
+                "schema": "kb-term-open/1", "boot": "an-earlier-boot", "at": 1_766_499_000,
+                "terms": [
+                    term("feed0007", serde_json::json!({
+                        "session_id": "sid-7", "label": "tests", "pinned": true,
+                    })),
+                    term("feed0008", serde_json::json!({})),
+                ],
+            })
+            .to_string(),
+        )
+        .unwrap();
+    };
+    let (t, addr) = boot(&fake, note).await;
+
+    let mut body = serde_json::Value::Null;
+    for _ in 0..100 {
+        body = get_terms(addr).send().await.unwrap().json().await.unwrap();
+        if row_of(&body, "feed0008").is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+    let row = row_of(&body, "feed0007").unwrap_or_else(|| panic!("{body}"));
+    assert_eq!(row["ended"]["reason"], "host_restart", "{row}");
+    assert_eq!(row["ended"]["by"], "host");
+    assert_eq!(row["ended"]["resume"]["available"], true);
+    assert_eq!(
+        (&row["label"], &row["pinned"]),
+        (&"tests".into(), &true.into())
+    );
+    let row = row_of(&body, "feed0008").unwrap();
+    assert_eq!(row["ended"]["resume"]["unavailable"], "no_sid", "{row}");
+
+    // The note is of this boot now, and names nothing: no second report.
+    let file = walk(t.path())
+        .into_iter()
+        .find(|p| p.file_name().is_some_and(|n| n == "term-open.json"))
+        .expect("the note is there");
+    let mut now = serde_json::Value::Null;
+    for _ in 0..100 {
+        now = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        if now["boot"] != "an-earlier-boot" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+    assert_ne!(now["boot"], "an-earlier-boot");
+    assert_eq!(now["terms"], serde_json::json!([]));
+
+    let resp = post(addr, "/api/terms/feed0007/resume")
+        .header("content-type", "application/json")
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 200);
+    let reqs = fake.reqs.lock().unwrap().clone();
+    let of = |op: &str| {
+        reqs.iter()
+            .find(|r| r["op"] == op)
+            .unwrap_or_else(|| panic!("no {op} in {reqs:?}"))
+    };
+    assert_eq!(of("launch")["id"], "feed0007");
+    assert_eq!(of("launch")["resume_sid"], "sid-7");
+    assert_eq!(of("launch")["cwd"], "/work/proj");
+    assert_eq!(of("set_meta")["id"], "feed0007");
+    assert_eq!(of("set_meta")["label"], "tests");
+    assert_eq!(of("set_meta")["pinned"], true);
 }

@@ -2,6 +2,7 @@
 //!
 //! Every [`TICK`] seconds, while the terminal tier is enabled:
 //!
+//! 0. [`super::open_terms::tick`] keeps the note of what runs, in every mode;
 //! 1. the ended tick (every [`ENDED_EVERY`] seconds) reads the runner's exit
 //!    records, writes one `ended_seen` row per new record and emits the single
 //!    `term.ended` with its `reason`/`by`; it also sweeps the retention and
@@ -82,6 +83,7 @@ pub(crate) async fn tick(state: &Arc<KbHandles>) {
     if ledger(state).await.is_none() {
         return;
     }
+    crate::terminal::open_terms::tick(state, now).await;
     if p.mode == PauseMode::Off {
         // The kill switch: nothing is decided, nothing is planned, and the
         // monitor forgets so a later `on` starts from calm.
@@ -104,9 +106,9 @@ pub(crate) async fn tick(state: &Arc<KbHandles>) {
         for id in stale {
             cancel_planned(state, &id, "mode off").await;
         }
-        // `off` decides and announces nothing, and never asks the runner on its
-        // own, except to keep the exit records of a terminal the ledger already
-        // knows (a manual pause) in step.
+        // `off` decides and announces nothing, and asks the runner for its exit
+        // records only to keep a terminal the ledger already knows (a manual
+        // pause) in step.
         if knows_a_terminal(state) {
             ended_tick(state, now, &p).await;
         }

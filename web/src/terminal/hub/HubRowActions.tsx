@@ -82,8 +82,8 @@ export function HubRowActions({
   const doPause = (): Promise<void> =>
     pauseCtl.pause(term, { state: row.live?.state ?? null, blocked: row.live?.blocked === true });
   const openConversation = (): void => void navigate(`/sessions/${encodeURIComponent(convSid ?? "")}`);
-  const showConversation = (kind === "paused" || kind === "killed") && convSid !== null;
-  // A resumable paused/killed row restarts through Resume, not through the old Restart.
+  const showConversation = kind !== null && kind !== "ended" && convSid !== null;
+  // A resumable row restarts through Resume, not through the old Restart.
   const showRestart = ended && !resumable;
   const endWord = acts.remove ? "Remove" : "End";
   const phone = useIsMobile();

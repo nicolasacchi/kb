@@ -67,6 +67,16 @@ describe("a push message", () => {
     expect(showNotification.mock.calls[0][1]).toMatchObject({ body: "demo", tag: "kb-term-t1", data: { term: "t1" } });
   });
 
+  it("after a restart it says how many terminals can be reopened, also over a page in use", async () => {
+    pages = [page("/search", true)];
+    for (const count of [6, 1, undefined]) await push({ v: 1, kind: "restarted", count, name: "", project: "" });
+    expect(showNotification.mock.calls.map((c) => c[0])).toEqual([
+      "The machine restarted: 6 terminals can be reopened",
+      "The machine restarted: 1 terminal can be reopened",
+      "The machine restarted: its terminals can be reopened",
+    ]);
+  });
+
   it("a page in use says it itself, except where a browser wants every message shown", async () => {
     pages = [page("/terminals", true)];
     const asks = { v: 1, kind: "asks", term: "t1", name: "n", project: "p" };

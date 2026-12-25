@@ -5,6 +5,8 @@
 //! to the daemon ([`store`]). [`spawn`] follows `session.state`, the same facts
 //! the open page works on, and sends one message when a session in a terminal
 //! asks something, and, where the device wants that too, when its turn ends.
+//! After a restart of the machine it sends one that says how many terminals can
+//! be reopened.
 //!
 //! * A message says a kind, the terminal's id, its name and its project. Never
 //!   the question, a command, an answer or any other text of the session.
@@ -32,6 +34,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Extension;
 use kb_core::paths::KbPaths;
 use kb_core::sessions::live::LiveState;
+use kb_core::terminal_pause::wire::TermEndReason;
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::task::{JoinHandle, JoinSet};
@@ -41,6 +44,7 @@ use super::prompts::{bad_request, no_store, parse_body, problem};
 use super::wire::{RunnerReply, RunnerRequest};
 use crate::middleware::Identity;
 use crate::state::KbHandles;
+use crypto::Sender;
 use send::{Delivery, Outcome, Reach};
 use store::{Book, Device, NewDevice, StoreError};
 
@@ -144,9 +148,12 @@ pub struct TermPushTest {
 struct Message<'a> {
     v: u8,
     kind: Kind,
-    /// Absent in a test.
+    /// Absent in a test and after a restart.
     #[serde(skip_serializing_if = "Option::is_none")]
     term: Option<&'a str>,
+    /// After a restart: how many terminals can be reopened.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    count: Option<usize>,
     name: String,
     project: String,
 }
@@ -156,6 +163,7 @@ struct Message<'a> {
 enum Kind {
     Asks,
     Finished,
+    Restarted,
     Test,
 }
 
@@ -243,6 +251,7 @@ pub(crate) fn spawn(state: Arc<KbHandles>) -> JoinHandle<()> {
     tokio::spawn(async move {
         let mut seen = Seen::default();
         let mut waiting = JoinSet::new();
+        let mut restart_told = false;
         loop {
             let env = tokio::select! {
                 _ = shutdown.wait_for(|&d| d) => break,
@@ -256,6 +265,16 @@ pub(crate) fn spawn(state: Arc<KbHandles>) -> JoinHandle<()> {
                     Err(RecvError::Closed) => break,
                 },
             };
+            if env.type_ == "term.ended" && !restart_told && is_restart(&env.payload) {
+                // The terminals of a restart end in one burst, once in the
+                // daemon's life: the message waits for all of them.
+                restart_told = true;
+                let owner = Arc::clone(&state);
+                waiting.spawn(async move {
+                    tokio::time::sleep(SETTLE).await;
+                    tell_restarted(&owner).await;
+                });
+            }
             if env.type_ != "session.state" {
                 continue;
             }
@@ -282,7 +301,7 @@ fn still_true(state: &KbHandles, news: &News) -> Option<String> {
     let holds = match news.kind {
         Kind::Asks => gate.blocked,
         Kind::Finished => !gate.blocked && gate.state == Some(LiveState::Waiting),
-        Kind::Test => false,
+        Kind::Restarted | Kind::Test => false,
     };
     holds.then_some(term)
 }
@@ -308,26 +327,70 @@ async fn tell(state: &Arc<KbHandles>, news: News) {
         v: 1,
         kind: news.kind,
         term: Some(&term),
+        count: None,
         name: clip(&name_of(state, &term, &news.session).await, NAME_CHARS),
         project: clip(&news.project, PROJECT_CHARS),
     };
-    let Ok(message) = serde_json::to_vec(&message) else {
+    let delivery = Delivery {
+        keep_secs: match news.kind {
+            Kind::Asks => KEEP_ASK_SECS,
+            _ => KEEP_FINISHED_SECS,
+        },
+        topic: &term,
+    };
+    post(state, &sender, devices, &message, delivery).await;
+}
+
+fn is_restart(payload: &serde_json::Value) -> bool {
+    payload.get("reason").and_then(|r| r.as_str()) == Some(TermEndReason::HostRestart.as_str())
+}
+
+/// Every device that gets messages hears of a restart: nothing runs until
+/// somebody reopens the terminals.
+async fn tell_restarted(state: &Arc<KbHandles>) {
+    let count = super::pause::view(state)
+        .records()
+        .filter_map(|r| r.ended_wire())
+        .filter(|e| e.reason == TermEndReason::HostRestart && e.resume.available)
+        .count();
+    if count == 0 {
+        return;
+    }
+    let Ok(Ok(Some(Book { sender, devices }))) = with_file(state, store::read).await else {
         return;
     };
-    let keep_secs = match news.kind {
-        Kind::Asks => KEEP_ASK_SECS,
-        _ => KEEP_FINISHED_SECS,
+    let message = Message {
+        v: 1,
+        kind: Kind::Restarted,
+        term: None,
+        count: Some(count),
+        name: String::new(),
+        project: String::new(),
+    };
+    let delivery = Delivery {
+        keep_secs: KEEP_ASK_SECS,
+        topic: "restarted",
+    };
+    post(state, &sender, devices, &message, delivery).await;
+}
+
+/// One message to each device. A device whose subscription is over is forgotten.
+async fn post(
+    state: &Arc<KbHandles>,
+    sender: &Sender,
+    devices: Vec<Device>,
+    message: &Message<'_>,
+    delivery: Delivery<'_>,
+) {
+    let Ok(message) = serde_json::to_vec(message) else {
+        return;
     };
     let now = now_unix();
     let mut sends = Vec::with_capacity(devices.len());
     for device in &devices {
-        let delivery = Delivery {
-            keep_secs,
-            topic: &term,
-        };
         sends.push(send::send(
             device,
-            &sender,
+            sender,
             &message,
             delivery,
             now,
@@ -559,6 +622,7 @@ pub async fn test(
         v: 1,
         kind: Kind::Test,
         term: None,
+        count: None,
         name: String::new(),
         project: String::new(),
     };
@@ -679,6 +743,7 @@ mod tests {
             v: 1,
             kind: Kind::Asks,
             term: Some("t1"),
+            count: None,
             name: clip("Synthetic\u{1b}[31m task", NAME_CHARS),
             project: clip(&"p".repeat(90), PROJECT_CHARS),
         };

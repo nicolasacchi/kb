@@ -72,6 +72,32 @@
 .kb-pause__all {
   margin-left: auto;
 }
+/* What a restart of the machine took: a box of its own above the projects. */
+.kb-pause__restarted {
+  margin: 0 0 var(--pad-4);
+  padding: var(--pad-3);
+  border: 1px solid var(--accent-bor);
+  border-radius: var(--radius-md);
+}
+.kb-pause__restarthead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--pad-2);
+}
+.kb-pause__restarttitle {
+  display: flex;
+  flex: 1 1 16rem;
+  align-items: center;
+  gap: var(--pad-2);
+  margin: 0;
+  color: var(--ink);
+  font-size: var(--fs-md);
+}
+.kb-pause__restarthead .kb-pause__resume[aria-disabled="true"] {
+  cursor: default;
+  opacity: 0.6;
+}
 /* Pressure strip */
 .kb-pause__strip {
   display: flex;

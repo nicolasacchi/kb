@@ -45,7 +45,9 @@ What it never does:
 - It never limits how many terminals you can have and never gates a launch. A
   paused row does not count toward `max_terms`, and Resume never refuses
   because memory is tight.
-- It never resumes anything by itself, not after a pause and not after a reboot.
+- It never resumes anything by itself, not after a pause and not after a reboot
+  (what ran when the machine restarted is listed with **Reopen all**, see
+  [kb-term.md](kb-term.md#after-a-restart-of-the-machine)).
 - It never reads prompt or transcript text to decide. Only ids, enums, counts
   and bytes are used.
 

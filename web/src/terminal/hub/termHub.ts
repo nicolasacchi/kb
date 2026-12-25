@@ -200,6 +200,8 @@ export function joinHub(
     const term = coerceTermFacts(given);
     const sid = term.session_id ?? null;
     const lv = sid !== null ? (bySid.get(sid) ?? null) : null;
+    // One that ended is bound to nothing; the session a Resume would bring back still names it.
+    const last = term.ended?.resume.resume_sid ?? null;
     // A local copy is forgotten once the server has it, so one that is left speaks where the server has none.
     const label = term.label || own(prefs.labels, term.id) || null;
     const pinned = term.pinned === true || prefs.pins.has(term.id);
@@ -218,7 +220,7 @@ export function joinHub(
     const { title, source: titleSource } = resolveTitle({
       id: term.id,
       label,
-      live: lv,
+      live: lv ?? (sid === null && last !== null ? (bySid.get(last) ?? null) : null),
       bound: sid !== null,
       sid,
       paneDead: ended,

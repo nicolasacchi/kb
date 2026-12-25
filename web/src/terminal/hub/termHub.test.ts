@@ -3,6 +3,7 @@ import type { TermRow } from "../../api/terms";
 import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
 import type { LiveState } from "../../api/generated/LiveState";
 import { openTermParam } from "../../lib/termId";
+import { endedOf } from "../pause/pauseTestKit";
 import type { AutoNameEntry } from "./autoName";
 import {
   HUB_PATH,
@@ -88,6 +89,18 @@ describe("joinHub", () => {
     const [r] = joinHub([term("a", { cwd: "/srv/app/" })], [], NOPREFS);
     expect(r.title).toBe("app, claude, 00:16");
     expect(r.project).toBe("app");
+  });
+
+  it("one that ended keeps the name of the session it can be resumed with, and is bound to none", () => {
+    const resume = { available: true, unavailable: null, harness: "omp", cwd: "/w", renderer: null, resume_sid: "s-old" };
+    const [r] = joinHub(
+      [term("a", { session_id: null, stale: true, ended: endedOf({ reason: "host_restart", resume }) })],
+      [live("s-old", { title: "Fix it" })],
+      NOPREFS,
+    );
+    expect(r.title).toBe("Fix it");
+    expect(r.live).toBeNull();
+    expect(r.run).toBe("ended");
   });
 
   it("project is '/' for the root or an empty cwd", () => {

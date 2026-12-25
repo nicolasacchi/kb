@@ -803,7 +803,15 @@ reader search. On the way in, a guest drop whose parsed text carries raw HTML
   webhook address policy, refuses this host as well, binds the connection to the
   addresses that passed and follows no redirect. A message carries a kind, the
   terminal's id, its name and its project, encrypted for the browser (RFC 8291);
-  no text of the session may be added to it.
+  no text of the session may be added to it. After a restart of the machine one
+  message says how many terminals can be reopened, and names none.
+  *Addendum (2026-12-25): the note of what runs.* `<state>/term-open.json`
+  (`kb-term-open/1`) is replaced whole by the pause tick alone, when the set of
+  running terminals changed: ids, harness, folder, session id, label, pin and the
+  kernel's boot id, no text of a session. It is read once per daemon start. Under
+  another boot id its terminals become `ended_seen` rows (`host_restart`) of the
+  pause ledger; it launches nothing. It is of this machine, so it is registered as
+  regenerable and never packed into a backup.
 - **DISPATCH amendment (2026-12) — the dispatch ledger joins the sidecar family.**
   `<state>/dispatch/ledger.jsonl` (`kb-dispatch/1`, with rotated
   `ledger.<gen>.jsonl` archives beside it) has its own daemon-wide lock; `seq`
