@@ -1,4 +1,5 @@
-//! Cross-harness session handoff (omp ⇄ Claude Code), `kb-handoff/1`.
+//! Cross-harness session handoff, `kb-handoff/1`: from any harness kb has
+//! captured ([`SourceHarness`]) into omp or Claude Code ([`Harness`]).
 //!
 //! One neutral conversation model ([`ir::Conversation`]), two products:
 //!
@@ -12,7 +13,8 @@
 //!
 //! Readers: [`omp::read_omp_session`] (the raw omp tree) and
 //! [`claude::read_claude_jsonl`] (a raw Claude transcript, or a kb capture's
-//! Claude-shaped JSONL — the daemon's only source). Everything is pure except
+//! Claude-shaped JSONL — the daemon's only source; every capture adapter
+//! writes that one shape). Everything is pure except
 //! the `locate_*` helpers, which only list directories; nothing here writes a
 //! file, callers place what the writers return.
 //!
@@ -21,13 +23,17 @@
 //! `continued_from` lineage (surfaced, never scored).
 
 pub mod brief;
+#[cfg(test)]
+mod capture_tests;
 pub mod claude;
 pub mod ir;
 pub mod omp;
 pub mod tools;
 pub mod transplant;
 
-pub use ir::{Block, Conversation, Harness, Role, SourceKind, Summary, SummaryOrigin, Turn};
+pub use ir::{
+    Block, Conversation, Harness, Role, SourceHarness, SourceKind, Summary, SummaryOrigin, Turn,
+};
 
 /// Schema tag for every handoff wire payload.
 pub const HANDOFF_SCHEMA: &str = "kb-handoff/1";
@@ -55,17 +61,18 @@ const MARKER_SCAN_CHARS: usize = 1024;
 
 /// The provenance line that opens every brief and transplant preamble:
 /// `[kb-handoff from omp session 01a1e4a1-…]`.
-pub fn marker_line(source: Harness, session_id: &str) -> String {
+pub fn marker_line(source: impl Into<SourceHarness>, session_id: &str) -> String {
+    let source: SourceHarness = source.into();
     format!(
         "{MARKER_OPEN}{}{MARKER_SESSION}{session_id}]",
         source.as_str()
     )
 }
 
-fn parse_marker_line(line: &str) -> Option<(Harness, String)> {
+fn parse_marker_line(line: &str) -> Option<(SourceHarness, String)> {
     let rest = line.trim().strip_prefix(MARKER_OPEN)?.strip_suffix(']')?;
     let (harness, sid) = rest.split_once(MARKER_SESSION)?;
-    let harness = Harness::parse(harness)?;
+    let harness = SourceHarness::parse(harness)?;
     if !crate::sessions::resume::is_plain_token(sid) {
         return None;
     }
@@ -76,7 +83,7 @@ fn parse_marker_line(line: &str) -> Option<(Harness, String)> {
 /// Looks at whole lines within the first 1024 characters (a harness may
 /// prepend a line of its own); the first marker line wins. The session id
 /// must be a plain token, so a forged marker cannot smuggle shell or markup.
-pub fn parse_marker(text: &str) -> Option<(Harness, String)> {
+pub fn parse_marker(text: &str) -> Option<(SourceHarness, String)> {
     let end = text
         .char_indices()
         .nth(MARKER_SCAN_CHARS)
@@ -120,22 +127,48 @@ mod tests {
         assert_eq!(line, format!("[kb-handoff from omp session {sid}]"));
         assert_eq!(
             parse_marker(&format!("{line}\nrest of the brief")),
-            Some((Harness::Omp, sid.to_string()))
+            Some((SourceHarness::Omp, sid.to_string()))
         );
         // A harness-added first line does not hide it.
         assert_eq!(
             parse_marker(&format!("<file>\n{line}\n")),
-            Some((Harness::Omp, sid.to_string()))
+            Some((SourceHarness::Omp, sid.to_string()))
         );
         assert_eq!(
             parse_marker("[kb-handoff from omp session $(rm -rf ~)]"),
             None
         );
-        assert_eq!(parse_marker("[kb-handoff from codex session abc]"), None);
+        // A harness kb never captured is not a source.
+        assert_eq!(parse_marker("[kb-handoff from aider session abc]"), None);
         assert_eq!(parse_marker("no marker here"), None);
         // Past the scan window it is not a first-prompt marker.
         let late = format!("{}\n{line}", "x".repeat(MARKER_SCAN_CHARS));
         assert_eq!(parse_marker(&late), None);
+    }
+
+    #[test]
+    fn every_source_has_a_marker_that_reads_back() {
+        for (harness, sid) in [
+            (
+                SourceHarness::Claude,
+                "08cb5496-12c0-498a-b5ca-5838b38116b0",
+            ),
+            (SourceHarness::Omp, "01a1e4a1-0d74-7548-9455-e37ffe71b0a1"),
+            (SourceHarness::Codex, "019a0000-1111-7222-8333-444455556666"),
+            (SourceHarness::Opencode, "ses_01HXYZ"),
+            (SourceHarness::Grok, "019f93d8-b58c-7b82-9fc6-bffef4dd7961"),
+            (
+                SourceHarness::Kimi,
+                "session_0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+            ),
+        ] {
+            let line = marker_line(harness, sid);
+            assert_eq!(
+                line,
+                format!("[kb-handoff from {} session {sid}]", harness.as_str())
+            );
+            assert_eq!(parse_marker(&line), Some((harness, sid.to_string())));
+        }
     }
 
     #[test]

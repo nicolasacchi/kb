@@ -1297,16 +1297,26 @@ kb sessions rehydrate <bundle> [--cwd DIR] [--dry-run] [--force]
                                     A bundle whose session id is not a plain id (letters, digits, `.` `_` `:` `-`)
                                     is refused and nothing is written
 kb sessions handoff <id> [--to claude|omp] [--transplant] [--budget CHARS] [--tail TURNS]
-   [--cwd DIR] [--from-capture] [--from DIR] [--claude-config-dir DIR] [--out FILE]
-   [--print] [--launch] [--dry-run] [--json]
-                                    Hand a session over to the OTHER harness (omp <-> Claude Code; `--to`
-                                    overrides). Offline, no daemon. SOURCE: the harness's own session file
-                                    first (`~/.omp/agent/sessions`, `$CLAUDE_CONFIG_DIR`/`~/.claude`/
-                                    `~/.claude-accounts/*` projects dirs; `<id>` may be a unique prefix —
-                                    several matches is an error listing them), else the newest kb capture
-                                    (`--from`, default `KB_SESSIONS_DIR`; lossy for omp: leaf chain only,
-                                    tool results capped at 16384 chars; stderr says so). `--from-capture`
-                                    skips the raw files. BRIEF (default): deterministic, LLM-free text —
+   [--cwd DIR] [--from-capture] [--from DIR] [--daemon URL] [--claude-config-dir DIR]
+   [--out FILE] [--print] [--launch] [--dry-run] [--json]
+                                    Continue a session of ANY harness in omp or Claude Code (`--to`; default: the
+                                    other one of the two, `claude` for a session of neither). SOURCE: the
+                                    harness's own session file first (`~/.omp/agent/sessions`,
+                                    `$CLAUDE_CONFIG_DIR`/`~/.claude`/`~/.claude-accounts/*` projects dirs; `<id>`
+                                    may be a unique prefix, several matches is an error listing them, and the
+                                    newest file wins when a full id has more than one), else kb's capture of it:
+                                    claude, omp, codex, opencode, grok, and stored kimi sessions. The capture is
+                                    found by FILE NAME in `--from`, else in `KB_SESSIONS_DIR` (only when no name
+                                    fits are the 200 newest files looked into), else fetched from the daemon
+                                    (`--daemon URL`, default `$KB_DAEMON_URL`, else `http://127.0.0.1:4000`); with
+                                    `--from` no capture is taken from anywhere else. When kb's copy (the daemon's
+                                    capture, or the one kept on this machine of a session omp stopped saving) goes
+                                    more than two minutes further than the session's own file, that copy is the
+                                    source, for the brief too, and the reason is given. An id of one part of a long
+                                    session (`<id>-pNN`) means the whole session, joined as `recover --chain` joins it. A
+                                    capture is lossy for every harness but Claude Code (omp: leaf chain only, tool
+                                    results capped at 16384 chars); stderr says so. `--from-capture` skips the raw
+                                    files. BRIEF (default): deterministic, LLM-free text —
                                     goal/prompts, files touched, decisions, the last turns — that is the NEW
                                     session's first prompt. Written (0600) to `--out` or
                                     `$XDG_CACHE_HOME/kb/handoff/<sid>-to-<target>.md` (fallback
@@ -1315,7 +1325,8 @@ kb sessions handoff <id> [--to claude|omp] [--transplant] [--budget CHARS] [--ta
                                     (default 8000), `--tail` the verbatim recent turns (default 8).
                                     `--print` writes only the brief to stdout; `--launch` replaces the process
                                     with `claude`/`omp` in the cwd, brief as the positional prompt (argv, no
-                                    shell; needs an existing cwd — `--cwd DIR` overrides the session's).
+                                    shell; needs an existing cwd — `--cwd DIR` overrides the session's; a missing
+                                    folder is an error, never created).
                                     TRANSPLANT (`--transplant`): places a NEW native session file (never
                                     overwrites; `--dry-run` writes nothing) — `<projects>/<slug(cwd)>/<id>.jsonl`
                                     for Claude, `~/.omp/agent/sessions/<bucket>/` for omp — holding a summary
@@ -1326,13 +1337,26 @@ kb sessions handoff <id> [--to claude|omp] [--transplant] [--budget CHARS] [--ta
                                     claude command as `CLAUDE_CONFIG_DIR=D` and into `--launch` (brief and transplant);
                                     a `$CLAUDE_CONFIG_DIR` from the environment is simply inherited. A relative
                                     `--out` is resolved against the invocation dir, so the printed command works after the `cd`;
-                                    `--launch` runs it. LINEAGE: every brief and transplant preamble opens with
+                                    `--launch` runs it. NO COPY: `--transplant --launch` into the harness the
+                                    session came from resumes the session itself (`-r` with the ORIGINAL id,
+                                    nothing written) when its own file is here, the cwd is the folder it was
+                                    started in, that harness would find the file from there, no `--budget` was
+                                    given and the session is not running anywhere (Claude Code's
+                                    `~/.claude/sessions/<pid>.json`, `omp session lease` from omp 19; without an
+                                    answer, a file written in the last two minutes counts as running). A "no" of
+                                    the harness is checked against the files its processes have open and, when the
+                                    daemon has heard from the session, against its kb terminal (or, without one,
+                                    its folder): it runs only while the harness still runs there. Anything
+                                    else makes the copy. LINEAGE: every brief and transplant preamble opens with
                                     `[kb-handoff from <harness> session <id>]`; kb reads that marker from the new
                                     session's first prompt as `continued_from` (surfaced as `continued_in` on the
                                     source session, never scored). `--json` prints one `kb-handoff/1` object
                                     (`mode`, `source`, `target`, `cwd`, `notes`, `command`, `dry_run`, plus
                                     `chars`/`truncated`/`brief_path` or `transcript_path`/`new_session_id`/
-                                    `omitted_turns`); it cannot be combined with `--print`/`--launch`.
+                                    `omitted_turns`/`launch: {way: "resume"|"transplant", why, command}`, which
+                                    says what adding `--launch` does and why); it cannot be combined with
+                                    `--print`/`--launch`. A failure is one sentence on stderr and exit code 1;
+                                    with `--launch` in a terminal it waits for Enter, so a pane can be read.
                                     e.g. `kb sessions handoff 01a1e4a1 --launch` (omp -> Claude Code, brief),
                                     `kb sessions handoff 08cb5496 --to omp --transplant --dry-run`
 kb sessions pull <id> --from URL [--out FILE] [--rehydrate [--cwd DIR] [--force]] [--json]
