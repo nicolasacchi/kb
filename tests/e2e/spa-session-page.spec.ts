@@ -172,7 +172,10 @@ test.describe("A4 — session page + collapsed list", () => {
     await expect(page.locator('[data-testid="session-page"]')).toBeVisible();
     // PH2-SES-A: the outcome is the point of the page, so it is open on a phone; the rest start closed.
     await expect(page.locator('[data-testid="session-sec-outcome"]')).toHaveAttribute("open", /.*/);
-    await expect(page.locator('[data-testid="session-sec-files"]')).not.toHaveAttribute("open", /.+/);
+    await expect(page.locator('[data-testid="session-sec-resume"]')).not.toHaveAttribute("open", /.+/);
+    // The seeded session touched no file: no empty section for it, one line names what is missing.
+    await expect(page.locator('[data-testid="session-sec-files"]')).toHaveCount(0);
+    await expect(page.locator('[data-testid="session-nothing-recorded"]')).toContainText("files");
     const overflow = await page.evaluate(
       () => document.documentElement.scrollWidth > window.innerWidth,
     );

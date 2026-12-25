@@ -9,8 +9,12 @@ import { useIsMobile } from "../../hooks/useIsMobile";
 
 // RL-track — one ordered entry on the list detail page.
 //
-//   #idx ○|◐|● [title → trail href] §section folder ~Nm ⚠stale
-//        note (click-to-edit)                       [↑] [↓] [×]
+//   #idx ○|◐|● [title → trail href]                 [↑] [↓] [×]
+//        §section folder ~Nm ⚠stale  add a note…
+//        note (click-to-edit)
+//
+// The title has a line of its own, so a long one is never cut in the middle
+// of a word by the folder beside it.
 //
 // The read-dot shows the EFFECTIVE state (override ring when manual).
 // Reorder surfaces three ways: the ↑/↓ buttons (primary, keyboard-
@@ -23,10 +27,10 @@ export const READ_DOT: Record<string, string> = {
   read: "●",
 };
 
-// PH2-TRIAGE-A - the phone's read mark: a ring (unread), a half disc (in progress) or a disc with a check (read).
-// A shape, never colour alone; the unicode glyphs above stay for the desktop dot.
-function ReadMark({ state }: { state: string }) {
-  const common = { viewBox: "0 0 16 16", width: 20, height: 20, "aria-hidden": true as const, focusable: false as const };
+// The read mark: a ring (unread), a half disc (in progress) or a disc with a check (read). A shape, never colour
+// alone; the unicode glyphs above stay for the queue bar.
+function ReadMark({ state, size }: { state: string; size: number }) {
+  const common = { viewBox: "0 0 16 16", width: size, height: size, "aria-hidden": true as const, focusable: false as const };
   if (state === "read")
     return (
       <svg {...common}>
@@ -78,18 +82,24 @@ export default function EntryRow({
   onDropBefore,
   onRemove,
   onDragState,
+  isStop = true,
 }: {
   entry: ListEntry;
   kb: string;
   listId: string;
   onToggleRead: (e: ListEntry) => void;
-  onNote: (eid: string, note: string | null) => void;
+  /** A rejection brings the text back into the editor. */
+  onNote: (eid: string, note: string | null) => void | Promise<void>;
   onMoveBy: (eid: string, delta: -1 | 1) => void;
   onDropBefore: (draggedId: string, targetId: string) => void;
   onRemove: (eid: string) => void;
   onDragState: (dragging: string | null) => void;
+  /** The one row of the list whose controls are in the Tab order; arrows move between the rows. */
+  isStop?: boolean;
 }) {
   const isMobile = useIsMobile();
+  const tab = isStop ? 0 : -1;
+  const titleRef = useRef<HTMLAnchorElement | null>(null);
   const [sheetOpen, setSheetOpen] = useState(false);
   const [editingNote, setEditingNote] = useState(false);
   const [noteDraft, setNoteDraft] = useState(entry.note ?? "");
@@ -108,7 +118,7 @@ export default function EntryRow({
     setEditingNote(false);
     const next = noteDraft.trim();
     if (next === (entry.note ?? "")) return;
-    onNote(entry.id, next === "" ? null : next);
+    void Promise.resolve(onNote(entry.id, next === "" ? null : next)).catch(() => setEditingNote(true));
   };
 
   const toggle = nextReadToggle(entry);
@@ -155,10 +165,10 @@ export default function EntryRow({
 
   return (
     <li
-      className={`kb-listd__row ${entry.tombstone ? "is-tombstone" : ""}`}
+      className="kb-listd__row"
       data-testid="list-entry"
       data-entry-id={entry.id}
-      tabIndex={0}
+      tabIndex={tab}
       // HTML5 drag has no touch path: a phone reorders from the entry sheet.
       draggable={isMobile ? undefined : true}
       onDragStart={(ev) => {
@@ -180,6 +190,10 @@ export default function EntryRow({
         onDragState(null);
       }}
       onKeyDown={(ev) => {
+        if (ev.key === "Enter" && ev.target === ev.currentTarget) {
+          titleRef.current?.click();
+          return;
+        }
         if (!ev.altKey || (ev.key !== "ArrowUp" && ev.key !== "ArrowDown"))
           return;
         ev.preventDefault();
@@ -203,30 +217,42 @@ export default function EntryRow({
           className={`kb-listd__dot is-${entry.read_state} ${entry.read_override ? "is-override" : ""}`}
           onClick={() => (isMobile ? setSheetOpen(true) : onToggleRead(entry))}
           title={isMobile ? "entry actions" : dotTitle}
-          aria-label={`read state: ${entry.read_state}`}
+          aria-label={`read state: ${entry.read_state.replace("_", " ")}`}
+          tabIndex={tab}
           {...(isMobile ? { "aria-haspopup": "dialog" as const, "aria-expanded": sheetOpen } : {})}
         >
-          {isMobile ? <ReadMark state={entry.read_state} /> : (READ_DOT[entry.read_state] ?? "○")}
+          <ReadMark state={entry.read_state} size={isMobile ? 20 : 14} />
         </button>
       )}
       <div className="kb-listd__body">
         <div className="kb-listd__line">
           {href && !entry.tombstone ? (
-            <Link className="kb-listd__title" to={href}>
-              {entry.title ?? entry.source_relative}
+            <Link
+              className="kb-listd__title"
+              to={href}
+              title={entry.title ?? entry.source_relative}
+              tabIndex={tab}
+              ref={titleRef}
+            >
+              <span className="kb-listd__title-text">{entry.title ?? entry.source_relative}</span>
             </Link>
           ) : (
-            <span className="kb-listd__title is-dead" title="artifact removed from the kb">
-              {entry.title ?? entry.source_relative ?? "(removed)"}
+            <span className="kb-listd__title is-dead">
+              <span className="kb-listd__title-text">{entry.title ?? entry.source_relative ?? entry.artifact_id}</span>
             </span>
           )}
+        </div>
+        <div className="kb-listd__meta">
+          {entry.tombstone && <span className="kb-listd__gone">no longer in the kb</span>}
           {chip && (
             <span className="kb-listd__chip" title={chip.title}>
               {chip.label}
             </span>
           )}
           {entry.folder ? (
-            <span className="kb-listd__folder">{entry.folder}</span>
+            <span className="kb-listd__folder" title={entry.folder}>
+              {entry.folder}
+            </span>
           ) : null}
           {entry.est_minutes != null && (
             <span className="kb-listd__min">~{entry.est_minutes}m</span>
@@ -238,6 +264,19 @@ export default function EntryRow({
             >
               ⚠ stale
             </span>
+          )}
+          {!isMobile && !entry.note && !editingNote && (
+            <button
+              type="button"
+              className="kb-listd__note is-empty"
+              tabIndex={tab}
+              onClick={() => {
+                setNoteDraft("");
+                setEditingNote(true);
+              }}
+            >
+              add a note…
+            </button>
           )}
         </div>
         {editingNote ? (
@@ -257,19 +296,20 @@ export default function EntryRow({
             }}
             aria-label="entry note"
           />
-        ) : isMobile ? (
-          entry.note ? <span className="kb-listd__note kb-listd__note--static">{entry.note}</span> : null
+        ) : !entry.note ? null : isMobile ? (
+          <span className="kb-listd__note kb-listd__note--static">{entry.note}</span>
         ) : (
           <button
             type="button"
-            className={`kb-listd__note ${entry.note ? "" : "is-empty"}`}
+            className="kb-listd__note"
+            tabIndex={tab}
             onClick={() => {
               setNoteDraft(entry.note ?? "");
               setEditingNote(true);
             }}
             title="edit note"
           >
-            {entry.note ?? "add a note…"}
+            {entry.note}
           </button>
         )}
       </div>
@@ -295,6 +335,7 @@ export default function EntryRow({
             type="button"
             className="kb-listd__act"
             onClick={() => onMoveBy(entry.id, -1)}
+            tabIndex={tab}
             title="move up (Alt+↑)"
             aria-label="move up"
           >
@@ -304,6 +345,7 @@ export default function EntryRow({
             type="button"
             className="kb-listd__act"
             onClick={() => onMoveBy(entry.id, 1)}
+            tabIndex={tab}
             title="move down (Alt+↓)"
             aria-label="move down"
           >
@@ -313,6 +355,7 @@ export default function EntryRow({
             type="button"
             className="kb-listd__act kb-listd__act--rm"
             onClick={() => onRemove(entry.id)}
+            tabIndex={tab}
             title="remove from list"
             aria-label="remove entry"
           >

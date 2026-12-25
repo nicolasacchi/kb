@@ -623,7 +623,7 @@ export function startSseInvalidationBridge(): () => void {
     // are (re)indexed; refresh it on the same burst-gated churn.
     invalidate(kb ? ["tags", kb] : ["tags"]);
     // v0.22 — the gallery left-rail category facet + the reader's
-    // "Explore from here" chips read /facets; the rail's versions-count badge
+    // category count read /facets; the rail's versions-count badge
     // reads the version timeline. Both shift on (re)index — refresh on the
     // same gate (there is no version.* event; artifact.indexed is the signal).
     invalidate(kb ? ["facets", kb] : ["facets"]);

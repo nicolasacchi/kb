@@ -4,10 +4,11 @@ import {
   fetchHierarchyCallees,
   fetchHierarchyCallers,
   fetchHierarchyTypes,
-  fetchResolve,
 } from "../../api/client";
-import type { LensDeclaration, ResolveCandidate, Symbol } from "../../api/types";
+import type { LensDeclaration, Symbol } from "../../api/types";
+import { canListCalls, lineTextAt, nameColumn } from "../../lib/entityPosition";
 import { isTypeIshKind } from "../../lib/hierarchyState";
+import { symbolAtLine } from "../../lib/outline";
 import HistorySignals from "./HistorySignals";
 
 function sessionDiffHref(sessionId: string): string {
@@ -19,30 +20,16 @@ export interface EntityRailProps {
   path: string;
   /** 1-based cursor line (live). */
   cursorLine: number | null;
-  /** 0-based UTF-16 col when known; defaults to 0. */
-  cursorCol?: number | null;
   symbols: Symbol[];
+  /** The open file's language, as the server names it. */
+  lang?: string | null;
+  /** The open file's text: finds the column a symbol's name stands at. */
+  content?: string;
   /** Optional lenses for the open file (usage counts without a second fetch). */
   lenses?: LensDeclaration[] | null;
   onOpenGraph?: (pos: { line: number; col: number; word: string }) => void;
   onJump?: (line: number) => void;
   onOpenImpact?: (pos: { line: number; col: number; word: string }) => void;
-}
-
-function symbolAtLine(symbols: Symbol[], line: number | null): Symbol | null {
-  if (line == null || line < 1) return null;
-  // Innermost covering symbol, prefer name start near cursor line.
-  let best: Symbol | null = null;
-  for (const s of symbols) {
-    if (line >= s.line_start && line <= s.line_end) {
-      if (!best || s.line_end - s.line_start < best.line_end - best.line_start) {
-        best = s;
-      }
-    }
-  }
-  if (best) return best;
-  // Fall back to nearest declaration on the line.
-  return symbols.find((s) => s.line_start === line) ?? null;
 }
 
 function lensFor(lenses: LensDeclaration[] | null | undefined, sym: Symbol | null): LensDeclaration | null {
@@ -58,7 +45,8 @@ function docExcerpt(doc: string | null | undefined, max = 280): string | null {
 }
 
 /**
- * Entity inspector tab body (V3.1-H3b): live cursor symbol passport.
+ * Entity inspector tab body (V3.1-H3b): the passport of the symbol around the
+ * cursor, read from the file's own symbols.
  * Hierarchy counts are lazy — fetched only while `visible`.
  * V3.2-B3 adds History signals for the CURRENT FILE (also lazy on tab).
  */
@@ -66,8 +54,9 @@ export default function EntityRail({
   repo,
   path,
   cursorLine,
-  cursorCol = 0,
   symbols,
+  lang = null,
+  content,
   lenses,
   onOpenGraph,
   onJump,
@@ -85,67 +74,55 @@ export default function EntityRail({
   const visible = true;
 
   const [debouncedLine, setDebouncedLine] = useState(cursorLine);
-  const [debouncedCol, setDebouncedCol] = useState(cursorCol ?? 0);
 
   useEffect(() => {
-    const t = window.setTimeout(() => {
-      setDebouncedLine(cursorLine);
-      setDebouncedCol(cursorCol ?? 0);
-    }, 250);
+    const t = window.setTimeout(() => setDebouncedLine(cursorLine), 250);
     return () => window.clearTimeout(t);
-  }, [cursorLine, cursorCol]);
+  }, [cursorLine]);
 
   const covering = useMemo(
-    () => symbolAtLine(symbols, debouncedLine),
+    () => (debouncedLine == null ? null : symbolAtLine(symbols, debouncedLine)),
     [symbols, debouncedLine],
   );
 
-  const resolveQ = useQuery({
-    queryKey: ["entity-resolve", repo, path, debouncedLine, debouncedCol],
-    queryFn: () =>
-      fetchResolve({
-        repo,
-        path,
-        line: debouncedLine as number,
-        col: debouncedCol || 0,
-      }),
-    enabled: visible && !!repo && !!path && debouncedLine != null && debouncedLine >= 1,
-    staleTime: 30_000,
-  });
-
-  const candidate: ResolveCandidate | null = resolveQ.data?.candidates?.[0] ?? null;
-  const ident = resolveQ.data?.ident ?? covering?.name ?? null;
-  const kind = candidate?.kind ?? covering?.kind ?? null;
-  const signature = candidate?.signature ?? covering?.signature ?? null;
-  const container = candidate?.container ?? covering?.container ?? null;
-  const doc = docExcerpt(candidate?.doc ?? covering?.doc ?? null);
+  const ident = covering?.name ?? null;
+  const kind = covering?.kind ?? null;
+  const signature = covering?.signature ?? null;
+  const container = covering?.container ?? null;
+  const doc = docExcerpt(covering?.doc ?? null);
   const lens = lensFor(lenses, covering);
 
-  const defPath = candidate?.path ?? path;
-  const defLine = candidate?.line ?? covering?.line_start ?? debouncedLine ?? 1;
+  // Graph, impact and calls are asked about a place in the file, and that
+  // place has to be the name itself.
+  const defLine = covering?.line_start ?? 1;
+  const defCol = useMemo(
+    () =>
+      covering
+        ? nameColumn(lineTextAt(content ?? "", covering.line_start), covering.name, covering.col_start)
+        : 0,
+    [covering, content],
+  );
   const isType = isTypeIshKind(kind);
+  const hasCalls = canListCalls(lang, kind);
 
   const callersQ = useQuery({
-    queryKey: ["entity-callers", repo, defPath, defLine],
-    queryFn: () => fetchHierarchyCallers({ repo, path: defPath, line: defLine, col: 0 }),
-    enabled: visible && !!ident && !isType && !!repo,
+    queryKey: ["entity-callers", repo, path, defLine, defCol],
+    queryFn: () => fetchHierarchyCallers({ repo, path, line: defLine, col: defCol }),
+    enabled: visible && hasCalls && !!repo,
     staleTime: 60_000,
   });
   const calleesQ = useQuery({
-    queryKey: ["entity-callees", repo, defPath, defLine],
-    queryFn: () => fetchHierarchyCallees({ repo, path: defPath, line: defLine, col: 0 }),
-    enabled: visible && !!ident && !isType && !!repo,
+    queryKey: ["entity-callees", repo, path, defLine, defCol],
+    queryFn: () => fetchHierarchyCallees({ repo, path, line: defLine, col: defCol }),
+    enabled: visible && hasCalls && !!repo,
     staleTime: 60_000,
   });
   const typesQ = useQuery({
-    queryKey: ["entity-types", repo, ident, defPath],
-    queryFn: () => fetchHierarchyTypes(repo, ident as string, defPath),
+    queryKey: ["entity-types", repo, ident, path],
+    queryFn: () => fetchHierarchyTypes(repo, ident as string, path),
     enabled: visible && !!ident && isType && !!repo,
     staleTime: 60_000,
   });
-
-  const noSymbol =
-    !debouncedLine || (!covering && !ident && !resolveQ.isFetching);
 
   const usageExact = lens?.usages.exact;
   const usageLikely = lens?.usages.likely;
@@ -167,10 +144,11 @@ export default function EntityRail({
 
   return (
     <div className="kbc-entity" data-kbc-entity>
-      {noSymbol ? (
+      {!covering ? (
         <div className="kbc-inspector__hint" data-kbc-entity-empty>
-          Place the cursor on a symbol to see its entity passport (signature, usages,
-          call counts, introducing session).
+          {symbols.length === 0
+            ? "No symbols in this file."
+            : "Put the cursor in a symbol to see its signature, usages and calls."}
         </div>
       ) : (
         <>
@@ -242,7 +220,7 @@ export default function EntityRail({
                 onClick={() =>
                   onOpenGraph({
                     line: defLine,
-                    col: 0,
+                    col: defCol,
                     word: ident,
                   })
                 }
@@ -258,7 +236,7 @@ export default function EntityRail({
                 onClick={() =>
                   onOpenImpact({
                     line: defLine,
-                    col: 0,
+                    col: defCol,
                     word: ident,
                   })
                 }

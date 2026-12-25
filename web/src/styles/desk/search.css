@@ -121,6 +121,7 @@
     flex-wrap: nowrap;
     min-width: 0;
     padding: 0;
+    line-height: 1.4;
     overflow: hidden;
     white-space: nowrap;
     text-overflow: ellipsis;
@@ -128,6 +129,15 @@
   :root:root .kb-search__viewbar .kb-viewbar__cluster {
     border-left: 0;
     padding: 0;
+  }
+}
+/* Too narrow for one row: the meta line takes the first one from the start, so the results do not move when it fills. */
+@media (min-width: 861px) and (max-width: 1199px) {
+  :root:root .kb-search__viewbar .kb-viewbar {
+    padding-block: var(--pad-1);
+  }
+  :root:root .kb-search__viewbar .kb-viewbar__lead {
+    flex-basis: 100%;
   }
 }
 @media (min-width: 1200px) {

@@ -14,6 +14,7 @@ import { speedFilterItems } from "../../lib/speedSearch";
 import { codeUrl, reviewDiffHref } from "../../lib/codeUrl";
 import { useNavigate } from "react-router";
 import type { MapRowState } from "../../lib/reviewMapColumn";
+import { LoadingRows } from "@kb/ui/LoadingRows";
 import { StateCard } from "@kb/ui/StateCard";
 
 export type FileSort = "diff" | "risk" | "path";
@@ -117,14 +118,10 @@ export default function FilesPanel({
   }, [files, pathFilter, fileSort, riskAvailable, riskByPath]);
 
   if (loading) {
-    return <StateCard size="inline" kind="loading" title="Loading files…" />;
+    return <LoadingRows rows={10} rowHeight="34px" label="Loading files" />;
   }
   if (error) {
-    return (
-      <div className="kbc-reader__hint kbc-reader__hint--error">
-        {error.message}
-      </div>
-    );
+    return <StateCard kind="degraded" title="The files did not load" reason={error.message} />;
   }
   if (files.length === 0) {
     return <EmptyState icon={<Icon.List />} title="No files changed" hint="This patchset is empty." />;
@@ -138,7 +135,7 @@ export default function FilesPanel({
           className="kbc-review__filter"
           value={pathFilter}
           onChange={(e) => onPathFilter(e.target.value)}
-          placeholder="Filter paths…"
+          placeholder="Filter files"
           aria-label="filter file paths"
           data-kbc-review-filter
         />

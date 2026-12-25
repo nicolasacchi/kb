@@ -92,8 +92,8 @@ describe("SinceYouLeft", () => {
     const strip = container.querySelector('[data-testid="since-you-left"]');
     expect(strip).not.toBeNull();
     expect(strip?.getAttribute("aria-label")).toBe("since you left");
-    expect(strip?.querySelector("h3")?.textContent).toContain("Since you left · 2h 14m");
-    expect(strip?.querySelector("h3")?.textContent).toContain("across projects");
+    expect(strip?.querySelector("h2")?.textContent).toContain("Since you left · 2h 14m");
+    expect(strip?.querySelector("h2")?.textContent).toContain("across projects");
     expect(strip?.querySelectorAll("li")).toHaveLength(1);
     expect(strip?.textContent).toContain("orchard");
     expect(strip?.textContent).toContain("hand: hand off the pump");

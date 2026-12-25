@@ -693,13 +693,13 @@
     {"surface": "slate-board", "size": "412x915", "keyboard": "closed", "region": "now band", "owner": "SES-B", "kind": "hold", "measured": {"h": 127.5, "w": 412.0}, "gain": null, "cap": {"h": 130, "w": 412}, "enforced": {"h": 130, "w": 412}},
     {"surface": "slate-board", "size": "412x915", "keyboard": "closed", "region": "spine", "owner": "none", "kind": "hold", "measured": {"h": 44.0, "w": 412.0}, "gain": null, "cap": {"h": 44, "w": 412}, "enforced": {"h": 44, "w": 412}},
     {"surface": "slates", "size": "360x640", "keyboard": "closed", "region": "page", "owner": "SES-B", "kind": "hold", "measured": {"h": 593.0, "w": 360.0}, "gain": null, "cap": {"h": 596, "w": 360}, "enforced": {"h": 596, "w": 360}},
-    {"surface": "slates", "size": "360x640", "keyboard": "closed", "region": "rows", "owner": "SES-B", "kind": "hold", "measured": {"h": 22.5, "w": 290.0}, "gain": null, "cap": {"h": 24, "w": 292}, "enforced": {"h": 24, "w": 292}},
+    {"surface": "slates", "size": "360x640", "keyboard": "closed", "region": "rows", "owner": "SES-B", "kind": "hold", "measured": {"h": 45.0, "w": 290.0}, "gain": null, "cap": {"h": 46, "w": 292}, "enforced": {"h": 46, "w": 292}},
     {"surface": "slates", "size": "360x640", "keyboard": "closed", "region": "spine", "owner": "none", "kind": "hold", "measured": {"h": 44.0, "w": 360.0}, "gain": null, "cap": {"h": 44, "w": 360}, "enforced": {"h": 44, "w": 360}},
     {"surface": "slates", "size": "390x760", "keyboard": "closed", "region": "page", "owner": "SES-B", "kind": "hold", "measured": {"h": 593.0, "w": 390.0}, "gain": null, "cap": {"h": 596, "w": 392}, "enforced": {"h": 596, "w": 392}},
-    {"surface": "slates", "size": "390x760", "keyboard": "closed", "region": "rows", "owner": "SES-B", "kind": "hold", "measured": {"h": 22.5, "w": 320.0}, "gain": null, "cap": {"h": 24, "w": 320}, "enforced": {"h": 24, "w": 320}},
+    {"surface": "slates", "size": "390x760", "keyboard": "closed", "region": "rows", "owner": "SES-B", "kind": "hold", "measured": {"h": 45.0, "w": 320.0}, "gain": null, "cap": {"h": 46, "w": 320}, "enforced": {"h": 46, "w": 320}},
     {"surface": "slates", "size": "390x760", "keyboard": "closed", "region": "spine", "owner": "none", "kind": "hold", "measured": {"h": 44.0, "w": 390.0}, "gain": null, "cap": {"h": 44, "w": 392}, "enforced": {"h": 44, "w": 392}},
     {"surface": "slates", "size": "412x915", "keyboard": "closed", "region": "page", "owner": "SES-B", "kind": "hold", "measured": {"h": 545.5, "w": 412.0}, "gain": null, "cap": {"h": 548, "w": 412}, "enforced": {"h": 548, "w": 412}},
-    {"surface": "slates", "size": "412x915", "keyboard": "closed", "region": "rows", "owner": "SES-B", "kind": "hold", "measured": {"h": 22.5, "w": 342.0}, "gain": null, "cap": {"h": 24, "w": 344}, "enforced": {"h": 24, "w": 344}},
+    {"surface": "slates", "size": "412x915", "keyboard": "closed", "region": "rows", "owner": "SES-B", "kind": "hold", "measured": {"h": 45.0, "w": 342.0}, "gain": null, "cap": {"h": 46, "w": 344}, "enforced": {"h": 46, "w": 344}},
     {"surface": "slates", "size": "412x915", "keyboard": "closed", "region": "spine", "owner": "none", "kind": "hold", "measured": {"h": 44.0, "w": 412.0}, "gain": null, "cap": {"h": 44, "w": 412}, "enforced": {"h": 44, "w": 412}}
   ],
   "derived": [

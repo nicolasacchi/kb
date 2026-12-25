@@ -11,9 +11,9 @@ import type { KbcTrustState } from "../../api/types";
 // rather than reusing `.kbc-trust-*`.
 
 const TITLE: Record<KbcTrustState, string> = {
-  trusted: "This recipe's bytes are accepted (a builtin, a server row, or a repo file already trusted).",
-  untrusted: "A repo-versioned recipe seen for the first time — run refuses until it's trusted.",
-  changed: "A repo-versioned recipe's bytes changed since it was last trusted — see the diff below.",
+  trusted: "This recipe may run: it is built in, or somebody has trusted it.",
+  untrusted: "This recipe comes from the repo and is new. It runs only after you trust it.",
+  changed: "This recipe comes from the repo, and its file changed since you trusted it.",
 };
 
 export interface RecipeTrustBadgeProps {

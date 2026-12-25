@@ -4,12 +4,13 @@
 // generated value, by OKLab distance (deriveTheme is the same code that emits
 // themes.gen.css, which registry.gen.test.ts pins byte-for-byte).
 //
-// The two documented exceptions are the AA repair pass doing its job, not
+// The documented exceptions are the contrast floors doing their job, not
 // drift: --accent-fg on dark (white on #8a7fff is 3.2:1, the generator picks
-// the AA-passing black) and --accent on light (#6657f5 is 4.38:1 on --bg, the
-// pass nudges lightness to clear 4.5:1). Both are commented in themes.gen.css.
+// the AA-passing black), --accent on light (#6657f5 is 4.38:1 on --bg), and the
+// two quieter inks in both (the old --ink-dim was 3.1 to 3.8:1 under all the
+// small counts and paths). They move in lightness only; the last test pins the hue.
 import { describe, expect, it } from "vitest";
-import { deriveTheme, oklabDistance, parseHex, type ThemeDef } from "./derive";
+import { deriveTheme, oklabDistance, parseHex, toOklch, type ThemeDef } from "./derive";
 
 // Node's fs via `process.getBuiltinModule` typed as `any`: web/'s tsconfig pulls
 // ui/src in but carries no Node typings (same trick as ui/src/tokens.test.ts).
@@ -41,7 +42,8 @@ const KB_SHADOW_LIGHT = "0 1px 0 rgba(255, 255, 255, 0.5) inset, 0 8px 24px rgba
 
 const THRESHOLD = 0.02;
 // Exceptions: role -> allowed distance, with the reason above.
-const LIGHT_EXCEPTIONS: Record<string, number> = { accent: 0.021 };
+const DARK_EXCEPTIONS: Record<string, number> = { "ink-mute": 0.03, "ink-dim": 0.08 };
+const LIGHT_EXCEPTIONS: Record<string, number> = { accent: 0.021, "ink-mute": 0.06, "ink-dim": 0.12 };
 
 function role(id: string, name: string): string {
   const def = registry.themes.find((t) => t.id === id);
@@ -51,7 +53,7 @@ function role(id: string, name: string): string {
 
 describe("kb-classic reproduces kb's hand-written palettes", () => {
   for (const [id, table, exceptions] of [
-    ["kb-classic-dark", KB_DARK, {}],
+    ["kb-classic-dark", KB_DARK, DARK_EXCEPTIONS],
     ["kb-classic-light", KB_LIGHT, LIGHT_EXCEPTIONS],
   ] as const) {
     it(`${id}: every role is within OKLab ${THRESHOLD} of the old value`, () => {
@@ -63,6 +65,15 @@ describe("kb-classic reproduces kb's hand-written palettes", () => {
       }
     });
   }
+
+  it("an ink that had to move kept its hue", () => {
+    for (const [id, table] of [["kb-classic-dark", KB_DARK], ["kb-classic-light", KB_LIGHT]] as const) {
+      for (const name of ["ink-mute", "ink-dim"]) {
+        const turn = Math.abs(toOklch(parseHex(table[name])).h - toOklch(parseHex(role(id, name))).h);
+        expect(turn, `${id} --${name}`).toBeLessThan(4);
+      }
+    }
+  });
 
   it("keeps kb's translucent light accent halo and its shadows verbatim", () => {
     expect(role("kb-classic-light", "accent-bg")).toBe("rgba(102, 87, 245, 0.1)");

@@ -252,7 +252,8 @@
   margin: 0 auto;
   padding: 32px 16px 64px;
 }
-.kbc-comments-dash__bounds {
+/* Two classes: `.kbc-metaline`'s own `margin: 0` comes from a later sheet. */
+.kbc-comments-dash .kbc-comments-dash__bounds {
   margin-bottom: 16px;
 }
 .kbc-comments-dash__muted,
@@ -261,9 +262,8 @@
   margin: 0;
   font-size: var(--fs-sm);
 }
-.kbc-comments-dash__error {
-  color: var(--red);
-  font-size: var(--fs-sm);
+.kbc-comments-dash__section > .kbc-comments-dash__muted {
+  margin-bottom: 8px;
 }
 .kbc-comments-dash__filters {
   display: flex;
@@ -350,7 +350,7 @@
 }
 .kbc-comments-dash__section h2 {
   font-size: var(--fs-title);
-  margin: 0 0 8px;
+  margin: 0 0 2px;
   display: flex;
   align-items: center;
   gap: 8px;

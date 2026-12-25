@@ -77,3 +77,60 @@ test("the index still toggles with g t and its rows still jump, with the gutter 
     .poll(() => page.frameLocator(".detail__frame").locator("body").evaluate(() => window.scrollY))
     .toBeGreaterThan(20);
 });
+
+// A window that is half a screen: the document keeps the room. The dock starts as its icon rail, the index as
+// its thin rail once the dock is open, and neither ever lies over the page by itself.
+test("a 1024 px window: the dock starts as a rail, opens on demand, and the index never covers the page", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await page.goto(`${BASE}/a/canon/kitchen-sink.html`);
+  await expect(page.locator(".kb-pinsp--rail")).toBeVisible();
+  await expect(page.locator(".kb-toc-spy")).toBeVisible({ timeout: 15_000 });
+  await expect(async () => {
+    const { toc, frame } = await boxes(page);
+    expect(intersects(toc, frame)).toBe(false);
+    expect(frame.width).toBeGreaterThan(760);
+  }).toPass(SETTLE);
+
+  await page.locator('[data-kb-act="dock-comments"]').click();
+  await expect(page.locator(".comments-panel")).toBeVisible();
+  await expect(page.locator(".kb-toc-spy--shrunk")).toBeVisible();
+  const settled = async (): Promise<Box> => {
+    let frame: Box | undefined;
+    await expect(async () => {
+      const b = await boxes(page);
+      expect(intersects(b.toc, b.frame)).toBe(false);
+      expect(b.frame.width).toBeGreaterThan(600);
+      frame = b.frame;
+    }).toPass(SETTLE);
+    return frame!;
+  };
+  const before = await settled();
+
+  // Opened, it lies over the page and the page does not move; Escape closes only the index.
+  await page.locator(".kb-toc-spy--shrunk").click();
+  await expect(page.locator(".kb-toc-spy--over")).toBeVisible();
+  const { frame } = await boxesOf(page, { frame: ".detail__frame" }, { first: true });
+  expect(Math.abs(frame.width - before.width)).toBeLessThanOrEqual(1);
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".kb-toc-spy--shrunk")).toBeFocused();
+  await expect(page).toHaveURL(/kitchen-sink\.html/);
+  await expect(page.locator(".comments-panel")).toBeVisible();
+});
+
+test("the dock's edge widens it, and the width is kept over a reload", async ({ page }) => {
+  await page.setViewportSize(SIZES[1]);
+  await page.goto(`${BASE}/a/canon/kitchen-sink.html`);
+  const dock = page.locator(".kb-dock");
+  const width = () => dock.evaluate((el) => Math.round(el.getBoundingClientRect().width));
+  await expect.poll(width).toBe(360);
+  const box = (await page.locator(".kb-dock__grip").boundingBox())!;
+  await page.mouse.move(box.x + 2, box.y + 300);
+  await page.mouse.down();
+  await page.mouse.move(box.x - 98, box.y + 300, { steps: 5 });
+  await page.mouse.up();
+  await expect.poll(width).toBe(460);
+  await page.reload();
+  await expect.poll(width).toBe(460);
+});

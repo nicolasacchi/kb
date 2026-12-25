@@ -156,6 +156,25 @@ describe("SlateCard addressed asks", () => {
   });
 });
 
+describe("SlateCard marks and age", () => {
+  it("draws the kind and the liveness as icons beside their words, never as emoji", () => {
+    mount(ask({ kind: "take", liveness: "stale", pinned: true, contested: true }));
+    const head = document.querySelector(".slate-card__head")!;
+    expect(head.querySelectorAll(".slate-icon")).toHaveLength(4);
+    for (const word of ["TAKE", "pinned", "stale?", "contested"]) {
+      expect(head.textContent).toContain(word);
+    }
+    expect(head.textContent).not.toMatch(/\p{Extended_Pictographic}/u);
+  });
+
+  it("an old post is stepped by its ink, never faded as a whole", () => {
+    mount(ask({ age_secs: 9 * 86400 }));
+    const card = document.getElementById("slate-post-7")!;
+    expect(card.dataset.age).toBe("old");
+    expect(card.style.opacity).toBe("");
+  });
+});
+
 function mountWith(card: SlateBoardCard, mobile: boolean, actions: SlateCardActions) {
   const qc = new QueryClient();
   return render(

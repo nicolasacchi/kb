@@ -5,6 +5,8 @@ import { useInbox } from "../hooks/useInbox";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
 import { useIsMobile } from "../hooks/useIsMobile";
 import { artifactHref } from "../lib/artifactHref";
+import { isNewSince, markInboxSeen, readInboxSeen } from "../lib/inboxSeen";
+import { folderOf } from "../lib/inboxText";
 import { relativeAge } from "../lib/time";
 import type { InboxItem } from "../api/inbox";
 import {
@@ -16,6 +18,9 @@ import {
 } from "../api/client";
 import EmptyState from "../components/EmptyState";
 import { Icon } from "@kb/ui/icons";
+import { LoadingRows } from "@kb/ui/LoadingRows";
+import { StateCard } from "@kb/ui/StateCard";
+import { tellApart } from "@kb/ui/tellApart";
 import ProposalRow from "../components/ProposalRow";
 import { GuestDropsInbox } from "../components/guests/GuestDropsInbox";
 import {
@@ -31,6 +36,9 @@ import {
 // to catch replies that would otherwise sit silently per-artifact. Each group
 // deep-links to the reader with the comments panel pre-opened
 // (`?panel=comments`, consumed once by detail.tsx — invariant #30).
+//
+// A comment is answered where it stands: Reply opens its thread and a field
+// under the row (InboxAnswer.tsx). `answering` names the one open row.
 //
 // W1.mobile — per-item triage lives in InboxTriage.tsx: resolve/reply on
 // every comment row (buttons-first, desktop + mobile), archive on the
@@ -88,10 +96,41 @@ const EMPTY_PROPOSALS: ProposalItem[] = [];
 
 export default function InboxRoute() {
   useDocumentTitle("Inbox");
-  const { items, totalOpen, loading, error, resolveItem, archiveArtifact } =
-    useInbox();
+  const {
+    items,
+    totalOpen,
+    loading,
+    error,
+    retry,
+    resolveItem,
+    reopenItem,
+    answerItem,
+    archiveArtifact,
+  } = useInbox();
   const isMobile = useIsMobile();
   const groups = useMemo(() => groupByArtifact(items), [items]);
+  // Two documents may carry one title: say which is which by its folder.
+  const apart = useMemo(
+    () =>
+      tellApart(
+        groups.map((g) => ({
+          name: g.title || g.artifactId,
+          hints: [folderOf(g.sourceRelative) || null, g.kb, g.sourceRelative],
+        })),
+      ),
+    [groups],
+  );
+
+  // What was on screen the last time stays the mark for this whole visit; the
+  // next visit starts from what this one showed.
+  const [seenAt] = useState(readInboxSeen);
+  useEffect(() => {
+    if (!loading && error === null) markInboxSeen(items);
+  }, [items, loading, error]);
+  const newCount = useMemo(
+    () => items.filter((i) => isNewSince(i, seenAt)).length,
+    [items, seenAt],
+  );
 
   const queryClient = useQueryClient();
   const proposalsQuery = useQuery({
@@ -146,6 +185,7 @@ export default function InboxRoute() {
   // or its artifact archived) so a successful action always dismisses the
   // rail with no separate close wire.
   const [activeCommentId, setActiveCommentId] = useState<string | null>(null);
+  const [answering, setAnswering] = useState<string | null>(null);
   useEffect(() => {
     if (activeCommentId && !items.some((i) => i.comment_id === activeCommentId)) {
       setActiveCommentId(null);
@@ -204,13 +244,31 @@ export default function InboxRoute() {
         {!isMobile && (
           <p className="inbox-view__sub">
             Every open comment across every corpus, newest activity first.
+            {newCount > 0 && ` ${newCount} new since you last looked.`}
           </p>
         )}
       </header>
 
-      {error && (
+      {error && groups.length === 0 && (
+        <StateCard
+          kind="degraded"
+          title="The inbox could not be read"
+          reason={`The daemon did not answer: ${error}`}
+          actions={[{ label: "Try again", onClick: retry, key: "retry" }]}
+        />
+      )}
+      {error && groups.length > 0 && (
         <div className="inbox-view__error" role="alert">
-          Couldn’t load the inbox: {error}
+          The inbox could not be read again, so this list may be old.{" "}
+          <button type="button" className="inbox-view__retry" onClick={retry}>
+            Try again
+          </button>
+        </div>
+      )}
+
+      {loading && (
+        <div className="inbox-view__loading">
+          <LoadingRows rows={5} rowHeight="88px" label="Loading comments" />
         </div>
       )}
 
@@ -225,24 +283,38 @@ export default function InboxRoute() {
 
       {groups.length > 0 && (
         <ul className="inbox-list">
-          {groups.map((g) => (
+          {groups.map((g, i) => (
             <InboxGroupCard
               key={`${g.kb} ${g.artifactId}`}
               group={g}
+              apart={apart[i] ?? null}
+              seenAt={seenAt}
               activeCommentId={isMobile ? activeCommentId : null}
+              answering={answering}
               swipeEnabled={isMobile}
               onActivate={setActiveCommentId}
+              onAnswering={setAnswering}
+              onAnswer={answerItem}
               onResolve={resolveItem}
+              onReopen={reopenItem}
               onArchive={archiveArtifact}
             />
           ))}
         </ul>
+      )}
+      {items.length > 0 && totalOpen > items.length && (
+        <p className="inbox-view__more">
+          The newest {items.length} of {totalOpen} are shown. The rest follow as you
+          resolve these.
+        </p>
       )}
 
       {isMobile && (
         <InboxActionRail
           target={activeTarget}
           onResolve={resolveItem}
+          onReopen={reopenItem}
+          onReply={setAnswering}
           onArchive={archiveArtifact}
           onDismiss={() => setActiveCommentId(null)}
         />
@@ -253,17 +325,35 @@ export default function InboxRoute() {
 
 function InboxGroupCard({
   group,
+  apart,
+  seenAt,
   activeCommentId,
+  answering,
   swipeEnabled,
   onActivate,
+  onAnswering,
+  onAnswer,
   onResolve,
+  onReopen,
   onArchive,
 }: {
   group: Group;
+  /// What tells this card from another with the same title; null when nothing has to.
+  apart: string | null;
+  seenAt: number | null;
   activeCommentId: string | null;
+  answering: string | null;
   swipeEnabled: boolean;
   onActivate: (commentId: string | null) => void;
+  onAnswering: (commentId: string | null) => void;
+  onAnswer: (
+    kb: string,
+    artifactId: string,
+    commentId: string,
+    body: string,
+  ) => Promise<void>;
   onResolve: (kb: string, artifactId: string, commentId: string) => Promise<void>;
+  onReopen: (kb: string, artifactId: string, commentId: string) => Promise<void>;
   onArchive: (
     kb: string,
     artifactId: string,
@@ -289,7 +379,13 @@ function InboxGroupCard({
             {title}
           </span>
         )}
-        <span className="inbox-card__age">{relativeAge(group.latest)}</span>
+        {apart && <span className="inbox-card__apart">{apart}</span>}
+        <span
+          className="inbox-card__age"
+          title={new Date(group.latest * 1000).toLocaleString()}
+        >
+          {relativeAge(group.latest)}
+        </span>
         {!swipeEnabled && (
           <ArchiveArtifactButton
             kb={group.kb}
@@ -309,9 +405,15 @@ function InboxGroupCard({
             sourceRelative={group.sourceRelative}
             item={it}
             active={activeCommentId === it.comment_id}
+            isNew={isNewSince(it, seenAt)}
+            showAge={group.items.length > 1}
+            answering={answering === it.comment_id}
             swipeEnabled={swipeEnabled}
             onActivate={onActivate}
+            onAnswering={onAnswering}
+            onAnswer={onAnswer}
             onResolve={onResolve}
+            onReopen={onReopen}
           />
         ))}
       </ul>

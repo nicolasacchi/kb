@@ -5,12 +5,12 @@ import { fetchKbs, type ListSummary } from "../api/client";
 import { useLists } from "../hooks/useLists";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
 import ListCard from "../components/lists/ListCard";
-import EmptyState from "../components/EmptyState";
-import Loading from "../components/Loading";
 import { Icon } from "@kb/ui/icons";
 import { IconBtn } from "@kb/ui/IconBtn";
+import { LoadingRows } from "@kb/ui/LoadingRows";
 import { StateCard } from "@kb/ui/StateCard";
 import { useIsMobile } from "../hooks/useIsMobile";
+import { toast } from "../lib/toast";
 
 // RL-track (v0.18) — /lists index: every reading list across the fleet's
 // kbs, pinned first, archived collapsed. Lives entirely on the ["lists"]
@@ -88,7 +88,11 @@ function NewListForm({
       >
         Create
       </button>
-      {error && <span className="kb-lists__new-err">{error}</span>}
+      {error && (
+        <span className="kb-lists__new-err" role="alert">
+          {error}
+        </span>
+      )}
     </div>
   );
 }
@@ -123,14 +127,17 @@ function Section({
 }
 
 export default function ListsRoute() {
-  const { pinned, active, archived, loading, error, create, setPinned, setArchived } =
+  const { pinned, active, archived, loading, error, create, setPinned, setArchived, refresh } =
     useLists();
   useDocumentTitle("Reading lists");
   const isMobile = useIsMobile();
   const [newOpen, setNewOpen] = useState(false);
 
-  const onPin = (l: ListSummary, v: boolean) => void setPinned(l, v);
-  const onArchive = (l: ListSummary, v: boolean) => void setArchived(l, v);
+  const failed = (e: unknown) => {
+    toast.err(e instanceof Error ? e.message : String(e));
+  };
+  const onPin = (l: ListSummary, v: boolean) => void setPinned(l, v).catch(failed);
+  const onArchive = (l: ListSummary, v: boolean) => void setArchived(l, v).catch(failed);
 
   return (
     <div className="kb-page kb-lists" data-testid="lists-view">
@@ -164,29 +171,23 @@ export default function ListsRoute() {
         />
       )}
       {error && (
-        <div className="kb-lists__error" role="alert">
-          {error}
-        </div>
+        <StateCard
+          kind="degraded"
+          title="The reading lists could not be loaded"
+          reason={error}
+          actions={[{ label: "Try again", onClick: refresh }]}
+        />
       )}
-      {loading &&
-        (isMobile ? <StateCard kind="loading" title="loading…" /> : <Loading icon={<Icon.Tasks />} />)}
-      {!loading &&
-        pinned.length + active.length + archived.length === 0 &&
-        (isMobile ? (
-          <StateCard
-            kind="empty"
-            title="no reading lists yet"
-            reason="Build an ordered, section-aware reading queue with derived read-state. Create one with the plus above, or from the CLI."
-            cli={'kb list create "Title"'}
-          />
-        ) : (
-          <EmptyState
-            icon={<Icon.Tasks />}
-            title="no reading lists yet"
-            hint="Build an ordered, section-aware reading queue with derived read-state — create one above, or from the CLI."
-            cli={'kb list create "Title"'}
-          />
-        ))}
+      {loading && <LoadingRows rows={3} rowHeight="98px" label="Loading reading lists" />}
+      {!loading && !error && pinned.length + active.length + archived.length === 0 && (
+        <StateCard
+          kind="empty"
+          icon={<Icon.Tasks />}
+          title="No reading lists yet"
+          reason={`A list keeps documents in the order you want to read them, and knows which ones you have read. Make one ${isMobile ? "with the plus above" : "above"}, or from the CLI.`}
+          cli={'kb list create "Title"'}
+        />
+      )}
       <Section title="Pinned" lists={pinned} onPin={onPin} onArchive={onArchive} />
       <Section
         title={pinned.length > 0 ? "Lists" : ""}

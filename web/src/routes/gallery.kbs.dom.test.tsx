@@ -3,7 +3,7 @@
 // once, whichever of the two mounts first, and a later visit re-reads it so the
 // artifact counts keep up with the corpus.
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import { useKbs } from "../hooks/useKbs";
@@ -40,7 +40,7 @@ const PAGE = {
 let paths: string[] = [];
 const kbReads = (): number => paths.filter((p) => p.endsWith("/api/kbs")).length;
 
-function stubDaemon(kbsStatus = 200): void {
+function stubDaemon(kbsStatus = 200, docs: () => { body: unknown; status?: number } = () => ({ body: PAGE })): void {
   paths = [];
   vi.stubGlobal(
     "fetch",
@@ -50,7 +50,10 @@ function stubDaemon(kbsStatus = 200): void {
       const json = (body: unknown, status = 200) =>
         new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
       if (path.endsWith("/api/kbs")) return json(kbsStatus === 200 ? KBS : {}, kbsStatus);
-      if (path.endsWith("/docs")) return json(PAGE);
+      if (path.endsWith("/docs")) {
+        const { body, status } = docs();
+        return json(body, status);
+      }
       if (path.endsWith("/history")) return json({ entries: [] });
       return json({});
     }),
@@ -72,9 +75,9 @@ function client(): QueryClient {
   // The app's own default (api/queryClient.ts): nothing goes stale by itself.
   return new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
 }
-const tree = (qc: QueryClient, library: boolean) => (
+const tree = (qc: QueryClient, library: boolean, at = "/") => (
   <QueryClientProvider client={qc}>
-    <MemoryRouter>
+    <MemoryRouter initialEntries={[at]}>
       <Shell library={library} />
     </MemoryRouter>
   </QueryClientProvider>
@@ -117,5 +120,35 @@ describe("the Library's kb list", () => {
     stubDaemon(500);
     render(tree(client(), true));
     expect((await screen.findByRole("alert")).textContent).toContain("500");
+  });
+});
+
+describe("what the Library says when it has no artifact to show", () => {
+  const NONE = { ...PAGE, docs: [], total: 0 };
+
+  it("a filter that matches nothing is 'No matches', with the way back to everything", async () => {
+    stubDaemon(200, () => ({ body: NONE }));
+    render(tree(client(), true, "/?kb=canon&folder=nowhere"));
+    expect(await screen.findByText("No matches")).toBeTruthy();
+    expect(screen.queryByText("No artifacts yet")).toBeNull();
+    expect(screen.getByRole("link", { name: "Show everything" }).getAttribute("href")).toBe("/?kb=canon");
+  });
+
+  it("an empty knowledge base says so", async () => {
+    stubDaemon(200, () => ({ body: NONE }));
+    render(tree(client(), true, "/?kb=canon"));
+    expect(await screen.findByText("No artifacts yet")).toBeTruthy();
+    expect(screen.queryByText("No matches")).toBeNull();
+  });
+
+  it("a failed read is a failure, not an empty shelf, and can be tried again", async () => {
+    let down = true;
+    stubDaemon(200, () => (down ? { body: {}, status: 500 } : { body: PAGE }));
+    render(tree(client(), true, "/?kb=canon"));
+    const retry = await screen.findByRole("button", { name: "Try again" });
+    expect(screen.queryByText("No artifacts yet")).toBeNull();
+    down = false;
+    fireEvent.click(retry);
+    expect((await screen.findByTestId("grid")).textContent).toBe("canon:1");
   });
 });

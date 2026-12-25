@@ -97,6 +97,23 @@
 .kbc-reviews__row-title:hover {
   color: var(--accent);
 }
+/* The whole card opens the review, as its frame suggests. What carries a tooltip comes later in the card
+   and is positioned, so it stays above this. */
+.kbc-reviews__row {
+  position: relative;
+}
+.kbc-reviews__row:hover {
+  border-color: var(--rule-hi);
+}
+.kbc-reviews__row-title::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+.kbc-reviews__row .kbc-reviews__progress,
+.kbc-reviews__row .kbc-reviews__row-time {
+  position: relative;
+}
 /* V80-R3 — verdict/refs/progress/ann-badge/time, grouped onto one readable
    sub-line below the title (was five loose flex children at 12px/11px —
    the smallest text on the ~reviews list). All at `--fs-sm`, the row's own
@@ -136,7 +153,7 @@
   border: 1px solid var(--rule);
 }
 .kbc-reviews__badge--closed {
-  opacity: 0.7;
+  color: var(--ink-mute);
 }
 .kbc-reviews__progress,
 .kbc-review__progress {
@@ -232,8 +249,11 @@
   align-items: center;
   gap: 6px;
 }
+.kbc-review__base-menu {
+  width: min(320px, 90vw);
+}
 .kbc-review__base-suffix {
-  color: var(--ink-dim);
+  color: var(--ink-mute);
   font-size: 12px;
 }
 /* A separate BLOCK row (never `inline-flex` — see the `.kbc-review__actions`
@@ -309,7 +329,8 @@
 }
 @media (max-width: 860px) {
   .kbc-review__body {
-    grid-template-columns: 1fr;
+    /* Not a bare 1fr: that never gets narrower than its widest row, and pushed the file tree off the screen. */
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
@@ -554,7 +575,7 @@
   border-radius: var(--radius-pill);
   border: 1px solid var(--accent-bor);
   /* Neutral accent tint — attention intensity, not a shame gradient. */
-  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  background: var(--accent-bg);
   color: var(--accent-soft);
 }
 .kbc-review__risk-sum::-webkit-details-marker {
@@ -582,6 +603,22 @@
      * visual size). */
     padding: 13px 8px;
     margin: -13px 0;
+    /* The box is a finger tall; the pill is painted by the layer below at its usual size. Painted by the box
+     * itself it was a 44px disc in every row. */
+    position: relative;
+    border-color: transparent;
+    background: none;
+  }
+  .kbc-review__risk[open] .kbc-review__risk-sum {
+    background: none;
+  }
+  .kbc-review__risk-sum::before {
+    content: "";
+    position: absolute;
+    inset: 11px 0;
+    border: 1px solid var(--accent-bor);
+    border-radius: var(--radius-pill);
+    background: color-mix(in srgb, var(--accent) 16%, transparent);
   }
 }
 .kbc-review__risk-terms {
@@ -675,7 +712,7 @@
   border-left: 2px solid var(--rule);
 }
 .kbc-review__ann-item--orphaned {
-  opacity: 0.55;
+  color: var(--ink-mute);
   text-decoration: line-through;
 }
 .kbc-review__intent a {
@@ -1335,10 +1372,28 @@
 .kbc-rdiff__focus:hover {
   color: var(--accent);
 }
-.kbc-rdiff__placeholder {
-  padding: var(--pad-3);
+/* The room a diff will take, kept from the start (`lib/diffRoom.ts`), so the files below it do not move when
+ * it arrives. One row is a mono line at this size. */
+.kbc-rdiff__room {
+  min-height: calc(var(--rdiff-room-rows, 1) * 1.65em);
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+}
+/* The words wait a moment: a diff that loads at once would only make them blink. */
+.kbc-rdiff__room-note {
+  display: block;
+  padding: var(--pad-2) var(--pad-3);
   color: var(--ink-mute);
-  font-size: var(--fs-lg);
+  font-family: var(--font-sans);
+  animation: kbc-rdiff-room-note 0.3s step-end;
+}
+@keyframes kbc-rdiff-room-note {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
 }
 .kbc-rdiff__footer {
   display: flex;
@@ -1487,7 +1542,7 @@ a.kbc-review__action {
 
 .kbc-verdict-chip__stale {
   font-size: var(--fs-xs);
-  opacity: 0.75;
+  color: var(--ink-mute);
   margin-left: 2px;
 }
 
@@ -1591,6 +1646,9 @@ a.kbc-review__action {
 }
 
 .kbc-rthreads__filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   border: 1px solid var(--rule);
   border-radius: var(--radius-pill);
   background: transparent;
@@ -1604,7 +1662,7 @@ a.kbc-review__action {
 .kbc-rthreads__filter.is-active {
   border-color: var(--accent);
   color: var(--accent-soft);
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  background: var(--accent-bg);
 }
 
 .kbc-rthreads__row {
@@ -1628,12 +1686,9 @@ a.kbc-review__action {
   color: var(--accent);
 }
 
-.kbc-rthreads__row.is-resolved {
-  opacity: 0.7;
-}
-
+.kbc-rthreads__row.is-resolved,
 .kbc-rthreads__row.is-orphaned {
-  opacity: 0.7;
+  color: var(--ink-mute);
 }
 
 /* V80-M4 — "the Room reads human threads first-class": the section
@@ -1764,22 +1819,32 @@ a.kbc-review__action {
 }
 
 .kbc-rthreads__qstate {
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0 4px;
+  padding: 0 6px;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-pill);
   font-size: var(--fs-sm);
   font-weight: 600;
-  padding: 0 6px;
-  border-radius: var(--radius-pill);
-  margin-right: 4px;
+  color: var(--ink);
 }
 
 .kbc-rthreads__qstate--awaiting-agent {
+  border-color: var(--warn);
+}
+
+.kbc-rthreads__qstate--awaiting-agent svg {
   color: var(--warn);
-  background: color-mix(in srgb, var(--warn) 14%, transparent);
 }
 
 .kbc-rthreads__qstate--awaiting-you {
+  border-color: var(--blue);
+}
+
+.kbc-rthreads__qstate--awaiting-you svg {
   color: var(--blue);
-  background: color-mix(in srgb, var(--blue) 14%, transparent);
 }
 
 /* ── PRR-U4 — Ask the agent card (design doc §2 S2) ── */
@@ -1872,7 +1937,7 @@ a.kbc-review__action {
 }
 .kbc-gh-card__confidence {
   font-size: var(--fs-xs);
-  color: var(--ink-faint);
+  color: var(--ink-mute);
 }
 .kbc-gh-card__comment {
   padding: 2px 0;
@@ -1893,7 +1958,7 @@ a.kbc-review__action {
   font-weight: 600;
 }
 .kbc-gh-card__link {
-  color: var(--ink-faint);
+  color: var(--ink-mute);
   display: inline-flex;
   margin-left: auto;
 }
@@ -1905,7 +1970,7 @@ a.kbc-review__action {
 }
 .kbc-gh-card__foot {
   font-size: var(--fs-xs);
-  color: var(--ink-faint);
+  color: var(--ink-mute);
   margin: 4px 0 0;
 }
 .kbc-review__ann-path--github {
@@ -2040,7 +2105,7 @@ span.kbc-diff__impact-chip {
   font-size: var(--fs-sm);
 }
 .kbc-finding__recur-at {
-  color: var(--ink-faint);
+  color: var(--ink-mute);
   font-size: var(--fs-xs);
 }
 
@@ -2099,8 +2164,10 @@ span.kbc-diff__impact-chip {
 }
 .kbc-rmap {
   position: sticky;
-  top: var(--topbar-h);
-  max-height: calc(100vh - var(--topbar-h));
+  /* Under the review toolbar as tall as it is now: two rows in a narrow window. With one row's height the head of
+   * the column, and its close button, lay under the second. The rest of the height is the app's own bar. */
+  top: var(--rdiff-stick-top, var(--topbar-h));
+  max-height: calc(100vh - var(--topbar-h) - var(--rdiff-stick-top, var(--topbar-h)));
   overflow: auto;
   padding: var(--pad-2);
   border-right: 1px solid var(--rule);
@@ -2212,7 +2279,16 @@ span.kbc-diff__impact-chip {
   gap: 4px;
   font-size: var(--fs-xs);
 }
+.kbc-ftree__row .kbc-rmap__stats,
+.kbc-ftree__row .kbc-rmap__chips {
+  flex: 0 0 auto;
+  flex-wrap: nowrap;
+  white-space: nowrap;
+}
 .kbc-rmap__chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
   padding: 0 4px;
   color: var(--fg-dim);
   background: var(--bg-panel-2);
@@ -2230,10 +2306,12 @@ span.kbc-diff__impact-chip {
 
 /* --- V76-R2b — shared review file tree -------------------------------- */
 .kbc-ftree {
-  outline: none;
+  container-type: inline-size;
 }
-.kbc-ftree:focus-visible {
-  box-shadow: inset 0 0 0 1px var(--accent);
+.kbc-ftree__row--folder:focus-visible,
+.kbc-ftree__open:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 .kbc-ftree__list {
   margin: 0;
@@ -2277,6 +2355,48 @@ span.kbc-diff__impact-chip {
 .kbc-ftree__row:hover {
   background: var(--bg-panel-2);
 }
+/* The button inside a file row: the name with its icon. The row around it takes the rest of the clicks. */
+.kbc-ftree__open {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+@media (pointer: coarse) {
+  .kbc-ftree__open {
+    min-height: var(--touch-min);
+  }
+}
+/* A narrow column: the names come first. A file's numbers go to a second line, a folder's go away (they are
+   in its tooltip, and the section heading has the sum). */
+@container (max-width: 270px) {
+  .kbc-ftree__counts {
+    display: none;
+  }
+  .kbc-ftree__row--file {
+    flex-wrap: wrap;
+    row-gap: 0;
+  }
+  .kbc-ftree__open {
+    flex-basis: 100%;
+  }
+  .kbc-ftree__row--file .kbc-rmap__stats {
+    margin-left: 40px;
+  }
+  .kbc-ftree__row .kbc-rmap__chips {
+    flex: 0 1 auto;
+    flex-wrap: wrap;
+  }
+}
 .kbc-ftree__row.is-current,
 .kbc-ftree__row.is-cursor {
   border-left-color: var(--accent);
@@ -2306,11 +2426,20 @@ span.kbc-diff__impact-chip {
   justify-content: center;
   color: var(--fg-dim);
 }
+/* A joined folder row can be long. Its last folder is the one that matters, so the start gives way. */
+.kbc-ftree__name--folder {
+  direction: rtl;
+  text-align: left;
+}
+.kbc-ftree__name--folder bdi {
+  direction: ltr;
+}
 .kbc-ftree__name,
 .kbc-ftree__path {
   flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
   font-family: var(--font-mono, ui-monospace, monospace);
 }
@@ -2355,11 +2484,18 @@ span.kbc-diff__impact-chip {
    * stacked on top of it, unaffected by this fix. */
   scroll-margin-top: calc(var(--rdiff-toolbar-h) + var(--pad-2) * 2 + 1.75em);
 }
+/* The cursor and a linked thread scroll to these. The same clearance keeps them out from under the toolbar
+ * and the file head. */
+.kbc-rdiff .kbc-diff__hunk,
+.kbc-rdiff .kbc-sdiff__hunk,
+.kbc-rdiff .kbc-rthread {
+  scroll-margin-top: calc(var(--rdiff-toolbar-h) + var(--pad-2) * 2 + var(--ctl-h));
+}
 .kbc-hunkstrip--current {
   border-left-color: var(--accent);
 }
 .kbc-hunkstrip--viewed .kbc-hunkstrip__header {
-  opacity: 0.6;
+  color: var(--ink-mute);
 }
 .kbc-hunkstrip__header {
   min-width: 0;
@@ -2422,9 +2558,6 @@ span.kbc-diff__impact-chip {
 .kbc-hunkstrip__why {
   color: var(--fg-dim);
   font-style: italic;
-}
-.kbc-diff__hunk--collapsed {
-  opacity: 0.85;
 }
 .kbc-hunkstrip__chip--viewed {
   border-left: 2px solid var(--fg-dim);
@@ -2678,7 +2811,7 @@ span.kbc-diff__impact-chip {
 }
 .kbc-hunkturns__refusal,
 .kbc-hunkturns__empty {
-  color: var(--ink-faint);
+  color: var(--ink-mute);
   margin: 0;
 }
 .kbc-hunkturns__list {
@@ -2710,7 +2843,7 @@ span.kbc-diff__impact-chip {
 .kbc-hunkturns__commit {
   font-family: var(--font-mono);
   font-size: 10px;
-  color: var(--ink-faint);
+  color: var(--ink-mute);
 }
 .kbc-hunkturns__link {
   font-size: var(--fs-xs);
@@ -2729,14 +2862,14 @@ span.kbc-diff__impact-chip {
 }
 .kbc-hunkturns__why {
   flex: 1 1 100%;
-  color: var(--ink-faint);
+  color: var(--ink-mute);
   font-size: var(--fs-xs);
 }
 .kbc-hunkturns__notes {
   list-style: none;
   margin: 6px 0 0;
   padding: 0;
-  color: var(--ink-faint);
+  color: var(--ink-mute);
   font-size: var(--fs-xs);
 }
 
@@ -2747,8 +2880,19 @@ span.kbc-diff__impact-chip {
   padding-bottom: 6px;
   margin-bottom: 6px;
 }
+.kbc-rmap__row--pseudo {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0 var(--pad-2);
+}
+.kbc-rmap__absent {
+  color: var(--ink-mute);
+  font-size: var(--fs-xs);
+}
 .kbc-rmap__row--pseudo[disabled] {
-  opacity: 0.5;
+  color: var(--ink-mute);
   cursor: default;
 }
 .kbc-pseudo {
@@ -2780,7 +2924,7 @@ span.kbc-diff__impact-chip {
 }
 .kbc-pseudo__note {
   flex: 1 1 100%;
-  color: var(--ink-faint);
+  color: var(--ink-mute);
   font-size: var(--fs-xs);
 }
 .kbc-pseudo__buffer {
@@ -2800,7 +2944,7 @@ span.kbc-diff__impact-chip {
   flex: 0 0 auto;
   width: 3em;
   text-align: right;
-  color: var(--ink-faint);
+  color: var(--ink-mute);
   user-select: none;
 }
 .kbc-pseudo__text {
@@ -2812,7 +2956,7 @@ span.kbc-diff__impact-chip {
   flex: 0 0 auto;
   background: none;
   border: none;
-  color: var(--ink-faint);
+  color: var(--ink-mute);
   cursor: pointer;
   visibility: hidden;
 }

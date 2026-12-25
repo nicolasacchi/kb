@@ -57,6 +57,7 @@ import "./styles/phone/shell.css";
 import "./styles/phone/reader.css";
 import "./styles/phone/reader-tree.css";
 import "./styles/phone/find.css";
+import "./styles/phone/lists.css";
 import "./styles/phone/review-room.css";
 import "./styles/phone/review-diff.css";
 // DESKUI desktop stylesheets (unit DK-U0p stubs, one per later unit; not the older styles/desk.css,

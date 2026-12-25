@@ -8,3 +8,5 @@ mod common;
 
 mod file_logging;
 mod log_level;
+#[cfg(unix)]
+mod slow_model;

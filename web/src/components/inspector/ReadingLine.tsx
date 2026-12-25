@@ -7,7 +7,8 @@ import type { ReadMarkControl } from "../../hooks/useReadMark";
 // read at reading pace, active time and visits; with only the live in-session
 // `progress` it carries that percentage. Under it: the read state and the one
 // place to mark the document read or unread by hand. Marked unread, the
-// document counts as not begun, so no percentage is shown.
+// document counts as not begun, so no percentage is shown. The box and the bar
+// keep their room from the start: the numbers arrive after the page.
 
 const STATE_LABEL = {
   unread: "Unread",
@@ -46,6 +47,11 @@ export default function ReadingLine({
       : mark === "unread"
         ? undefined
         : reached;
+  // Where to go on from: nothing to say at the very start or once it is read.
+  const stopped =
+    seen?.stopped_at && seen.stopped_at.pct > 0 && readMark?.state !== "read"
+      ? seen.stopped_at
+      : null;
   const parts: React.ReactNode[] = [];
   if (readMin !== null) {
     parts.push(
@@ -83,19 +89,18 @@ export default function ReadingLine({
       <div className="kb-pinsp__reading kb-pinsp__readby">
         {parts.map((p, i) => (
           <span key={i} className="kb-pinsp__reading-part">
-            {i > 0 && <span className="kb-pinsp__sep"> · </span>}
             {p}
+            {/* At the end of a part, so a wrapped line never begins with it. */}
+            {i < parts.length - 1 && <span className="kb-pinsp__sep"> · </span>}
           </span>
         ))}
       </div>
-      {progress && (
-        <div className="kb-pinsp__progress" aria-hidden>
-          <i style={{ width: `${progress.pct}%` }} />
-        </div>
-      )}
-      {seen?.stopped_at && (
+      <div className="kb-pinsp__progress" aria-hidden>
+        <i style={{ width: `${progress?.pct ?? 0}%` }} />
+      </div>
+      {stopped && (
         <div className="kb-pinsp__readby kb-pinsp__readby--stop">
-          stopped at “{seen.stopped_at.text}” (~{seen.stopped_at.pct}%)
+          stopped at “{stopped.text}” (~{stopped.pct}%)
         </div>
       )}
       {readMark && (

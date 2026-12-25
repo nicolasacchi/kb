@@ -28,6 +28,20 @@ const bar = (h: SearchHit, scoreMax: number): string | null => {
   return m ? m[1] : null;
 };
 
+describe("SearchResultCard markup", () => {
+  it("the relevance control stands beside the link, not inside it", () => {
+    const html = renderToString(
+      <MemoryRouter>
+        <SearchResultCard hit={hit("a", 1)} kb="alpha" query="x" scoreMax={1} />
+      </MemoryRouter>,
+    );
+    const link = html.match(/<a [\s\S]*?<\/a>/)![0];
+    expect(link).toContain('aria-label="Open Doc a"');
+    expect(link).not.toContain("kb-search-card__score");
+    expect(html).toContain("kb-search-card__score");
+  });
+});
+
 describe("SearchResultCard score bar", () => {
   it("is score/scoreMax of the (fused) result set, floored at 4%", () => {
     // Two federated hits with different fused scores: bar widths are

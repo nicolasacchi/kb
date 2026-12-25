@@ -81,7 +81,7 @@ export interface MapRowState {
 /// `title`, so hovering says exactly what the chips mean.
 export function mapRowTitle(s: MapRowState): string {
   const parts: string[] = [s.path];
-  parts.push(s.viewed ? (s.viewedStale ? "viewed (stale — the blob changed)" : "viewed") : "unviewed");
+  parts.push(s.viewed ? (s.viewedStale ? "viewed (stale: the file changed since)" : "viewed") : "unviewed");
   if (s.openComments > 0) parts.push(`${s.openComments} open comment${s.openComments === 1 ? "" : "s"}`);
   if (s.findings > 0) parts.push(`${s.findings} finding${s.findings === 1 ? "" : "s"}`);
   if (s.drafts > 0) parts.push(`${s.drafts} unpublished draft${s.drafts === 1 ? "" : "s"}`);

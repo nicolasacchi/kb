@@ -432,20 +432,21 @@ export function reviewChecksKey(repo: string | undefined, id: number | undefined
 }
 
 /// `GET /api/prs/{number}/checks?repo=` — CI checks for a PR-bound review's
-/// current head. `prNumber` is `undefined` for a non-PR-bound (or not-yet-
-/// R4-surfaced) review — the query simply stays disabled, and
+/// current head. `prNumber` is `null` on the wire for a review bound to no
+/// PR, and `undefined` until the review has loaded: either way the query
+/// stays disabled instead of asking for PR "null", and
 /// `CiChecksCard` renders its own named-absence state instead of an error.
 /// Deliberately keyed under the `["reviews", repo]` prefix (not `["prs",
 /// …]`) — see `api/queryClient.ts`'s doc for why.
 export function useReviewChecks(
   repo: string | undefined,
   id: number | undefined,
-  prNumber: number | undefined,
+  prNumber: number | null | undefined,
 ) {
   return useQuery({
     queryKey: reviewChecksKey(repo, id),
     queryFn: () => fetchPrChecks(repo as string, prNumber as number),
-    enabled: repo !== undefined && id !== undefined && prNumber !== undefined,
+    enabled: repo !== undefined && id !== undefined && prNumber != null,
     staleTime: BEHAVIORAL_STALE_MS,
     retry: false,
   });
@@ -462,12 +463,12 @@ export function reviewPrReviewsKey(repo: string | undefined, id: number | undefi
 export function usePrReviews(
   repo: string | undefined,
   id: number | undefined,
-  prNumber: number | undefined,
+  prNumber: number | null | undefined,
 ) {
   return useQuery({
     queryKey: reviewPrReviewsKey(repo, id),
     queryFn: () => fetchPrReviews(repo as string, prNumber as number),
-    enabled: repo !== undefined && id !== undefined && prNumber !== undefined,
+    enabled: repo !== undefined && id !== undefined && prNumber != null,
     staleTime: BEHAVIORAL_STALE_MS,
     retry: false,
   });
@@ -688,7 +689,7 @@ export function reviewGithubThreadsKey(repo: string | undefined, id: number | un
 export function useGithubThreads(
   repo: string | undefined,
   id: number | undefined,
-  prNumber: number | undefined,
+  prNumber: number | null | undefined,
 ) {
   return useQuery({
     queryKey: reviewGithubThreadsKey(repo, id),
@@ -700,7 +701,7 @@ export function useGithubThreads(
         throw e;
       }
     },
-    enabled: repo !== undefined && id !== undefined && prNumber !== undefined,
+    enabled: repo !== undefined && id !== undefined && prNumber != null,
     staleTime: BEHAVIORAL_STALE_MS,
     retry: false,
   });

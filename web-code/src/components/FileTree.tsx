@@ -2,8 +2,10 @@ import { createPortal } from "react-dom";
 import {
   forwardRef,
   type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
   useCallback,
   useEffect,
+  useId,
   useImperativeHandle,
   useMemo,
   useRef,
@@ -44,6 +46,7 @@ import { usePresenceView } from "../hooks/usePresence";
 import { markOpened, setCurrentFile } from "../lib/presenceStore";
 import { PresenceGlyph } from "./PresenceGlyph";
 import { MoreSheet, type MoreRow } from "@kb/ui/MoreSheet";
+import { rovingIndex } from "@kb/ui/rowKeys";
 import { useIsMobile } from "../hooks/useIsMobile";
 
 export interface FileTreeHandle {
@@ -146,6 +149,9 @@ export function treeRowHeight(isMobile: boolean): number {
 /// `MAX_TREE_ROWS`; the daemon reports `truncated` either way and this
 /// component renders that verbatim rather than hiding it.
 const ROW_LIMIT = 2000;
+
+/// Worktrees named one by one before the rest becomes a count.
+const WORKTREE_LINES = 2;
 
 /// `d` cycles these. Three lanes is the daemon's hard budget; the DEFAULT
 /// is one cheap lane (`annot` is a single grouped sqlite read), because
@@ -274,6 +280,10 @@ const FileTree = forwardRef<FileTreeHandle, FileTreeProps>(function FileTree(
   const [attentionOn, setAttentionOn] = useState(() => loadAttentionOverlay());
   const filterInputRef = useRef<HTMLInputElement | null>(null);
   const scrollParentRef = useRef<HTMLDivElement | null>(null);
+  const focusedRowId = useId();
+  /// A file whose row should take the cursor as soon as the tree has it: its
+  /// folders may still be loading. Any move of the operator's own drops it.
+  const wantRef = useRef<string | null>(null);
 
   const hotspotsMap = useHotspotsMap(repo, attentionOn);
   // OL PRES3 - rows the live mirror named, attributed by kb's presence relay.
@@ -307,6 +317,7 @@ const FileTree = forwardRef<FileTreeHandle, FileTreeProps>(function FileTree(
       for (const d of need) next.add(d);
       return next;
     });
+    wantRef.current = selectedPath || null;
   }, [selectedPath]);
 
   const routed = useMemo(() => {
@@ -327,17 +338,26 @@ const FileTree = forwardRef<FileTreeHandle, FileTreeProps>(function FileTree(
     [expanded, openGroups],
   );
 
+  const treeKey = [
+    "tree2",
+    repo,
+    view,
+    expandCsv,
+    routed.scope ?? "",
+    routed.filter ?? "",
+    mode,
+    lanes.id,
+  ];
   const projected = useQuery({
-    queryKey: [
-      "tree2",
-      repo,
-      view,
-      expandCsv,
-      routed.scope ?? "",
-      routed.filter ?? "",
-      mode,
-      lanes.id,
-    ],
+    queryKey: treeKey,
+    // Opening a folder or changing the marks asks for the same list again with
+    // more on it, so the rows stay until the answer is there: an empty tree in
+    // between lost the scroll position and the cursor. Another repo, view or
+    // filter is another list, and its rows must not be opened by mistake.
+    placeholderData: (previous, previousQuery) =>
+      previousQuery && [1, 2, 4, 5, 6].every((i) => previousQuery.queryKey[i] === treeKey[i])
+        ? previous
+        : undefined,
     queryFn: () =>
       fetchTreeV2({
         repo,
@@ -382,6 +402,22 @@ const FileTree = forwardRef<FileTreeHandle, FileTreeProps>(function FileTree(
   useEffect(() => {
     setFocusedIndex((i) => Math.max(0, Math.min(i, rows.length - 1)));
   }, [rows.length]);
+
+  // The open file's row takes the cursor (and so scrolls into view), once per
+  // file: a deep link used to open the tree at its top, far from the file.
+  useEffect(() => {
+    const want = wantRef.current;
+    if (want === null) return;
+    const i = rows.findIndex((r) => r.kind === "file" && r.path === want);
+    if (i < 0) return;
+    wantRef.current = null;
+    setFocusedIndex(i);
+  }, [rows, selectedPath]);
+
+  const moveCursor = useCallback((next: (i: number) => number) => {
+    wantRef.current = null;
+    setFocusedIndex(next);
+  }, []);
 
   const virtualizer = useVirtualizer({
     count: rows.length,
@@ -433,6 +469,7 @@ const FileTree = forwardRef<FileTreeHandle, FileTreeProps>(function FileTree(
       });
       const i = rows.findIndex((r) => r.kind === "file" && r.path === path);
       if (i >= 0) setFocusedIndex(i);
+      wantRef.current = i >= 0 ? null : path;
     },
     [rows],
   );
@@ -442,7 +479,7 @@ const FileTree = forwardRef<FileTreeHandle, FileTreeProps>(function FileTree(
     () => ({
       focusFilter: () => filterInputRef.current?.focus(),
       moveFocus: (delta: number) => {
-        setFocusedIndex((i) => Math.max(0, Math.min(i + delta, rows.length - 1)));
+        moveCursor((i) => Math.max(0, Math.min(i + delta, rows.length - 1)));
       },
       activateFocused: (target) => {
         const row = rows[focusedIndex];
@@ -450,7 +487,7 @@ const FileTree = forwardRef<FileTreeHandle, FileTreeProps>(function FileTree(
       },
       // V70-H1 — a real `<input>`'s `.focus()` reliably dispatches a
       // `focus`/`focusin` event (unlike a `tabIndex=-1` div's, empirically
-      // — see the interface doc); blur it right back so the operator
+      // — see the interface doc); hand it on to the list so the operator
       // isn't left with a cursor in the filter box. Polls for REAL
       // visibility (`offsetParent`) rather than trusting a fixed number
       // of frames: this tree is always MOUNTED regardless of the dock's
@@ -465,6 +502,7 @@ const FileTree = forwardRef<FileTreeHandle, FileTreeProps>(function FileTree(
           if (el && el.offsetParent !== null) {
             el.focus();
             el.blur();
+            scrollParentRef.current?.focus({ preventScroll: true });
             return;
           }
           if (attempts < 25) window.setTimeout(tryFocus, 20);
@@ -500,13 +538,53 @@ const FileTree = forwardRef<FileTreeHandle, FileTreeProps>(function FileTree(
       jump: (lane, dir) => {
         const i = nextRowWith(rows, focusedIndex, dir, lane);
         if (i < 0) return false;
-        setFocusedIndex(i);
+        moveCursor(() => i);
         return true;
       },
       reveal: revealPath,
     }),
-    [rows, focusedIndex, activate, response, view, revealPath],
+    [rows, focusedIndex, activate, response, view, revealPath, moveCursor],
   );
+
+  /// The list's own keys while it has focus. Every key used is prevented, so
+  /// the app's key layer, which has the same arrows in one key style, does not
+  /// step a second time. Enter and Space stay with that layer.
+  function onTreeKeyDown(e: ReactKeyboardEvent<HTMLDivElement>) {
+    if (e.target !== e.currentTarget || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+    const row = rows[focusedIndex];
+    if (!row) return;
+    const isDir = row.kind !== "file";
+    const open = isDir && (row.kind === "dir" && row.path ? expanded.has(row.path) : openGroups.has(row.id));
+    switch (e.key) {
+      case "ArrowDown":
+      case "ArrowUp":
+      case "Home":
+      case "End": {
+        const next = rovingIndex(e.key, focusedIndex, rows.length);
+        if (next !== null) moveCursor(() => next);
+        break;
+      }
+      case "ArrowRight":
+        if (isDir && !open) activate(row);
+        else if (isDir && (rows[focusedIndex + 1]?.depth ?? -1) > row.depth) moveCursor((i) => i + 1);
+        break;
+      case "ArrowLeft":
+        if (open) {
+          activate(row);
+        } else {
+          for (let i = focusedIndex - 1; i >= 0; i--) {
+            if (rows[i].depth < row.depth) {
+              moveCursor(() => i);
+              break;
+            }
+          }
+        }
+        break;
+      default:
+        return;
+    }
+    e.preventDefault();
+  }
 
   useEffect(() => {
     virtualizer.scrollToIndex(focusedIndex, { align: "auto" });
@@ -530,11 +608,18 @@ const FileTree = forwardRef<FileTreeHandle, FileTreeProps>(function FileTree(
       placeholder={mode === "filter" ? "Filter files…" : "Highlight files…"}
       aria-label="Filter files"
       value={box}
-      onChange={(e) => setBox(e.target.value)}
+      onChange={(e) => {
+        setBox(e.target.value);
+        // Enter opens the row the cursor is on: with a new filter that is the
+        // first match. An emptied box goes back to the open file.
+        moveCursor(() => 0);
+        if (e.target.value === "") wantRef.current = selectedPath || null;
+      }}
       onKeyDown={(e) => {
         if (e.key === "Escape") {
           e.preventDefault();
           setBox("");
+          if (box !== "") wantRef.current = selectedPath || null;
           (e.target as HTMLInputElement).blur();
           return;
         }
@@ -551,12 +636,12 @@ const FileTree = forwardRef<FileTreeHandle, FileTreeProps>(function FileTree(
         }
         if (e.key === "ArrowDown") {
           e.preventDefault();
-          setFocusedIndex((i) => Math.max(0, Math.min(i + 1, rows.length - 1)));
+          moveCursor((i) => Math.max(0, Math.min(i + 1, rows.length - 1)));
           return;
         }
         if (e.key === "ArrowUp") {
           e.preventDefault();
-          setFocusedIndex((i) => Math.max(0, i - 1));
+          moveCursor((i) => Math.max(0, i - 1));
         }
       }}
     />
@@ -659,35 +744,6 @@ const FileTree = forwardRef<FileTreeHandle, FileTreeProps>(function FileTree(
             </button>
           ))}
         </div>
-        <label className="kbc-tree__overlay-toggle" title="Tint files by hotspot attention score (history-derived, not quality)">
-          <input
-            type="checkbox"
-            checked={attentionOn}
-            onChange={(e) => {
-              const on = e.target.checked;
-              setAttentionOn(on);
-              saveAttentionOverlay(on);
-            }}
-            data-kbc-attention-toggle
-          />
-          <span>attention overlay</span>
-        </label>
-        <button
-          type="button"
-          className="kbc-tree__presence-toggle"
-          aria-pressed={presence.pref}
-          data-kbc-presence-toggle
-          data-kbc-presence-caption={presence.caption}
-          title={
-            presence.caption
-              ? `Mark files agents just changed (presence unavailable: ${presence.caption})`
-              : "Mark files agents just changed, attributed by kb when it can"
-          }
-          onClick={() => savePresenceOverlay(!presence.pref)}
-        >
-          <Icon.Spark aria-hidden />
-          <span>presence</span>
-        </button>
       </div>
       )}
       {isMobile ? null : filterInput}
@@ -712,6 +768,35 @@ const FileTree = forwardRef<FileTreeHandle, FileTreeProps>(function FileTree(
           onClick={() => setLanePreset((p) => (p + 1) % LANE_PRESETS.length)}
         >
           {lanes.id}
+        </button>
+        <label className="kbc-tree__overlay-toggle" title="Tint files by hotspot attention score (history-derived, not quality)">
+          <input
+            type="checkbox"
+            checked={attentionOn}
+            onChange={(e) => {
+              const on = e.target.checked;
+              setAttentionOn(on);
+              saveAttentionOverlay(on);
+            }}
+            data-kbc-attention-toggle
+          />
+          <span>attention</span>
+        </label>
+        <button
+          type="button"
+          className="kbc-tree__presence-toggle"
+          aria-pressed={presence.pref}
+          data-kbc-presence-toggle
+          data-kbc-presence-caption={presence.caption}
+          title={
+            presence.caption
+              ? `Mark files agents just changed (presence unavailable: ${presence.caption})`
+              : "Mark files agents just changed, attributed by kb when it can"
+          }
+          onClick={() => savePresenceOverlay(!presence.pref)}
+        >
+          <Icon.Spark aria-hidden />
+          <span>presence</span>
         </button>
         </>
         )}
@@ -753,21 +838,6 @@ const FileTree = forwardRef<FileTreeHandle, FileTreeProps>(function FileTree(
           scope not applied — showing the unscoped tree
         </p>
       ) : null}
-      {presence.pref && presence.caption && presence.caption !== "kb disabled" ? (
-        <p className="kbc-tree__note kbc-tree__note--muted" data-kbc-presence-note>
-          presence unavailable: {presence.caption}
-        </p>
-      ) : null}
-      {presence.pref && presence.burst && presence.burst.count > 0 ? (
-        <p className="kbc-tree__note kbc-tree__note--muted" data-kbc-presence-burst>
-          {presence.burst.count} files changed at once (a checkout or rebase) - not marked
-        </p>
-      ) : null}
-      {presence.worktrees.map((w) => (
-        <p key={w.worktree} className="kbc-tree__note kbc-tree__note--muted" data-kbc-presence-worktree={w.worktree}>
-          {w.files} file{w.files === 1 ? "" : "s"} edited in worktree {w.worktree} (not this checkout)
-        </p>
-      ))}
       {(response?.notes ?? []).map((n) => (
         <p key={n} className="kbc-tree__note" data-kbc-tree-note>
           {n}
@@ -797,8 +867,18 @@ const FileTree = forwardRef<FileTreeHandle, FileTreeProps>(function FileTree(
         </div>
       ) : null}
 
-      <div className="kbc-tree__scroll" ref={scrollParentRef}>
-        <div style={{ height: virtualizer.getTotalSize(), position: "relative" }}>
+      <div
+        className="kbc-tree__scroll"
+        ref={scrollParentRef}
+        role="tree"
+        aria-label="Files"
+        tabIndex={0}
+        aria-activedescendant={
+          virtualItems.some((vi) => vi.index === focusedIndex) ? focusedRowId : undefined
+        }
+        onKeyDown={onTreeKeyDown}
+      >
+        <div role="presentation" style={{ height: virtualizer.getTotalSize(), position: "relative" }}>
           {virtualItems.map((vi) => {
             const row = rows[vi.index];
             if (!row) return null;
@@ -825,6 +905,11 @@ const FileTree = forwardRef<FileTreeHandle, FileTreeProps>(function FileTree(
             return (
               <div
                 key={row.id}
+                role="treeitem"
+                id={isFocused ? focusedRowId : undefined}
+                aria-level={row.depth + 1}
+                aria-selected={isSelected}
+                aria-expanded={row.kind === "file" ? undefined : isOpen}
                 className={
                   "kbc-tree__row" +
                   (isSelected ? " kbc-tree__row--selected" : "") +
@@ -845,7 +930,7 @@ const FileTree = forwardRef<FileTreeHandle, FileTreeProps>(function FileTree(
                   ...(tint ?? {}),
                   ...((pr?.style ?? {}) as CSSProperties),
                 }}
-                title={pr?.label ?? (hot ? hotspotTitle(hot) : undefined)}
+                title={pr?.label ?? (hot ? hotspotTitle(hot) : row.path ?? undefined)}
                 data-kbc-presence-level={pr ? String(pr.level) : undefined}
                 data-kbc-presence-trust={pr?.trust}
                 data-kbc-presence-sid={pr?.sid}
@@ -855,11 +940,11 @@ const FileTree = forwardRef<FileTreeHandle, FileTreeProps>(function FileTree(
                   if (!rung || rung === "here" || rung === "other" || row.kind !== "file" || !row.path || !onRamp)
                     return;
                   e.preventDefault();
-                  setFocusedIndex(vi.index);
+                  moveCursor(() => vi.index);
                   onRamp(rung, row.path, "file");
                 }}
                 onClick={(e) => {
-                  setFocusedIndex(vi.index);
+                  moveCursor(() => vi.index);
                   if ((e.ctrlKey || e.metaKey) && row.kind === "file" && row.path) {
                     const p = row.path;
                     setSelected((prev) => {
@@ -881,7 +966,9 @@ const FileTree = forwardRef<FileTreeHandle, FileTreeProps>(function FileTree(
                     <Icon.Chevron className={isOpen ? "kbc-twisty is-open" : "kbc-twisty"} />
                   ) : null}
                 </span>
-                <LabelWithHighlight row={row} />
+                <span className="kbc-tree__name">
+                  <LabelWithHighlight row={row} />
+                </span>
                 {row.trust ? (
                   <span
                     className={`kbc-tree__trust kbc-tree__trust--${row.trust}`}
@@ -958,6 +1045,46 @@ const FileTree = forwardRef<FileTreeHandle, FileTreeProps>(function FileTree(
             Close
           </button>
         </div>
+      ) : null}
+
+      {/* What the presence lane has to say stands under the list: these lines
+          come and go, and above it they pushed every row down. */}
+      {presence.pref && presence.caption && presence.caption !== "kb disabled" ? (
+        <p className="kbc-tree__note kbc-tree__note--muted" data-kbc-presence-note>
+          presence unavailable: {presence.caption}
+        </p>
+      ) : null}
+      {presence.pref && presence.burst && presence.burst.count > 0 ? (
+        <p
+          className="kbc-tree__note kbc-tree__note--muted"
+          title="A checkout or a rebase, most likely"
+          data-kbc-presence-burst
+        >
+          {presence.burst.count} files changed at once, not marked
+        </p>
+      ) : null}
+      {presence.worktrees.slice(0, WORKTREE_LINES).map((w) => (
+        <p
+          key={w.worktree}
+          className="kbc-tree__note kbc-tree__note--muted kbc-tree__note--line"
+          title={`${w.files} file${w.files === 1 ? "" : "s"} edited in worktree ${w.worktree}, not in this checkout`}
+          data-kbc-presence-worktree={w.worktree}
+        >
+          {w.files} file{w.files === 1 ? "" : "s"} edited in {w.worktree}
+        </p>
+      ))}
+      {presence.worktrees.length > WORKTREE_LINES ? (
+        <p
+          className="kbc-tree__note kbc-tree__note--muted"
+          title={presence.worktrees
+            .slice(WORKTREE_LINES)
+            .map((w) => `${w.worktree}: ${w.files}`)
+            .join("\n")}
+          data-kbc-presence-worktree-rest
+        >
+          and {presence.worktrees.length - WORKTREE_LINES} more worktree
+          {presence.worktrees.length - WORKTREE_LINES === 1 ? "" : "s"}
+        </p>
       ) : null}
 
       <details className="kbc-tree__cli" data-kbc-tree-cli>

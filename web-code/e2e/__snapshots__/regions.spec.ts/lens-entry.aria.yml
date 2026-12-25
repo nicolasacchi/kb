@@ -1,2 +1,3 @@
 - banner
-- navigation "reference groups"
+- main:
+  - navigation "reference groups"

@@ -88,21 +88,17 @@ test.describe("Wave E — two-pane splits", () => {
     // key is exercised below.
     await expect(page.locator("[data-kbc-tree]")).toBeVisible({ timeout: 5_000 });
 
-    // The tree's row cursor starts at index 0. `sortTreeEntries` always
-    // ranks directories before files (`lib/tree.ts`), and DCB-W2.B.R fix 9
-    // added exactly ONE new top-level directory (`ambig/`, `doclens-
-    // fixture.ts`'s `seedAmbiguityDemo`) — so row 0 is that directory and
-    // row 1 is normally "caller.rs", alphabetically first among the
-    // fixture's root FILES (see `fixture-repo.ts`). But this daemon+repo
+    // The tree's row cursor starts on the open file (lib.rs), and
+    // "caller.rs" sorts above it among the fixture's root files. This daemon+repo
     // is SHARED across the whole suite (specs run alphabetically against
     // ONE fixture, per `checkout-dirty.spec.ts`'s own header doc), so the
     // exact row index is not something this spec should hard-code — a
     // sibling spec's own fixture state can shift it by rows this file has
     // no visibility into. Poll: check the target row's focus marker, and
-    // if it isn't there yet, press `j` and try again — self-adapting to
+    // if it isn't there yet, press `k` and try again — self-adapting to
     // however many rows away "caller.rs" actually is, capped by the
     // timeout below (also closes the `useImperativeHandle`/`focusedIndex`
-    // commit race a single unconditional `j` could lose: `activateFocused`
+    // commit race a single unconditional `k` could lose: `activateFocused`
     // only reflects the LATEST committed render).
     const callerRow = page.locator(".kbc-tree__row", { hasText: CALLER_FILE });
     await expect
@@ -111,7 +107,7 @@ test.describe("Wave E — two-pane splits", () => {
           const isFocused = await callerRow.evaluate((el) =>
             el.classList.contains("kbc-tree__row--focused"),
           );
-          if (!isFocused) await page.keyboard.press("j");
+          if (!isFocused) await page.keyboard.press("k");
           return isFocused;
         },
         { timeout: 8_000, intervals: [150] },

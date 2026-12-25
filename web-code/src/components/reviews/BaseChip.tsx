@@ -1,8 +1,9 @@
 // RS-U11 — the review header's base-policy chip (README §12): `tracking
 // main · merge-base 7c1ed0c` for `track`/`local`, an amber `pinned ·
-// merge-base 7c1ed0c` for `pin`, or `legacy` for a pre-upgrade row
-// `classify_base` could not resolve to a policy — each with a Retrack
-// affordance. A `pin`'s chip names no commit of its own: `ReviewBaseOut`
+// merge-base 7c1ed0c` for `pin`, or a quiet `fixed base` for a pre-upgrade
+// row `classify_base` could not resolve to a policy. The last two follow no
+// branch, so their chip is a menu: what that means, then a check and an
+// update. A `pin`'s chip names no commit of its own: `ReviewBaseOut`
 // carries no pin field, so the sha beside it is labelled for what the wire
 // says it is (see `basePinNote`). Same
 // "ONE token drives wash, border and glyph" chip primitive
@@ -13,6 +14,7 @@
 // warning codes) live in `lib/reviewBase.ts`, not `lib/reviewRoom.ts`.
 import { useQueryClient } from "@tanstack/react-query";
 import { useState, type CSSProperties } from "react";
+import { Menu } from "@kb/ui/Menu";
 import { postReviewRetrack } from "../../api/client";
 import { useRepos } from "../../hooks/useRepos";
 import { isLoopbackCaller } from "../../lib/loopback";
@@ -24,11 +26,13 @@ import {
   STORE_UNKNOWN_LABEL,
   baseChipLabel,
   baseChipSpec,
+  baseExplained,
   baseMergeBaseSuffix,
   baseNeedsRetrack,
   basePinNote,
   baseSourceLabel,
   retrackCommandLine,
+  retrackResultText,
   storeUnknownTitle,
   warningShortLabel,
   type BaseChipSpec,
@@ -56,79 +60,112 @@ function copy(text: string, what: string) {
 export interface BaseChipProps {
   reviewId: number;
   base: ReviewBaseOut;
+  /// Off on a phone, where the same verbs sit in the review's action sheet.
+  menu?: boolean;
 }
 
-/// A9-3 — wired to the shipped `POST /api/reviews/{id}/retrack`. The route
-/// sits in the LOOPBACK-ONLY family (not the `review_remote` gate), so the
-/// live action is offered only when `GET /api/repos` says this caller is on
-/// loopback (`lib/loopback.ts`); everyone else keeps the copy-the-CLI-line
-/// fallback, with a tooltip that says why. A "dry run" toggle (default ON,
-/// mirroring `--dry-run`) classifies without minting a patchset.
-function RetrackButton({ reviewId, spec }: { reviewId: number; spec: BaseChipSpec }) {
-  const line = retrackCommandLine(reviewId);
+/// One verb for the base of a review: a row for the chip's menu and for the
+/// phone's action sheet.
+export interface BaseVerb {
+  id: string;
+  label: string;
+  icon: React.ReactNode;
+  disabled: boolean;
+  attrs: Record<string, string>;
+  run: () => void;
+}
+
+/// Checking and updating the base go through `POST /api/reviews/{id}/retrack`.
+/// That route answers only on the daemon's own machine, so the live verbs are
+/// offered only when `GET /api/repos` says this caller is on loopback
+/// (`lib/loopback.ts`). Everyone else gets the command line to run there.
+/// The check (`dry_run`) never captures a patchset.
+export function useBaseVerbs(reviewId: number): BaseVerb[] {
   const repos = useRepos();
-  const loopback = isLoopbackCaller(repos.data);
   const qc = useQueryClient();
-  const [dryRun, setDryRun] = useState(true);
   const [busy, setBusy] = useState(false);
 
-  async function run() {
+  async function retrack(dryRun: boolean) {
     setBusy(true);
     try {
-      const out = await postReviewRetrack(reviewId, dryRun);
-      const what = dryRun ? "dry run" : out.minted ? `minted ps ${out.ps_number ?? "?"}` : "nothing to change";
-      toast.ok(`Retrack ${what} — ${out.class}`);
+      toast.ok(retrackResultText(await postReviewRetrack(reviewId, dryRun)));
       if (!dryRun) await qc.invalidateQueries({ queryKey: ["reviews"] });
     } catch (e) {
-      toast.err(`retrack failed: ${e instanceof Error ? e.message : String(e)}`);
+      toast.err(`The base check failed: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
       setBusy(false);
     }
   }
 
-  if (!loopback) {
-    return (
-      <button
-        type="button"
-        className="kbc-room-chip kbc-room-chip--btn"
-        style={chipStyle(spec)}
-        title={`Retrack runs only from the machine hosting kb-code-server — copies the CLI line: ${line}`}
-        onClick={() => copy(line, "retrack command")}
-        data-kbc-review-retrack
-        data-kbc-review-retrack-mode="copy"
-      >
-        <Icon.Copy /> Retrack
-      </button>
-    );
+  if (!isLoopbackCaller(repos.data)) {
+    return [
+      {
+        id: "base-copy",
+        label: "Copy the command to check the base",
+        icon: <Icon.Copy />,
+        disabled: false,
+        attrs: { "data-kbc-review-retrack": "", "data-kbc-review-retrack-mode": "copy" },
+        run: () => copy(retrackCommandLine(reviewId), "command"),
+      },
+    ];
   }
+  return [
+    {
+      id: "base-check",
+      label: "Check what an update would change",
+      icon: <Icon.Eye />,
+      disabled: busy,
+      attrs: { "data-kbc-review-retrack-dry": "" },
+      run: () => void retrack(true),
+    },
+    {
+      id: "base-update",
+      label: "Update the base",
+      icon: <Icon.Refresh />,
+      disabled: busy,
+      attrs: { "data-kbc-review-retrack": "", "data-kbc-review-retrack-mode": "live" },
+      run: () => void retrack(false),
+    },
+  ];
+}
+
+function BaseMenu({ reviewId, base, title }: { reviewId: number; base: ReviewBaseOut; title?: string }) {
+  const verbs = useBaseVerbs(reviewId);
+  const spec = baseChipSpec(base);
   return (
-    <span className="kbc-review__retrack" data-kbc-review-retrack-live>
-      <label title="Classify only — mint no patchset (mirrors --dry-run)">
-        <input
-          type="checkbox"
-          checked={dryRun}
-          onChange={(e) => setDryRun(e.target.checked)}
-          data-kbc-review-retrack-dry
-        />{" "}
-        dry run
-      </label>
-      <button
-        type="button"
-        className="kbc-room-chip kbc-room-chip--btn"
-        style={chipStyle(spec)}
-        disabled={busy}
-        title={dryRun ? "Retrack (dry run): report what would change" : "Retrack: re-resolve the base and mint a base-corrected patchset if it moved"}
-        onClick={() => void run()}
-        data-kbc-review-retrack
-        data-kbc-review-retrack-mode="live"
-      >
-        <Icon.Refresh /> Retrack
-      </button>
-    </span>
+    <Menu
+      className="kbc-review__base-menu"
+      items={[
+        { heading: baseExplained(base) ?? "" },
+        ...verbs.map((v) => ({
+          id: v.id,
+          label: v.label,
+          icon: v.icon,
+          disabled: v.disabled,
+          attrs: v.attrs,
+          onSelect: v.run,
+        })),
+      ]}
+      trigger={({ toggle, ref, aria, triggerId }) => (
+        <button
+          ref={ref}
+          id={triggerId}
+          type="button"
+          className="kbc-room-chip kbc-room-chip--btn"
+          style={chipStyle(spec)}
+          title={title}
+          onClick={toggle}
+          data-kbc-review-base-chip
+          {...aria}
+        >
+          <Glyph name={spec.icon} /> {baseChipLabel(base)} <Icon.ChevDown aria-hidden="true" />
+        </button>
+      )}
+    />
   );
 }
 
-export default function BaseChip({ reviewId, base }: BaseChipProps) {
+export default function BaseChip({ reviewId, base, menu = true }: BaseChipProps) {
   const spec = baseChipSpec(base);
   const label = baseChipLabel(base);
   const mergeBaseSuffix = baseMergeBaseSuffix(base);
@@ -136,19 +173,22 @@ export default function BaseChip({ reviewId, base }: BaseChipProps) {
   // policy came from, and — for a `pin` only — why the sha beside it is the
   // merge-base rather than the pin (`base` has no pin field; see
   // `basePinNote`).
-  const title = [baseSourceLabel(base.source), basePinNote(base)].filter(Boolean).join(" — ") || undefined;
+  const title = [baseSourceLabel(base.source), basePinNote(base)].filter(Boolean).join(". ") || undefined;
 
   return (
     <span className="kbc-review__base" data-kbc-review-base data-kbc-review-base-mode={base.mode ?? "legacy"}>
-      <span className="kbc-room-chip" style={chipStyle(spec)} title={title} data-kbc-review-base-chip>
-        <Glyph name={spec.icon} /> {label}
-      </span>
+      {menu && baseNeedsRetrack(base) ? (
+        <BaseMenu reviewId={reviewId} base={base} title={title} />
+      ) : (
+        <span className="kbc-room-chip" style={chipStyle(spec)} title={title} data-kbc-review-base-chip>
+          <Glyph name={spec.icon} /> {label}
+        </span>
+      )}
       {mergeBaseSuffix && (
         <span className="kbc-review__base-suffix" data-kbc-review-base-mergebase>
           {mergeBaseSuffix}
         </span>
       )}
-      {baseNeedsRetrack(base) && <RetrackButton reviewId={reviewId} spec={spec} />}
     </span>
   );
 }

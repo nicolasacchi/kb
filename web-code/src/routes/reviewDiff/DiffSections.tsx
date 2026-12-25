@@ -36,6 +36,7 @@ import { codeUrl, type DiffCtxDial } from "../../lib/codeUrl";
 import { shortSha } from "../../lib/format";
 import { statusKind } from "../../lib/reviewFileTree";
 import { stuckScrollDelta } from "../../lib/stickyHead";
+import { estimateDiffRows } from "../../lib/diffRoom";
 import { deepLinkExpands, hunkCollapse } from "../../lib/collapseOnTick";
 import {
   hunkHasThreads,
@@ -67,6 +68,29 @@ import { draftsInSpan, type DraftsState } from "../../lib/reviewDrafts";
 import type { DiffCommentsApi, DiffSide } from "../../lib/reviewComments";
 import type { DiffMode } from "../../lib/prefs";
 import { StateCard } from "@kb/ui/StateCard";
+
+/// The space a diff will need, held open until it is here.
+function DiffRoom({ rows }: { rows: number }) {
+  return (
+    <div
+      className="kbc-rdiff__room"
+      style={{ ["--rdiff-room-rows" as string]: String(rows) }}
+      data-kbc-rdiff-room={rows}
+    >
+      <span className="kbc-rdiff__room-note">Loading the changes</span>
+    </div>
+  );
+}
+
+/// Rows to hold open for one file. Long lines wrap on a phone, so the same diff is taller there.
+export function roomRows(
+  file: Pick<ReviewFileRow, "status" | "additions" | "deletions">,
+  ctx: DiffCtxDial | undefined,
+  isMobile: boolean,
+): number {
+  const rows = estimateDiffRows(file, typeof ctx === "number" ? ctx : undefined);
+  return Math.round(isMobile ? rows * 1.4 : rows);
+}
 
 /// V73-K2a — everything diff v2 hands ONE file's body, in one bag rather
 /// than a dozen props. Built once at the route level from data the page
@@ -145,6 +169,7 @@ export function FileDiffBody({
   v2,
   fileStatus,
   psNumber,
+  room,
 }: {
   repo: string;
   reviewId: number;
@@ -173,9 +198,11 @@ export function FileDiffBody({
   /// whole-file caption's "at ps N" clause. `null`/absent degrades the
   /// caption honestly (`emptyDiffView`'s own doc).
   psNumber?: number | null;
+  /// Rows to hold open while the diff loads (`roomRows`).
+  room: number;
 }) {
   const navigate = useNavigate();
-  const { data, isLoading, error } = useDiff(repo, path, from, to);
+  const { data, isLoading, error, refetch } = useDiff(repo, path, from, to);
   const parsed = useMemo(() => (data ? parseUnifiedDiff(data.diff) : null), [data]);
   // V80-F1 — the full-page diff never painted diff-LINE syntax (unlike the
   // now-retired Files-tab inline preview, `ReviewFileItem.tsx`'s
@@ -285,13 +312,18 @@ export function FileDiffBody({
   const hunkViews: HunkView[] | null = useMemo(() => {
     if (!v2 || !effectiveParsed) return null;
     const threadRefs: HunkThreadRef[] = [];
+    // The thread a link or `t` leads to. Its hunk opens like a linked line's does, or there is nothing to
+    // land on.
+    const linkedRefs: HunkThreadRef[] = [];
     for (const list of rawComments?.byLine.values() ?? []) {
       for (const c of list) {
         if (c.path !== path) continue;
-        threadRefs.push({
+        const ref: HunkThreadRef = {
           side: c.side === "old" || c.side === "new" ? c.side : null,
           line: c.resolution?.line ?? null,
-        });
+        };
+        threadRefs.push(ref);
+        if (c.id === flashThreadId) linkedRefs.push(ref);
       }
     }
     return effectiveParsed.hunks.map((hunk, i) => {
@@ -308,6 +340,7 @@ export function FileDiffBody({
             : null;
       const isDeepLinkHunk =
         (v2.deepLinkHunk != null && v2.deepLinkHunk === id) ||
+        (linkedRefs.length > 0 && hunkHasThreads(hunk, linkedRefs)) ||
         (v2.deepLinkFile === path &&
           v2.deepLinkLine != null &&
           deepSpan != null &&
@@ -349,7 +382,7 @@ export function FileDiffBody({
         collapsedBy: collapse.collapsedBy,
       };
     });
-  }, [v2, effectiveParsed, path, contentLines, rawComments?.byLine]);
+  }, [v2, effectiveParsed, path, contentLines, rawComments?.byLine, flashThreadId]);
 
   // PRR-U9 (design-addendum-2.md §D) — diagnostics for this file. `useDiagnostics`
   // gates its own fetch on the repo's intel provider covering `path`'s
@@ -426,8 +459,20 @@ export function FileDiffBody({
     <HunkTurnsPanel repo={repo} reviewId={reviewId} ps={ps} hunkId={turnsOpenHunkId} />
   ) : null;
 
-  if (isLoading) return <StateCard size="inline" kind="loading" title="Loading diff…" />;
-  if (error) return <div className="kbc-diff kbc-diff--error">Failed to load diff</div>;
+  if (isLoading) return <DiffRoom rows={room} />;
+  if (error) {
+    return (
+      <div className="kbc-diff kbc-diff--error">
+        <StateCard
+          size="inline"
+          kind="degraded"
+          title="This file's changes did not load"
+          reason={(error as Error).message}
+          actions={[{ label: "Try again", key: "retry-diff", onClick: () => void refetch() }]}
+        />
+      </div>
+    );
+  }
   if (!parsed) return null;
   // `effectiveParsed` only ever diverges from `parsed` inside the
   // `noRealHunks && parsed` branch above, so it is null here IFF `parsed`
@@ -543,6 +588,7 @@ export function LazyDiffSection({
   psNumber?: number | null;
 }) {
   const { ref, inView } = useInViewOnce();
+  const room = roomRows(file, v2?.ctx, isMobile);
   // v0.47 SH — ticking "viewed" from the PINNED header collapses a file the
   // reader is mid-way through; the page shrinks under the scroller. Once the
   // collapse has rendered, put the collapsed section's header back at the pin
@@ -652,9 +698,10 @@ export function LazyDiffSection({
               v2={v2}
               fileStatus={file.status}
               psNumber={psNumber}
+              room={room}
             />
           ) : (
-            <div className="kbc-rdiff__placeholder">Scroll to load diff</div>
+            <DiffRoom rows={room} />
           )}
         </div>
       )}

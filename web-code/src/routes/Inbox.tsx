@@ -6,7 +6,7 @@
 // rationale) rather than a loading spinner on every mount.
 import { Link } from "react-router";
 import type { UnifiedInboxAnnotationRow } from "../api/types";
-import EmptyState from "../components/EmptyState";
+import LoadFailed from "../components/LoadFailed";
 import { Icon } from "../components/iconSet";
 import PageHeader from "../components/PageHeader";
 import { IconBtn, iconBtnClass } from "@kb/ui/IconBtn";
@@ -29,7 +29,7 @@ import { relativeTime } from "../lib/format";
 import "../styles/review-inbox.css";
 import "../styles/inbox.css";
 import { useListScrollRestoration } from "../hooks/useScrollRestoration";
-import { StateCard } from "@kb/ui/StateCard";
+import { LoadingRows } from "@kb/ui/LoadingRows";
 
 /// DK-CODE-A — desktop Refresh: an icon button named "Refresh" (the phone cell
 /// keeps its own longer name, pinned by the phone spec), busy while it fetches.
@@ -48,6 +48,13 @@ export function InboxRefreshIcon({ fetching, onClick }: { fetching: boolean; onC
       aria-busy={fetching}
     />
   );
+}
+
+/// A lane with nothing in it: one line under its title. Three empty lanes used
+/// to be three cards with an icon each, and pushed the one with work off the
+/// screen.
+function LaneEmpty({ children }: { children: string }) {
+  return <p className="kbc-inboxpage__empty">{children}</p>;
 }
 
 export default function Inbox() {
@@ -72,7 +79,7 @@ export default function Inbox() {
     : null;
 
   return (
-    <div className="kbc-inboxpage kbc-page" id="main">
+    <main className="kbc-inboxpage kbc-page" id="main">
       <PageHeader
         size="title"
         title={
@@ -105,22 +112,22 @@ export default function Inbox() {
         }
       />
 
-      {inbox.isLoading ? (
-        <StateCard kind="loading" title="Loading inbox…" />
-      ) : inbox.error ? (
-        <StateCard
-          kind="degraded"
-          title="Couldn't load the inbox."
-          reason={(inbox.error as Error).message}
-          actions={[{ label: "Retry", key: "retry", onClick: () => void inbox.refetch() }]}
-          headingLevel={2}
+      {inbox.error && (
+        <LoadFailed
+          what="the inbox"
+          error={inbox.error}
+          onRetry={() => void inbox.refetch()}
+          stale={data !== undefined}
         />
+      )}
+      {inbox.isLoading ? (
+        <LoadingRows rows={8} rowHeight="44px" label="Loading the inbox" />
       ) : !data ? null : (
         <>
           <section className="kbc-inbox" data-kbc-inbox-reviews>
             <h2 className="kbc-inbox__title kbc-section-label">Reviews awaiting you</h2>
             {reviewRows.length === 0 ? (
-              <EmptyState icon={<Icon.ClipboardCheck />} title="Nothing needs you" variant="inline" />
+              <LaneEmpty>No review waits for you.</LaneEmpty>
             ) : (
               reviewGroups.map((g) => (
                 <div key={g.repo} className="kbc-inboxpage__repo-group" data-kbc-inbox-repo-group={g.repo}>
@@ -134,7 +141,7 @@ export default function Inbox() {
           <section className="kbc-inbox" data-kbc-inbox-annotations>
             <h2 className="kbc-inbox__title kbc-section-label">Open questions in working trees</h2>
             {data.annotations.length === 0 ? (
-              <EmptyState icon={<Icon.Comment />} title="No open questions" variant="inline" />
+              <LaneEmpty>No open questions.</LaneEmpty>
             ) : (
               <ul className="kbc-inboxpage__ann-list" data-kbc-inbox-ann-list>
                 {data.annotations.map((row) => (
@@ -147,7 +154,7 @@ export default function Inbox() {
           <KbSection kbBase={kbLinkBase(identity.data?.kb_public_url)} kb={data.kb} />
         </>
       )}
-    </div>
+    </main>
   );
 }
 
@@ -158,13 +165,18 @@ function AnnotationRow({ row }: { row: UnifiedInboxAnnotationRow }) {
         <span className="kbc-inboxpage__ann-intent" data-kbc-inbox-ann-intent={row.intent}>
           {row.intent}
         </span>
-        <span className="kbc-inboxpage__ann-loc">
+        <span
+          className="kbc-inboxpage__ann-loc"
+          title={`${row.repo} · ${row.path}${row.line != null ? `:${row.line}` : ""}`}
+        >
           {row.repo}
           <span aria-hidden="true">·</span>
           {row.path}
           {row.line != null && <span aria-hidden="true">:{row.line}</span>}
         </span>
-        <span className="kbc-inboxpage__ann-excerpt">{row.excerpt}</span>
+        <span className="kbc-inboxpage__ann-excerpt" title={row.excerpt}>
+          {row.excerpt}
+        </span>
         <span className="kbc-inboxpage__ann-meta">
           {row.author}
           {row.reply_count > 0 && (
@@ -213,7 +225,7 @@ function KbSection({
 
 function KbDeskList({ base, desk }: { base: string | null; desk: NonNullable<ReturnType<typeof useUnifiedInbox>["data"]>["kb"]["desk"] }) {
   if (!desk || desk.items.length === 0) {
-    return <EmptyState icon={<Icon.Note />} title="Desk is empty" variant="inline" />;
+    return <LaneEmpty>The kb desk is empty.</LaneEmpty>;
   }
   const caption = truncationCaption(desk.truncated);
   return (
@@ -231,20 +243,14 @@ function KbDeskList({ base, desk }: { base: string | null; desk: NonNullable<Ret
           const href = base && kbName && rel ? kbArtifactUrl(base, kbName, rel) : null;
           return (
             <li key={key} className="kbc-inboxpage__kb-row" data-kbc-inbox-kb-desk-row={key}>
-              {href ? (
-                <a href={href} target="_blank" rel="noreferrer" data-kbc-inbox-kb-link={key}>
-                  {title} <Icon.External width={11} height={11} aria-hidden />
-                </a>
-              ) : (
-                <span>{title}</span>
-              )}
+              <KbRowTitle title={title} href={href} linkKey={key} />
               {typeof item.updated_unix === "number" && (
-                <span title={new Date(item.updated_unix * 1000).toLocaleString()}>
+                <span className="kbc-inboxpage__kb-fact" title={new Date(item.updated_unix * 1000).toLocaleString()}>
                   {relativeTime(item.updated_unix)}
                 </span>
               )}
               {typeof item.comments_open === "number" && item.comments_open > 0 && (
-                <span>{item.comments_open} open</span>
+                <span className="kbc-inboxpage__kb-fact">{item.comments_open} open</span>
               )}
             </li>
           );
@@ -259,6 +265,29 @@ function KbDeskList({ base, desk }: { base: string | null; desk: NonNullable<Ret
   );
 }
 
+function KbRowTitle({ title, href, linkKey }: { title: string; href: string | null; linkKey: string }) {
+  if (!href) {
+    return (
+      <span className="kbc-inboxpage__kb-title" title={title}>
+        <span className="kbc-inboxpage__kb-titletext">{title}</span>
+      </span>
+    );
+  }
+  return (
+    <a
+      className="kbc-inboxpage__kb-title"
+      href={href}
+      target="_blank"
+      rel="noreferrer"
+      title={title}
+      data-kbc-inbox-kb-link={linkKey}
+    >
+      <span className="kbc-inboxpage__kb-titletext">{title}</span>
+      <Icon.External width={11} height={11} aria-hidden />
+    </a>
+  );
+}
+
 function KbCommentsList({
   base,
   comments,
@@ -267,7 +296,7 @@ function KbCommentsList({
   comments: NonNullable<ReturnType<typeof useUnifiedInbox>["data"]>["kb"]["comments"];
 }) {
   if (!comments || comments.items.length === 0) {
-    return <EmptyState icon={<Icon.Comment />} title="No open comments" variant="inline" />;
+    return <LaneEmpty>No open comments in kb.</LaneEmpty>;
   }
   const caption = truncationCaption(comments.truncated);
   return (
@@ -285,19 +314,15 @@ function KbCommentsList({
           const href = base && kbName && rel ? kbCommentUrl(base, kbName, rel) : null;
           return (
             <li key={key} className="kbc-inboxpage__kb-row" data-kbc-inbox-kb-comments-row={key}>
-              {href ? (
-                <a href={href} target="_blank" rel="noreferrer" data-kbc-inbox-kb-link={key}>
-                  {title} <Icon.External width={11} height={11} aria-hidden />
-                </a>
-              ) : (
-                <span>{title}</span>
-              )}
+              <KbRowTitle title={title} href={href} linkKey={key} />
               {typeof item.excerpt === "string" && item.excerpt && (
-                <span className="kbc-inboxpage__kb-excerpt">{item.excerpt}</span>
+                <span className="kbc-inboxpage__kb-excerpt" title={item.excerpt}>
+                  {item.excerpt}
+                </span>
               )}
-              {typeof item.author === "string" && <span>{item.author}</span>}
+              {typeof item.author === "string" && <span className="kbc-inboxpage__kb-fact">{item.author}</span>}
               {typeof item.updated_at === "number" && (
-                <span title={new Date(item.updated_at * 1000).toLocaleString()}>
+                <span className="kbc-inboxpage__kb-fact" title={new Date(item.updated_at * 1000).toLocaleString()}>
                   {relativeTime(item.updated_at)}
                 </span>
               )}

@@ -24,14 +24,23 @@ const fs = (globalThis as any).process.getBuiltinModule("node:fs") as { readFile
 const cssPath = (rel: string): string => decodeURIComponent(import.meta.url.replace(/^file:\/\//, "").replace(/[^/]*$/, "")) + rel.slice(2);
 
 describe("SearchLauncher", () => {
-  it("is a button with the given accessible name, icon, label and no keycap by default", () => {
+  it("is a button with an icon and label, and no keycap by default", () => {
     const el = mount(<SearchLauncher label="Search kb" ariaLabel="open search (cmd-k)" />);
     const b = el.querySelector("button")!;
     expect(b.getAttribute("type")).toBe("button");
-    expect(b.getAttribute("aria-label")).toBe("open search (cmd-k)");
     expect(b.querySelector("svg")).not.toBeNull();
     expect(b.querySelector(".kb-searchlauncher__label")!.textContent).toBe("Search kb");
     expect(b.querySelector("kbd")).toBeNull();
+  });
+
+  it("its spoken name starts with the words it shows, then says what it does", () => {
+    const el = mount(<SearchLauncher label="Search kb" ariaLabel="open search (cmd-k)" keys="Ctrl K" />);
+    const b = el.querySelector("button")!;
+    // The name comes from the content: an aria-label would replace the visible words.
+    expect(b.hasAttribute("aria-label")).toBe(false);
+    const spoken = b.cloneNode(true) as HTMLElement;
+    for (const hidden of spoken.querySelectorAll('[aria-hidden="true"]')) hidden.remove();
+    expect(spoken.textContent).toBe("Search kb, open search (cmd-k)");
   });
 
   it("keys render a keycap, with Ctrl swapped for the Command glyph on an Apple platform", () => {
