@@ -45,6 +45,7 @@ pub mod runner_client;
 pub mod search;
 pub mod share_file;
 pub mod ticket;
+pub(crate) mod timers;
 pub mod upload;
 pub mod usage_by_session;
 pub mod usage_limits;
@@ -87,6 +88,9 @@ pub struct TerminalState {
     /// The ONE daemon-wide lock around every saved-launches load-modify-write
     /// (`launches::mutate`), held like `prompts_lock`.
     pub(crate) launches_lock: tokio::sync::Mutex<()>,
+    /// Wakes the task that starts the saved launches with a timer. See
+    /// [`timers`].
+    pub(crate) timers: timers::Timers,
     /// The ONE daemon-wide lock around every load-modify-write of what was
     /// looked at (`looked::write`), held like `prompts_lock`.
     pub(crate) looked_lock: tokio::sync::Mutex<()>,

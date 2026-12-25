@@ -77,6 +77,16 @@ describe("a push message", () => {
     ]);
   });
 
+  it("a timed launch that went wrong is said by its name, also over a page in use", async () => {
+    pages = [page("/terminals", true)];
+    await push({ v: 1, kind: "notstarted", name: "Morning", project: "" });
+    await push({ v: 1, kind: "unsent", term: "t1", name: "Morning", project: "" });
+    expect(showNotification.mock.calls.map((c) => c[0])).toEqual([
+      "Morning did not start at its time",
+      "Morning started, but its message was not sent",
+    ]);
+  });
+
   it("after the quiet hours it says how many, names up to three, and leads to the page that shows them", async () => {
     pages = [page("/search", true)];
     const quiet = (more: Record<string, unknown>) => push({ v: 1, kind: "quiet", finished: 0, asks: 0, reopen: 0, names: [], ...more });
@@ -84,11 +94,13 @@ describe("a push message", () => {
     await quiet({ asks: 2, names: ["A", "B"] });
     await quiet({ finished: 1, names: ["A"], term: "t1" });
     await quiet({ reopen: 6 });
+    await quiet({ finished: 1, names: ["A"], timer: true });
     expect(showNotification.mock.calls.map((c) => [c[0], c[1].body, c[1].tag, c[1].data])).toEqual([
       ["While it was quiet: 3 finished, 1 asks you something", "A, B, C and 1 more", "kb-term-quiet", { term: null, review: true }],
       ["While it was quiet: 2 ask you something", "A, B", "kb-term-quiet", { term: null, review: true }],
       ["While it was quiet: 1 finished", "A", "kb-term-t1", { term: "t1", review: false }],
       ["While it was quiet: the machine restarted (6 terminals can be reopened)", "", "kb-term-quiet", { term: null, review: false }],
+      ["While it was quiet: 1 finished, a timed launch went wrong", "A", "kb-term-quiet", { term: null, review: true }],
     ]);
   });
 

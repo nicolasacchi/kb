@@ -22,6 +22,7 @@ function digest(m) {
   if (finished) said.push(`${finished} finished`);
   if (asks) said.push(asks === 1 ? "1 asks you something" : `${asks} ask you something`);
   if (reopen) said.push(`the machine restarted (${reopen === 1 ? "1 terminal" : `${reopen} terminals`} can be reopened)`);
+  if (m.timer === true) said.push("a timed launch went wrong");
   return said.length ? said.join(", ") : "something in kb needs you";
 }
 
@@ -44,6 +45,10 @@ function sentence(m) {
       const what = n === null ? "its terminals" : n === 1 ? "1 terminal" : `${n} terminals`;
       return `The machine restarted: ${what} can be reopened`;
     }
+    case "notstarted":
+      return `${name} did not start at its time`;
+    case "unsent":
+      return `${name} started, but its message was not sent`;
     case "quiet":
       return `While it was quiet: ${digest(m)}`;
     case "test":
@@ -60,8 +65,8 @@ function mustShow() {
 
 async function show(event) {
   const m = read(event);
-  // An open page says it itself, with a toast. Of a restart and of the quiet hours it says nothing by itself.
-  if (m && !["test", "restarted", "quiet"].includes(m.kind) && !mustShow()) {
+  // An open page says it itself, with a toast. Of a restart, a timed launch and the quiet hours it says nothing.
+  if (m && !["test", "restarted", "notstarted", "unsent", "quiet"].includes(m.kind) && !mustShow()) {
     const pages = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
     if (pages.some((p) => p.visibilityState === "visible" && p.focused)) return;
   }
