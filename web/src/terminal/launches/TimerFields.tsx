@@ -46,7 +46,7 @@ export function TimerFields({
                 <button
                   key={day}
                   type="button"
-                  className="kb-saved__day"
+                  className={`kb-saved__day${on ? " kb-saved__day--on" : ""}`}
                   aria-label={DAY_NAMES[i]}
                   aria-pressed={on}
                   data-testid={`launch-timer-day-${i + 1}`}
