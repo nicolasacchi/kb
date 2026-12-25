@@ -129,7 +129,7 @@ const VirtualList = forwardRef<VirtualListHandle, Props>(function VirtualList(
     <div
       className="virtual-list list"
       aria-label={`${docs.length} artifacts in ${kb}`}
-      style={{ "--list-cols": gridTemplate(columns) } as CSSProperties}
+      style={{ "--list-cols": gridTemplate(columns), flexShrink: 0 } as CSSProperties}
     >
       <div className="list-row list-row--head" role="row" data-testid="index-head">
         {LIST_COLUMNS.filter((c) => columns.includes(c.id)).map((c) => {
