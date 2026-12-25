@@ -518,6 +518,7 @@ list is checked against `crates/kb-code-server/src/router.rs`.
 |---|---|---|---|
 | `GET /api/search/files` | `q`, `repo`, `limit` | Fuzzy file-path matches blended with open history. An empty `q` is not an error: it returns the `limit` most recently opened files. | bearer |
 | `GET /api/search/symbols` | `q`, `repo`, `limit` | Fuzzy symbol-name matches. An empty `q` is a 400. | bearer |
+| `GET /api/symbols` | `repo`, `path`, `ref`, or `repo`, `q`, `top` | With `path`: the symbols of one file. With `q`: the first 200 symbols of any kind whose name contains it, in path order. With `q` and `top=1`: only types and top-level callables and constants, types first, then by name, then by path, one row per path and name. There every word of `q` must be in the name or the path, an empty `q` matches all, at most 500 come back in `matches`, and `total` says how many there are. | bearer |
 | `GET /api/search/text` | `repo`, `q`, `regex`, `case` | Streaming search over the repo's working tree. `regex=true` switches from a literal to a pattern; `case=true` makes the match case-sensitive (the default is case-insensitive). | bearer |
 | `GET /api/search/semantic` | `q`, `repo`, `limit` | Embedding search, max-pooled per file. A 400 when `[semantic]` is off or the repo is not enabled for it, never an empty answer. | bearer |
 
@@ -2634,6 +2635,12 @@ three groups, Sets, Boards and Instruments, as cards linking to the existing
 routes. Counts come from `GET /api/seq` for sets, workspaces, tours, boards and
 canvas only; a card shows no count until that wire answers, and none for the
 rest.
+
+**Symbol browser** (`/r/<repo>/~browser`). The first pane lists the repo's types,
+then its top-level functions and constants. The filter asks the daemon, so it
+searches the whole repo by name and by path, and several words must all match.
+A list that is cut says so (`500 of 6,231. Type to narrow.`). A symbol opened
+from a link is listed first when it is not among those rows.
 
 **Settings** (`/~settings`, not repo-scoped). Five sections: Appearance (the
 theme picker with kb-code's code/diff sample, contrast and density), Keyboard
