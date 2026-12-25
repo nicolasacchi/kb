@@ -33,7 +33,7 @@ vi.mock("./CommentBody", () => ({
 }));
 
 vi.mock("../hooks/useReview", () => ({
-  useReview: () => ({ setVerdict: setVerdictMock }),
+  useReview: () => ({ setVerdict: setVerdictMock, refetch: () => undefined }),
 }));
 
 vi.mock("../api/reviewNotes", async (importOriginal) => ({

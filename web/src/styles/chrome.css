@@ -3513,15 +3513,92 @@ a.kb-idschip:hover {
   color: var(--ink-mute);
   cursor: pointer;
 }
-.kb-ebook__kindle input {
+.kb-ebook__kindle input,
+.kb-ebook__keep input,
+.kb-ebooks__keep input {
   accent-color: var(--accent);
+}
+.kb-ebook__keep {
+  flex-basis: 100%;
+  text-align: right;
+  font-family: var(--font-sans);
+  font-size: var(--fs-xs);
+  color: var(--ink-dim);
+}
+.kb-ebook__keep label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-sm);
+  color: var(--ink-mute);
+  cursor: pointer;
+}
+.kb-ebook__keep p {
+  margin: 0;
+  text-wrap: balance;
 }
 .kb-ebook__open {
   text-decoration: none;
 }
+
+/* Settings, Ebooks: the books that were sent. */
+.kb-ebooks {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-2);
+}
+.kb-ebooks__book {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: var(--pad-2) var(--pad-3);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-md);
+  background: var(--bg-panel);
+  overflow-wrap: anywhere;
+}
+/* It names a file, which can be wider than a phone. */
+.kb-ebooks__lost {
+  overflow-wrap: anywhere;
+}
+.kb-ebooks__problem {
+  font-size: var(--fs-sm);
+  color: var(--ink-mute);
+}
+.kb-ebooks__problem p {
+  margin: 0;
+}
+.kb-ebooks__problem.is-person > :first-child {
+  color: var(--err);
+}
+.kb-ebooks__acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px var(--pad-3);
+  font-size: var(--fs-sm);
+}
+.kb-ebooks__keep {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-right: auto;
+  cursor: pointer;
+}
+.kb-ebooks__open {
+  display: inline-flex;
+  align-items: center;
+  color: var(--accent-soft);
+}
 @media (pointer: coarse) {
   .kb-ebook__kindle,
-  .kb-ebook__copy {
+  .kb-ebook__keep label,
+  .kb-ebook__copy,
+  .kb-ebooks__keep,
+  .kb-ebooks__open {
     min-height: var(--touch-min);
   }
 }

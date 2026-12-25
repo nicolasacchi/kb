@@ -63,7 +63,10 @@ kb share revoke &lt;name&gt;</code></pre>
 <p><code>kb ebook</code> fa un EPUB da un documento o da una cartella: ogni documento è un capitolo, la copertina viene disegnata e un <code>ebook.toml</code> accanto ai file decide ordine, parti e titolo. Se è configurato un Folio, un’opzione in più porta il libro sul Kindle. Nella web app è <strong>Make an ebook</strong>, sotto More. I dettagli sono in <code>docs/ebooks.md</code>.</p>
 <pre><code>kb ebook romanzo/ --kb books             # che cosa conterrebbe il libro
 kb ebook romanzo/ --kb books -o .        # scrive qui l’EPUB
-kb ebook romanzo/ --kb books --kindle    # lo manda a Folio e da lì al Kindle</code></pre>
+kb ebook romanzo/ --kb books --kindle    # lo manda a Folio e da lì al Kindle
+kb ebook romanzo/ --kb books --keep      # lo rimanda da solo quando il testo cambia
+kb ebook --list "Da leggere" --kindle    # una lista di lettura come libro
+kb ebook --new 7d --kindle               # le novità degli ultimi sette giorni</code></pre>
 </section>
 
 <section id="fleet">

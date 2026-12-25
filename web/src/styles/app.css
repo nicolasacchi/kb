@@ -3635,6 +3635,29 @@ select:focus-visible,
 .cp__row-body {
   font-size: var(--fs-sm);
 }
+/* The passage at the head of a private comment. */
+.cp__passage {
+  margin-bottom: 4px;
+  overflow-wrap: anywhere;
+}
+.cp__passage--folded {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 6;
+  line-clamp: 6;
+  overflow: hidden;
+}
+.cp__passage-btn {
+  margin-bottom: 4px;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--accent-soft);
+  font: inherit;
+  font-size: var(--fs-xs);
+  text-decoration: underline;
+  cursor: pointer;
+}
 /* Markdown-rendered body (CommentBody.tsx). Tight vertical rhythm so block
    elements stay legible inside the 360px panel; <pre>/<code> own their
    whitespace (the wrapper no longer forces pre-wrap). */

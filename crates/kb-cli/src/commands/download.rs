@@ -87,11 +87,8 @@ pub(crate) async fn fetch(
     if !status.is_success() {
         // Surface the daemon's problem+json `detail` when present.
         let text = resp.text().await.unwrap_or_default();
-        let detail = serde_json::from_str::<serde_json::Value>(&text)
-            .ok()
-            .and_then(|v| v.get("detail").and_then(|d| d.as_str()).map(str::to_string))
-            .unwrap_or(text);
-        return Err(anyhow!("GET {url}: HTTP {status} — {detail}"));
+        let what = format!("GET {url}: HTTP {status}");
+        return Err(crate::http::Refused::new(&what, text).into());
     }
     Ok(resp)
 }

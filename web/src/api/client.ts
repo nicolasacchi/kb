@@ -36,8 +36,11 @@ import type { CrossStats } from "./generated/CrossStats";
 import type { ErrorEntry } from "./generated/ErrorEntry";
 import type { RecallHit } from "./generated/RecallHit";
 import type { RecallResponse } from "./generated/RecallResponse";
+import { ebookPath, type EbookSource } from "../lib/ebookSource";
+import type { EbookKept } from "./generated/EbookKept";
 import type { EbookPreview } from "./generated/EbookPreview";
 import type { EbookSent } from "./generated/EbookSent";
+import type { EbooksKept } from "./generated/EbooksKept";
 import type { MemoryListResponse } from "./generated/MemoryListResponse";
 import type { MemoryPinResponse } from "./generated/MemoryPinResponse";
 import type { MemorySalienceResponse } from "./generated/MemorySalienceResponse";
@@ -2275,43 +2278,53 @@ export const detachReplyAttachment = (
   );
 
 // --- ebook ----------------------------------------------------------------
-// `target` is a document's source-relative path, or a folder's with a trailing
-// slash. The book itself is a plain download: `ebookDownloadUrl`.
+// The book itself is a plain download: `ebookDownloadUrl`.
 
-/// GET /api/kb/{kb}/ebook/plan: what the book would hold, and whether a Folio
-/// is configured to send it to.
-export const fetchEbookPreview = (
-  kb: string,
-  target: string,
-  signal?: AbortSignal,
-) =>
-  get<EbookPreview>(
-    `/api/kb/${encodeURIComponent(kb)}/ebook/plan?target=${encodeURIComponent(target)}`,
-    signal,
-  );
+/// GET …/ebook/plan: what the book would hold, whether a Folio is configured to
+/// send it to, and what kb remembers of the last time.
+export const fetchEbookPreview = (source: EbookSource, signal?: AbortSignal) =>
+  get<EbookPreview>(ebookPath(source, "/plan"), signal);
 
 /// GET /api/kb/{kb}/ebook/manifest: an `ebook.toml` to start from.
 export async function fetchEbookManifest(
   kb: string,
   target: string,
 ): Promise<string> {
-  const r = await fetch(
-    `${currentDaemonBase()}/api/kb/${encodeURIComponent(kb)}/ebook/manifest?target=${encodeURIComponent(target)}`,
-  );
+  const r = await fetch(`${currentDaemonBase()}${ebookPath({ kb, target }, "/manifest")}`);
   if (!r.ok) await throwApiError(r);
   return r.text();
 }
 
-/// POST /api/kb/{kb}/ebook/send: make the book and hand it to Folio.
+/// POST …/ebook/send: make the book and hand it to Folio.
 export const sendEbook = (
-  kb: string,
-  input: { target: string; kindle: boolean },
+  source: EbookSource,
+  input: { kindle: boolean; keep: boolean },
 ): Promise<EbookSent> =>
-  mutate<EbookSent>(
-    `/api/kb/${encodeURIComponent(kb)}/ebook/send`,
-    "POST",
-    input,
-  );
+  "list" in source
+    ? mutate<EbookSent>("/api/ebook/send", "POST", {
+        list: [`${source.kb}/${source.list}`],
+        ...input,
+      })
+    : mutate<EbookSent>(`/api/kb/${encodeURIComponent(source.kb)}/ebook/send`, "POST", {
+        target: source.target,
+        ...input,
+      });
+
+/// GET /api/ebooks: the books that were sent.
+export const fetchEbooks = (signal?: AbortSignal) => get<EbooksKept>("/api/ebooks", signal);
+
+/// PATCH /api/ebooks/{key}: whether the book keeps itself up to date.
+export const setEbookKeep = (key: string, keep: boolean): Promise<EbookKept> =>
+  mutate<EbookKept>(`/api/ebooks/${encodeURIComponent(key)}`, "PATCH", { keep });
+
+/// DELETE /api/ebooks/{key}: kb forgets the book, Folio keeps it. One that is
+/// already forgotten is not an error.
+export async function forgetEbook(key: string): Promise<void> {
+  const r = await fetch(`${currentDaemonBase()}/api/ebooks/${encodeURIComponent(key)}`, {
+    method: "DELETE",
+  });
+  if (!r.ok && r.status !== 404) await throwApiError(r);
+}
 
 // --- kb share -------------------------------------------------------------
 

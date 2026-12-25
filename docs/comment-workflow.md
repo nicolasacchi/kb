@@ -55,8 +55,11 @@ team. See [self-host.md → Team identities](self-host.md#team-identities-v034).
 - `chapter` — a heading-text path like `Tuning > Virtual nodes`
   (fuzzy-matched by heading text).
 - `section` — an element `id` / `data-kb-id`.
-- `selection` — a CSS path + character offset + snippet (most fragile;
-  re-bound by fuzzy text match on reindex).
+- `selection` — a CSS path + character offset + snippet (most fragile). On
+  reindex it still binds as long as one block of the document holds the words
+  of the snippet, whatever else changed in it (a word or two count only in the
+  place they were in); when the words themselves changed, a block that is very
+  much like the snippet will do.
 
 When a reindex breaks an anchor the daemon emits `comment.anchor_stale`;
 when a later edit re-binds it, `comment.anchor_resolved`. The SPA's
@@ -618,11 +621,67 @@ show`, `kb context`, `kb sessions show`, the session card and `kb share` exports
 (which label such a row `reader`, never its stored name). Comment text drops bidi
 controls and zero-width characters at the door.
 
+## Notes from a book
+
+With `notes_for` under `[ebook]` (see
+[configuration.md](configuration.md)), what you underline and write on the
+Kindle, or in Folio's own reader, comes back to the documents the book was made
+from. kb asks Folio every five minutes, for every book it has sent there.
+
+| you did | in kb |
+|---|---|
+| underlined a passage and typed a note | an open comment on that sentence, with your note as its text: you and your agents see it |
+| underlined a passage | a [private note](#what-a-note-is) with the whole passage and "Underlined on the Kindle" or "Underlined in Folio". It is for you alone, and no task for anybody |
+
+You find a private one in the comments panel of the document and in
+`/review-notes`. It is not marked in the page: what is private never goes into
+the page itself. A panel that is open already shows new ones after a reload.
+
+Both have `author: you`, the user of `notes_for`, and the time you made them.
+The anchor is an ordinary `selection`. A passage over several paragraphs is
+anchored in the first one.
+
+kb looks a passage up by its letters and digits, so other quotes, dashes, white
+space or hyphens in the book do not matter. When the words stand in the text
+more than once, what comes before and after them decides, and between two
+documents also how far into the book you were. A few words that now stand
+between others than you read are taken for your passage only at that place in the
+book, and only when no document has the text that was around it.
+
+When the sentence cannot be told (it stands there twice and nothing decides, an
+`[outbound]` rule replaced a word of it, or the document has changed since), the
+comment is about the whole document and quotes the passage, so nothing you wrote
+is lost. The document is the one that still has the text around the passage, else
+the one at that place in the book. In a book from several kbs that place can be
+wrong, and the other kb can have other readers: a comment that everybody sees
+then names the book and the place in it, and leaves the passage out.
+
+Afterwards:
+
+- You change or remove a note in Folio: the comment follows. It keeps its place
+  when the new words are not found, and one that has a reply is not removed. A
+  note that Folio only cannot show for a while is not taken for removed.
+- You add a note to an underline: the private note becomes an open comment.
+  When you have replied to it, it stays private with your replies; make it
+  public yourself if you want that.
+- You edit, resolve, tag or delete the comment in kb: it stays as you left it
+  for good, whatever happens to the note. A deleted one does not come back.
+- A document is moved or renamed: its comments and the notes still to come go
+  with it.
+- A document cannot be read, or its kb is paused: its notes wait until it can.
+- A book is deleted in Folio: the comments stay.
+
+Nothing goes the other way: a comment or a reply in kb is not sent to Folio.
+If you take a book off the list of sent books, no more notes of it come back;
+the comments stay.
+
 ## Where to look in the code
 
 | piece | path |
 |---|---|
 | Comment / Anchor / Reply / Verdict structs | `crates/kb-core/src/review.rs` |
+| a passage looked up by its words | `crates/kb-core/src/review/quote.rs` (`locate_quote`) |
+| notes from a book | `crates/kb-server/src/books/notes.rs` |
 | `reply` / `verdict` / `tag` / `untag` / `notes` / `tags` verbs | `crates/kb-cli/src/commands/comments.rs` |
 | `[kb-flag]` tag grammar (`FLAG_COMMENT_PREFIX`/`is_flag_comment`/`flag_reason`) | `crates/kb-core/src/memory.rs` |
 | `kb memory flag` verb | `crates/kb-cli/src/commands/memory.rs` (`flag`) |

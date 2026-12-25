@@ -245,6 +245,10 @@ fn example_for(name: &str) -> Option<&'static str> {
             "kb ebook stories/lighthouse --kb notes                  # what the book would hold\n\
              kb ebook stories/lighthouse --kb notes -o lighthouse.epub\n\
              kb ebook stories/lighthouse --kb notes --kindle         # to Folio and on to the Kindle\n\
+             kb ebook stories/lighthouse --kb notes --kindle --keep  # and again when the text changes\n\
+             kb ebook --list 'To read' --kindle                      # a reading list, from every kb that has it\n\
+             kb ebook --new 7d --kindle                              # what is new; exit 3 = nothing\n\
+             kb ebook --sent                                         # what was sent, and what is wrong\n\
              kb ebook stories/lighthouse --kb notes --manifest       # an ebook.toml to start from",
         ),
         "desk" => Some(

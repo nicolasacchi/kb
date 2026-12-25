@@ -5,7 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { EbookPlan } from "../api/generated/EbookPlan";
+import type { EbookPreview } from "../api/generated/EbookPreview";
 import type { EbookSent } from "../api/generated/EbookSent";
+import type { EbookSource } from "../lib/ebookSource";
 import { installMemStorage } from "../lib/memStorage.testutil";
 
 const { err } = vi.hoisted(() => ({ err: vi.fn() }));
@@ -26,10 +28,10 @@ const plan: EbookPlan = {
   file_name: "Il faro di Elmer - Serena Bianchi.epub",
   words: 84120,
   chapters: [
-    { title: "Prologo", part: null, path: "faro/00.md", words: 900 },
-    { title: "La lampada", part: "Parte I", path: "faro/01.md", words: 41000 },
-    { title: "Egon arriva", part: "Parte I", path: "faro/02.md", words: 2100 },
-    { title: "La nebbia", part: "Parte II", path: "faro/03.md", words: 40120 },
+    { title: "Prologo", part: null, kb: "canon", page: "capitolo-1.xhtml", path: "faro/00.md", words: 900 },
+    { title: "La lampada", part: "Parte I", kb: "canon", page: "capitolo-2.xhtml", path: "faro/01.md", words: 41000 },
+    { title: "Egon arriva", part: "Parte I", kb: "canon", page: "capitolo-3.xhtml", path: "faro/02.md", words: 2100 },
+    { title: "La nebbia", part: "Parte II", kb: "canon", page: "capitolo-4.xhtml", path: "faro/03.md", words: 40120 },
   ],
   manifest: null,
   manifest_path: "faro/ebook.toml",
@@ -41,6 +43,15 @@ const sentAs = (over: Partial<EbookSent> = {}): EbookSent => ({
   title: "Il faro di Elmer",
   url: "https://folio.example.com/books/abc",
   kindle: null,
+  keep: false,
+  ...over,
+});
+
+const previewOf = (over: Partial<EbookPreview> = {}): EbookPreview => ({
+  plan,
+  folio: true,
+  keep: false,
+  sent: null,
   ...over,
 });
 
@@ -53,25 +64,32 @@ const refusal = (status: number, title: string, detail: string) =>
   });
 
 type Answer = () => Response | Promise<Response>;
-const answers: { plan: Answer; send: Answer } = {
-  plan: () => json({ plan, folio: true }),
+const answers: { plan: Answer; send: Answer; keep: Answer } = {
+  plan: () => json(previewOf()),
   send: () => json(sentAs()),
+  keep: () => json({}),
 };
 const fetchMock = vi.fn(async (url: string, _init?: RequestInit): Promise<Response> => {
+  if (url.startsWith("/api/ebooks/")) return answers.keep();
   if (url.includes("/ebook/plan?")) return answers.plan();
   if (url.includes("/ebook/manifest?")) return new Response('title = "Il faro di Elmer"\n');
   if (url.endsWith("/ebook/send")) return answers.send();
   throw new Error(`unexpected request: ${url}`);
 });
 
-function mount(target = "faro/", onClose = vi.fn()) {
+const folder: EbookSource = { kb: "canon", target: "faro/" };
+
+function mount(source: EbookSource = folder, onClose = vi.fn()) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const c = render(
+  const ui = (of: EbookSource) => (
     <QueryClientProvider client={client}>
-      <EbookModal kb="canon" target={target} onClose={onClose} />
-    </QueryClientProvider>,
+      <EbookModal source={of} onClose={onClose} />
+    </QueryClientProvider>
   );
-  return { ...c, onClose };
+  const c = render(ui(source));
+  /// What Back does under an open dialog: the route stays, the book changes.
+  const goTo = (next: EbookSource) => c.rerender(ui(next));
+  return { ...c, client, onClose, goTo };
 }
 
 const dialog = () => document.querySelector("dialog")!;
@@ -96,8 +114,9 @@ function sentBody(): unknown {
 beforeEach(() => {
   installMemStorage();
   vi.stubGlobal("fetch", fetchMock);
-  answers.plan = () => json({ plan, folio: true });
+  answers.plan = () => json(previewOf());
   answers.send = () => json(sentAs());
+  answers.keep = () => json({});
   // jsdom has no <dialog>.showModal.
   HTMLDialogElement.prototype.showModal = function showModal() {
     this.setAttribute("open", "");
@@ -142,8 +161,8 @@ describe("EbookModal plan", () => {
     cleanup();
 
     const read = { ...plan, manifest: "faro/00.ebook.toml", manifest_path: "faro/00.ebook.toml" };
-    answers.plan = () => json({ plan: read, folio: false });
-    mount("faro/00.md");
+    answers.plan = () => json(previewOf({ plan: read, folio: false }));
+    mount({ kb: "canon", target: "faro/00.md" });
     await screen.findByText("faro/00.ebook.toml");
     expect(dialog().textContent).toContain("To change the title or cover, edit faro/00.ebook.toml.");
   });
@@ -174,7 +193,7 @@ describe("EbookModal plan", () => {
     expect(screen.queryByRole("button", { name: "Download EPUB" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Send to Folio" })).toBeNull();
 
-    answers.plan = () => json({ plan, folio: true });
+    answers.plan = () => json(previewOf());
     fireEvent.click(button("Check again"));
     await screen.findByText("Il faro di Elmer");
     expect(screen.queryByRole("alert")).toBeNull();
@@ -197,11 +216,12 @@ describe("EbookModal plan", () => {
 
 describe("EbookModal download", () => {
   it.each([
-    ["a document", "faro/01 lampada.md", "/api/kb/canon/ebook?target=faro%2F01%20lampada.md"],
-    ["a folder", "faro/", "/api/kb/canon/ebook?target=faro%2F"],
-  ])("downloads the book of %s and closes", async (_what, target, href) => {
+    ["a document", { kb: "canon", target: "faro/01 lampada.md" }, "/api/kb/canon/ebook?target=faro%2F01%20lampada.md"],
+    ["a folder", folder, "/api/kb/canon/ebook?target=faro%2F"],
+    ["a reading list", { kb: "canon", list: "l_1a2b" }, "/api/ebook?list=canon%2Fl_1a2b"],
+  ])("downloads the book of %s and closes", async (_what, source, href) => {
     const hrefs = watchDownloads();
-    const { onClose } = mount(target);
+    const { onClose } = mount(source);
     await screen.findByText("Il faro di Elmer");
     fireEvent.click(button("Download EPUB"));
     expect(hrefs).toEqual([href]);
@@ -211,7 +231,7 @@ describe("EbookModal download", () => {
 
 describe("EbookModal send", () => {
   it("offers Folio and the Kindle only when a Folio is configured", async () => {
-    answers.plan = () => json({ plan, folio: false });
+    answers.plan = () => json(previewOf({ folio: false }));
     mount();
     await screen.findByText("Il faro di Elmer");
     expect(screen.queryByRole("button", { name: "Send to Folio" })).toBeNull();
@@ -223,7 +243,7 @@ describe("EbookModal send", () => {
     const { onClose } = mount();
     fireEvent.click(await screen.findByRole("button", { name: "Send to Folio" }));
     const said = await screen.findByRole("status");
-    expect(sentBody()).toEqual({ target: "faro/", kindle: false });
+    expect(sentBody()).toEqual({ target: "faro/", kindle: false, keep: false });
     expect(said.textContent).toBe("“Il faro di Elmer” is new in Folio.");
     const link = screen.getByRole("link", { name: "Open in Folio" });
     expect(link.getAttribute("href")).toBe("https://folio.example.com/books/abc");
@@ -240,7 +260,7 @@ describe("EbookModal send", () => {
     fireEvent.click(await screen.findByRole("checkbox", { name: "and to my Kindle" }));
     fireEvent.click(button("Send to Folio"));
     const said = await screen.findByRole("status");
-    expect(sentBody()).toEqual({ target: "faro/", kindle: true });
+    expect(sentBody()).toEqual({ target: "faro/", kindle: true, keep: false });
     expect(said.textContent).toContain("It is on its way to Kindle di Egon.");
     cleanup();
 
@@ -291,5 +311,130 @@ describe("EbookModal send", () => {
     answers.send = () => json(sentAs());
     fireEvent.click(button("Send to Folio"));
     await screen.findByRole("status");
+  });
+});
+
+describe("EbookModal when the book behind it changes", () => {
+  const sources: [string, EbookSource][] = [
+    ["folder", { kb: "canon", target: "nebbia/" }],
+    ["kb", { kb: "libri", target: "faro/" }],
+    ["reading list", { kb: "canon", list: "l_1a2b" }],
+  ];
+  const keepTick = () =>
+    screen.findByRole<HTMLInputElement>("checkbox", { name: "Keep it up to date" });
+
+  it.each(sources)("the tick does not go to another %s, nor out with its sending", async (_what, next) => {
+    const { goTo } = mount();
+    fireEvent.click(await keepTick());
+    expect((await keepTick()).checked).toBe(true);
+
+    goTo(next);
+    expect((await keepTick()).checked).toBe(false);
+    fireEvent.click(button("Send to Folio"));
+    await screen.findByRole("status");
+    expect(sentBody()).toMatchObject({ keep: false });
+  });
+
+  it.each(sources)("what was said of the sent book does not stand over another %s", async (_what, next) => {
+    const { goTo } = mount();
+    fireEvent.click(await screen.findByRole("button", { name: "Send to Folio" }));
+    await screen.findByRole("status");
+
+    goTo(next);
+    await screen.findByRole("button", { name: "Send to Folio" });
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("a sending that ends after the change says nothing over the other book", async () => {
+    let finish: (r: Response) => void = () => {};
+    answers.send = () => new Promise<Response>((resolve) => (finish = resolve));
+    const { goTo } = mount();
+    fireEvent.click(await screen.findByRole("button", { name: "Send to Folio" }));
+
+    goTo({ kb: "canon", target: "nebbia/" });
+    await screen.findByRole("button", { name: "Send to Folio" });
+    finish(json(sentAs()));
+    await new Promise((done) => setTimeout(done, 0));
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(button("Send to Folio").disabled).toBe(false);
+  });
+});
+
+describe("EbookModal of a reading list", () => {
+  it("reads and sends the list, and names no manifest to edit", async () => {
+    answers.plan = () =>
+      json(previewOf({ plan: { ...plan, title: "Da leggere", manifest_path: null } }));
+    mount({ kb: "canon", list: "l_1a2b" });
+    await screen.findByText("Da leggere");
+    expect(fetchMock.mock.calls[0][0]).toBe("/api/ebook/plan?list=canon%2Fl_1a2b");
+    expect(dialog().textContent).toContain("those of the reading list");
+    expect(screen.queryByRole("button", { name: "Copy a starter manifest" })).toBeNull();
+
+    fireEvent.click(button("Send to Folio"));
+    await screen.findByRole("status");
+    const call = fetchMock.mock.calls.find(([url]) => url.endsWith("/ebook/send"))!;
+    expect(call[0]).toBe("/api/ebook/send");
+    expect(sentBody()).toEqual({ list: ["canon/l_1a2b"], kindle: false, keep: false });
+  });
+});
+
+describe("EbookModal keep it up to date", () => {
+  const NAME = "Keep it up to date";
+  const tick = () => screen.getByRole<HTMLInputElement>("checkbox", { name: NAME });
+  const patches = () => fetchMock.mock.calls.filter(([, init]) => init?.method === "PATCH");
+  const hoursAgo = (h: number) => Math.floor(Date.now() / 1000) - h * 3600;
+
+  it("a book that was never sent: the tick waits for the sending and goes with it", async () => {
+    answers.send = () => json(sentAs({ keep: true }));
+    mount();
+    fireEvent.click(await screen.findByRole("checkbox", { name: NAME }));
+    expect(tick().checked).toBe(true);
+    expect(dialog().textContent).not.toContain("Last sent");
+    expect(patches()).toEqual([]);
+
+    fireEvent.click(button("Send to Folio"));
+    expect((await screen.findByRole("status")).textContent).toContain("It keeps itself up to date.");
+    expect(sentBody()).toEqual({ target: "faro/", kindle: false, keep: true });
+  });
+
+  it("a book that was sent: shows how it stands, and changes it without sending", async () => {
+    answers.plan = () => json(previewOf({ keep: true, sent: hoursAgo(3) }));
+    let finish: (r: Response) => void = () => {};
+    answers.keep = () => new Promise<Response>((resolve) => (finish = resolve));
+    mount();
+    await screen.findByText("Last sent 3h ago.");
+    expect(tick().checked).toBe(true);
+
+    fireEvent.click(tick());
+    expect(tick().checked).toBe(false);
+    // A sending now would carry a state the daemon has not confirmed.
+    expect(button("Send to Folio").disabled).toBe(true);
+    finish(json({}));
+    await waitFor(() => expect(button("Send to Folio").disabled).toBe(false));
+    expect(tick().checked).toBe(false);
+    expect(patches().map(([url, init]) => [url, init?.body])).toEqual([
+      ["/api/ebooks/6f1c1f0e-0000-5000-8000-000000000001", '{"keep":false}'],
+    ]);
+    expect(fetchMock.mock.calls.some(([url]) => url.endsWith("/ebook/send"))).toBe(false);
+  });
+
+  it("a refused change goes back to how the book stands and says why", async () => {
+    answers.plan = () => json(previewOf({ keep: false, sent: hoursAgo(3) }));
+    answers.keep = () => refusal(404, "Not Found", "kb does not know this book any more");
+    mount();
+    fireEvent.click(await screen.findByRole("checkbox", { name: NAME }));
+    expect((await screen.findByRole("alert")).textContent).toBe("kb does not know this book any more");
+    expect(tick().checked).toBe(false);
+  });
+
+  it("its own event during the sending does not read the documents again", async () => {
+    let finish: (r: Response) => void = () => {};
+    answers.send = () => new Promise<Response>((resolve) => (finish = resolve));
+    const { client } = mount();
+    fireEvent.click(await screen.findByRole("button", { name: "Send to Folio" }));
+    await client.invalidateQueries({ queryKey: ["ebook"] });
+    finish(json(sentAs()));
+    await screen.findByRole("status");
+    expect(fetchMock.mock.calls.filter(([url]) => url.includes("/ebook/plan?"))).toHaveLength(1);
   });
 });

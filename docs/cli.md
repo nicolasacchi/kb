@@ -369,7 +369,11 @@ kb download [<id-or-path>] [--folder DIR | --all] [--kb NAME] [-o FILE] [--daemo
                                     write a .zip to a terminal. Single via
                                     /artifact/{id}; folder via
                                     /api/kb/{kb}/download?folder=DIR
-kb ebook <target> [-o FILE | --folio [--kindle] | --manifest] [--kb NAME] [--json] [--daemon URL]
+kb ebook <target> [-o FILE | --folio [--kindle] | --manifest] [--keep | --no-keep]
+         [--kb NAME] [--json] [--daemon URL]
+kb ebook --list TITLE | --new DAYS [-o FILE | --folio [--kindle]] [--keep | --no-keep]
+         [--kb NAME[,NAME]] [--json] [--daemon URL]
+kb ebook --sent [--json] [--daemon URL]
                                     a document or a folder as an ebook (EPUB).
                                     Target: id, source-relative path or unique
                                     file name, or a folder (a trailing / always
@@ -385,10 +389,25 @@ kb ebook <target> [-o FILE | --folio [--kindle] | --manifest] [--kb NAME] [--jso
                                     Sending again after an edit replaces the
                                     book. --manifest prints an ebook.toml to
                                     start from: put it in the folder, or beside
-                                    the document as NAME.ebook.toml. Settings:
-                                    [ebook] in docs/configuration.md; guide:
+                                    the document as NAME.ebook.toml.
+                                    --list makes the book of a reading list, by
+                                    its title or id; without --kb, of the lists
+                                    with this title in all kbs together. --new
+                                    7d makes one of what kb saw first in the
+                                    last days, today included; --kb a,b names
+                                    the kbs. Exit code 3 = nothing new, and
+                                    nothing is made or sent. --keep lets kb send
+                                    the book again by itself when its documents
+                                    change, --no-keep ends that: with a send, or
+                                    alone for a book that was sent before (then
+                                    its title in Folio is enough too). --sent
+                                    lists the books that were sent: kept or not,
+                                    last time, what is wrong, notes that came
+                                    back. Settings: [ebook] in
+                                    docs/configuration.md; guide:
                                     docs/ebooks.md.
-                                    /api/kb/{kb}/ebook[/plan|/manifest|/send]
+                                    /api/kb/{kb}/ebook[/plan|/manifest|/send],
+                                    /api/ebook[/plan|/send], /api/ebooks[/{key}]
 kb share [<target>] [--host cloudflare-pages|github-pages] [--gate RULE]...
          [--public] [--links warn|absolute] [--update] [--no-scrub] [--open]
          [--local PATH | --page PATH] [--list ID_OR_TITLE] [--with-comments]
@@ -1101,7 +1120,7 @@ kb backup <kb> [--out PATH]         consistent tar.gz snapshot of a kb's state
                                     (`slates/`, `term-prompts/`,
                                     `term-commands.json`,
                                     `term-launches.json`, `term-looked.json`,
-                                    `dispatch/`,
+                                    `ebooks.json`, `dispatch/`,
                                     `saved-queries.json`, `memory-policy.json`,
                                     `tombstone-era.json`); `--all` packs it
                                     once, in one kb's tarball. Reader links are

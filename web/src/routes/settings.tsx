@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Link, useLocation } from "react-router-dom";
 import Admin from "../components/settings/Admin";
 import DaemonConfig from "../components/settings/DaemonConfig";
+import Ebooks from "../components/settings/Ebooks";
 import Errors from "../components/settings/Errors";
 import Excluded from "../components/settings/Excluded";
 import Live from "../components/settings/Live";
@@ -25,6 +26,7 @@ import {
 } from "../api/client";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
 import { useActiveKb } from "../hooks/useActiveKb";
+import { useEbooks } from "../hooks/useEbooks";
 import { useIdentity } from "../hooks/useArtifactHost";
 import TerminalCommandsSection from "../terminal/commands/settings/TerminalCommandsSection";
 import TerminalPrefsSection from "../terminal/phone/TerminalPrefsSection";
@@ -206,6 +208,8 @@ export default function Settings() {
   const [identity, setIdentity] = useState<Identity | null>(null);
   // CMDSETTINGS — the Terminal commands tab exists only for an admitted caller.
   const terminalAdmitted = useIdentity()?.terminal_admitted === true;
+  // The Ebooks tab exists only when there is a Folio to send books to.
+  const hasFolio = useEbooks().data?.folio === true;
   const [identityError, setIdentityError] = useState<string | null>(null);
   // Re-render once a minute so the uptime badge stays current without
   // hammering setInterval at sub-second granularity.
@@ -249,6 +253,17 @@ export default function Settings() {
       },
       { id: "excluded", label: "Excluded", group: GROUP_DAEMON, body: () => <Excluded /> },
       { id: "shares", label: "Shares", group: GROUP_DAEMON, body: () => <Shares /> },
+      ...(hasFolio
+        ? [
+            {
+              id: "ebooks",
+              label: "Ebooks",
+              group: GROUP_DAEMON,
+              headed: true,
+              body: () => <Ebooks />,
+            },
+          ]
+        : []),
       { id: "config", label: "Config", group: GROUP_DAEMON, headed: true, body: () => <DaemonConfig /> },
       { id: "users", label: "Users", group: GROUP_DAEMON, headed: true, body: () => <Users /> },
       { id: "admin", label: "Admin", group: GROUP_DAEMON, body: () => <Admin /> },
@@ -289,7 +304,7 @@ export default function Settings() {
           ]
         : []),
     ],
-    [terminalAdmitted],
+    [terminalAdmitted, hasFolio],
   );
 
   const metaParts: { key: string; node: ReactNode }[] = [];
@@ -365,10 +380,11 @@ export default function Settings() {
 
       <VitalSigns kb={activeKb} />
 
-      {/* Keyed on admission: the identity arrives after first paint, and a
-          remount re-reads `#terminal-commands` once that tab exists. */}
+      {/* Keyed on admission and on the Folio: both arrive after first paint,
+          and a remount re-reads `#terminal-commands` or `#ebooks` once that
+          tab exists. */}
       <Tabs
-        key={terminalAdmitted ? "term" : "base"}
+        key={`${terminalAdmitted ? "term" : "base"}${hasFolio ? "+folio" : ""}`}
         tabs={tabs}
         label="settings sections"
         navKey={navKey}

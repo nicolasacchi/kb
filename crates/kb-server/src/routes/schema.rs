@@ -210,6 +210,12 @@ const V0_0_1_TYPES: &[&str] = &[
     "maintenance.retention.pruned",
     "maintenance.backup.written",
     "maintenance.logs.pruned",
+    // books/ — a book reached Folio (`by_itself`: the task sent it, nobody
+    // asked), or a kept one could not be sent again. `failed` comes once when
+    // the trouble begins, not at each try; `person` says that nothing happens
+    // until somebody acts. Daemon-wide: a book can come from several kbs.
+    "ebook.sent",
+    "ebook.failed",
     // enrich.rs MI-W1.1 — the `memory_recalls` ledger hook (CLAUDE.md
     // invariant #10). One event per session CAPTURE with the recall count,
     // never one per row, so a busy session recalling dozens of memories
@@ -483,6 +489,10 @@ pub async fn per_type(Path((kind, version)): Path<(String, String)>) -> Response
         "maintenance.backup.written" => {
             json!({"type": kind, "payload": BACKUP_WRITTEN_KEYS})
         }
+        "ebook.sent" => {
+            json!({"type": kind, "payload": ["key", "title", "status", "by_itself"]})
+        }
+        "ebook.failed" => json!({"type": kind, "payload": ["key", "title", "detail", "person"]}),
         "maintenance.logs.pruned" => json!({"type": kind, "payload": ["deleted"]}),
         // Identical payload shape to its recall sibling above — same
         // capture identity, same "count of rows this capture derived".
