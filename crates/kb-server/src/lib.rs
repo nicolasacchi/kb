@@ -488,10 +488,6 @@ pub async fn serve_with_paths(
     // CE — background task handles, joined on shutdown/reload before the
     // kbs' storage + embedders drop so a reload doesn't leak them.
     let mut tasks: Vec<tokio::task::JoinHandle<()>> = Vec::new();
-    // Track: one shared kb-embedder subprocess per distinct resolved model
-    // (not per kb) — kbs on the same model clone one Arc<Mutex<Embedder>>.
-    // Lives for the whole serve; on shutdown it + the KbContexts drop, and the
-    // last Arc kills the subprocess (after teardown_tasks joins the indexers).
     // S3 — install the daemon-global corpus mount table so the indexer's
     // session-capture hook can resolve a session's touched-file paths to the
     // artifact they edited in ANY corpus (the cross-corpus link, A4/A7).
@@ -500,94 +496,18 @@ pub async fn serve_with_paths(
     // fresh install here, re-install on a config-reload restart, #13).
     install_project_registry(&config);
 
-    let mut embedders: std::collections::HashMap<String, Arc<Mutex<Embedder>>> =
-        std::collections::HashMap::new();
-    for (kb_name, kb_section) in &config.kb {
-        let resolved_model = config.resolved_embedding_model(kb_section);
-        if let Some(name) = kb_section.embedding_model.as_deref() {
-            if kb_core::embed::model_info(name).is_none() {
-                tracing::warn!(
-                    kb = %kb_name,
-                    model = name,
-                    "[kb.{kb_name}] embedding_model is not in SUPPORTED_MODELS; \
-                     falling back to [defaults] / registry default"
-                );
-            }
-        }
-        // X1 — resolve the extension map here (full `KbConfig` in scope), like
-        // `resolved_model`; `bring_up_kb` installs it on the sink + indexer.
-        let ext_map = config.resolved_extension_map(kb_section);
-        let brought_up = bring_up_kb(
-            kb_name,
-            kb_section,
-            resolved_model,
-            &mut embedders,
-            &config.indexer,
-            &config.storage,
-            &paths,
-            &config.server.artifact_host_suffix,
-            handles.bus.clone(),
-            handles.pipeline.clone(),
-            handles.shutdown.subscribe(),
-            handles.review_lock_for(kb_name),
-            ext_map,
-            &handles.embed_cache,
-        )
-        .await
-        .with_context(|| format!("bring up kb {kb_name}"));
-        let (context, kb_tasks) = match brought_up {
-            Ok(v) => v,
-            Err(e) => {
-                // G3 — a later kb failed to boot. The already-spawned tasks
-                // for earlier kbs (watchers / indexers / reconcilers) must be
-                // aborted + joined before we return: a bare `?` would only
-                // DROP their JoinHandles (tokio drop detaches, doesn't abort),
-                // leaking them plus the shared-embedder subprocess clones they
-                // hold — and the indexer's EventBus-sender clone keeps the bus
-                // open (the reference cycle invariant #13 calls out). Aborting
-                // releases those clones; returning then drops the inserted
-                // KbContexts so the storage actors + embedder subprocess
-                // terminate cleanly. (Bind happened before any spawn, so the
-                // listener isn't leaked either.)
-                for t in &tasks {
-                    t.abort();
-                }
-                for t in tasks {
-                    let _ = t.await;
-                }
-                return Err(e);
-            }
-        };
-        tasks.extend(kb_tasks);
-        handles.insert(kb_name.clone(), context);
-    }
-
-    // v0.34 Y1 — marker-gated identity backfill (empty-user history +
-    // legacy list overrides → operator). Idempotent; every boot is fine.
-    {
-        let operator = handles.operator_user().to_string();
-        let now_unix = chrono::Utc::now().timestamp();
-        for (kb_name, ctx) in handles.kbs.iter() {
-            match ctx
-                .storage
-                .identity_backfill(operator.clone(), now_unix)
-                .await
-            {
-                Ok(n) if n > 0 => {
-                    tracing::info!(
-                        kb = %kb_name,
-                        rows = n,
-                        operator = %operator,
-                        "identity backfill stamped operator on pre-multi-user rows"
-                    );
-                }
-                Ok(_) => {}
-                Err(e) => {
-                    tracing::warn!(kb = %kb_name, error = %e, "identity_backfill failed");
-                }
-            }
-        }
-    }
+    let embedders = make_embedders(&config, &paths)?;
+    tasks.extend(bring_up_kbs(&config, &paths, &embedders, &mut handles).await?);
+    // After the kbs, so that the two do not compete for the disk: nothing
+    // answers before the kbs are open, and everything but a new vector does
+    // before the models are loaded.
+    tasks.push(start_embedders(
+        &config,
+        &embedders,
+        &handles.embed_cache,
+        handles.shutdown.subscribe(),
+    ));
+    drop(embedders);
 
     let handles = Arc::new(handles);
     // N7: spawn the request-rate ticker. Snapshots the atomic counter
@@ -898,6 +818,10 @@ fn spawn_metrics_ticker(handles: Arc<crate::state::KbHandles>) -> tokio::task::J
         // seeing a "tick fired before any traffic" event.
         ticker.tick().await;
         let mut prev_total: u64 = 0;
+        // Per model: whether its embedder lived at the last probe, and its
+        // respawns.
+        let mut probed: std::collections::HashMap<&'static str, (bool, u64)> =
+            std::collections::HashMap::new();
         loop {
             tokio::select! {
                 _ = shutdown.wait_for(|&down| down) => break,
@@ -949,19 +873,31 @@ fn spawn_metrics_ticker(handles: Arc<crate::state::KbHandles>) -> tokio::task::J
             // degrade to keyword-only on the user's request. `spawn_blocking`
             // keeps the (rare) ONNX-reloading respawn off the runtime; the
             // probe takes the embedder's own `std::sync::Mutex`, so it can't
-            // race a concurrent mid-request respawn. Aggregated daemon-wide:
-            // `degraded` iff any embedder is currently unrecoverable,
-            // `respawn_count` is the cumulative crash count (a climbing
-            // value is the "embedder keeps dying" signal).
+            // race a concurrent mid-request respawn, and it never waits for
+            // it: whoever holds it embeds a document or loads the model, and
+            // the tick must come every second. Aggregated daemon-wide:
+            // `degraded` iff any embedder is currently unrecoverable or still
+            // loading, `respawn_count` is the cumulative crash count (a
+            // climbing value is the "embedder keeps dying" signal).
             let mut embedder_degraded = false;
             let mut embedder_respawn_count: u64 = 0;
             for emb in handles.unique_embedders() {
-                let (alive, respawns) = tokio::task::spawn_blocking(move || {
-                    let mut guard = emb.lock().unwrap_or_else(|e| e.into_inner());
-                    (guard.ensure_alive(), guard.respawn_count())
-                })
-                .await
-                .unwrap_or((true, 0)); // a panicked probe must not false-degrade
+                let model = crate::embed_cache::embedder_model_name(&emb);
+                let probe = tokio::task::spawn_blocking(move || {
+                    let mut guard = match emb.try_lock() {
+                        Ok(guard) => guard,
+                        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+                        Err(std::sync::TryLockError::WouldBlock) => return None,
+                    };
+                    Some((guard.ensure_alive(), guard.respawn_count()))
+                });
+                if let Ok(Some(state)) = probe.await {
+                    probed.insert(model, state);
+                }
+                let (alive, respawns) = probed
+                    .get(model)
+                    .copied()
+                    .unwrap_or((!handles.embed_cache.is_starting(model), 0));
                 if !alive {
                     embedder_degraded = true;
                 }
@@ -2068,59 +2004,20 @@ async fn serve_fixture(
     install_corpus_mounts(&config);
     install_project_registry(&config);
 
-    let mut embedders: std::collections::HashMap<String, Arc<Mutex<Embedder>>> =
-        std::collections::HashMap::new();
-    for (kb_name, kb_section) in &config.kb {
-        let resolved_model = config.resolved_embedding_model(kb_section);
-        // CE — test helper detaches the per-kb tasks (no restart loop); the
-        // server task is aborted by the caller at test end.
-        let ext_map = config.resolved_extension_map(kb_section);
-        let (context, _kb_tasks) = bring_up_kb(
-            kb_name,
-            kb_section,
-            resolved_model,
-            &mut embedders,
-            &config.indexer,
-            &config.storage,
-            &paths,
-            &config.server.artifact_host_suffix,
-            handles.bus.clone(),
-            handles.pipeline.clone(),
-            handles.shutdown.subscribe(),
-            handles.review_lock_for(kb_name),
-            ext_map,
-            &handles.embed_cache,
-        )
-        .await
-        .with_context(|| format!("bring up kb {kb_name}"))?;
-        handles.insert(kb_name.clone(), context);
+    let embedders = make_embedders(&config, &paths)?;
+    // CE — test helper detaches the per-kb tasks (no restart loop); the
+    // server task is aborted by the caller at test end.
+    drop(bring_up_kbs(&config, &paths, &embedders, &mut handles).await?);
+    // A test wants its (fake) model from the first request on, so here they
+    // are loaded before the server answers.
+    for embedder in embedders.values() {
+        let embedder = embedder.clone();
+        tokio::task::spawn_blocking(move || {
+            embedder.lock().unwrap_or_else(|e| e.into_inner()).start()
+        })
+        .await??;
     }
-
-    // v0.34 Y1 — same identity backfill as serve_with_paths (test harness).
-    {
-        let operator = handles.operator_user().to_string();
-        let now_unix = chrono::Utc::now().timestamp();
-        for (kb_name, ctx) in handles.kbs.iter() {
-            match ctx
-                .storage
-                .identity_backfill(operator.clone(), now_unix)
-                .await
-            {
-                Ok(n) if n > 0 => {
-                    tracing::info!(
-                        kb = %kb_name,
-                        rows = n,
-                        operator = %operator,
-                        "identity backfill stamped operator on pre-multi-user rows"
-                    );
-                }
-                Ok(_) => {}
-                Err(e) => {
-                    tracing::warn!(kb = %kb_name, error = %e, "identity_backfill failed");
-                }
-            }
-        }
-    }
+    warm_memory_models(&config, &embedders, &handles.embed_cache).await;
 
     let handles = Arc::new(handles);
     // SW1 — run the 1Hz metrics ticker in the test fixture too, so
@@ -2289,39 +2186,204 @@ fn install_project_registry(config: &kb_core::config::KbConfig) {
     kb_core::sessions::set_project_registry(defs);
 }
 
-/// Get-or-spawn the shared embedder for `model` from `registry`. All kbs that
-/// resolve to the same model name share ONE `kb-embedder` subprocess (clones
-/// of one `Arc<Mutex<Embedder>>`) — the per-model, not per-kb, RAM fix
-/// (~20×bge-large → 1×bge-large). The subprocess is kb-agnostic (just
-/// `--model`/`--cache`) and accessed behind a mutex, so concurrent kbs'
-/// embed calls serialise safely through it. Generic over the embedder type so
-/// the dedup/sharing contract is unit-testable without a real subprocess.
-fn shared_embedder<E>(
-    registry: &mut std::collections::HashMap<String, Arc<Mutex<E>>>,
-    model: &str,
-    spawn: impl FnOnce() -> Result<E>,
-) -> Result<Arc<Mutex<E>>> {
-    if let Some(existing) = registry.get(model) {
-        return Ok(existing.clone());
+/// The embedder of each model in use, by model name. All kbs that resolve to
+/// one model share ONE `kb-embedder` subprocess (clones of one
+/// `Arc<Mutex<Embedder>>`) — the per-model, not per-kb, RAM fix (~20×bge-large
+/// → 1×bge-large). The subprocess is kb-agnostic (just `--model`/`--cache`) and
+/// accessed behind a mutex, so concurrent kbs' embed calls serialise safely
+/// through it. On shutdown the last clone stops the subprocess, after
+/// `teardown_tasks` joined the indexers.
+type Embedders = std::collections::HashMap<&'static str, Arc<Mutex<Embedder>>>;
+
+/// The model `kb_section` embeds with; `None` = no embedder (tests).
+fn model_of(
+    config: &KbConfig,
+    kb_section: &kb_core::config::KbSection,
+) -> Option<&'static kb_core::embed::ModelInfo> {
+    config
+        .resolved_embedding_model(kb_section)
+        .and_then(kb_core::embed::model_info)
+}
+
+/// One embedder for each model the kbs use. None is started.
+fn make_embedders(config: &KbConfig, paths: &KbPaths) -> Result<Embedders> {
+    let mut embedders = Embedders::new();
+    for kb_section in config.kb.values() {
+        let Some(model) = model_of(config, kb_section) else {
+            continue;
+        };
+        if embedders.contains_key(model.name) {
+            continue;
+        }
+        let embedder = Arc::new(Mutex::new(Embedder::deferred_ipc(
+            model.name,
+            models_cache_dir(&paths.cache),
+            config.indexer.resolved_indexer_nice(),
+        )?));
+        // Both names are read without the lock from here on; the thread that
+        // loads the model holds it for as long as that takes.
+        crate::embed_cache::embedder_model_name(&embedder);
+        kb_core::indexer::embedder_identity(&embedder);
+        embedders.insert(model.name, embedder);
     }
-    let arc = Arc::new(Mutex::new(spawn()?));
-    registry.insert(model.to_string(), arc.clone());
-    Ok(arc)
+    Ok(embedders)
+}
+
+/// Load every model, each on a thread of its own, then warm the memory
+/// queries. A model that does not load leaves its kbs on keyword search; the
+/// metrics ticker goes on trying. The threads are plain ones because the
+/// runtime does not end before its own blocking threads have.
+fn start_embedders(
+    config: &KbConfig,
+    embedders: &Embedders,
+    embed_cache: &Arc<crate::embed_cache::QueryEmbedCache>,
+    mut shutdown: tokio::sync::watch::Receiver<bool>,
+) -> tokio::task::JoinHandle<()> {
+    let mut loading = Vec::new();
+    for (&model, embedder) in embedders {
+        let loading_model = embed_cache.model_starts(model);
+        let embedder = embedder.clone();
+        let (done, loaded) = tokio::sync::oneshot::channel::<()>();
+        loading.push(loaded);
+        std::thread::spawn(move || {
+            let started = embedder.lock().unwrap_or_else(|e| e.into_inner()).start();
+            drop(loading_model);
+            match started {
+                Ok(()) => {
+                    let _ = done.send(());
+                }
+                Err(e) => tracing::error!(
+                    model,
+                    error = %e,
+                    "the embedding model did not load; search answers by keyword until it does"
+                ),
+            }
+        });
+    }
+    let (config, embedders, embed_cache) = (config.clone(), embedders.clone(), embed_cache.clone());
+    tokio::spawn(async move {
+        tokio::select! {
+            _ = shutdown.wait_for(|&d| d) => {}
+            _ = async {
+                for loaded in loading {
+                    let _ = loaded.await;
+                }
+                warm_memory_models(&config, &embedders, &embed_cache).await;
+            } => {}
+        }
+    })
+}
+
+/// Pay the first memory-recall embeds now and not on the first
+/// `/api/memory/recall`: once for each model a memory-scoped kb uses.
+async fn warm_memory_models(
+    config: &KbConfig,
+    embedders: &Embedders,
+    embed_cache: &Arc<crate::embed_cache::QueryEmbedCache>,
+) {
+    let models: std::collections::BTreeSet<&'static str> = config
+        .kb
+        .values()
+        .filter(|kb| kb.memory_scope.is_some())
+        .filter_map(|kb| model_of(config, kb))
+        .map(|model| model.name)
+        .collect();
+    for model in models {
+        if let Some(embedder) = embedders.get(model) {
+            if let Err(e) = crate::embed_cache::warm_memory_query_cache(embed_cache, embedder).await
+            {
+                tracing::warn!(model, error = %e, "memory query-cache warm-start failed");
+            }
+        }
+    }
+}
+
+/// How many kbs are opened at a time. Opening one is mostly waiting for a few
+/// dozen small reads, which a disk serves faster when it can order them.
+const OPEN_AT_ONCE: usize = 8;
+
+/// Open every configured kb into `handles`. Returns their background tasks.
+async fn bring_up_kbs(
+    config: &KbConfig,
+    paths: &Arc<KbPaths>,
+    embedders: &Embedders,
+    handles: &mut KbHandles,
+) -> Result<Vec<tokio::task::JoinHandle<()>>> {
+    let config = Arc::new(config.clone());
+    let places = Arc::new(tokio::sync::Semaphore::new(OPEN_AT_ONCE));
+    let mut opening = tokio::task::JoinSet::new();
+    for (kb_name, kb_section) in &config.kb {
+        if let Some(name) = kb_section.embedding_model.as_deref() {
+            if kb_core::embed::model_info(name).is_none() {
+                tracing::warn!(
+                    kb = %kb_name,
+                    model = name,
+                    "[kb.{kb_name}] embedding_model is not in SUPPORTED_MODELS; \
+                     falling back to [defaults] / registry default"
+                );
+            }
+        }
+        let opened = bring_up_kb(
+            kb_name.clone(),
+            config.clone(),
+            model_of(&config, kb_section).and_then(|m| embedders.get(m.name).cloned()),
+            paths.clone(),
+            handles.bus.clone(),
+            handles.pipeline.clone(),
+            handles.shutdown.subscribe(),
+            handles.review_lock_for(kb_name),
+            handles.operator_user().to_string(),
+        );
+        let (kb_name, places) = (kb_name.clone(), places.clone());
+        opening.spawn(async move {
+            let _place = places.acquire_owned().await;
+            let opened = opened
+                .await
+                .with_context(|| format!("bring up kb {kb_name}"))?;
+            anyhow::Ok((kb_name, opened))
+        });
+    }
+
+    let mut tasks = Vec::new();
+    let mut failed = None;
+    while let Some(joined) = opening.join_next().await {
+        match joined.context("open a kb").and_then(|opened| opened) {
+            Ok((kb_name, (context, kb_tasks))) => {
+                tasks.extend(kb_tasks);
+                handles.insert(kb_name, context);
+            }
+            // The others finish opening: only then are all their tasks known.
+            Err(e) => failed = failed.or(Some(e)),
+        }
+    }
+    let Some(e) = failed else {
+        return Ok(tasks);
+    };
+    // G3 — a kb failed to boot. The already-spawned tasks of the others
+    // (watchers / indexers / reconcilers) must be aborted + joined before we
+    // return: dropping their JoinHandles would only detach them, leaking them
+    // plus the shared-embedder clones they hold — and the indexer's
+    // EventBus-sender clone keeps the bus open (the reference cycle invariant
+    // #13 calls out). Aborting releases those clones; returning then drops the
+    // inserted KbContexts so the storage actors + embedder subprocesses
+    // terminate cleanly. (Bind happened before any spawn, so the listener
+    // isn't leaked either.)
+    for t in &tasks {
+        t.abort();
+    }
+    for t in tasks {
+        let _ = t.await;
+    }
+    Err(e)
 }
 
 #[allow(clippy::too_many_arguments)]
 async fn bring_up_kb(
-    kb_name: &KbName,
-    kb_section: &kb_core::config::KbSection,
-    resolved_model: Option<&str>,
-    embedders: &mut std::collections::HashMap<String, Arc<Mutex<Embedder>>>,
-    indexer_section: &kb_core::config::IndexerSection,
-    // Daemon-wide lance tuning (`[storage]` in kb.toml): cache caps + the
-    // search-index rebuild throttle, resolved here and handed to
-    // `Storage::open_with_options` via the actor.
-    storage_section: &kb_core::config::StorageSection,
-    paths: &Arc<KbPaths>,
-    artifact_host_suffix: &str,
+    kb_name: KbName,
+    config: Arc<KbConfig>,
+    // Shared with every kb on the same model. It may still have to load.
+    embedder: Option<Arc<Mutex<Embedder>>>,
+    paths: Arc<KbPaths>,
     bus: Arc<EventBus>,
     pipeline: Arc<kb_core::metrics::PipelineMetrics>,
     shutdown_rx: tokio::sync::watch::Receiver<bool>,
@@ -2329,17 +2391,22 @@ async fn bring_up_kb(
     // routes use), handed to the indexer so its delete cascade can reap the
     // `.review` sidecar + attachments under it (invariants #6 / #18).
     review_lock: Arc<tokio::sync::Mutex<()>>,
-    // X1 — the kb's resolved indexable-extension map (per-kb → `[indexer]` →
-    // built-in default), pre-computed by the caller (which holds the full
-    // `KbConfig`), exactly like `resolved_model`. Installed on the ingest sink
-    // (walk/watcher/reconcile gates) AND handed to the indexer (parse dispatch).
-    ext_map: kb_core::extmap::ExtensionMap,
-    // Process-wide query-embed cache. Memory-scoped kbs warm it once at
-    // boot; a later memory kb on the same model is a cache hit. Non-memory
-    // corpora are not warmed, and a warm failure must not abort bring-up.
-    embed_cache: &Arc<crate::embed_cache::QueryEmbedCache>,
+    // Who the rows written before there were users belong to.
+    operator: String,
 ) -> Result<(KbContext, Vec<tokio::task::JoinHandle<()>>)> {
     use kb_core::ids::SourceSlug;
+
+    let kb_name = &kb_name;
+    let kb_section = &config.kb[kb_name];
+    let indexer_section = &config.indexer;
+    // Daemon-wide lance tuning (`[storage]` in kb.toml): cache caps + the
+    // search-index rebuild throttle, resolved here and handed to
+    // `Storage::open_with_options` via the actor.
+    let storage_section = &config.storage;
+    // X1 — the kb's resolved indexable-extension map (per-kb → `[indexer]` →
+    // built-in default). Installed on the ingest sink (walk/watcher/reconcile
+    // gates) AND handed to the indexer (parse dispatch).
+    let ext_map = config.resolved_extension_map(kb_section);
 
     // CE — handles for the per-kb background tasks (indexer, reconciler,
     // history ring). Returned so the serve loop can join them on
@@ -2358,12 +2425,11 @@ async fn bring_up_kb(
     // fn; the caller sees it via the `KbContext` `Result` and the
     // failing kb is skipped while siblings come up.
     //
-    // D2 — `resolved_model` is the three-layer resolver output from
-    // `KbConfig::resolved_embedding_model`. Production callers always
-    // pass `Some(_)` for a registered model name; tests that want to
-    // reproduce today's "no embedder" failure mode pass `None`.
-    let model_info = resolved_model.and_then(kb_core::embed::model_info);
-    let config_dim = model_info.map(|m| m.dim as i32);
+    // D2 — `model_of` is the three-layer resolver
+    // (`KbConfig::resolved_embedding_model`). It names a registered model
+    // unless `disable_embedder_fallback` is set (tests).
+    let model = model_of(&config, kb_section);
+    let config_dim = model.map(|m| m.dim as i32);
     let lance_options = kb_core::storage::lance::LanceOptions {
         index_cache_mb: storage_section.resolved_lance_index_cache_mb(),
         metadata_cache_mb: storage_section.resolved_lance_metadata_cache_mb(),
@@ -2380,6 +2446,26 @@ async fn bring_up_kb(
     storage
         .set_records_reading(kb_section.reading_progress_enabled())
         .await?;
+
+    // v0.34 Y1 — marker-gated identity backfill (empty-user history +
+    // legacy list overrides → operator). Idempotent; every boot is fine.
+    match storage
+        .identity_backfill(operator.clone(), chrono::Utc::now().timestamp())
+        .await
+    {
+        Ok(n) if n > 0 => {
+            tracing::info!(
+                kb = %kb_name,
+                rows = n,
+                operator = %operator,
+                "identity backfill stamped operator on pre-multi-user rows"
+            );
+        }
+        Ok(_) => {}
+        Err(e) => {
+            tracing::warn!(kb = %kb_name, error = %e, "identity_backfill failed");
+        }
+    }
 
     // v0.33 X2 — bring-up seed for `doc_first_seen`. When the table is empty
     // and the corpus already has lance rows (upgrade path), seed every id
@@ -2533,53 +2619,15 @@ async fn bring_up_kb(
         }
     }
 
-    // Construct the per-kb embedder if a model is configured. The first
-    // call downloads ~130 MB of model weights to the XDG cache (one-time;
-    // subsequent daemon starts hit the cache in ~3 s per spike-fastembed).
-    // Tests that don't want the download pass resolved_model = None.
-    //
     // D2 — the resolved name + dim are logged here so operators can see at
     // a glance which model each kb is opening (helpful when the [defaults]
     // section is in play and the per-kb section omits the field).
-    let embedder: Option<Arc<Mutex<Embedder>>> = if let Some(info) = model_info {
-        let cache_dir = models_cache_dir(&paths.cache);
-        let nice = indexer_section.resolved_indexer_nice();
-        let reused = embedders.contains_key(info.name);
-        tracing::info!(
-            kb = %kb_name,
-            model = %info.name,
-            dim = info.dim,
-            nice,
-            reused,
-            "kb opened: {} kb-embedder subprocess",
-            if reused { "sharing" } else { "spawning" }
-        );
-        Some(shared_embedder(embedders, info.name, || {
-            Embedder::spawn_ipc(info.name, cache_dir, nice)
-                .with_context(|| format!("spawn embedder {}", info.name))
-        })?)
-    } else {
-        tracing::info!(
+    match model {
+        Some(m) => tracing::info!(kb = %kb_name, model = %m.name, dim = m.dim, "kb opened"),
+        None => tracing::info!(
             kb = %kb_name,
             "kb opened: no embedding model configured (semantic/hybrid disabled)"
-        );
-        None
-    };
-
-    // Pay the cold memory-recall embed at boot, not on the first
-    // `/api/memory/recall`. Only memory-scoped kbs with an embedder; the
-    // cache is keyed on model + query, so a later memory kb on the same
-    // model hits. Failure is logged and boot continues.
-    if kb_section.memory_scope.is_some() {
-        if let Some(emb) = embedder.as_ref() {
-            if let Err(e) = crate::embed_cache::warm_memory_query_cache(embed_cache, emb).await {
-                tracing::warn!(
-                    kb = %kb_name,
-                    error = %e,
-                    "memory query-cache warm-start failed; continuing boot"
-                );
-            }
-        }
+        ),
     }
 
     // SQ4 — optional cross-encoder reranker. Opt-in per kb; spawns a
@@ -2732,7 +2780,7 @@ async fn bring_up_kb(
     // Always provided in the daemon path; tests typically pass None.
     let review_dir_for_indexer = Some(paths.kb_review_dir(kb_name));
     let review_lock_for_indexer = review_lock;
-    let artifact_host_suffix_for_indexer = artifact_host_suffix.to_string();
+    let artifact_host_suffix_for_indexer = config.server.artifact_host_suffix.clone();
     // Resolved here for the periodic reconcile-loop setup below (`Copy`, so the
     // `async move` capture leaves the value usable there). PF-I1 —
     // `resolved_reconcile_secs_for` layers `kb_section.reconcile_secs`
@@ -3366,33 +3414,35 @@ mod tests {
         assert!(!wants_compaction(0, 0, 0, true));
     }
 
-    /// Shared-embedder dedup contract: kbs on the same model resolve to ONE
-    /// shared handle (spawn runs once); distinct models get distinct handles.
-    /// Generic in `shared_embedder`, so `u32` stands in for a real Embedder.
+    /// Kbs on one model share one embedder, a kb without a model has none, and
+    /// making them starts nothing.
     #[test]
-    fn shared_embedder_shares_one_per_model() {
-        use std::collections::HashMap;
-        use std::sync::atomic::{AtomicU32, Ordering};
-        let mut reg: HashMap<String, Arc<Mutex<u32>>> = HashMap::new();
-        let spawns = AtomicU32::new(0);
-        let get = |reg: &mut HashMap<String, Arc<Mutex<u32>>>, model: &str, val: u32| {
-            shared_embedder(reg, model, || {
-                spawns.fetch_add(1, Ordering::SeqCst);
-                Ok(val)
-            })
-            .unwrap()
-        };
-        let a1 = get(&mut reg, "bge-large", 1);
-        let a2 = get(&mut reg, "bge-large", 2); // same model → reuse (val ignored)
-        let b1 = get(&mut reg, "bge-small", 9);
-        // bge-large spawned once + bge-small once = 2 subprocesses, not 3.
-        assert_eq!(spawns.load(Ordering::SeqCst), 2);
-        // Same model → the SAME Arc (one shared subprocess).
-        assert!(Arc::ptr_eq(&a1, &a2));
-        assert!(!Arc::ptr_eq(&a1, &b1));
-        // The reused handle kept the first spawn's value (spawn didn't re-run).
-        assert_eq!(*a2.lock().unwrap(), 1);
-        assert_eq!(reg.len(), 2);
+    fn one_embedder_for_each_model() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut config = KbConfig::from_toml_str(
+            r#"
+            [defaults]
+            embedding_model = "bge-large-en-v1.5"
+            [kb.a]
+            path = "/a"
+            [kb.b]
+            path = "/b"
+            [kb.c]
+            path = "/c"
+            embedding_model = "bge-small-en-v1.5"
+            "#,
+        )
+        .unwrap();
+        let paths = KbPaths::rooted_at(tmp.path(), "default");
+        let embedders = make_embedders(&config, &paths).unwrap();
+        let mut models: Vec<_> = embedders.keys().copied().collect();
+        models.sort_unstable();
+        assert_eq!(models, ["bge-large-en-v1.5", "bge-small-en-v1.5"]);
+
+        config.defaults.embedding_model = None;
+        config.defaults.disable_embedder_fallback = true;
+        let embedders = make_embedders(&config, &paths).unwrap();
+        assert_eq!(embedders.keys().collect::<Vec<_>>(), [&"bge-small-en-v1.5"]);
     }
 
     /// A wedged drain (server future that never completes, like an SSE

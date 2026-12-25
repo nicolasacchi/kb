@@ -519,6 +519,30 @@ async fn compute_ladder(
     Attribution::none(canonical_sha.to_string(), VIA_NO_MATCH)
 }
 
+/// The cached attribution of a full commit id, unless it is too old.
+///
+/// 2026-08-31 incident (store/mod.rs module doc): the cache read and the
+/// (later) cache write are separate blocking-pool round trips — real async
+/// work (`compute_ladder`'s kb HTTP calls) runs between them, so they cannot
+/// share one closure.
+async fn stored_attribution(
+    repo_id: i64,
+    sha: &str,
+    store: &Arc<Store>,
+    now: i64,
+) -> Option<Attribution> {
+    let key = sha.to_string();
+    let row = store
+        .run_blocking(move |store| store.get_commit_session(repo_id, &key))
+        .await
+        .ok()??;
+    let confidence = Confidence::parse(&row.confidence)?;
+    if !is_fresh(confidence, row.resolved_at, now) {
+        return None;
+    }
+    row_to_attribution(sha, row)
+}
+
 /// The join ladder's public entrypoint — `crate::routes::join_commit`
 /// (`GET /api/join/commit?repo=&sha=`) and `kb-code join` both call this
 /// directly. Reads through `store`'s `commit_sessions` cache
@@ -533,6 +557,16 @@ pub async fn resolve_commit(
     store: &Arc<Store>,
     kb_client: &KbClient,
 ) -> Attribution {
+    let now = chrono::Utc::now().timestamp();
+    // A full id is the cache's own key, so a stored answer is found without
+    // asking git. The backfill asks for every commit at every start.
+    let asked = sha.trim().to_ascii_lowercase();
+    let is_full = matches!(asked.len(), 40 | 64) && is_plausible_sha(&asked);
+    if is_full {
+        if let Some(stored) = stored_attribution(repo_id, &asked, store, now).await {
+            return stored;
+        }
+    }
     let mut local = local::resolve_local(&repo.path, sha).await;
     // RS-U4 (design §6 S8) — a commit the user clone does not have (a
     // force-pushed PR head, a patchset tip only the review store fetched)
@@ -549,29 +583,10 @@ pub async fn resolve_commit(
             }
         }
     }
-    let canonical_sha = local
-        .sha_full
-        .clone()
-        .unwrap_or_else(|| sha.trim().to_ascii_lowercase());
-    let now = chrono::Utc::now().timestamp();
-
-    // 2026-08-31 incident (store/mod.rs module doc): the cache read and the
-    // (later) cache write are separate blocking-pool round trips — real
-    // async work (`compute_ladder`'s kb HTTP calls) runs between them, so
-    // they cannot share one closure.
-    let cached = {
-        let canonical_sha_c = canonical_sha.clone();
-        store
-            .run_blocking(move |store| store.get_commit_session(repo_id, &canonical_sha_c))
-            .await
-    };
-    if let Ok(Some(cached)) = cached {
-        if let Some(confidence) = Confidence::parse(&cached.confidence) {
-            if is_fresh(confidence, cached.resolved_at, now) {
-                if let Some(attribution) = row_to_attribution(&canonical_sha, cached) {
-                    return attribution;
-                }
-            }
+    let canonical_sha = local.sha_full.clone().unwrap_or_else(|| asked.clone());
+    if !is_full || canonical_sha != asked {
+        if let Some(stored) = stored_attribution(repo_id, &canonical_sha, store, now).await {
+            return stored;
         }
     }
 

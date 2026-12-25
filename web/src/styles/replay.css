@@ -3,20 +3,20 @@
    replay chunk instead of the initial bundle. Tokens only (see
    styles/tokens.css) — no literal colours. */
 
-/* Fills the RailShell `.view` cell (which already supplies the page padding
-   and is itself `height: 100%`), so the rail and the stage each own their own
-   scroller instead of the whole page scrolling. */
+/* Fills the RailShell `.view` cell (itself `height: 100%`), so the rail and
+   the stage each own their own scroller instead of the whole page scrolling.
+   The cell has no padding, so the page brings its own. */
 .kb-replay {
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
   gap: var(--pad-2);
+  width: 100%;
+  max-width: var(--page-w-wide);
   height: 100%;
   min-height: 0;
-}
-
-.kb-replay__error {
-  padding: var(--pad-4);
-  color: var(--err);
+  margin-inline: auto;
+  padding: var(--pad-2) var(--pad-3) var(--pad-3);
 }
 
 /* ── header ─────────────────────────────────────────────────────────── */
@@ -29,8 +29,13 @@
 }
 
 .kb-replay__back {
+  flex: none;
   color: var(--ink-mute);
+  font-size: var(--fs-sm);
   text-decoration: none;
+}
+.kb-replay__back svg {
+  vertical-align: -2px;
 }
 
 .kb-replay__back:hover {
@@ -43,18 +48,15 @@
   font-weight: 600;
 }
 
-.kb-replay__sid {
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-  color: var(--ink-mute);
-}
-
-.kb-replay__kb {
-  padding: 1px 7px;
-  border: 1px solid var(--rule);
-  border-radius: var(--radius-pill);
-  font-size: var(--fs-xs);
-  color: var(--ink-mute);
+/* What the session was asked: the one thing that says which replay this is. */
+.kb-replay__name {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 60ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-sm);
 }
 
 .kb-replay__counts {
@@ -120,14 +122,24 @@
 
 .kb-replay__gap {
   font-family: var(--font-mono);
-  color: var(--accent-soft);
+  color: var(--accent);
 }
 
 /* ── two panes ──────────────────────────────────────────────────────── */
 
+/* With no document to show, the beats are the page and the stage beside them
+   holds a few lines of text: it needs a column, not two thirds of the width. */
+.kb-replay[data-stage="text"] .kb-replay__body {
+  grid-template-columns: minmax(280px, 1fr) minmax(280px, 40%);
+}
+.kb-replay[data-stage="text"] .kb-replay__stage {
+  align-self: start;
+  max-height: 100%;
+  overflow-y: auto;
+}
 .kb-replay__body {
   display: grid;
-  grid-template-columns: minmax(280px, 30%) 1fr;
+  grid-template-columns: minmax(280px, 30%) minmax(0, 1fr);
   gap: var(--pad-2);
   flex: 1 1 auto;
   min-height: 0;
@@ -161,7 +173,7 @@
 }
 
 .kb-replay__seg-n {
-  color: var(--accent-soft);
+  color: var(--accent);
   font-family: var(--font-mono);
 }
 
@@ -193,6 +205,13 @@
   font-size: var(--fs-xs);
   text-align: left;
   cursor: pointer;
+  /* The head of the segment sticks over the rows. */
+  scroll-margin-top: 28px;
+}
+
+.kb-replay__beat:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 
 .kb-replay__beat:hover {
@@ -207,14 +226,14 @@
 }
 
 .kb-replay__beat--resolved .kb-replay__path {
-  color: var(--accent-soft);
+  color: var(--accent);
 }
 
 .kb-replay__glyph {
   flex: 0 0 auto;
   width: 1em;
   font-family: var(--font-mono);
-  color: var(--accent-soft);
+  color: var(--accent);
 }
 
 .kb-replay__kind {
@@ -296,7 +315,7 @@
 }
 
 .kb-replay__stage-link:hover {
-  color: var(--accent-soft);
+  color: var(--accent);
 }
 
 .kb-replay__stage-kb,
@@ -331,17 +350,124 @@
 .kb-replay__stage-path code {
   font-family: var(--font-mono);
   color: var(--ink);
+  overflow-wrap: anywhere;
 }
 
-/* ── narrow screens: rail above the stage ───────────────────────────── */
+/* ── the beat under the playhead, in full ───────────────────────────── */
+
+.kb-replay__current {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-1);
+  padding: var(--pad-2);
+  border-bottom: 1px solid var(--rule);
+}
+
+.kb-replay__current-kind {
+  margin: 0;
+  font-size: var(--fs-xs);
+  color: var(--ink-mute);
+}
+
+.kb-replay__current-text {
+  margin: 0;
+  font-size: var(--fs-md);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.kb-replay__current-text--code,
+.kb-replay__current-snippet {
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  white-space: pre-wrap;
+}
+
+.kb-replay__current-snippet {
+  margin: 0;
+  padding: var(--pad-2);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  overflow-wrap: anywhere;
+}
+
+.kb-replay__current-turn {
+  align-self: flex-start;
+  font-size: var(--fs-sm);
+  color: var(--accent);
+}
+
+/* ── phone: the beats above, the beat under the playhead below ──────── */
 
 @media (max-width: 860px) {
-  .kb-replay__body {
-    grid-template-columns: 1fr;
-    grid-template-rows: minmax(140px, 32vh) 1fr;
+  .kb-replay {
+    padding: 0 var(--pad-3) var(--pad-2);
   }
 
+  /* Two rows of head: where you are, then what was asked. */
+  .kb-replay__head {
+    align-items: center;
+    gap: 0 var(--pad-2);
+  }
+  .kb-replay__back {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--pad-1);
+    min-height: var(--touch-min);
+  }
+  .kb-replay__title {
+    flex: 1 1 auto;
+  }
+  .kb-replay__name {
+    order: 1;
+    flex: 1 1 100%;
+  }
   .kb-replay__counts {
+    order: 2;
     margin-left: 0;
+  }
+
+  .kb-replay__scrub {
+    flex-wrap: wrap;
+    gap: 0 var(--pad-2);
+  }
+  .kb-replay__range {
+    flex: 1 1 100%;
+    height: var(--touch-min);
+    margin: 0;
+  }
+
+  /* The heights are fixed for the session, whatever the beat has to say, so
+     the list never moves under the finger that is stepping through it. */
+  .kb-replay__body,
+  .kb-replay[data-stage="text"] .kb-replay__body {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(140px, 2fr) minmax(120px, 1fr);
+  }
+  .kb-replay[data-stage="document"] .kb-replay__body {
+    grid-template-rows: minmax(140px, 2fr) minmax(180px, 3fr);
+  }
+  .kb-replay__stage,
+  .kb-replay[data-stage="text"] .kb-replay__stage {
+    align-self: stretch;
+    overflow-y: auto;
+  }
+
+  .kb-replay__beat {
+    align-items: center;
+    min-height: var(--touch-min);
+  }
+  .kb-replay__stage-bar {
+    flex-wrap: wrap;
+    min-height: var(--touch-min);
+  }
+  .kb-replay__stage-link,
+  .kb-replay__current-turn {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--pad-1);
+    max-width: 100%;
+    min-height: var(--touch-min);
   }
 }

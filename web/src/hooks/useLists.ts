@@ -15,6 +15,7 @@ import {
   type ListPatchBody,
   type ListSummary,
 } from "../api/client";
+import { toast } from "../lib/toast";
 
 // RL-track (v0.18) — reading-list hooks, invariant #23 shaped: server
 // state rides the query cache (["lists"] index, ["list", kb, id] detail);
@@ -149,7 +150,8 @@ export type UseListDetailResult = {
   moveBy: (eid: string, delta: -1 | 1) => Promise<void>;
   /// Drop the entry before/after a sibling (drag-and-drop).
   moveBefore: (eid: string, siblingId: string) => Promise<void>;
-  removeEntry: (eid: string) => Promise<void>;
+  /// True once the entry is gone, false when the daemon refused.
+  removeEntry: (eid: string) => Promise<boolean>;
   patchHeader: (body: ListPatchBody) => Promise<void>;
   removeList: () => Promise<void>;
 };
@@ -241,7 +243,7 @@ export function useListDetail(
         void queryClient.invalidateQueries({ queryKey: INDEX_KEY });
       } catch (e) {
         queryClient.setQueryData(key, before);
-        console.warn("[lists] read-override failed", e);
+        toast.err(`The read mark was not saved: ${e instanceof Error ? e.message : String(e)}`);
       }
     },
     [kb, id, key, queryClient, patchDetail, spliceEntry],
@@ -270,7 +272,7 @@ export function useListDetail(
         await patchListEntry(kb, id, eid, body);
       } catch (e) {
         queryClient.setQueryData(key, before);
-        console.warn("[lists] move failed", e);
+        toast.err(`The new order was not saved: ${e instanceof Error ? e.message : String(e)}`);
       }
     },
     [kb, id, key, queryClient, patchDetail],
@@ -297,7 +299,7 @@ export function useListDetail(
 
   const removeEntry = useCallback(
     async (eid: string) => {
-      if (!kb || !id) return;
+      if (!kb || !id) return false;
       const before = queryClient.getQueryData<ListDetailResponse>(key);
       patchDetail((d) => ({
         ...d,
@@ -308,9 +310,11 @@ export function useListDetail(
       try {
         await removeListEntry(kb, id, eid);
         void queryClient.invalidateQueries({ queryKey: INDEX_KEY });
+        return true;
       } catch (e) {
         queryClient.setQueryData(key, before);
-        console.warn("[lists] remove entry failed", e);
+        toast.err(`The entry was not removed: ${e instanceof Error ? e.message : String(e)}`);
+        return false;
       }
     },
     [kb, id, key, queryClient, patchDetail],

@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import {
   fetchReviewNotes,
   type ReviewNoteRow,
@@ -34,6 +34,7 @@ export type UseReviewNotesResult = {
   tagsTruncated: boolean;
   loading: boolean;
   error: string | null;
+  refresh: () => void;
 };
 
 export function useReviewNotes(q: ReviewNotesQuery = {}): UseReviewNotesResult {
@@ -50,6 +51,9 @@ export function useReviewNotes(q: ReviewNotesQuery = {}): UseReviewNotesResult {
         { kb: kb || undefined, tags, q: text || undefined, status },
         signal,
       ),
+    // A filter change keeps the old rows until the new ones are here: the
+    // page does not empty and jump at every letter.
+    placeholderData: keepPreviousData,
   });
   return {
     notes: query.data?.notes ?? EMPTY_NOTES,
@@ -59,5 +63,6 @@ export function useReviewNotes(q: ReviewNotesQuery = {}): UseReviewNotesResult {
     tagsTruncated: query.data?.tags_truncated ?? false,
     loading: query.isPending,
     error: query.error ? String(query.error) : null,
+    refresh: () => void query.refetch(),
   };
 }

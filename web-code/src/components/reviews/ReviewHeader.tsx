@@ -15,14 +15,14 @@ import { useReviewStoreCard } from "../../hooks/useReviewStore";
 import { reviewDiffHref, reviewsUrl } from "../../lib/codeUrl";
 import { setCurrentReview, useCurrentReview } from "../../lib/currentReview";
 import { shortSha } from "../../lib/format";
-import { forgeUnverified, type StoreCardFailure } from "../../lib/reviewBase";
+import { baseExplained, forgeUnverified, type StoreCardFailure } from "../../lib/reviewBase";
 import { toast } from "../../lib/toast";
 import { useIsMobile } from "../../hooks/useIsMobile";
 import MetaLine from "../MetaLine";
 import { Icon } from "../iconSet";
 import { moreRows, roomHeaderPlan } from "./reviewPhone";
 import AgentVerdictCard from "./AgentVerdictCard";
-import BaseChip, { BaseWarningChips, ForgeUnverifiedChip, StoreUnknownChip } from "./BaseChip";
+import BaseChip, { BaseWarningChips, ForgeUnverifiedChip, StoreUnknownChip, useBaseVerbs } from "./BaseChip";
 import DialecticLedger from "./DialecticLedger";
 import PrChip from "./PrChip";
 import StalenessBanner from "./StalenessBanner";
@@ -44,7 +44,7 @@ export function isLoopbackRefusal(e: unknown): boolean {
 }
 
 export const LOOPBACK_HINT =
-  "This action is loopback-only — open kb-code from the machine running kb-code-server.";
+  "This only works on the machine that runs kb-code.";
 
 export function msg(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
@@ -105,6 +105,7 @@ export default function ReviewHeader({ repo, id, review, activePs, files, report
   const pct = filesCount > 0 ? Math.round((viewedCount / filesCount) * 100) : 0;
   const title = review.title?.trim() || review.head_ref;
   const reviewPr = review as ReviewDetailPr;
+  const baseVerbs = useBaseVerbs(id);
   const latestPs = review.patchsets.length > 0 ? review.patchsets[review.patchsets.length - 1].ps_number : null;
   // V80-M3 — `ReviewDetail.tsx`'s own mount effect already auto-sets this on
   // entry (no click needed); this button is for the operator who's read
@@ -182,8 +183,24 @@ export default function ReviewHeader({ repo, id, review, activePs, files, report
         ? { href: `${reviewDiffHref(repo, id)}?tour=1` }
         : { onSelect: handlers[r.key] }),
     }));
+    // A base that follows no branch: what that means, and the two verbs the desktop chip's menu carries.
+    const explained = baseExplained(review.base);
+    if (explained) {
+      rows.push(
+        { kind: "heading", label: "What this is compared with" },
+        ...baseVerbs.map((v, i) => ({
+          icon: v.icon,
+          label: v.label,
+          caption: i === 0 ? explained : undefined,
+          disabled: v.disabled,
+          attrs: v.attrs,
+          onSelect: v.run,
+        })),
+      );
+    }
+    // Not a <header>: outside a section that is a second page banner beside the app's own bar.
     return (
-      <header className="kbc-review__head kbc-review__head--phone" data-kbc-review-head-phone>
+      <div className="kbc-review__head kbc-review__head--phone" data-kbc-review-head-phone>
         <div className="kbc-review__head-row">
           <Link
             to={reviewsUrl(repo)}
@@ -243,7 +260,7 @@ export default function ReviewHeader({ repo, id, review, activePs, files, report
             <span key="refs" className="kbc-review__refs">
               <code>{review.head_ref}</code>
               <span aria-hidden="true">→</span>
-              <BaseChip reviewId={id} base={review.base} />
+              <BaseChip reviewId={id} base={review.base} menu={false} />
             </span>,
             activePs && `ps${activePs.ps_number}`,
             `${viewedCount}/${filesCount} viewed`,
@@ -275,7 +292,7 @@ export default function ReviewHeader({ repo, id, review, activePs, files, report
             </Link>
           )}
         />
-      </header>
+      </div>
     );
   }
 
@@ -307,7 +324,7 @@ export default function ReviewHeader({ repo, id, review, activePs, files, report
   const verdict = <VerdictBar repo={repo} reviewId={id} review={review} />;
 
   return (
-    <header className="kbc-review__head kbc-review__head--desk">
+    <div className="kbc-review__head kbc-review__head--desk">
       <div className="kbc-review__head-row">
         <Link
           to={reviewsUrl(repo)}
@@ -339,7 +356,7 @@ export default function ReviewHeader({ repo, id, review, activePs, files, report
           <IconBtn
             className="kbc-review__tool"
             label={isWorkingThis ? "Working this review" : "Work this review"}
-            titleText="Sets this as the browser's current review — carried onto reader files you open next"
+            titleText="Makes this the current review. Files you open in the reader next show its comments"
             icon={<Icon.Target />}
             word={isWorkingThis ? "Working this review ✓" : "Work this review"}
             onClick={onWorkThis}
@@ -360,7 +377,7 @@ export default function ReviewHeader({ repo, id, review, activePs, files, report
             to={`${reviewDiffHref(repo, id)}?tour=1`}
             className={iconBtnClass({ look: true, className: "kbc-review__tool" })}
             aria-label="Guided tour"
-            title="Guided tour — walk reading-order files interleaved with severity-ordered findings and your own open threads"
+            title="Guided tour: the files in reading order, with their findings and your open threads"
             data-kbc-review-tour-start
           >
             <Icon.Route />
@@ -412,6 +429,6 @@ export default function ReviewHeader({ repo, id, review, activePs, files, report
         </div>
       )}
       {report && <DialecticLedger repo={repo} reviewId={id} review={review} report={report} />}
-    </header>
+    </div>
   );
 }

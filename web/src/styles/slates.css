@@ -66,6 +66,7 @@
   color: var(--ink-strong);
 }
 .slates-row__attention {
+  align-self: center;
   min-width: 20px;
   padding: 1px 6px;
   border-radius: var(--radius-pill);
@@ -116,6 +117,14 @@
 .slates-row__chip-w {
   color: var(--ink-dim);
 }
+/* The drawn mark beside a kind or state word (SlateIcon). It centres itself, so
+   the word alone gives its line the baseline. */
+.slate-icon {
+  align-self: center;
+  flex: none;
+  width: 13px;
+  height: 13px;
+}
 /* D27 — "served N": a cursor count, deliberately quieter than the attention
    chip beside it. Attribution is not a call to action. */
 .slates-row__served {
@@ -140,10 +149,17 @@
   color: var(--danger);
   font-size: var(--fs-sm);
 }
-.slate-board__loading {
-  color: var(--ink-mute);
-  font-size: var(--fs-sm);
+.slate-board__retry {
+  min-height: var(--ctl-h);
+  padding: 0 10px;
+  border: 1px solid var(--rule-hi);
+  border-radius: 6px;
+  background: var(--bg-card);
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
 }
+.slate-board__none,
 .slate-board__folded {
   color: var(--ink-mute);
   font-size: var(--fs-sm);
@@ -193,6 +209,10 @@
   background: var(--bg-panel);
   border-bottom: 1px solid var(--rule);
 }
+/* Many rows: the band scrolls away like the rest, or it would cover the board. */
+.slate-now--tall {
+  position: static;
+}
 .slate-now__bar {
   display: flex;
   align-items: center;
@@ -200,10 +220,29 @@
   flex-wrap: wrap;
 }
 .slate-now__title {
+  min-width: 0;
   margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: var(--fs-lg);
   font-weight: 650;
   color: var(--ink-strong);
+}
+/* Back to every slate. */
+.slate-now__all {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  color: var(--ink-mute);
+}
+.slate-now__all:hover {
+  background: var(--bg-card-hi);
+  color: var(--ink);
 }
 .slate-now__closed {
   padding: 1px 6px;
@@ -266,7 +305,15 @@
   font-size: var(--fs-sm);
   line-height: 1.45;
 }
+.slate-now__row.is-focused {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  border-radius: 4px;
+}
 .slate-now__kind {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
   flex: 0 0 auto;
   font-weight: 650;
   font-size: var(--fs-xs);
@@ -278,20 +325,31 @@
 }
 .slate-now__lane {
   flex: 0 0 auto;
-  min-width: 44px;
+  max-width: 14ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--ink-mute);
   font-size: var(--fs-xs);
 }
 .slate-now__seq,
 .slate-now__who {
   flex: 0 0 auto;
-  color: var(--ink-dim);
+  color: var(--ink-mute);
   font-size: var(--fs-xs);
   font-variant-numeric: tabular-nums;
 }
 .slate-now__line {
-  flex: 1 1 auto;
+  flex: 1 1 0;
+  min-width: 0;
+  max-width: 110ch;
+  margin-right: auto;
   color: var(--ink-strong);
+  overflow-wrap: anywhere;
+}
+.slate-now__row[data-age="aged"] .slate-now__line,
+.slate-now__row[data-age="old"] .slate-now__line {
+  color: var(--ink);
 }
 .slate-now__empty {
   margin: 8px 0 0;
@@ -303,6 +361,8 @@
 
 .slate-col {
   min-width: 0;
+  /* One or two columns do not stretch a post over the whole screen. */
+  max-width: 44rem;
 }
 .slate-col__head {
   display: flex;
@@ -353,9 +413,18 @@
   border-radius: var(--radius-md);
   background: var(--bg-card);
   padding: 8px 10px;
-  /* The age fade is an inline `opacity` from `opacityForAge` (never below
-   * the AA floor); this transition just keeps a bucket change from popping. */
-  transition: opacity 0.2s var(--ease, ease);
+  /* Clear of the sticky band when the cursor or a link scrolls to a card. */
+  scroll-margin-top: 140px;
+}
+/* The keyboard's place is drawn by `.is-focused`; a click alone draws nothing. */
+.slate-card:focus:not(.is-focused),
+.slate-now__row:focus:not(.is-focused) {
+  outline: none;
+}
+/* Age: a quieter ink and stripe, in steps (`ageStep`). Text keeps its contrast
+ * at every age, so a post from last week reads as well as one from today. */
+.slate-card[data-age="old"] {
+  border-left-color: color-mix(in srgb, var(--slate-kind, var(--rule-hi)) 45%, var(--bg-card));
 }
 /* Two sizes from the projection's `tier`, never author-chosen. */
 .slate-card--whole {
@@ -367,6 +436,13 @@
 }
 .slate-card--folded .slate-card__line {
   font-size: var(--fs-sm);
+}
+.slate-card[data-age="aged"] .slate-card__line,
+.slate-card[data-age="old"] .slate-card__line {
+  color: var(--ink);
+}
+.slate-card[data-age="old"] .slate-card__line {
+  font-weight: 400;
 }
 .slate-card.is-pinned {
   border-color: var(--accent);
@@ -385,6 +461,10 @@
   gap: 6px;
   font-size: var(--fs-xs);
   color: var(--ink-mute);
+}
+.slate-card__glyph {
+  display: inline-flex;
+  align-self: center;
 }
 .slate-card__kind {
   display: inline-flex;
@@ -434,8 +514,15 @@
   font-size: var(--fs-sm);
   color: var(--ink-mute);
 }
+/* The link is the target, the pill inside it only the look: on a phone the
+   target grows and the pill stays a pill. */
+.slates-row__foryoulink {
+  display: inline-flex;
+  align-items: center;
+  margin-top: 2px;
+  text-decoration: none;
+}
 .slates-row__foryou {
-  align-self: flex-start;
   padding: 1px 8px;
   border-radius: var(--radius-pill);
   background: var(--accent-fill);
@@ -482,7 +569,7 @@
 }
 .slate-card__badge {
   display: inline-flex;
-  align-items: center;
+  align-items: baseline;
   gap: 3px;
   padding: 0 6px;
   border: 1px solid var(--rule);
@@ -529,8 +616,9 @@
   color: var(--ink-mute);
 }
 .slate-card__subject {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  color: var(--ink-dim);
+  font-family: var(--font-mono);
+  color: var(--ink-mute);
+  overflow-wrap: anywhere;
 }
 .slate-card__topic {
   padding: 0 6px;
@@ -559,13 +647,14 @@
   padding: 0 6px;
   border: 1px solid var(--rule);
   border-radius: 5px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--font-mono);
+  overflow-wrap: anywhere;
   font-size: var(--fs-xs);
   color: var(--blue);
   text-decoration: none;
 }
 .slate-ref--unresolved {
-  color: var(--ink-dim);
+  color: var(--ink-mute);
   border-style: dashed;
 }
 /* D29 — kb-code's groundedness caption, rendered BESIDE the chip (never
@@ -574,6 +663,7 @@
    the three — an unanswered question must not look like a verdict. */
 .slate-ref__wrap {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 3px;
 }
@@ -636,10 +726,8 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .slate-card.is-flashing,
-  .slate-hist__row.is-flashing,
-  .slate-card {
+  .slate-hist__row.is-flashing {
     animation: none;
-    transition: none;
   }
 }
 
@@ -655,6 +743,10 @@
 .slate-composer__close:focus-visible,
 .slate-composer__go:focus-visible,
 .slate-composer__cancel:focus-visible,
+.slate-composer__over:focus-visible,
+.slate-board__retry:focus-visible,
+.slate-now__all:focus-visible,
+.slates-row__foryoulink:focus-visible,
 .slates-row__link:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
@@ -791,6 +883,21 @@
   font-size: var(--fs-xs);
   color: var(--warn);
 }
+/* Text kept from an earlier time, and the way to drop it. */
+.slate-composer__kept {
+  margin: 0;
+  font-size: var(--fs-sm);
+  color: var(--ink-mute);
+}
+.slate-composer__over {
+  padding: 2px 8px;
+  border: 1px solid var(--rule-hi);
+  border-radius: 6px;
+  background: var(--bg-card);
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+}
 /* The answered ask, echoed in the sheet (D35: on the phone the sheet covers
    the board). */
 .slate-composer__re {
@@ -862,6 +969,9 @@
   font-size: var(--fs-xs);
 }
 .slate-hist__kind {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
   font-weight: 650;
   font-size: var(--fs-xs);
   letter-spacing: 0.05em;

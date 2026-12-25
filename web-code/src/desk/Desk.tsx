@@ -58,15 +58,18 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { LoadingRows } from "@kb/ui/LoadingRows";
 import { Group, Panel, Separator, usePanelRef, type Layout } from "react-resizable-panels";
 import { Icon } from "../components/iconSet";
 import MobileDrawer from "../components/MobileDrawer";
 import Drawer, { DRAWER_STRIP_PX } from "./Drawer";
 import type { RampRung } from "../nav/ramp";
+import DeskActions from "./DeskActions";
 import Stripe, { type StripeButton } from "./Stripe";
-import { DESK_PRESETS, DESK_PRESET_NAMES, type DeskPresetName } from "./presets";
+import { DESK_PRESETS } from "./presets";
 import { RESIZE_SUBMODE_HINT, resizeSubmodeKey } from "./resizeSubmode";
-import { effectiveCollapsed, type DeskApi } from "./useDesk";
+import { sidePercent, type DeskSide } from "./room";
+import type { DeskApi } from "./useDesk";
 import type { CenterMode } from "./centerModes";
 import type { DrawerRow } from "./drawerSets";
 import type { DeskRegionId, RailTab } from "./deskState";
@@ -94,6 +97,8 @@ export const MAIN_MIN_ROWS = 28;
 /// 1280×720), and its short-viewport case pins the overlay branch this
 /// constant selects.
 const MAIN_MIN_HEIGHT_PX = 550;
+/// One icon stripe. Must match `--desk-stripe-w` in `styles/desk.css`.
+const STRIPE_PX = 40;
 
 export interface DeskRailSlotCtx {
   /// `true` only on mobile, where the rail is promoted to the single
@@ -131,6 +136,11 @@ export interface DeskProps {
   /// binary file) — the rail region collapses to its stripe rather than
   /// rendering an empty column.
   railAvailable: boolean;
+  /// Why there is no rail subject, once that is settled (no file open, a file
+  /// that is not there). Only then does the rail give its room back, and the
+  /// stripe's buttons are disabled and say so. Absent while a file is still
+  /// loading: the code must not grow and shrink again on every open.
+  railUnavailable?: string;
   railBadges?: Partial<Record<RailTab, number>>;
   /// Whether a current review exists (gates the Stripe's Review button).
   hasReviewContext?: boolean;
@@ -208,6 +218,7 @@ export default function Desk(props: DeskProps) {
     children,
     rail,
     railAvailable,
+    railUnavailable,
     railBadges = {},
     hasReviewContext = false,
     paneCount,
@@ -224,14 +235,16 @@ export default function Desk(props: DeskProps) {
   const railPanel = usePanelRef();
   const drawerPanel = usePanelRef();
   const centerRef = useRef<HTMLDivElement | null>(null);
+  const rootRef = useRef<HTMLDivElement | null>(null);
   const [dragging, setDragging] = useState<"horizontal" | "vertical" | null>(null);
   const [hintOpen, setHintOpen] = useState(false);
   const [centerHeight, setCenterHeight] = useState<number | null>(null);
-  const [presetMenu, setPresetMenu] = useState(false);
 
-  const dockCollapsed = effectiveCollapsed(state, "dock", chrome, zoom);
-  const railCollapsed = !railAvailable || effectiveCollapsed(state, "rail", chrome, zoom);
-  const drawerCollapsedWanted = effectiveCollapsed(state, "drawer", chrome, zoom);
+  const { room, isCollapsed, showRegion, hideRegion } = desk;
+  const railEmpty = !railAvailable && railUnavailable !== undefined;
+  const dockCollapsed = isCollapsed("dock", { railAvailable: !railEmpty });
+  const railCollapsed = railEmpty || isCollapsed("rail");
+  const drawerCollapsedWanted = isCollapsed("drawer");
 
   // --- the viewport golden's overlay branch -------------------------------
   //
@@ -287,15 +300,20 @@ export default function Desk(props: DeskProps) {
   //
   // Only for EXPANDED regions: resizing a collapsed panel would expand
   // it, which is not what a preset switch or a keyboard nudge means.
+  // The desk's own box less the two stripes is the row the sides share.
+  const sideSize = useCallback(
+    (saved: number) => `${sidePercent(room, saved, (rootRef.current?.clientWidth ?? 0) - 2 * STRIPE_PX)}%`,
+    [room],
+  );
   useLayoutEffect(() => {
     if (isMobile || dockCollapsed) return;
-    dockPanel.current?.resize(`${state.regions.dock.size}%`);
-  }, [isMobile, dockCollapsed, state.regions.dock.size, dockPanel]);
+    dockPanel.current?.resize(sideSize(state.regions.dock.size));
+  }, [isMobile, dockCollapsed, state.regions.dock.size, dockPanel, sideSize]);
 
   useLayoutEffect(() => {
     if (isMobile || railCollapsed) return;
-    railPanel.current?.resize(`${state.regions.rail.size}%`);
-  }, [isMobile, railCollapsed, state.regions.rail.size, railPanel]);
+    railPanel.current?.resize(sideSize(state.regions.rail.size));
+  }, [isMobile, railCollapsed, state.regions.rail.size, railPanel, sideSize]);
 
   useLayoutEffect(() => {
     if (isMobile || drawerPanelCollapsed) return;
@@ -370,24 +388,40 @@ export default function Desk(props: DeskProps) {
   const onColsLayout = useCallback(
     (layout: Layout, meta: { isUserInteraction: boolean }) => {
       if (!meta.isUserInteraction) return;
-      if (typeof layout.dock === "number") {
-        desk.dispatch({ type: "resize", target: "dock", size: layout.dock, user: true });
-      }
-      if (typeof layout.rail === "number") {
-        desk.dispatch({ type: "resize", target: "rail", size: layout.rail, user: true });
-      }
+      const settle = (side: DeskSide, hidden: boolean) => {
+        const size = layout[side];
+        if (typeof size !== "number") return;
+        // A side at zero is out of sight, not zero wide: its saved width stays
+        // for the next time it is opened.
+        if (size < 0.5) {
+          if (!hidden) hideRegion(side);
+          return;
+        }
+        if (hidden) showRegion(side);
+        desk.dispatch({ type: "resize", target: side, size, user: true });
+      };
+      settle("dock", dockCollapsed);
+      // Nothing to show in it: a rail dragged open snaps shut again.
+      if (railEmpty) railPanel.current?.collapse();
+      else settle("rail", railCollapsed);
     },
-    [desk],
+    [desk, dockCollapsed, railCollapsed, railEmpty, showRegion, hideRegion, railPanel],
   );
 
   const onCenterLayout = useCallback(
     (layout: Layout, meta: { isUserInteraction: boolean }) => {
       if (!meta.isUserInteraction) return;
-      if (typeof layout.drawer === "number") {
-        desk.dispatch({ type: "resize", target: "drawer", size: layout.drawer, user: true });
+      if (typeof layout.drawer !== "number") return;
+      // Dragged down to its strip it is closed, and keeps its height for the
+      // next time; dragged up from there it is open.
+      if (centerHeight !== null && (layout.drawer / 100) * centerHeight <= DRAWER_STRIP_PX + 1) {
+        if (!drawerCollapsedWanted && !drawerOverlay) hideRegion("drawer");
+        return;
       }
+      if (drawerCollapsedWanted) showRegion("drawer");
+      desk.dispatch({ type: "resize", target: "drawer", size: layout.drawer, user: true });
     },
-    [desk],
+    [desk, centerHeight, drawerCollapsedWanted, drawerOverlay, showRegion, hideRegion],
   );
 
   // --- stripes ------------------------------------------------------------
@@ -398,7 +432,10 @@ export default function Desk(props: DeskProps) {
       icon: <Icon.Folder />,
       active: !dockCollapsed,
       cmd: "desk.toggle.dock",
-      onClick: () => (isMobile ? onDockOpenChange(!dockOpen) : desk.toggleRegion("dock")),
+      onClick: () =>
+        isMobile
+          ? onDockOpenChange(!dockOpen)
+          : desk.toggleRegion("dock", { railAvailable: !railEmpty }),
     },
   ];
   const leftFoot: StripeButton[] = [
@@ -420,19 +457,31 @@ export default function Desk(props: DeskProps) {
       onClick: () => desk.setResizeMode(!desk.resizeMode),
     },
   ];
-  const rightButtons: StripeButton[] = railStripeMeta(hasReviewContext, state.railTab).map((m) => ({
-    id: m.tab,
-    label: m.label,
-    icon: m.icon,
-    badge: railBadges[m.tab],
-    active: !railCollapsed && state.railTab === m.tab,
-    cmd: `desk.rail.${m.tab}`,
-    onClick: () => {
-      desk.setRailTab(m.tab);
-      if (isMobile) onSheetOpenChange(true);
-      else if (railCollapsed) desk.dispatch({ type: "expand", region: "rail", user: true });
-    },
-  }));
+  const rightButtons: StripeButton[] = railStripeMeta(hasReviewContext, state.railTab).map((m) => {
+    const active = !railCollapsed && state.railTab === m.tab;
+    // Only where the inspector stands in for the tree: with room for both, a
+    // press on the open tab does nothing, as before.
+    const closes = active && room !== "wide";
+    return {
+      id: m.tab,
+      label: m.label,
+      icon: m.icon,
+      badge: railBadges[m.tab],
+      active,
+      cmd: `desk.rail.${m.tab}`,
+      hint: closes ? "press again to close" : undefined,
+      unavailable: railEmpty ? railUnavailable : undefined,
+      onClick: () => {
+        if (closes) {
+          hideRegion("rail");
+          return;
+        }
+        desk.setRailTab(m.tab);
+        if (isMobile) onSheetOpenChange(true);
+        else if (railCollapsed) showRegion("rail");
+      },
+    };
+  });
 
   const railCtx: DeskRailSlotCtx = useMemo(
     () => ({
@@ -461,6 +510,11 @@ export default function Desk(props: DeskProps) {
       onOpenRow={onOpenDrawerRow}
       onRamp={onRampDrawerRow}
       renderBody={renderDrawerBody}
+      actions={
+        !isMobile && chrome === "full" ? (
+          <DeskActions desk={desk} onSaveWorkspace={onSaveWorkspace} />
+        ) : null
+      }
     />
   );
 
@@ -528,24 +582,14 @@ export default function Desk(props: DeskProps) {
 
   return (
     <div
+      ref={rootRef}
       className={rootClass}
       data-desk-preset={state.preset}
       data-desk-chrome={chrome}
       data-desk-center-mode={centerMode}
       data-desk-zoom={zoom ?? ""}
+      data-desk-room={room}
       data-desk-dirty={state.dirty ? "1" : "0"}
-      // V80-R0 — `.kbc-desk__preset-chip`'s `right` used to clear only the
-      // fixed-width `.kbc-desk__stripe` (--desk-stripe-w), not the OPEN
-      // rail panel between it and the chip's floating position — the
-      // stripe is a permanent extra column beside the (independently
-      // resizable) rail, not a stand-in for it. That under-shot however
-      // wide the rail actually is, so the chip (and the Save-workspace
-      // button inside it) rendered on top of the rail's own content
-      // rather than beside it. `state.regions.rail.size` is this render's
-      // live rail width (percent of the desk's own width, the chip's
-      // `position:absolute` containing block) — 0 when collapsed, so this
-      // is a no-op in the (pre-existing, already-correct) collapsed case.
-      style={{ "--desk-rail-pct": railCollapsed ? 0 : state.regions.rail.size } as React.CSSProperties}
     >
       {chrome !== "present" && (
         <Stripe side="left" ariaLabel="workspace" buttons={leftButtons} footButtons={leftFoot} />
@@ -586,6 +630,7 @@ export default function Desk(props: DeskProps) {
         <Separator
           id="sep-dock"
           className="kbc-desk__sep kbc-desk__sep--v"
+          aria-label="Width of the files panel"
           data-desk-sep="dock"
           onPointerDown={() => onSeparatorDown("horizontal")}
         />
@@ -609,6 +654,7 @@ export default function Desk(props: DeskProps) {
               <Separator
                 id="sep-drawer"
                 className="kbc-desk__sep kbc-desk__sep--h"
+                aria-label="Height of the results panel"
                 data-desk-sep="drawer"
                 onPointerDown={() => onSeparatorDown("vertical")}
               />
@@ -631,6 +677,7 @@ export default function Desk(props: DeskProps) {
         <Separator
           id="sep-rail"
           className="kbc-desk__sep kbc-desk__sep--v"
+          aria-label="Width of the inspector"
           data-desk-sep="rail"
           onPointerDown={() => onSeparatorDown("horizontal")}
         />
@@ -644,8 +691,9 @@ export default function Desk(props: DeskProps) {
           defaultSize={`${DESK_PRESETS[state.preset].regions.rail.size}%`}
           style={{ overflow: "hidden" }}
         >
-          <aside className="kbc-reader__outline kbc-desk__rail" data-region="rail">
-            {railNode}
+          <aside className="kbc-reader__outline kbc-desk__rail" data-region="rail" aria-label="inspector">
+            {railNode ??
+              (railCollapsed ? null : <LoadingRows rows={8} rowHeight="28px" label="Loading the inspector" />)}
           </aside>
         </Panel>
       </Group>
@@ -683,68 +731,6 @@ export default function Desk(props: DeskProps) {
               <span>·</span>
               <span>F11 to leave focus</span>
             </>
-          )}
-        </div>
-      )}
-
-      {chrome === "full" && (
-        <div className="kbc-desk__preset-chip" data-desk-preset-chip>
-          {onSaveWorkspace && (
-            <button
-              type="button"
-              className="kbc-desk__save-workspace-btn"
-              data-cmd="desk.save-workspace"
-              onClick={onSaveWorkspace}
-              title="Save workspace — the open files, desk layout and ref as a named set"
-            >
-              <Icon.Layers />
-              Save workspace
-            </button>
-          )}
-          <button
-            type="button"
-            className="kbc-desk__preset-btn"
-            aria-haspopup="menu"
-            aria-expanded={presetMenu}
-            data-cmd="desk.preset"
-            onClick={() => setPresetMenu((v) => !v)}
-            title="desk preset"
-          >
-            {DESK_PRESETS[state.preset].label}
-            {state.dirty && <span className="kbc-desk__preset-dirty"> · edited</span>}
-          </button>
-          {presetMenu && (
-            <div className="kbc-desk__preset-menu" role="menu">
-              {DESK_PRESET_NAMES.map((n: DeskPresetName) => (
-                <button
-                  key={n}
-                  type="button"
-                  role="menuitem"
-                  className={"kbc-desk__preset-item" + (n === state.preset ? " is-on" : "")}
-                  data-desk-preset-item={n}
-                  onClick={() => {
-                    desk.applyPreset(n);
-                    setPresetMenu(false);
-                  }}
-                >
-                  <span className="kbc-desk__preset-item-name">{DESK_PRESETS[n].label}</span>
-                  <span className="kbc-desk__preset-item-hint">{DESK_PRESETS[n].hint}</span>
-                </button>
-              ))}
-              <button
-                type="button"
-                role="menuitem"
-                className="kbc-desk__preset-item"
-                data-desk-preset-item="reset"
-                onClick={() => {
-                  desk.equalise();
-                  setPresetMenu(false);
-                }}
-              >
-                <span className="kbc-desk__preset-item-name">Reset</span>
-                <span className="kbc-desk__preset-item-hint">back to this preset's own sizes</span>
-              </button>
-            </div>
           )}
         </div>
       )}

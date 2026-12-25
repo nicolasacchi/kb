@@ -49,12 +49,17 @@ function useDebounced<T>(value: T, ms: number): T {
 }
 
 export type SearchResultsState = {
+  /// While `pending`, the hits of the question asked before (or none).
   hits: SearchHit[];
   ms?: number;
   embedMs?: number;
   cacheHit: boolean;
-  loading: boolean;
+  /// The answer to what is asked NOW is still on its way: the debounce, a kb not
+  /// known yet, or the request itself. A background refresh is not pending. Only
+  /// when this is false do zero hits mean "nothing found".
+  pending: boolean;
   error: string | null;
+  retry: () => void;
 };
 
 // Track F — the full search page's data hook. TanStack Query keyed on every
@@ -69,7 +74,8 @@ export function useSearchResults(a: UseSearchArgs): SearchResultsState {
   // debounced snapshot the queryFn reads — one place, no drift. Default
   // (undefined) fields drop out of JSON, keeping the key canonical. The
   // SSE bridge still prefix-matches ["search"] for invalidation.
-  const serialized = useDebounced(JSON.stringify(a), 150);
+  const asked = JSON.stringify(a);
+  const serialized = useDebounced(asked, 150);
   const d = useMemo(() => JSON.parse(serialized) as UseSearchArgs, [serialized]);
   // FS6 — browse mode: a query is no longer required; an active filter or a
   // non-relevance sort runs an empty-query browse (the daemon lists +
@@ -123,19 +129,23 @@ export function useSearchResults(a: UseSearchArgs): SearchResultsState {
       }),
     placeholderData: (prev) => prev,
   });
+  const pending =
+    asked !== serialized || !enabled || query.isPending || query.isPlaceholderData;
+  const { refetch } = query;
   return useMemo(
     () => ({
       hits: query.data?.hits ?? [],
       ms: query.data?.ms,
       embedMs: query.data?.embed_ms,
       cacheHit: query.data?.cache_hit ?? false,
-      loading: query.isFetching,
+      pending,
       error: query.error
         ? query.error instanceof Error
           ? query.error.message
           : String(query.error)
         : null,
+      retry: () => void refetch(),
     }),
-    [query.data, query.isFetching, query.error],
+    [query.data, pending, query.error, refetch],
   );
 }

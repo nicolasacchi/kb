@@ -40,6 +40,7 @@ import LiveSessionRow from "./LiveSessionRow";
 import SnoozeControl from "./SnoozeControl";
 import { getNowView, setNowView, type NowView } from "../lib/nowViewPref";
 import { Info } from "./sessions/Info";
+import { plainMarkdown } from "../lib/plainMarkdown";
 import { relativeAge } from "../lib/time";
 import { harnessGlyph } from "../lib/sessionChips";
 import { needWord } from "../terminal/needs/needsYou";
@@ -230,6 +231,7 @@ export default function LiveSessionsNowBand({
   return (
     <>
     {errorNotice}
+    <h2 className="kb-now__heading">Live sessions</h2>
     <NowViewBar view={view} onView={chooseView} />
     <div className="kb-now" data-testid="sessions-now-band" aria-label="live sessions">
       {lanes.blocked.length > 0 && (
@@ -445,6 +447,7 @@ function FolderBand({
   return (
     <div className="kb-nowf" data-testid="sessions-now-band" data-now-view="folder" aria-label="live sessions">
       {errorNotice}
+      <h2 className="kb-now__heading">Live sessions</h2>
       <div className="kb-nowf__top">
       <NowViewBar view={view} onView={onView} />
       <div className="kb-nowf__summary" data-testid="now-summary">
@@ -602,7 +605,8 @@ function LiveRow({
   // prefers the title/last-line — whichever wasn't already used as the
   // primary — so the two lines never repeat the same fact.
   const primary = row.project || row.title || row.cwd || row.session_id;
-  const secondary = row.project && row.title ? row.title : row.last_line;
+  const lastLine = row.last_line ? plainMarkdown(row.last_line) : undefined;
+  const secondary = row.project && row.title ? row.title : lastLine;
   const elapsed = relativeAge(kind === "blocked" ? blockedSince(row) : row.since_unix, now);
   // OL IDEA4 — what a quiet agent-held row last started. Never on a waiting
   // or blocked row; on a finished row only when it is a presumed end.
@@ -710,7 +714,7 @@ function LiveRow({
           </span>
         )}
         {secondary && (
-          <span className="kb-now__row-line2" title={row.last_line ?? undefined}>
+          <span className="kb-now__row-line2" title={lastLine}>
             {secondary}
           </span>
         )}

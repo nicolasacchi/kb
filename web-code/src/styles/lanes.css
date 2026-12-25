@@ -217,6 +217,16 @@
 .kbc-lanes__table td {
   font-variant-numeric: tabular-nums;
 }
+.kbc-lanes__table th[data-kbc-col-numeric],
+.kbc-lanes__table td[data-kbc-col-numeric] {
+  text-align: right;
+}
+.kbc-lanes__off {
+  color: var(--ink-mute);
+}
+.kbc-lanes__on {
+  font-weight: 600;
+}
 .kbc-lanes__id {
   font-family: var(--font-mono, monospace);
   font-size: var(--fs-sm);

@@ -9,7 +9,7 @@ import PageHeader from "../components/PageHeader";
 import ReviewTabs from "../components/nav/ReviewTabs";
 import { useCreateReviewPr, useReviews } from "../hooks/useReviews";
 import { usePrs } from "../hooks/usePrs";
-import { compareUrl, reviewUrl } from "../lib/codeUrl";
+import { branchesUrl, compareUrl, reviewUrl } from "../lib/codeUrl";
 import { prRef } from "../lib/prRef";
 import { relativeTime } from "../lib/format";
 import { buildCreateReviewPrInput, reviewByPrNumber } from "../lib/reviewInbox";
@@ -17,6 +17,7 @@ import { toast } from "../lib/toast";
 import "../styles/history.css";
 import "../styles/review-inbox.css";
 import { useListScrollRestoration } from "../hooks/useScrollRestoration";
+import { LoadingRows } from "@kb/ui/LoadingRows";
 import { StateCard } from "@kb/ui/StateCard";
 
 /// `/r/:repo/~prs` (Phase G4's SPA half) — the GitHub PR read overlay: every
@@ -67,7 +68,7 @@ export default function Prs() {
       // doc) — every OTHER failure (an actual `FetchFailed` 500, a network
       // error) gets its own real message instead.
       if (e instanceof ApiError && e.status === 404) {
-        toast.err("PR fetch is loopback-only — open kb-code from the machine running kb-code-server to fetch it.");
+        toast.err("A pull request can only be fetched on the machine that runs kb-code.");
       } else {
         const message = e instanceof Error ? e.message : String(e);
         toast.err(`PR fetch failed: ${message}`);
@@ -89,7 +90,7 @@ export default function Prs() {
     } catch (e) {
       if (e instanceof ApiError && e.status === 404) {
         setStartLoopback(true);
-        toast.err("Starting a review is loopback-only — open kb-code from the machine running kb-code-server.");
+        toast.err("A review can only be started on the machine that runs kb-code.");
       } else {
         const message = e instanceof Error ? e.message : String(e);
         toast.err(`couldn't start review: ${message}`);
@@ -99,17 +100,20 @@ export default function Prs() {
     }
   }
 
-  // The Review sub-nav rides every state of the page, not only the loaded
-  // one — an error or "not a GitHub origin" view must not strand the reader
-  // without the other tabs.
+  // The tabs and the heading ride every state of the page, not only the loaded
+  // one: a reader must see where they are while it loads, and an error must
+  // not strand them without the other tabs.
   const withTabs = (body: ReactNode) => (
-    <div className="kbc-prs">
+    <main className="kbc-prs" id="main">
       <ReviewTabs />
+      <PageHeader title="Pull requests" />
       {body}
-    </div>
+    </main>
   );
 
-  if (prs.isLoading) return withTabs(<StateCard kind="loading" title="Loading pull requests…" />);
+  if (prs.isLoading) {
+    return withTabs(<LoadingRows rows={6} rowHeight="44px" label="Loading pull requests" />);
+  }
 
   if (prs.error) {
     if (prs.error instanceof ApiError && prs.error.status === 400) {
@@ -117,23 +121,27 @@ export default function Prs() {
         <EmptyState
           icon={<Icon.Branch />}
           title="Not a GitHub origin"
-          hint={`${repo}'s origin isn't a github.com remote (or has none configured) — the PR overlay only works against a GitHub-hosted repo.`}
+          hint={`Pull requests come from GitHub, and ${repo} has no remote there. Its branches can still be reviewed.`}
+          action={{ label: "See the branches", to: branchesUrl(repo) }}
           variant="view"
         />,
       );
     }
     return withTabs(
-      <div className="kbc-reader__hint kbc-reader__hint--error">{(prs.error as Error).message}</div>,
+      <StateCard
+        kind="degraded"
+        title="The pull requests did not load"
+        reason={(prs.error as Error).message}
+        actions={[{ label: "Try again", key: "retry-prs", onClick: () => void prs.refetch() }]}
+      />,
     );
   }
 
   const data = prs.data;
   if (!data) return null;
 
-  return (
-    <div className="kbc-prs">
-      <ReviewTabs />
-      <PageHeader title="Pull requests" />
+  return withTabs(
+    <>
       {data.unavailable_reason && (
         <div className="kbc-prs__unavailable" role="status" data-kbc-prs-unavailable>
           {data.unavailable_reason}
@@ -141,7 +149,7 @@ export default function Prs() {
       )}
       {data.truncated && (
         <div className="kbc-branches__truncated" data-kbc-prs-truncated>
-          Showing a bounded subset of pull requests.
+          There are more pull requests than this list shows.
         </div>
       )}
       {!data.unavailable_reason && data.prs.length === 0 ? (
@@ -189,7 +197,7 @@ export default function Prs() {
                       disabled={startingNumber === pr.number || startLoopback}
                       title={
                         startLoopback
-                          ? "loopback-only — open kb-code from the machine running kb-code-server"
+                          ? "A review can only be started on the machine that runs kb-code"
                           : undefined
                       }
                       onClick={() => void handleStartReview(pr.number)}
@@ -213,6 +221,6 @@ export default function Prs() {
           })}
         </ul>
       )}
-    </div>
+    </>,
   );
 }

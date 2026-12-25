@@ -102,7 +102,8 @@ export function useReviewDiffState(): ReviewDiffUrlState {
   const hunkParam = searchParams.get("hunk");
   const urlView = parseView(searchParams.get("view"));
   const line = parseLine(searchParams.get("line"));
-  const side = parseSide(searchParams.get("side"));
+  // A line without a side means the file as it is now. Old links were written that way.
+  const side = parseSide(searchParams.get("side")) ?? (line !== null ? "new" : null);
   const fileHint = searchParams.get("file") ?? "";
   const threadId = searchParams.get("thread");
   // PRR-U3 — `?finding=<f-slug>` deep link + `?overlay=` toggle.

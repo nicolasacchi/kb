@@ -179,7 +179,7 @@ test.describe("annotator round-trip", () => {
     // Add a file-scope comment via the panel composer.
     const draft = panel.getByRole("textbox", { name: "file-scope comment" });
     await draft.fill("toggle-me");
-    await panel.getByRole("button", { name: "add file-scope" }).click();
+    await panel.getByRole("button", { name: "add comment" }).click();
 
     // Wait for it to render.
     await expect(panel.getByText("toggle-me")).toBeVisible({ timeout: 5_000 });
@@ -426,7 +426,7 @@ test.describe("panel decoupling + bidirectional link", () => {
 
     const body = `badge-${Date.now()}`;
     await panel.getByRole("textbox", { name: "file-scope comment" }).fill(body);
-    await panel.getByRole("button", { name: "add file-scope" }).click();
+    await panel.getByRole("button", { name: "add comment" }).click();
     await expect(panel.getByText(body)).toBeVisible({ timeout: 5_000 });
 
     // The badge reflects open comments — at least the one we just added
@@ -549,7 +549,7 @@ test.describe("comment modal (R2)", () => {
     const panel = page.getByRole("complementary", { name: "comments" });
     await expect(panel).toBeVisible();
     await panel.getByRole("textbox", { name: "file-scope comment" }).fill(body);
-    await panel.getByRole("button", { name: "add file-scope" }).click();
+    await panel.getByRole("button", { name: "add comment" }).click();
     await expect(panel.getByText(body)).toBeVisible({ timeout: 5_000 });
     return panel;
   }

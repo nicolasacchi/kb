@@ -685,6 +685,9 @@ impl LiveRegistry {
         if status.model.is_some() {
             merged.model = status.model;
         }
+        if status.provider.is_some() {
+            merged.provider = status.provider;
+        }
         if status.context_pct.is_some() {
             merged.context_pct = status.context_pct;
         }

@@ -101,6 +101,12 @@
     border: 0;
     border-radius: 0;
   }
+  /* The count stands in the top corner of the cell, above the glyph: half outside it (the wide window's place) it
+     was cut by the bar above and by the screen edge. */
+  :root:root .kbc-panechrome--phone .kbc-inspector-toggle__badge {
+    top: 0;
+    right: 2px;
+  }
   /* the toolbar inside the pane header: icon cells only */
   :root:root .kbc-panechrome--phone .kbc-reader-toolbar {
     flex: none;
@@ -133,6 +139,21 @@
     color: var(--accent);
   }
 
+  /* ── the start page: no file open yet ── */
+  :root:root .kbc-reader-start .kbc-empty--view {
+    min-height: 0;
+  }
+  :root:root .kbc-reader-start__row {
+    min-height: var(--touch-min);
+  }
+  :root:root .kbc-reader-start__row {
+    align-items: center;
+  }
+  /* in a column the cards' 240 px basis is a height: an empty box below the rows */
+  :root:root .kbc-reader-start__card {
+    flex: 0 0 auto;
+  }
+
   /* ── the rail sheet, restyled in place ── */
   :root:root .kbc-inspector__sheet-head {
     box-sizing: border-box;
@@ -151,6 +172,16 @@
   }
   :root:root .kbc-inspector__itab {
     height: var(--touch-min);
+    min-height: var(--touch-min);
+  }
+  /* on the icon's own corner: at the cell's edge it stood over the next tab */
+  :root:root .kbc-inspector__itab-badge {
+    top: 4px;
+    right: auto;
+    left: calc(50% + 4px);
+  }
+  :root:root .kbc-outline__item {
+    align-items: center;
     min-height: var(--touch-min);
   }
   :root:root .kbc-inspector__subject--phone {

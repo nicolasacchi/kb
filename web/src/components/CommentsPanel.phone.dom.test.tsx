@@ -310,7 +310,7 @@ describe("CommentsPanel on a phone - composer", () => {
     const { container } = render(<CommentsPanel {...props()} />);
     const main = container.querySelector(".cp__file-scope .cp__pc-main")!;
     expect([...main.children].map((c) => c.getAttribute("data-cp-act") ?? c.className)).toEqual(["attach", "cp__pc-ed", "send"]);
-    const send = within(main as HTMLElement).getByRole("button", { name: "add file-scope" });
+    const send = within(main as HTMLElement).getByRole("button", { name: "add comment" });
     expect(send.className).toContain("cp__file-scope-btn");
     expect((send as HTMLButtonElement).disabled).toBe(true);
     const mirror = screen.getByLabelText("file-scope comment");
@@ -346,7 +346,7 @@ describe("CommentsPanel on a phone - composer", () => {
     expect(lock.getAttribute("aria-pressed")).toBe("true");
     fireEvent.change(screen.getByLabelText("tags for this comment"), { target: { value: "wording, fleet" } });
     fireEvent.change(screen.getByLabelText("file-scope comment"), { target: { value: "a note" } });
-    fireEvent.click(screen.getByRole("button", { name: "add file-scope" }));
+    fireEvent.click(screen.getByRole("button", { name: "add comment" }));
     const opts = (p.onAddComment as ReturnType<typeof vi.fn>).mock.calls[0][2];
     expect(opts.private).toBe(true);
     expect(opts.tags).toEqual(["wording", "fleet"]);
@@ -397,7 +397,7 @@ describe("CommentsPanel on desktop keeps no phone hook (the desktop tree itself 
     }
     expect(container.querySelector(".cp__errata")).not.toBeNull();
     expect(container.querySelector(".cp__verdict")).not.toBeNull();
-    expect(container.querySelector(".cp__file-scope-btn")?.textContent).toBe("add file-scope");
+    expect(container.querySelector(".cp__file-scope-btn")?.textContent).toBe("add comment");
     expect(screen.getByLabelText(/private note/).tagName).toBe("INPUT");
   });
 });

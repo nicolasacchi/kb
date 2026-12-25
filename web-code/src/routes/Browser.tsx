@@ -85,7 +85,7 @@ export default function BrowserPage() {
   const [filter, setFilter] = useState("");
   const [focusPane, setFocusPane] = useState<FocusPane>("containers");
   const [callTab, setCallTab] = useState<"callers" | "callees">("callers");
-  const rootRef = useRef<HTMLDivElement>(null);
+  const rootRef = useRef<HTMLElement>(null);
 
   // Repo-wide symbol index (substring "" matches all; server caps at 200).
   const symbolsQ = useQuery({
@@ -438,7 +438,7 @@ export default function BrowserPage() {
     (fileQ.data.symbols?.length ?? 0) === 0;
 
   return (
-    <div className="kbc-browser" id="main" data-kbc-browser ref={rootRef}>
+    <main className="kbc-browser" id="main" data-kbc-browser ref={rootRef}>
       <PageHeader
         className="kbc-browser__head"
         title={`Browser — ${repo}`}
@@ -829,6 +829,6 @@ export default function BrowserPage() {
           )}
         </section>
       </div>
-    </div>
+    </main>
   );
 }

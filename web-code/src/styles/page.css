@@ -18,6 +18,20 @@
  * only, no raw px/hex.
  */
 
+/* The app's one shared chip. Tabular figures, so a chip never jitters when its digits change. */
+.kbc-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px;
+  border-radius: var(--radius-pill);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  font-variant-numeric: tabular-nums;
+}
+
 .kbc-page-head {
   margin-bottom: 16px;
 }
@@ -82,6 +96,6 @@
 }
 
 .kbc-metaline__sep {
-  color: var(--ink-faint);
+  color: var(--ink-dim);
   margin: 0 6px;
 }

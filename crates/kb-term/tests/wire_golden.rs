@@ -10,7 +10,7 @@ use kb_term::wire::{
     ExecData, ExecShell, ExecState, ExistsData, FileData, FsDiffData, FsGetData, FsLsData,
     FsRecentData, FsTailData, Harness, MetaData, Profile, Request, Response, ResumeInfo,
     SearchData, SearchHit, SearchTerm, ServerFrame, SessionInfo, TermMeta, TermSessionEntry,
-    TextFrame, UploadData, WireError, MAX_ENVELOPE_LEN,
+    TextFrame, UploadData, UsageLimitsData, WireError, MAX_ENVELOPE_LEN,
 };
 
 fn golden_dir() -> PathBuf {
@@ -96,6 +96,7 @@ fn request_goldens() -> Vec<&'static str> {
         "req_fs_diff.json",
         "req_fs_recent.json",
         "req_term_sessions.json",
+        "req_usage_limits.json",
         "req_fs_tail.json",
         "req_fs_tail_window.json",
         "req_exec.json",
@@ -458,6 +459,7 @@ fn golden_files_are_complete() {
             "fs_diff_data.json",
             "fs_recent_data.json",
             "term_sessions_data.json",
+            "usage_limits_data.json",
             "fs_tail_data.json",
             "exec_data.json",
             "exec_data_timed_out.json",
@@ -703,6 +705,15 @@ fn epoch_validator_matches_the_shared_golden_table() {
     for e in &reject {
         assert!(!kb_term::wire::is_valid_epoch(e), "rejects {e:?}");
     }
+}
+
+#[test]
+fn usage_limits_data_matches_golden() {
+    let bytes = read_golden("usage_limits_data.json");
+    let data: UsageLimitsData =
+        serde_json::from_slice(&bytes).expect("deserialize usage_limits_data.json");
+    let out = serde_json::to_vec(&data).expect("serialize usage_limits_data.json");
+    assert_eq!(out, bytes, "usage_limits_data golden");
 }
 
 #[test]

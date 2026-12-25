@@ -25,7 +25,9 @@ import GallerySection from "../components/GallerySection";
 import FrontPage from "../components/FrontPage";
 import { showsFrontPage } from "../lib/frontpage";
 import EmptyState from "../components/EmptyState";
-import Loading from "../components/Loading";
+import { CardPlaceholders, FrontPagePlaceholder } from "../components/LibraryPlaceholders";
+import { Notice } from "@kb/ui/Notice";
+import { StateCard } from "@kb/ui/StateCard";
 import VirtualGrid, { type VirtualGridHandle } from "../components/VirtualGrid";
 import VirtualList, { type VirtualListHandle } from "../components/VirtualList";
 import FolderBreadcrumb from "../components/FolderBreadcrumb";
@@ -97,9 +99,9 @@ export default function Gallery() {
   const { params, set } = useUrl();
   const navigate = useNavigate();
   const loc = useLocation();
-  // X1 — restore the window scroll offset when returning to this exact filter
+  // X1 — restore the page's scroll offset when returning to this exact filter
   // state (return from a detail view), keyed on the full URL so each view/
-  // filter combination keeps its own position. Window-scrolled grid/list.
+  // filter combination keeps its own position.
   useScrollRestoration(loc.pathname + loc.search);
   // N-track — contextual "Notes for <scope>" rail, toggled (default off so
   // the grid keeps full width + virtual lists don't recompute unprompted).
@@ -231,7 +233,7 @@ export default function Gallery() {
   // `useScrollRestoration` restores against; recording `/?shell=map` would
   // (a) send the reader's back button to a map instead of a list, and (b)
   // miss the scroll key entirely (the shell is a full-bleed canvas that
-  // never window-scrolls, so there is no offset to restore). The last real
+  // never scrolls, so there is no offset to restore). The last real
   // LIST the operator was on stays the return path — including the list they
   // pivot INTO from the map, which is recorded normally because that URL is
   // an ordinary `?ids=` gallery.
@@ -384,6 +386,21 @@ export default function Gallery() {
     return null;
   }, [activeFolder, activeTags, category, fromUnix, toUnix, view]);
   useDocumentTitle(titlePart);
+  const frontPage = showsFrontPage({
+    activeFolder,
+    tagCount: activeTags.size,
+    capCount: activeCaps.size,
+    q,
+    category,
+    readFilter,
+    since,
+    fromUnix,
+    toUnix,
+    sort,
+    view,
+  });
+  // The page header names the folder on a phone, and the tags everywhere.
+  const namedHeader = activeFolder ? isMobile : activeTags.size > 0;
 
   // Track the kb name useDocs is loaded against so downstream views
   // (history, atlas-edges fetch) key off the right name.
@@ -546,6 +563,11 @@ export default function Gallery() {
     draftView,
   ]);
 
+  // Nothing to draw yet. A refresh or a further page keeps the rows on show, so
+  // only a wait with no row at all gets placeholders.
+  const waiting =
+    !error && !scaleHook.error && filtered.length === 0 && (loading || kbsQuery.isPending);
+
   // v0.33 Y4 — convention folder note (`<folder>/index.md`). Still appears
   // as a normal card in the grid; this strip is a second surface, not a hide.
   const folderNote = useMemo(
@@ -658,7 +680,7 @@ export default function Gallery() {
         {zoomNote}
       </span>
       <GalleryViewBar
-        scope={activeKb ?? docsKb}
+        scope={activeKb ?? docsKb ?? (kbsQuery.isPending ? "\u00a0" : null)}
         chromeless={chromelessView}
         notesOpen={notesOpen}
         onToggleNotes={() => setNotesOpen((o) => !o)}
@@ -727,28 +749,22 @@ export default function Gallery() {
       </header>
       )}
 
+      {!(frontPage && (docs.length > 0 || loading || kbsQuery.isPending)) && !namedHeader && view !== "press" && (
+        <h1 className="gallery-sr">{titlePart ? `Library: ${titlePart}` : "Library"}</h1>
+      )}
+
       {/* The Front Page (OL L3) — ONE band for the unfiltered Library,
           replacing the corpus lobby, sessions, resurface and echo strips and
           the pinned index card. Same gate the lobby had (`showsFrontPage`):
           any filter, query or sort is intent and hides it. W2.8: an
           unfiltered state implies `!draftView`, so `docs` already went
           through composeDraftExclusion server-side. Cards stay below. */}
-      {showsFrontPage({
-        activeFolder,
-        tagCount: activeTags.size,
-        capCount: activeCaps.size,
-        q,
-        category,
-        readFilter,
-        since,
-        fromUnix,
-        toUnix,
-        sort,
-        view,
-      }) &&
+      {frontPage && !activeKb && kbsQuery.isPending && <FrontPagePlaceholder kb={kbFilter || null} />}
+      {frontPage &&
         activeKb &&
         (docs.length > 0 || loading) && (
           <FrontPage
+            key={kbFilter || "*"}
             kb={kbFilter || null}
             kbs={kbs}
             rows={docs}
@@ -759,12 +775,37 @@ export default function Gallery() {
           />
         )}
 
-      {error && (
-        <div className="gallery__error" role="alert">
-          {error}
+      {error ? (
+        <LoadFailed
+          what="The list of knowledge bases could not be read"
+          error={error}
+          onRetry={() => void kbsQuery.refetch()}
+        />
+      ) : (
+        !chromelessView &&
+        scaleHook.error &&
+        !loading &&
+        (docs.length === 0 ? (
+          <LoadFailed what="The artifacts could not be read" error={scaleHook.error} onRetry={scaleHook.refresh} />
+        ) : (
+          <Notice
+            tone="warn"
+            actions={
+              <button type="button" className="kb-empty__action" onClick={scaleHook.refresh}>
+                Try again
+              </button>
+            }
+          >
+            Could not refresh this list. It shows what was read before.
+          </Notice>
+        ))
+      )}
+      {waiting && (view === "grid" || view === "list") && <CardPlaceholders list={view === "list"} />}
+      {waiting && ((view === "atlas" && !atlasHasRenderableData) || view === "press") && (
+        <div className="empty gallery__wait" role="status" aria-busy="true">
+          {view === "atlas" ? "Loading the map…" : "Loading the front page…"}
         </div>
       )}
-      {loading && <Loading icon={<Icon.Grid />} variant="inline" />}
 
       {/* Antilibrary framing (calm-computing contract: a reserve, never a
           backlog — no percentage, no progress bar, just the plain count).
@@ -773,10 +814,10 @@ export default function Gallery() {
           server-authoritative envelope total) isn't wired yet here. */}
       {(view === "grid" || view === "list") &&
         readFilter === "never-opened" &&
-        !loading && (
+        !waiting && (
           <div className="gallery-antilibrary-note" role="status">
-            research reserve — {filtered.length.toLocaleString()} never-opened
-            artifact{filtered.length === 1 ? "" : "s"}
+            {filtered.length.toLocaleString()} artifact{filtered.length === 1 ? "" : "s"} you have not
+            opened yet
           </div>
         )}
 
@@ -784,39 +825,47 @@ export default function Gallery() {
           framing — a staging shelf, not a backlog nudge; no count target,
           just the plain count (`scaleHook.total` is authoritative here —
           `tags` is a server-filtered axis, unlike `read` above). */}
-      {(view === "grid" || view === "list") && draftView && !loading && (
+      {(view === "grid" || view === "list") && draftView && !waiting && (
         <div className="gallery-draft-note" role="status">
-          drafts — captured, not yet filed · {scaleHook.total.toLocaleString()}{" "}
-          draft{scaleHook.total === 1 ? "" : "s"}
+          {scaleHook.total.toLocaleString()} draft{scaleHook.total === 1 ? "" : "s"}: captured, not filed
+          yet
         </div>
       )}
 
       {!chromelessView &&
         !loading &&
+        !waiting &&
         !error &&
+        !scaleHook.error &&
         filtered.length === 0 &&
-        docs.length === 0 && (
+        docs.length === 0 &&
+        !hasActiveGalleryFilter && (
           <EmptyState
             icon={<Icon.Grid />}
-            title="no artifacts yet"
-            hint="Drop a self-contained HTML or Markdown file into this kb's folder, add one from the CLI, or set up another knowledge base in Settings."
+            title="No artifacts yet"
+            hint="Put an HTML or Markdown file in this knowledge base's folder, add one with the command below, or set up another knowledge base in Settings."
             action={{ label: "Add a knowledge base", to: "/settings#config" }}
             cli="kb add <path>"
           />
         )}
 
+      {/* An empty answer to a filter is "no matches", not an empty knowledge base. */}
       {!chromelessView &&
         !loading &&
+        !waiting &&
         !error &&
+        !scaleHook.error &&
         filtered.length === 0 &&
-        docs.length > 0 && (
+        (docs.length > 0 || hasActiveGalleryFilter) && (
           <EmptyState
             icon={<Icon.Search />}
-            title="no matches"
-            hint="Nothing matches the active filters — clear a tag, folder, or date in the rail to widen the search."
+            title="No matches"
+            hint="Nothing here matches all the active filters."
+            action={{ label: "Show everything", to: galleryUrl(activeKb) }}
           />
         )}
 
+      {view === "grid" && filtered.length > 0 && <h2 className="gallery-sr">Artifacts</h2>}
       {view === "grid" && docsKb && filtered.length > 0 && (
         sections ? (
           // S7 — sections rendering. Server returns rows sorted by
@@ -824,7 +873,7 @@ export default function Gallery() {
           // groupByFolder() runs idempotently and we can render
           // section-per-section. An explicit load-more button drives
           // pagination (no scroll sentinel inside grouped sections).
-          <div className="gallery-sections" aria-label={`${filtered.length} artifacts in ${docsKb}, grouped by folder`}>
+          <div className="gallery-sections" role="group" aria-label={`${filtered.length} artifacts in ${docsKb}, grouped by folder`}>
             {sections.map((s) => (
               <GallerySection key={s.folder} folder={s.folder} docs={s.docs} kb={docsKb} view="grid" progress={progress} sessions={sessionByArtifact} />
             ))}
@@ -855,7 +904,7 @@ export default function Gallery() {
       )}
       {view === "list" && docsKb && filtered.length > 0 && (
         sections ? (
-          <div className="gallery-sections gallery-sections--list" aria-label={`${filtered.length} artifacts in ${docsKb}, grouped by folder`}>
+          <div className="gallery-sections gallery-sections--list" role="group" aria-label={`${filtered.length} artifacts in ${docsKb}, grouped by folder`}>
             {sections.map((s) => (
               <GallerySection key={s.folder} folder={s.folder} docs={s.docs} kb={docsKb} view="list" progress={progress} />
             ))}
@@ -896,8 +945,8 @@ export default function Gallery() {
       {view === "atlas" && docsKb && atlasHasRenderableData && (
         <Suspense
           fallback={
-            <div className="empty" aria-busy="true">
-              Loading atlas…
+            <div className="empty gallery__wait" role="status" aria-busy="true">
+              Loading the map…
             </div>
           }
         >
@@ -988,6 +1037,20 @@ export default function Gallery() {
         }}
       />
     )}
+    </div>
+  );
+}
+
+// A read that failed with nothing to show for it: what failed, why, and the way out.
+function LoadFailed({ what, error, onRetry }: { what: string; error: string; onRetry: () => void }) {
+  return (
+    <div role="alert">
+      <StateCard
+        kind="degraded"
+        title={what}
+        reason={error}
+        actions={[{ key: "retry", label: "Try again", onClick: onRetry }]}
+      />
     </div>
   );
 }

@@ -118,6 +118,20 @@ describe("desk/sessions.css", () => {
     expect(rule(".kb-nowf__group-head")).toContain("font-size: var(--fs-sm)");
   });
 
+  it("gives the list the width of an empty details column in a narrow window", () => {
+    const narrow = blocks(css.slice(css.indexOf("@media (min-width: 861px) {") + 10), /max-width:\s*1199px/).join("\n");
+    expect(narrow).toMatch(/\.kb-ses\[data-rail="empty"\] \{\s*grid-template-columns: minmax\(0, 1fr\);/);
+    expect(narrow).toMatch(/\.kb-ses\[data-rail="empty"\] \.kb-ses__rail \{\s*display: none;/);
+  });
+
+  it("nothing above the list changes height when late data arrives", () => {
+    // The meta line stays one line; below 1200px the view bar is two rows before its selects exist.
+    expect(rule(".kb-ses__metaline")).toContain("flex-wrap: nowrap");
+    expect(rule(".kb-ses__metaline > .kb-ses__funnel")).toContain("text-overflow: ellipsis");
+    const narrow = blocks(css.slice(css.indexOf("@media (min-width: 861px) {") + 10), /max-width:\s*1199px/).join("\n");
+    expect(narrow).toMatch(/\.kb-viewbar__cluster:first-child \{\s*flex: 1 0 100%;/);
+  });
+
   it("uses no type-size literal below 12px", () => {
     expect(css).not.toMatch(/font(-size)?:[^;]*[^\d.](\d|1[01])(\.\d+)?px/);
   });

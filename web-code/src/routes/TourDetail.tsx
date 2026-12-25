@@ -29,6 +29,7 @@ import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import BoardCard from "../components/boards/BoardCard";
 import EmptyState from "../components/EmptyState";
 import { Icon } from "../components/iconSet";
+import LoadFailed from "../components/LoadFailed";
 import { useCommandHandlers, useCommandScope } from "../commands/CommandRoot";
 import { useTour } from "../hooks/useTours";
 import { useLoopback } from "../hooks/useLoopback";
@@ -41,7 +42,7 @@ import {
   parseTourStep,
   toursHref,
 } from "../lib/toursUrl";
-import { StateCard } from "@kb/ui/StateCard";
+import { LoadingRows } from "@kb/ui/LoadingRows";
 import "../styles/tours.css";
 
 /// `BoardDetail`'s own autoplay cadence, deliberately the same number: two
@@ -167,15 +168,20 @@ export default function TourDetail() {
     },
   });
 
-  if (tour.isLoading) return <StateCard kind="loading" title="Loading tour…" />;
-  if (tour.error) {
+  if (tour.isLoading) {
     return (
-      <div className="kbc-reader__hint kbc-reader__hint--error" data-kbc-tour-error>
-        {(tour.error as Error).message}
-      </div>
+      <main className="kbc-tours" id="main">
+        <LoadingRows rows={8} label="Loading the tour" />
+      </main>
     );
   }
-  if (!data) return null;
+  if (!data) {
+    return (
+      <main className="kbc-tours" id="main" data-kbc-tour-error>
+        <LoadFailed what="this tour" error={tour.error} onRetry={() => void tour.refetch()} />
+      </main>
+    );
+  }
 
   // A step's own reader link carries the tour BACK — the linked-tab chip's
   // whole grammar (`lib/codeUrl.ts`'s `TrailLinkSource`), so a tab opened
@@ -193,7 +199,10 @@ export default function TourDetail() {
       : null;
 
   return (
-    <div className="kbc-tour" data-kbc-tour={data.slug}>
+    <main className="kbc-tour" id="main" data-kbc-tour={data.slug}>
+      {tour.error && (
+        <LoadFailed what="this tour" error={tour.error} onRetry={() => void tour.refetch()} stale />
+      )}
       <header className="kbc-tour__head">
         <div className="kbc-tour__title-row">
           <Link to={toursHref(repo)} className="kbc-tour__back">
@@ -208,7 +217,7 @@ export default function TourDetail() {
           </span>
           {!loopback && (
             <span className="kbc-tour__gate" data-kbc-tour-gate>
-              editing is loopback-only
+              can be edited only on the machine that runs kb-code
             </span>
           )}
         </div>
@@ -229,8 +238,7 @@ export default function TourDetail() {
         </ul>
         {data.authored_ref ? (
           <p className="kbc-tour__caption" data-kbc-tour-authored-ref>
-            authored at <code>{data.authored_ref}</code> — advisory context only; every step above
-            was re-resolved against the working tree just now
+            Written at <code>{data.authored_ref}</code>. The steps show the code as it is now.
           </p>
         ) : null}
       </header>
@@ -239,7 +247,7 @@ export default function TourDetail() {
         <EmptyState
           icon={<Icon.Spark />}
           title="This tour has no steps"
-          hint="A tour with no steps is not a tour — the daemon refuses to store one, so this is a read of something that changed under us."
+          hint="It may have just been changed. Reload the page to look again."
         />
       ) : (
         <>
@@ -276,15 +284,12 @@ export default function TourDetail() {
                 }}
                 data-kbc-tour-ctx
               />
-              Fetch ± context
-              <span className="kbc-tour__caption">
-                — the daemon reads each step's context range; a camera asking for context needs it
-                on
-              </span>
+              Show context
+              <span className="kbc-tour__caption">the lines around each step's code</span>
             </label>
             {playing && (
               <span data-kbc-tour-playing>
-                playing — one step every {AUTOPLAY_MS / 1000}s; any key stops
+                Playing, one step every {AUTOPLAY_MS / 1000}s. Any key stops.
               </span>
             )}
           </div>
@@ -307,7 +312,7 @@ export default function TourDetail() {
                   {step.camera?.context != null && step.camera.context > 0 && !ctx ? (
                     <>
                       {" "}
-                      — turn on <em>Fetch ± context</em> above to actually read it
+                      (turn on <em>Show context</em> above to see it)
                     </>
                   ) : null}
                 </p>
@@ -362,6 +367,6 @@ export default function TourDetail() {
           </ol>
         </>
       )}
-    </div>
+    </main>
   );
 }

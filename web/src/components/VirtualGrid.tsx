@@ -4,22 +4,22 @@ import {
   forwardRef,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
-import { useWindowVirtualizer } from "@tanstack/react-virtual";
 import { useIsMobile } from "../hooks/useIsMobile";
+import { usePageVirtualizer } from "../hooks/usePageVirtualizer";
+import { followCursor, tabStopIndex } from "../lib/cursorFocus";
 import Card from "./Card";
 import type { DocSummary } from "../api/client";
 import type { Progress } from "../hooks/useReadingProgress";
 import type { SessionRow } from "../api/sessions";
 
 // S-milestone S5 — virtualised card grid for the gallery's
-// scale-mode path. Uses window-scroll virtualisation so the existing
-// SPA scroll model is preserved (the legacy `.grid` also scrolls the
-// document; we don't introduce an inner overflow container that
-// would change scroll bar / mouse-wheel ergonomics).
+// scale-mode path. It scrolls with the page (hooks/usePageVirtualizer.ts), so
+// there is no second scroll bar inside the Library.
 //
 // Computes columns from the parent width to match the legacy
 // `repeat(auto-fill, minmax(280px, 1fr))` grid behaviour. `onEnd` is
@@ -32,9 +32,10 @@ import type { SessionRow } from "../api/sessions";
 // up wholesale (`cols` is otherwise this component's own concern), and (b)
 // an imperative `scrollToIndex` so the virtualizer follows the cursor —
 // FileTree.tsx's `scrollToIndex(focusedIndex, {align:"auto"})` precedent.
-// `Card.tsx` isn't owned by this phase, so the focused card gets its
-// outline via a thin wrapper div (`.kb-card--focused`), never a prop
-// threaded into `Card` itself — CSS-class focus, never DOM focus theft.
+// The focused card gets its outline via a thin wrapper div
+// (`.kb-card--focused`). The keyboard focus follows the cursor only when it is
+// already inside the grid (`followCursor`), so moving the cursor never takes the
+// focus away from something else.
 
 export interface VirtualGridHandle {
   scrollToIndex: (index: number) => void;
@@ -85,24 +86,17 @@ const VirtualGrid = forwardRef<VirtualGridHandle, Props>(function VirtualGrid(
   const parentRef = useRef<HTMLDivElement>(null);
   const isMobile = useIsMobile();
   const [cols, setCols] = useState(1);
-  const [scrollMargin, setScrollMargin] = useState(0);
 
-  useEffect(() => {
+  // Before the first paint: the grid must not show one wide column and then its real ones.
+  useLayoutEffect(() => {
     const el = parentRef.current;
     if (!el) return;
-    const update = () => {
-      const w = el.clientWidth;
-      setCols(Math.max(1, Math.floor((w + ROW_GAP) / (CARD_MIN_WIDTH + ROW_GAP))));
-      setScrollMargin(el.getBoundingClientRect().top + window.scrollY);
-    };
+    const update = () =>
+      setCols(Math.max(1, Math.floor((el.clientWidth + ROW_GAP) / (CARD_MIN_WIDTH + ROW_GAP))));
     update();
     const ro = new ResizeObserver(update);
     ro.observe(el);
-    window.addEventListener("resize", update);
-    return () => {
-      ro.disconnect();
-      window.removeEventListener("resize", update);
-    };
+    return () => ro.disconnect();
   }, []);
 
   useEffect(() => {
@@ -111,11 +105,11 @@ const VirtualGrid = forwardRef<VirtualGridHandle, Props>(function VirtualGrid(
 
   const rowCount = useMemo(() => Math.ceil(docs.length / cols), [docs.length, cols]);
 
-  const rowVirtualizer = useWindowVirtualizer({
+  const { virtualizer: rowVirtualizer, scrollMargin } = usePageVirtualizer({
     count: rowCount,
     estimateSize: () => (isMobile ? PHONE_ROW_STRIDE : ESTIMATED_ROW_HEIGHT),
     overscan: 4,
-    scrollMargin,
+    listRef: parentRef,
   });
 
   // The stride is read through `estimateSize`, but tanstack's measurement memo does not depend on that closure:
@@ -142,14 +136,27 @@ const VirtualGrid = forwardRef<VirtualGridHandle, Props>(function VirtualGrid(
     }
   }, [hasMore, onEnd, lastIndex, rowCount]);
 
+  // The cards are one tab stop: the cursor's card, else the first one in sight.
+  const firstDrawn = items.length > 0 ? items[0].index * cols : 0;
+  const lastDrawn = Math.min(docs.length, (lastIndex + 1) * cols) - 1;
+  const firstInSight = (rowVirtualizer.range?.startIndex ?? 0) * cols;
+  const stop = tabStopIndex(focusedIndex ?? -1, firstInSight, firstDrawn, lastDrawn);
+
+  useEffect(() => {
+    followCursor(parentRef.current);
+  }, [focusedIndex]);
+
   return (
     <div
       ref={parentRef}
       className="virtual-grid"
+      role="list"
       aria-label={`${docs.length} artifacts in ${kb}`}
       style={
         {
           position: "relative",
+          // The page is a flex column: squeezed to what fits, the scroll bar would end at the drawn rows.
+          flexShrink: 0,
           height: rowVirtualizer.getTotalSize(),
           width: "100%",
           ...(isMobile ? { "--kb-card-h": `${PHONE_CARD_H}px` } : {}),
@@ -163,6 +170,7 @@ const VirtualGrid = forwardRef<VirtualGridHandle, Props>(function VirtualGrid(
           <div
             key={row.index}
             data-row={row.index}
+            role="presentation"
             style={{
               position: "absolute",
               top: 0,
@@ -179,14 +187,13 @@ const VirtualGrid = forwardRef<VirtualGridHandle, Props>(function VirtualGrid(
               const flatIndex = start + i;
               const isFocused = focusedIndex === flatIndex;
               return (
-                // Card.tsx isn't owned by this phase — the focus outline
-                // rides a thin wrapper div instead of a prop threaded into
-                // Card itself (CSS-class focus, never DOM focus theft).
                 <div
                   key={docKey(kb, d.id)}
                   className={isFocused ? "kb-card--focused" : undefined}
-                  role="option"
-                  aria-selected={isFocused}
+                  role="listitem"
+                  aria-posinset={flatIndex + 1}
+                  aria-setsize={hasMore ? -1 : docs.length}
+                  data-kb-index={flatIndex}
                   data-kb-cursor={isFocused ? "true" : undefined}
                 >
                   <Card
@@ -194,6 +201,7 @@ const VirtualGrid = forwardRef<VirtualGridHandle, Props>(function VirtualGrid(
                     kb={kb}
                     progress={progress.get(d.id)}
                     session={sessions?.get(d.id)}
+                    tabStop={flatIndex === stop}
                   />
                 </div>
               );

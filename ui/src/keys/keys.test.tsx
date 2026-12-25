@@ -77,6 +77,11 @@ describe("KeyboardHelp", () => {
     expect(html).not.toContain("Everywhere");
   });
 
+  it("adds no banner or footer landmark beside the page's own", () => {
+    const html = renderToString(<KeyboardHelp {...base} footer="foot" />);
+    expect(html).not.toMatch(/<(header|footer|main|nav)\b/);
+  });
+
   it("demotes global rows under an Everywhere divider and emphasises the primary groups", () => {
     const html = renderToString(
       <KeyboardHelp {...base} globalRows={[{ keys: ["?"], verb: "Help", group: "Global", id: "help" }]} />,

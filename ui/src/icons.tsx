@@ -518,8 +518,8 @@ export function createIconSet(overrides: IconSizeOverrides = {}) {
       </svg>
     ),
     // SL4 — the slate: a blackboard in a frame with two chalked lines. Used by
-    // the nav entry and the /slates EmptyState; the board's own kind glyphs
-    // are emoji from lib/slateGlyphs.ts, not this set.
+    // the nav entry and the /slates EmptyState; the marks of a post's kind are
+    // chosen in lib/slateGlyphs.ts.
     Slate: (p: P) => (
       <svg {...base(sz("Slate"))} {...p} strokeLinejoin="round">
         <rect x="1.5" y="2.5" width="13" height="10" rx="1.5" />

@@ -255,6 +255,16 @@ export const queryClient = new QueryClient({
 //                                   rows ride `["terms"]`, which `term.pause`
 //                                   and `term.ended` (now carrying reason and by)
 //                                   already re-list. No new stream (#24).
+//   ["term", "limits"]             how much of each plan signed in on the host
+//                                   is used (`GET /api/usage-limits`,
+//                                   `terminal/limits/useUsageLimits.ts`). No
+//                                   event says that it changed: finite
+//                                   staleTime (5 min, the runner asks omp no
+//                                   more often), a 5 min interval ONLY while
+//                                   the hub's strip or a terminal header whose
+//                                   plan is known is mounted (TanStack stops
+//                                   it while the page is hidden),
+//                                   refetchOnWindowFocus and a Refresh button.
 //   ["sessions", "card", sid]      A4 — one session's `kb-session-card/1`
 //                                   (`GET /api/sessions/{sid}/card`,
 //                                   `hooks/useSessionCard.ts`). Finite
@@ -608,7 +618,7 @@ export function startSseInvalidationBridge(): () => void {
     // are (re)indexed; refresh it on the same burst-gated churn.
     invalidate(kb ? ["tags", kb] : ["tags"]);
     // v0.22 — the gallery left-rail category facet + the reader's
-    // "Explore from here" chips read /facets; the rail's versions-count badge
+    // category count read /facets; the rail's versions-count badge
     // reads the version timeline. Both shift on (re)index — refresh on the
     // same gate (there is no version.* event; artifact.indexed is the signal).
     invalidate(kb ? ["facets", kb] : ["facets"]);

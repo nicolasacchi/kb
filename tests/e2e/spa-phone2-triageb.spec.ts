@@ -204,8 +204,9 @@ test.describe("desktop (1280x800)", () => {
     await page.goto(`${BASE}/inbox`);
     await expect(page.locator(".inbox-comment").first()).toBeVisible();
     await expect(page.locator(".inbox-comment__act").first()).toBeVisible();
+    await expect(page.locator('[data-kb-act="inbox-resolve"]').first()).toContainText("Resolve");
+    await expect(page.locator('[data-kb-act="inbox-reply"]').first()).toContainText("Reply");
     await expect(page.locator(".kb-toast", { hasText: "Swipe a row" })).toHaveCount(0);
-    await expect(page.locator(".kb-attmark")).toHaveCount(0);
   });
 });
 

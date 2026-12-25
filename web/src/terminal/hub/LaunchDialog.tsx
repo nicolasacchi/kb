@@ -41,6 +41,7 @@ import {
 import { pressOf, type Press } from "../focusIntent";
 import { agentName } from "../harnessCaps";
 import type { TermLaunch } from "../launches/launchesApi";
+import { LaunchPlanLimit } from "../limits/PlanLimits";
 import { SavedLaunchList } from "../launches/SavedLaunchList";
 import { SaveLaunch } from "../launches/SaveLaunch";
 import {
@@ -629,6 +630,7 @@ function LaunchBody({ onClose, onLaunched, prefill }: LaunchDialogProps) {
           ))}
         </div>
       </div>
+      <LaunchPlanLimit harness={harness} />
       {canFullscreen && (
         <div className="kb-launch__renderer" data-testid="launch-renderer">
           <label className="kb-launch__check">

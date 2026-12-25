@@ -1,32 +1,37 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type FocusEvent, type KeyboardEvent } from "react";
 import { ListsTabs } from "../components/nav/SectionTabs";
 import { useSearchParams } from "react-router-dom";
 import { useNotes } from "../hooks/useNotes";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
 import { useIdentity } from "../hooks/useArtifactHost";
 import NoteEditor from "../components/NoteEditor";
-import EmptyState from "../components/EmptyState";
-import Loading from "../components/Loading";
 import { Icon } from "@kb/ui/icons";
 import { IconBtn } from "@kb/ui/IconBtn";
+import { LoadingRows } from "@kb/ui/LoadingRows";
+import { rovingIndex, rovingStop } from "@kb/ui/rowKeys";
 import { StateCard } from "@kb/ui/StateCard";
 import { useIsMobile } from "../hooks/useIsMobile";
 import NotesPanel, { NoteRow } from "../components/NotesPanel";
 import type { NoteSummary } from "../api/notes";
+import { toast } from "../lib/toast";
 
 // N-track — /notes. Free-standing notes / todo-lists across every kb,
-// grouped by kb → folder (the scope notepad pinned first). Selecting a note
-// opens it in the right rail (interactive checkboxes + inline editor). The
-// rail falls back to the contextual "Notes for <scope>" panel so a "new
-// note here" affordance is always one click away.
+// grouped by kb → folder (the scope notepad pinned first). The list has the
+// whole width until a note is open; then it steps aside and the note gets the
+// wide column (interactive checkboxes + inline editor).
 
 function scopeName(folder: string): string {
   return folder.length > 0 ? folder : "(root)";
 }
 
+/** The folders of one kb in the order they are drawn, which is also the order the arrows follow. */
+function sortedScopes(folders: Map<string, NoteSummary[]>): [string, NoteSummary[]][] {
+  return Array.from(folders.entries()).sort((a, b) => a[0].localeCompare(b[0]));
+}
+
 export default function NotesRoute() {
   useDocumentTitle("Notes");
-  const { notes, statuses, loading, error, create } = useNotes();
+  const { notes, statuses, loading, error, create, whenReadable, refresh } = useNotes();
   const identity = useIdentity();
   const [params, setParams] = useSearchParams();
 
@@ -81,16 +86,90 @@ export default function NotesRoute() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visible]);
 
+  // A new note opens at once, with the caret in its title. It takes a moment
+  // to become readable: by then the reader may have opened another note, or
+  // left the page, which must not call them back.
+  const [startEditing, setStartEditing] = useState<string | null>(null);
+  const openRef = useRef<typeof open | null>(open);
+  useEffect(() => {
+    openRef.current = open;
+    return () => {
+      openRef.current = null;
+    };
+  });
+  const openNew = async (kb: string, id: string) => {
+    try {
+      await whenReadable(kb, id);
+    } catch {
+      toast.info("The note is saved. It will be in the list in a moment.");
+      return;
+    }
+    if (!openRef.current) return;
+    setStartEditing(`${kb}:${id}`);
+    openRef.current(kb, id);
+  };
+  const newScope = activeKb && activeFolder ? `${activeKb} / ${activeFolder}` : activeKb;
+  const [creating, setCreating] = useState(false);
   const newNote = async () => {
-    if (!activeKb) return;
-    await create(activeKb, {
-      folder: activeFolder ?? "",
-      title: "New note",
-      body_md: "- [ ] ",
-    });
+    if (!activeKb || creating) return;
+    setCreating(true);
+    try {
+      const made = await create(activeKb, {
+        folder: activeFolder ?? "",
+        title: "New note",
+        body_md: "- [ ] ",
+      });
+      await openNew(activeKb, made.id);
+    } catch (e) {
+      toast.err(`The note was not created: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setCreating(false);
+    }
   };
 
   const [focusKb, focusId] = focus ? focus.split(/:(.+)/) : [null, null];
+
+  // The notes are one tab stop: arrows move between the rows, across the
+  // groups. Opening one from here moves the keyboard to it.
+  const [rowFocus, setRowFocus] = useState<string | null>(null);
+  const rowIds = useMemo(
+    () =>
+      Array.from(visibleByScope.values()).flatMap((folders) =>
+        sortedScopes(folders).flatMap(([, list]) => list.map((n) => `${n.kb}:${n.id}`)),
+      ),
+    [visibleByScope],
+  );
+  const stopId = rovingStop(rowIds, rowFocus, focus);
+  const onListFocus = (e: FocusEvent<HTMLElement>) => {
+    const key = (e.target as HTMLElement).closest<HTMLElement>("[data-note-key]")?.dataset.noteKey;
+    if (key) setRowFocus(key);
+  };
+  const onListKeyDown = (e: KeyboardEvent<HTMLElement>) => {
+    if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    const rows = Array.from(e.currentTarget.querySelectorAll<HTMLElement>(".kb-note-row"));
+    const next = rovingIndex(e.key, rows.indexOf(e.target as HTMLElement), rows.length);
+    if (next === null) return;
+    e.preventDefault();
+    rows[next]?.focus();
+  };
+  const openedHere = useRef<string | null>(null);
+  const openFromList = (kb: string, id: string) => {
+    setStartEditing(null);
+    openedHere.current = `${kb}:${id}`;
+    if (focus === openedHere.current) railRef.current?.focus({ preventScroll: true });
+    else open(kb, id);
+  };
+  useEffect(() => {
+    if (!focus || openedHere.current !== focus) return;
+    openedHere.current = null;
+    railRef.current?.focus({ preventScroll: true });
+  }, [focus]);
+  // Escape leaves the note for its row, unless something is being typed.
+  const onRailKeyDown = (e: KeyboardEvent<HTMLElement>) => {
+    const at = e.target as HTMLElement;
+    if (e.key !== "Escape" || e.defaultPrevented || at.matches("input, textarea, [contenteditable='true']")) return;
+    mainRef.current?.querySelector<HTMLElement>('.kb-note-row[aria-current="true"]')?.focus();
+  };
 
   const openedKey = isMobile && focusKb && focusId ? `${focusKb}:${focusId}` : null;
   useEffect(() => {
@@ -110,7 +189,7 @@ export default function NotesRoute() {
       {isMobile ? (
         <header className="kb-notes__head kb-notes__head--phone">
           <h1 className="kb-notes__title">Notes</h1>
-          <nav className="kb-notes__filters" role="group" aria-label="status filter">
+          <div className="kb-notes__filters" role="group" aria-label="status filter">
             <button
               type="button"
               aria-pressed={statusFilter === null}
@@ -130,7 +209,7 @@ export default function NotesRoute() {
                 {s}
               </button>
             ))}
-          </nav>
+          </div>
           <IconBtn
             label={searchShown ? "close filter" : "filter notes"}
             icon={searchShown ? <Icon.X aria-hidden="true" /> : <Icon.Search aria-hidden="true" />}
@@ -149,8 +228,8 @@ export default function NotesRoute() {
             icon={<Icon.Plus aria-hidden="true" />}
             testId="notes-new"
             className="kb-notes__new kb-triage-ibtn"
-            disabled={!activeKb}
-            titleText={activeKb ? `new note in ${activeKb}` : "no kb"}
+            disabled={!activeKb || creating}
+            titleText={newScope ? `new note in ${newScope}` : "no kb"}
             onClick={newNote}
           />
           {searchShown && (
@@ -158,6 +237,7 @@ export default function NotesRoute() {
               type="search"
               className="kb-notes__search"
               placeholder="filter notes…"
+              aria-label="filter notes"
               value={text}
               autoFocus
               onChange={(e) => setText(e.target.value)}
@@ -167,7 +247,7 @@ export default function NotesRoute() {
       ) : (
         <header className="kb-notes__head">
           <h1 className="kb-notes__title">Notes</h1>
-          <nav className="kb-notes__filters" role="group" aria-label="status filter">
+          <div className="kb-notes__filters" role="group" aria-label="status filter">
             <button
               type="button"
               aria-pressed={statusFilter === null}
@@ -187,11 +267,12 @@ export default function NotesRoute() {
                 {s}
               </button>
             ))}
-          </nav>
+          </div>
           <input
             type="search"
             className="kb-notes__search"
             placeholder="filter notes…"
+            aria-label="filter notes"
             value={text}
             onChange={(e) => setText(e.target.value)}
           />
@@ -199,85 +280,119 @@ export default function NotesRoute() {
             type="button"
             className="kb-notes__new"
             onClick={newNote}
-            disabled={!activeKb}
-            title={activeKb ? `new note in ${activeKb}` : "no kb"}
+            disabled={!activeKb || creating}
+            title={newScope ? `new note in ${newScope}` : "no kb"}
           >
             + New note
           </button>
         </header>
       )}
 
-      <div className="kb-notes__body">
-        <section className="kb-notes__main" ref={mainRef}>
-          {loading &&
-            (isMobile ? (
-              <StateCard kind="loading" title="loading notes…" size="inline" />
-            ) : (
-              <Loading icon={<Icon.Note />} variant="inline" label="loading notes…" />
-            ))}
-          {error &&
-            (isMobile ? (
-              <StateCard kind="degraded" title="notes failed" reason={error} />
-            ) : (
-              <div className="kb-notes__empty">notes failed: {error}</div>
-            ))}
+      <div className={`kb-notes__body ${focusKb && focusId ? "kb-notes__body--open" : ""}`}>
+        <section
+          className="kb-notes__main"
+          ref={mainRef}
+          aria-label="notes"
+          onFocus={onListFocus}
+          onKeyDown={onListKeyDown}
+        >
+          {loading && <LoadingRows rows={6} rowHeight="34px" label="Loading notes" />}
+          {error && (
+            <StateCard
+              kind="degraded"
+              title="The notes could not be loaded"
+              reason={error}
+              actions={[{ label: "Try again", onClick: refresh }]}
+            />
+          )}
           {!loading && !error && visible.length === 0 &&
-            (isMobile ? (
+            (notes.length > 0 ? (
               <StateCard
                 kind="empty"
-                title="no notes yet"
-                reason="Create one with the plus above, the contextual panel while browsing a folder, or from the CLI."
-                cli="kb notes new"
+                icon={<Icon.Note />}
+                title="No note matches"
+                reason={`${notes.length} ${notes.length === 1 ? "note is" : "notes are"} hidden by the filter.`}
+                actions={[
+                  {
+                    label: "Show all notes",
+                    onClick: () => {
+                      setText("");
+                      setStatusFilter(null);
+                    },
+                  },
+                ]}
               />
             ) : (
-              <EmptyState
+              <StateCard
+                kind="empty"
                 icon={<Icon.Note />}
-                title="no notes yet"
-                hint="Create one with + New note, the contextual panel while browsing a folder, or from the CLI."
+                title="No notes yet"
+                reason={`Start one ${isMobile ? "with the plus above" : "with New note above"}, from the notes panel of a folder in the Library, or from the CLI.`}
                 cli="kb notes new"
               />
             ))}
           {Array.from(visibleByScope.entries()).map(([kb, folders]) => (
             <div key={kb} className="kb-notes__kb">
               <h2 className="kb-notes__kb-head">{kb}</h2>
-              {Array.from(folders.entries())
-                .sort((a, b) => a[0].localeCompare(b[0]))
-                .map(([folder, list]) => (
-                  <div key={folder} className="kb-notes__scope">
-                    <h3 className="kb-notes__scope-head">{scopeName(folder)}</h3>
-                    <ul className="kb-notes__list">
-                      {list.map((n) => (
-                        <li key={n.id}>
-                          <NoteRow note={n} onOpen={() => open(n.kb, n.id)} />
+              {sortedScopes(folders).map(([folder, list]) => (
+                <div key={folder} className="kb-notes__scope">
+                  <h3 className="kb-notes__scope-head">{scopeName(folder)}</h3>
+                  <ul className="kb-notes__list">
+                    {list.map((n) => {
+                      const key = `${n.kb}:${n.id}`;
+                      return (
+                        <li key={n.id} data-note-key={key}>
+                          <NoteRow
+                            note={n}
+                            onOpen={() => openFromList(n.kb, n.id)}
+                            current={key === focus}
+                            tabIndex={key === stopId ? 0 : -1}
+                          />
                         </li>
-                      ))}
-                    </ul>
-                  </div>
-                ))}
+                      );
+                    })}
+                  </ul>
+                </div>
+              ))}
             </div>
           ))}
+          {!loading && !error && (
+            <NotesPanel
+              compact
+              kb={activeKb}
+              folder={activeFolder}
+              onOpenNote={open}
+              onNotepadCreated={(kb, id) => void openNew(kb, id)}
+            />
+          )}
         </section>
 
-        <aside className="kb-notes__rail" ref={railRef}>
-          {focusKb && focusId && isMobile && (
-            <button type="button" className="kb-notes__back" data-testid="notes-back" onClick={backToList}>
-              <Icon.ArrowLeft aria-hidden="true" /> All notes
-            </button>
-          )}
-          {focusKb && focusId ? (
+        {focusKb && focusId && (
+          <aside
+            className="kb-notes__rail"
+            ref={railRef}
+            tabIndex={-1}
+            aria-label="open note"
+            onKeyDown={onRailKeyDown}
+          >
+            {isMobile && (
+              <button type="button" className="kb-notes__back" data-testid="notes-back" onClick={backToList}>
+                <Icon.ArrowLeft aria-hidden="true" /> All notes
+              </button>
+            )}
             <NoteEditor
+              key={focus}
               kb={focusKb}
               id={focusId}
+              startEditing={startEditing === focus}
               onDeleted={() => {
                 const next = new URLSearchParams(params);
                 next.delete("focus");
                 setParams(next, { replace: true });
               }}
             />
-          ) : (
-            <NotesPanel kb={activeKb} folder={activeFolder} onOpenNote={open} />
-          )}
-        </aside>
+          </aside>
+        )}
       </div>
     </div>
   );

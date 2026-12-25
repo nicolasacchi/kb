@@ -60,6 +60,7 @@ import { RunTally } from "../terminal/charts";
 import { prefetchTerminalPanel } from "../terminal/prefetchPanel";
 import { splitChips } from "../terminal/hub/splitChips";
 import { PressureStrip } from "../terminal/pause/PressureStrip";
+import { PlanLimitsStrip } from "../terminal/limits/PlanLimits";
 import { pauseCopy } from "../terminal/pause/pauseCopy";
 import { groupHub as groupByPause, pausedGroupOpen, resumeAllOffered, resumeAllTargets } from "../terminal/pause/pauseModel";
 import { markKilledSeen } from "../terminal/pause/killedSeen";
@@ -426,6 +427,7 @@ function HubList(): ReactElement {
         <RunTally counts={tally} label="Terminals by state" />
       </div>
       <PressureStrip rows={all} phone={phone} />
+      <PlanLimitsStrip now={now} />
       <nav className="kb-hub__filters" aria-label="Filter terminals">
         {needsPill}
         {phone && (options.projects.length > 0 || options.harnesses.filter(isLaunchHarness).length > 0) ? (
@@ -583,11 +585,14 @@ export default function TerminalsPageRoute(): ReactElement {
   if (identity === null) return <StateCard kind="loading" title="Loading terminals" />;
   if (identity.terminal_admitted !== true) {
     return (
-      <StateCard
-        kind="refused"
-        title="Terminals are not enabled"
-        reason="This daemon does not admit terminal access for this caller."
-      />
+      <div className="kb-page kb-page--pad">
+        <StateCard
+          kind="refused"
+          headingLevel={1}
+          title="Terminals are not enabled"
+          reason="Either terminals are off in this daemon's config ([terminal] enabled), or the daemon does not accept them from this browser."
+        />
+      </div>
     );
   }
   return <HubList />;

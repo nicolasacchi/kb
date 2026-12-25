@@ -12,6 +12,7 @@ import { formatUnixSeconds, shortSha } from "../lib/format";
 import { sessionUrl } from "../lib/searchLanes";
 import { toast } from "../lib/toast";
 import { copyToClipboard } from "../editor/vimReader";
+import { LoadingRows } from "@kb/ui/LoadingRows";
 import { StateCard } from "@kb/ui/StateCard";
 import "../styles/history.css";
 
@@ -24,24 +25,39 @@ import "../styles/history.css";
 /// why this ISN'T folded into Reader's splat handling the way `~diff` is).
 export default function Commit() {
   const { repo = "", sha = "" } = useParams<{ repo: string; sha: string }>();
-  const { data, isLoading, error } = useCommit(repo, sha);
+  const { data, isLoading, error, refetch } = useCommit(repo, sha);
 
-  if (isLoading) return <StateCard kind="loading" title="Loading commit…" />;
+  if (isLoading) {
+    return (
+      <main className="kbc-commit" id="main">
+        <PageHeader title={`Commit ${shortSha(sha)}`} titleClassName="kbc-commit__subject" />
+        <LoadingRows rows={8} rowHeight="32px" label="Loading the commit" />
+      </main>
+    );
+  }
   if (error) {
     // A 404 is honestly "nothing here" (a bad/stale sha, or one that hasn't
     // been indexed yet) — worth an EmptyState with a next step, distinct
-    // from a transient network/500 failure, which stays a bare error line.
-    if (error instanceof ApiError && error.status === 404) {
-      return (
-        <EmptyState
-          icon={<Icon.Folder />}
-          title="Commit not found"
-          hint={`${shortSha(sha)} doesn't exist on ${repo}, or hasn't been indexed yet.`}
-          action={{ label: "Browse branches", to: branchesUrl(repo) }}
-        />
-      );
-    }
-    return <div className="kbc-reader__hint kbc-reader__hint--error">{(error as Error).message}</div>;
+    // from a transient network/500 failure, which can be tried again.
+    return (
+      <main className="kbc-commit" id="main">
+        {error instanceof ApiError && error.status === 404 ? (
+          <EmptyState
+            icon={<Icon.Folder />}
+            title="Commit not found"
+            hint={`${shortSha(sha)} doesn't exist on ${repo}, or hasn't been indexed yet.`}
+            action={{ label: "Browse branches", to: branchesUrl(repo) }}
+          />
+        ) : (
+          <StateCard
+            kind="degraded"
+            title="This commit did not load"
+            reason={(error as Error).message}
+            actions={[{ label: "Try again", key: "retry-commit", onClick: () => void refetch() }]}
+          />
+        )}
+      </main>
+    );
   }
   if (!data) return null;
 
@@ -54,7 +70,7 @@ export default function Commit() {
   }
 
   return (
-    <div className="kbc-commit">
+    <main className="kbc-commit" id="main">
       <PageHeader title={data.subject} titleClassName="kbc-commit__subject" />
       {/* V80-R5 — the sha/author/committer facts as a shared `MetaLine`
           (was a hand-rolled `.kbc-commit__meta` flex row at 12px, the
@@ -146,6 +162,6 @@ export default function Commit() {
           />
         ))}
       </section>
-    </div>
+    </main>
   );
 }
