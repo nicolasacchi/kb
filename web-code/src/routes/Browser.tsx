@@ -6,7 +6,7 @@ import {
   fetchHierarchyCallees,
   fetchHierarchyCallers,
   fetchHierarchyTypes,
-  fetchSymbolsSearch,
+  fetchTopSymbols,
 } from "../api/client";
 import type { Symbol, SymbolMatch } from "../api/types";
 import EmptyState from "../components/EmptyState";
@@ -19,30 +19,47 @@ import {
   parseBrowserSearch,
   type BrowserSymbolRef,
 } from "../lib/browserUrl";
+import { formatCount } from "../lib/format";
 import { isTypeIshKind } from "../lib/hierarchyState";
-import { speedFilterItems } from "../lib/speedSearch";
 import { resolve as resolveCommand, tokenOf } from "../commands/dispatch";
 import { useCommandScope } from "../commands/CommandRoot";
 import type { BrowserHandlers } from "./browserCommands";
+import { LoadingRows } from "@kb/ui/LoadingRows";
 import { StateCard } from "@kb/ui/StateCard";
 import "../styles/browser.css";
 
-/** Kinds shown in the containers/types pane (classes, traits, free functions). */
-function isContainerKind(kind: string): boolean {
-  if (isTypeIshKind(kind)) return true;
-  const k = kind.toLowerCase();
-  // Callable kinds mirror the SERVER's vocabulary (extract.rs map_kind):
-  // Rust "fn", Python "def", Go "func", JS/TS/Bash "function" — a bare
-  // "function" check silently hides every Rust/Python/Go free function.
+/** The wait after the last key before the list is asked for again. */
+const FILTER_WAIT_MS = 150;
+
+/** Keeps the typed text to itself, so a key press does not draw the rows again. */
+function FilterBox({ onFilter }: { onFilter: (filter: string) => void }) {
+  const [text, setText] = useState("");
+  useEffect(() => {
+    const t = setTimeout(() => onFilter(text.trim()), FILTER_WAIT_MS);
+    return () => clearTimeout(t);
+  }, [text, onFilter]);
   return (
-    k === "fn"
-    || k === "def"
-    || k === "func"
-    || k === "function"
-    || k === "const"
-    || k === "static"
-    || k === "macro"
+    <input
+      className="kbc-browser__filter"
+      type="search"
+      value={text}
+      onChange={(e) => setText(e.target.value)}
+      placeholder="Filter containers…"
+      aria-label="filter containers"
+      data-kbc-browser-filter
+    />
   );
+}
+
+/** What pane 1 marks as selected: the symbol of the URL, or what contains it. */
+interface ContainerRef {
+  path: string;
+  name: string;
+}
+
+/** The list has one row per path and name, so the line says nothing more. */
+function sameRow(a: ContainerRef, b: ContainerRef): boolean {
+  return a.path === b.path && a.name === b.name;
 }
 
 function sliceSymbolSource(content: string, lineStart: number, lineEnd: number): string {
@@ -87,37 +104,61 @@ export default function BrowserPage() {
   const [callTab, setCallTab] = useState<"callers" | "callees">("callers");
   const rootRef = useRef<HTMLElement>(null);
 
-  // Repo-wide symbol index (substring "" matches all; server caps at 200).
+  // The daemon picks, sorts and filters: on a large repo the page cannot hold every symbol.
   const symbolsQ = useQuery({
-    queryKey: ["browser", "symbols", repo] as const,
-    queryFn: () => fetchSymbolsSearch(repo, ""),
+    queryKey: ["browser", "symbols", repo, filter] as const,
+    queryFn: ({ signal }) => fetchTopSymbols(repo, filter, signal),
     enabled: !!repo,
     staleTime: 60_000,
+    // The old rows stay until the new filter is answered, but never the rows of another repo.
+    placeholderData: (previous, previousQuery) =>
+      previousQuery?.queryKey[2] === repo ? previous : undefined,
   });
+  const listed = symbolsQ.data?.matches;
+  // The filter the rows on screen answer, which is the old one while a new one loads.
+  const shownFilter = symbolsQ.data?.q ?? "";
 
-  const containers = useMemo(() => {
-    const matches = symbolsQ.data?.matches ?? [];
-    // Prefer type-ish; also keep top-level functions (no container).
-    const list = matches.filter((m) => {
-      if (isTypeIshKind(m.kind)) return true;
-      if (isContainerKind(m.kind) && !m.container) return true;
-      return false;
-    });
-    // Dedupe by path+name (first line wins).
-    const seen = new Set<string>();
-    const out: SymbolMatch[] = [];
-    for (const m of list) {
-      const k = `${m.path}\0${m.name}`;
-      if (seen.has(k)) continue;
-      seen.add(k);
-      out.push(m);
-    }
-    out.sort((a, b) => a.name.localeCompare(b.name) || a.path.localeCompare(b.path));
-    if (filter.trim() === "") return out;
-    return speedFilterItems(out, filter, (m) => `${m.name} ${m.path} ${m.kind}`).map(
-      (h) => h.item,
-    );
-  }, [symbolsQ.data, filter]);
+  // A list that is cut may not hold the symbol of the URL. That one is asked for by name and put first. It stays
+  // there while other rows are picked, so that the list does not move under the pointer.
+  const wanted = useMemo(
+    (): ContainerRef | null =>
+      urlSymbol ? { path: urlSymbol.path, name: urlSymbol.container ?? urlSymbol.name } : null,
+    [urlSymbol],
+  );
+  const [firstWanted] = useState(wanted);
+  const [asked, setAsked] = useState(firstWanted);
+  const missing = asked !== null && shownFilter === "" && !listed?.some((m) => sameRow(m, asked));
+  const askedQ = useQuery({
+    queryKey: ["browser", "symbol", repo, asked?.path, asked?.name] as const,
+    queryFn: ({ signal }) => fetchTopSymbols(repo, `${asked!.name} ${asked!.path}`, signal),
+    enabled: !!repo && missing,
+    staleTime: 60_000,
+    retry: false,
+  });
+  const askedRow = asked && missing ? askedQ.data?.matches.find((m) => sameRow(m, asked)) : undefined;
+  useEffect(() => {
+    if (!wanted || !listed || symbolsQ.isPlaceholderData || shownFilter !== "") return;
+    if (listed.some((m) => sameRow(m, wanted))) return;
+    setAsked((prev) => (prev && sameRow(prev, wanted) ? prev : wanted));
+  }, [wanted, listed, symbolsQ.isPlaceholderData, shownFilter]);
+
+  // On arrival from a link both answers are waited for, or the row put first would push the list down.
+  const listLoading =
+    symbolsQ.isLoading || (!!listed && missing && asked === firstWanted && askedQ.isLoading);
+
+  const containers = useMemo((): SymbolMatch[] => {
+    if (listLoading || !listed) return [];
+    return askedRow ? [askedRow, ...listed] : listed;
+  }, [listLoading, listed, askedRow]);
+
+  // File for members + source: the selected member and its container share it.
+  const filePath = urlSymbol?.path ?? null;
+  const fileQ = useQuery({
+    queryKey: ["file", repo, filePath, null] as const,
+    queryFn: () => fetchFile(repo, filePath as string),
+    enabled: !!repo && !!filePath,
+    staleTime: 60_000,
+  });
 
   // Active container: URL symbol if it is a container, else its .container parent.
   const selectedContainer = useMemo((): BrowserSymbolRef | null => {
@@ -148,16 +189,28 @@ export default function BrowserPage() {
     return { path: urlSymbol.path, name: urlSymbol.name, line: urlSymbol.line };
   }, [urlSymbol, containers]);
 
+  // The kind of the selected container: from its row, or from its file when a filter or the cap hides the row.
+  const selectedKind = useMemo((): string | null => {
+    if (!selectedContainer) return null;
+    const row = containers.find((c) => refMatches(selectedContainer, c));
+    if (row) return row.kind;
+    const inFile = (fileQ.data?.symbols ?? []).filter(
+      (s) =>
+        s.name === selectedContainer.name &&
+        (selectedContainer.line == null || s.line_start === selectedContainer.line),
+    );
+    return (inFile.find((s) => isTypeIshKind(s.kind)) ?? inFile[0])?.kind ?? null;
+  }, [selectedContainer, containers, fileQ.data]);
+
   // Selected member = URL symbol when it has a container or is a non-type in the members list.
   const selectedMember = useMemo((): BrowserSymbolRef | null => {
     if (!urlSymbol) return null;
     if (urlSymbol.container) return urlSymbol;
     // If URL is a type-ish container, no member yet.
-    const asContainer = containers.find((c) => refMatches(urlSymbol, c));
-    if (asContainer && isTypeIshKind(asContainer.kind)) return null;
+    if (isTypeIshKind(selectedKind)) return null;
     // Free function selected as both container+member.
     return urlSymbol;
-  }, [urlSymbol, containers]);
+  }, [urlSymbol, selectedKind]);
 
   const setSymbol = useCallback(
     (ref: BrowserSymbolRef | null) => {
@@ -165,15 +218,6 @@ export default function BrowserPage() {
     },
     [navigate, repo],
   );
-
-  // File for members + source (container path or member path).
-  const filePath = selectedMember?.path ?? selectedContainer?.path ?? null;
-  const fileQ = useQuery({
-    queryKey: ["file", repo, filePath, null] as const,
-    queryFn: () => fetchFile(repo, filePath as string),
-    enabled: !!repo && !!filePath,
-    staleTime: 60_000,
-  });
 
   const members = useMemo((): Symbol[] => {
     const syms = fileQ.data?.symbols ?? [];
@@ -247,9 +291,7 @@ export default function BrowserPage() {
     enabled:
       !!repo &&
       !!selectedContainer &&
-      isTypeIshKind(
-        containers.find((c) => refMatches(selectedContainer, c))?.kind ?? "class",
-      ),
+      isTypeIshKind(selectedKind ?? "class"),
     staleTime: 120_000,
     retry: false,
   });
@@ -337,12 +379,11 @@ export default function BrowserPage() {
       const next = Math.max(0, Math.min(members.length - 1, base + delta));
       const m = members[next];
       if (m) {
-        const contKind = containers.find((c) => refMatches(selectedContainer, c))?.kind ?? "";
         setSymbol({
           path: selectedContainer.path,
           name: m.name,
           line: m.line_start,
-          container: isTypeIshKind(contKind) ? selectedContainer.name : undefined,
+          container: isTypeIshKind(selectedKind) ? selectedContainer.name : undefined,
         });
       }
     }
@@ -373,11 +414,7 @@ export default function BrowserPage() {
           path: selectedContainer.path,
           name: m.name,
           line: m.line_start,
-          container: isTypeIshKind(
-            containers.find((c) => refMatches(selectedContainer, c))?.kind ?? "",
-          )
-            ? selectedContainer.name
-            : undefined,
+          container: isTypeIshKind(selectedKind) ? selectedContainer.name : undefined,
         });
         setFocusPane("source");
       }
@@ -428,6 +465,7 @@ export default function BrowserPage() {
     containers,
     members,
     selectedContainer,
+    selectedKind,
     selectedMember,
     setSymbol,
   ]);
@@ -450,17 +488,7 @@ export default function BrowserPage() {
             <kbd>Enter</kbd> drills.
           </span>
         }
-        actions={
-          <input
-            className="kbc-browser__filter"
-            type="search"
-            value={filter}
-            onChange={(e) => setFilter(e.target.value)}
-            placeholder="Filter containers…"
-            aria-label="filter containers"
-            data-kbc-browser-filter
-          />
-        }
+        actions={<FilterBox onFilter={setFilter} />}
       />
 
       <div className="kbc-browser__panes">
@@ -474,27 +502,30 @@ export default function BrowserPage() {
           onMouseDown={() => setFocusPane("containers")}
         >
           <h2 className="kbc-browser__pane-title">Containers / types</h2>
-          {symbolsQ.isLoading && (
-            <StateCard size="inline" kind="loading" title="Loading symbols…" />
-          )}
+          {listLoading && <LoadingRows rows={8} rowHeight="44px" label="Loading symbols" />}
           {symbolsQ.error && (
             <div className="kbc-browser__error">
               {(symbolsQ.error as Error).message}
             </div>
           )}
-          {!symbolsQ.isLoading && !symbolsQ.error && containers.length === 0 && (
+          {!listLoading && !symbolsQ.error && containers.length === 0 && (
             <EmptyState
               variant="rail"
               icon={<Icon.List />}
-              title="No containers"
+              title={shownFilter ? "No matches" : "No containers"}
               hint={
-                filter
-                  ? "Nothing matches the filter."
+                shownFilter
+                  ? `Nothing here matches “${shownFilter}”. The filter looks at names and paths.`
                   : "No type or top-level function symbols indexed (unsupported languages show no outline)."
               }
             />
           )}
-          <ul className="kbc-browser__list" role="listbox" aria-label="containers">
+          <ul
+            className="kbc-browser__list"
+            role="listbox"
+            aria-label="containers"
+            aria-busy={symbolsQ.isPlaceholderData}
+          >
             {containers.map((c) => {
               const active = refMatches(selectedContainer, c);
               return (
@@ -534,6 +565,12 @@ export default function BrowserPage() {
               );
             })}
           </ul>
+          {/* Under the rows, so that they do not move when it comes or goes. */}
+          {!listLoading && symbolsQ.data && symbolsQ.data.total > symbolsQ.data.matches.length && (
+            <div className="kbc-browser__muted" role="status" data-kbc-browser-cut>
+              {formatCount(symbolsQ.data.matches.length)} of {formatCount(symbolsQ.data.total)}. Type to narrow.
+            </div>
+          )}
           {selectedContainer && typesQ.data && (
             <div className="kbc-browser__types" data-kbc-browser-types>
               {typesQ.data.supertypes.length > 0 && (
@@ -619,15 +656,11 @@ export default function BrowserPage() {
                     data-kbc-browser-member={m.name}
                     aria-selected={active}
                     onClick={() => {
-                      const contKind =
-                        containers.find((c) =>
-                          refMatches(selectedContainer, c),
-                        )?.kind ?? "";
                       setSymbol({
                         path: selectedContainer!.path,
                         name: m.name,
                         line: m.line_start,
-                        container: isTypeIshKind(contKind)
+                        container: isTypeIshKind(selectedKind)
                           ? selectedContainer!.name
                           : undefined,
                       });
