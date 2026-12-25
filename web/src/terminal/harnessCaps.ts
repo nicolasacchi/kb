@@ -19,31 +19,86 @@ export type HarnessCaps = {
   bangShell: boolean;
 };
 
-const TABLE: Record<string, HarnessCaps & { name: string }> = {
-  claude: { conversation: true, backgroundGuard: true, expandKey: true, bangShell: true, name: "Claude" },
-  omp: { conversation: true, backgroundGuard: false, expandKey: false, bangShell: true, name: "omp" },
+interface Row extends HarnessCaps {
+  name: string;
+  /**
+   * Its full-screen renderer keeps the prompt at the bottom of the screen, as the classic one does, so the
+   * Conversation view can lie over the rows above it. The view itself reads the session's file, never the
+   * screen. omp pins its input, approvals and questions there; nothing in this repo says the same of Claude.
+   */
+  fullscreenPromptBelow: boolean;
+  /**
+   * What it does with a message that is entered while it works. omp's own docs say it (Enter steers the running
+   * turn, setting `steeringTarget`). Null: nothing in this repo says it.
+   */
+  whileWorking: string | null;
+}
+
+const TABLE: Record<string, Row> = {
+  claude: { conversation: true, backgroundGuard: true, expandKey: true, bangShell: true, name: "Claude", fullscreenPromptBelow: false, whileWorking: null },
+  omp: { conversation: true, backgroundGuard: false, expandKey: false, bangShell: true, name: "omp", fullscreenPromptBelow: true, whileWorking: "It takes the message into the running turn, unless you set that otherwise in omp." },
 };
 
-const UNKNOWN: HarnessCaps & { name: string } = { conversation: false, backgroundGuard: false, expandKey: false, bangShell: false, name: "The agent" };
+const UNKNOWN: Row = { conversation: false, backgroundGuard: false, expandKey: false, bangShell: false, name: "The agent", fullscreenPromptBelow: false, whileWorking: null };
 
-function row(harness: string): HarnessCaps & { name: string } {
+function row(harness: string): Row {
   return Object.prototype.hasOwnProperty.call(TABLE, harness) ? TABLE[harness] : UNKNOWN;
 }
 
 /**
- * `renderer` (FSR2) is the terminal's own renderer: a `"fullscreen"` Claude
- * runs on the alternate screen, where the prompt is not a box at the bottom
- * the Conversation view can leave visible, so it is not offered there.
- * Everything else (classic, absent) is the harness row.
+ * `renderer` (FSR2) is the terminal's own renderer. On the alternate screen of
+ * a `"fullscreen"` one the Conversation view is offered only where it can leave
+ * the prompt visible. Everything else (classic, absent) is the harness row.
  */
 export function harnessCaps(harness: string, renderer?: "classic" | "fullscreen"): HarnessCaps {
-  const { conversation, backgroundGuard, expandKey, bangShell } = row(harness);
-  return { conversation: conversation && renderer !== "fullscreen", backgroundGuard, expandKey, bangShell };
+  const { conversation, backgroundGuard, expandKey, bangShell, fullscreenPromptBelow } = row(harness);
+  return { conversation: conversation && (renderer !== "fullscreen" || fullscreenPromptBelow), backgroundGuard, expandKey, bangShell };
+}
+
+/**
+ * The alternate screen of this terminal is the agent's own, with its prompt at the bottom: the Conversation
+ * view lies over it as over the normal screen. False: a program on it has covered the agent.
+ */
+export function agentOnAltScreen(harness: string, renderer?: "classic" | "fullscreen"): boolean {
+  return renderer === "fullscreen" && harnessCaps(harness, renderer).conversation;
+}
+
+/** What Find says when it opens over an agent that keeps its history to itself: why it sees only the screen. */
+export function findScreenNote(harness: string): string {
+  const note = `Find sees only this screen: ${agentName(harness)} scrolls its own history.`;
+  return agentOnAltScreen(harness, "fullscreen") ? `${note} Open the Conversation to search all of it.` : note;
+}
+
+/** The same for the phone's Read, which then has nothing to open. */
+export function readScreenNote(harness: string): string {
+  const note = `Read has no history here: ${agentName(harness)} scrolls its own.`;
+  return agentOnAltScreen(harness, "fullscreen") ? `${note} Open the Conversation to read it all.` : note;
+}
+
+/**
+ * The commands that open no menu and ask nothing: they can be sent without the terminal on show. A command
+ * that is not here may open one, whatever it is.
+ */
+const PLAIN_COMMANDS: Readonly<Record<string, readonly string[]>> = {
+  claude: ["/clear", "/compact", "/init", "/review"],
+  omp: ["/compact", "/kb-context", "/kb-desk", "/kb-distill", "/kb-slate", "/new", "/retry"],
+};
+
+/** `text` is one of those commands, with or without arguments, on one line. */
+export function isPlainCommand(harness: string, text: string): boolean {
+  const line = text.trim();
+  if (/[\r\n]/.test(line) || !Object.prototype.hasOwnProperty.call(PLAIN_COMMANDS, harness)) return false;
+  return PLAIN_COMMANDS[harness].includes(line.split(/\s/, 1)[0]);
 }
 
 /** The name the UI uses for the running agent. */
 export function agentName(harness: string): string {
   return row(harness).name;
+}
+
+/** What the harness does with a message that arrives while it works, or null when that is not known. */
+export function takesWhileWorking(harness: string): string | null {
+  return row(harness).whileWorking;
 }
 
 /** Why the Conversation view is unavailable in a full-screen Claude (the More row's reason). */

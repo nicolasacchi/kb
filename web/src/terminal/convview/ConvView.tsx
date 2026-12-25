@@ -46,6 +46,7 @@ import { ConvSubagents } from "./ConvSubagents";
 import { ConvViewDivider } from "./ConvViewDivider";
 import { ConvViewFind } from "./ConvViewFind";
 import { ConvViewList, type ConvListHandle, type ConvPlace } from "./ConvViewList";
+import { ConvWriting, LiveNowClock } from "./ConvWriting";
 import { ReaderHead } from "./ReaderHead";
 import { conversationMarkdown, copiedConversationText } from "./convCopy";
 import { countByKind, groupTurns, KIND_CHIPS, kindLabel, type ChipKind } from "./convKinds";
@@ -57,10 +58,12 @@ import { EMPTY_CTX, type LinkCtx } from "./convLinks";
 import { useConvCodeReader } from "./useConvCodeReader";
 import { STALLED_LABEL, STALLED_TITLE } from "../../lib/liveSessionLanes";
 import {
+  askingFooter,
   blockedFooter,
   chipCount,
   CONV_COMPACT_BELOW_PX,
   footerKind,
+  answerText,
   captureFailure,
   isWorkingRow,
   statesFromPrefs,
@@ -73,11 +76,13 @@ import { prefs, useConvViewPrefs } from "./convViewPrefs";
 import { TERM_FONT_FAMILY } from "../fonts";
 import { useConvTheme } from "./convTheme";
 import { heldCount } from "./mergeTurns";
+import { SaveAnswerSheet, type AnswerToSave } from "./save/SaveAnswerSheet";
+import { ConvSaveContext } from "./save/saveContext";
 import { blockTurns } from "./convRows";
 import { goToNewText, newSince, newText, reportReader, sinceText, useVisit } from "../looked";
 import { mergeTail, newestHeldId, reuseTail, type MergedTail } from "./mergeTail";
 import { ConvProvisionalContext } from "./tailContext";
-import { gapLine, TAIL_BANNER, tailFooterText } from "./tailText";
+import { FIRST_ANSWER, gapLine, liveNow, TAIL_BANNER, tailFooterText } from "./tailText";
 import "./convview.css";
 import "./convphone.css";
 
@@ -117,6 +122,11 @@ export interface ConvViewProps {
    * with its "Text size and copy" row, no divider (the phone's strip is always the prompt box floor).
    */
   phone?: boolean;
+  /**
+   * The view is the whole pane and no terminal is under it (`convfirst/ConvPanel.tsx`): there is nothing to close
+   * it for, so it has no Close, no full-screen switch and no Esc, and a click keeps the keyboard in it.
+   */
+  alone?: boolean;
   /** Desktop: what the divider sets (the strip in rows, one row in px, the tallest strip). */
   stripRows?: number;
   cellPx?: number;
@@ -214,6 +224,7 @@ function useNow(everyMs: number): number {
 export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function ConvView(props, ref): ReactElement {
   const { sid, termId, onClose, onFocusTerm } = props;
   const phone = props.phone === true;
+  const alone = props.alone === true;
   const full = props.full === true;
   const collapsed = props.collapsed ?? null;
   const compact = phone && collapsed === null && props.height < CONV_COMPACT_BELOW_PX;
@@ -277,8 +288,8 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
   const tail = useConvTail(termId, sid, {
     open: true,
     working,
-    // A finished turn no capture holds (stale, or a refused capture) is read once, without a poll.
-    catchUp: kind === "stale" || kind === "capture-refused",
+    // A finished turn no capture holds (stale, a refused capture, or none so far) is read once, without a poll.
+    catchUp: kind === "stale" || kind === "capture-refused" || captureGen === "",
     ready: turns.value !== undefined,
     after: heldNewest,
   });
@@ -289,6 +300,12 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
     return m;
   }, [captured, tail.result, sid]);
   const tailOn = tail.state === "ok" && tail.result !== undefined;
+  // LIVEWORDS: the message being written, which no transcript holds yet, and what a working agent does now.
+  const { writing } = tail;
+  const doing = useMemo(
+    () => (kind === "working" ? liveNow(tail.result, writing, live?.since_unix, tail.receivedAt) : null),
+    [kind, tail.result, writing, live?.since_unix, tail.receivedAt],
+  );
   const liveTurns = useMemo(() => [...merged.replacements.values(), ...merged.turns], [merged]);
   const grouped = useMemo(() => {
     if (merged.turns.length === 0 && merged.replacements.size === 0) return groupTurns(captured);
@@ -298,7 +315,8 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
   // place) or the newest captured one. An older window loaded above moves nothing, nor does an idle poll.
   const endRev = useRef(0);
   const newestCaptured = captured[captured.length - 1];
-  const followRev = useMemo(() => (endRev.current += 1), [merged, newestCaptured]);
+  const words = writing?.blocks;
+  const followRev = useMemo(() => (endRev.current += 1), [merged, newestCaptured, words]);
   const counts = useMemo(() => countByKind(grouped.blocks), [grouped.blocks]);
 
   const dispatchOn = useDispatchEnabled();
@@ -415,6 +433,7 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
     // Keys in the find input are the find's own (its Esc closes find first).
     if (t.tagName === "INPUT" || t.tagName === "TEXTAREA") return;
     if (e.key === "Escape") {
+      if (alone) return;
       e.preventDefault();
       e.stopPropagation();
       onClose();
@@ -453,6 +472,7 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
     : undefined;
 
   const onMouseUp = (): void => {
+    if (alone) return;
     const sel = window.getSelection();
     if (sel && !sel.isCollapsed) return;
     const a = document.activeElement;
@@ -467,7 +487,8 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
       return;
     }
     void copyTextOk(all.text).then((ok) => {
-      if (ok) toast.ok(copiedConversationText(all.turns, { older: canLoadOlder, newer: merged.gap, unfinished: merged.provisionalId !== undefined }));
+      const unfinished = merged.provisionalId !== undefined || writing !== undefined;
+      if (ok) toast.ok(copiedConversationText(all.turns, { older: canLoadOlder, newer: merged.gap, unfinished }));
     });
   };
 
@@ -533,8 +554,18 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
   const last = shownTurns.length - 1;
   const newest = last < 0 ? undefined : shownTurns[last];
   const seen = newest !== undefined && newest.id === merged.provisionalId ? shownTurns[last - 1] : newest;
-  const newestId =
-    seen === undefined || (!captured.includes(seen) && tail.result?.turns.some((t) => t.id === seen.id && !t.stable) === true) ? null : seen.id;
+  const ownId = (turn: Turn): string | null =>
+    !captured.includes(turn) && tail.result?.turns.some((t) => t.id === turn.id && !t.stable) === true ? null : turn.id;
+  const newestId = seen === undefined ? null : ownId(seen);
+  // "Save to kb": the answer as it was when it was pressed. The callback keeps its identity, so no row renders for it.
+  const [saving, setSaving] = useState<AnswerToSave | null>(null);
+  const ownIdRef = useRef(ownId);
+  ownIdRef.current = ownId;
+  const onSave = useCallback(
+    (turn: Turn): void => setSaving({ text: answerText(turn), turnId: ownIdRef.current(turn), ts: turn.ts }),
+    [],
+  );
+  const endSaving = useCallback((): void => setSaving(null), []);
   const reads = collapsed === null;
   useEffect(() => (reads ? () => reportReader(termId, null) : undefined), [reads, termId]);
   useEffect(() => {
@@ -549,10 +580,10 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
   }, [reads, termId, newest, newestId, placePending, atEnd]);
 
   const failed = turns.query.isError;
-  const empty = !failed && !turns.query.isPending && grouped.blocks.length === 0;
+  const empty = !failed && !turns.query.isPending && grouped.blocks.length === 0 && writing === undefined;
 
   let footerText: string;
-  if (kind === "blocked") footerText = blockedFooter(props.harness);
+  if (kind === "blocked") footerText = alone ? askingFooter(props.harness) : blockedFooter(props.harness);
   else if (kind === "working") footerText = live?.last_line ? `In progress: ${live.last_line}` : "In progress";
   else if (kind === "stalled") footerText = `${STALLED_LABEL} ${live?.last_line ?? ""}`.trim();
   else if (kind === "capture-refused") footerText = captureFailureText(capFail ?? { state: "failed" }, captureGen, now);
@@ -560,8 +591,16 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
   footerText = tailFooterText(kind, footerText, tailOn && tail.result ? { asOfUnix: tail.result.asOfUnix } : null, working, Date.now());
   // PHUICONV: the phone's footer is ONE line; the long wording (live capture may be off, the stalled
   // explanation) moves to title and aria-label so nothing it said is lost.
+  // An age that counts is text on the page only: a name that changed every second would be read out.
   const footerFull =
-    kind === "idle" || kind === "stale" ? `${footerText}. ${LIVE_CAPTURE_HINT}` : kind === "stalled" ? `${footerText}. ${STALLED_TITLE}` : footerText;
+    doing !== null
+      ? doing.what
+      : kind === "idle" || kind === "stale"
+        ? `${footerText}. ${LIVE_CAPTURE_HINT}`
+        : kind === "stalled"
+          ? `${footerText}. ${STALLED_TITLE}`
+          : footerText;
+  const footerLine = doing === null ? footerText : <LiveNowClock now={doing} receivedAt={tail.receivedAt} />;
 
   const chips = (
     <div className="kb-convview__chips" role="group" aria-label="Show by kind" key="chips">
@@ -711,7 +750,7 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
   // Collapsed, the tools are out of sight but mounted: an open find keeps its query.
   const bar = phone ? (
     <>
-      {close}
+      {alone ? null : close}
       {why}
       <div className="kb-convview__tools" hidden={collapsed !== null}>
         {chips}
@@ -754,17 +793,19 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
         </div>
         {copyConversation}
       </div>
-      <div className="kb-convview__group kb-convview__group--window" role="group" aria-label="Window">
-        <BarButton
-          id="convview-full"
-          label={full ? "Show in the pane" : "Full screen"}
-          title={full ? "Show the conversation in the pane, under the title bar" : "Read the conversation full screen"}
-          glyph={full ? "Collapse" : "Expand"}
-          phone={false}
-          onClick={() => props.onFull?.(!full)}
-        />
-        {close}
-      </div>
+      {alone ? null : (
+        <div className="kb-convview__group kb-convview__group--window" role="group" aria-label="Window">
+          <BarButton
+            id="convview-full"
+            label={full ? "Show in the pane" : "Full screen"}
+            title={full ? "Show the conversation in the pane, under the title bar" : "Read the conversation full screen"}
+            glyph={full ? "Collapse" : "Expand"}
+            phone={false}
+            onClick={() => props.onFull?.(!full)}
+          />
+          {close}
+        </div>
+      )}
     </>
   );
 
@@ -842,17 +883,19 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
           ) : null}
           {empty ? (
             <p className="kb-convview__note kb-convview__empty" data-testid="convview-empty">
-              No turns captured yet.
+              {working ? FIRST_ANSWER : "No turns captured yet."}
             </p>
           ) : null}
           <ConvProvisionalContext.Provider value={merged.provisionalId ?? null}>
+          <ConvSaveContext.Provider value={onSave}>
           <ConvViewList
             ref={listRef}
             harness={props.harness}
             blocks={grouped.blocks}
             hiddenSubagent={grouped.hiddenSubagentTurns}
             visibleCount={grouped.visibleTurns}
-            total={total}
+            // Before the first capture every turn is the tail's.
+            total={total === 0 ? grouped.visibleTurns : total}
             canLoadOlder={canLoadOlder}
             loadingOlder={loadingOlder}
             onLoadOlder={onLoadOlder}
@@ -867,8 +910,10 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
             onAtEnd={setAtEnd}
             onOwnScroll={stopSeeking}
             foldWork={stored.foldWork}
-            {...(tailOn ? { followKey: String(followRev) } : {})}
+            {...(tailOn || writing ? { followKey: String(followRev) } : {})}
+            writing={writing ? <ConvWriting blocks={writing.blocks} cut={writing.cut} states={states} linkCtx={linkCtx} /> : null}
           />
+          </ConvSaveContext.Provider>
           </ConvProvisionalContext.Provider>
           {merged.gap ? (
             <p className="kb-convview__note" data-testid="convview-tail-gap" role="status">
@@ -913,7 +958,7 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
                   <Icon.Clock width={14} height={14} aria-hidden="true" focusable={false} />
                 )}
               </span>
-              <span className="kb-convview__foottext">{footerText}</span>
+              <span className="kb-convview__foottext">{footerLine}</span>
               <button
                 type="button"
                 className="kb-convview__footinfo"
@@ -936,7 +981,7 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
                 {...(tailOn ? { "data-tail": "on" } : {})}
                 title={kind === "stalled" ? STALLED_TITLE : undefined}
               >
-                {footerText}
+                {footerLine}
                 {kind === "idle" || kind === "stale" ? <span className="kb-convview__hintcap">. {LIVE_CAPTURE_HINT}</span> : null}
               </p>
               {toLine}
@@ -970,5 +1015,19 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
     </ConvPhoneContext.Provider>
   );
   // TURNSLIM: a truncated tool result opens by reading its one turn in the full shape.
-  return <ConvFullContext.Provider value={turns.loadFull}>{view}</ConvFullContext.Provider>;
+  return (
+    <>
+      <ConvFullContext.Provider value={turns.loadFull}>{view}</ConvFullContext.Provider>
+      {saving !== null ? (
+        <SaveAnswerSheet
+          answer={saving}
+          sid={sid}
+          liveName={live?.name ?? live?.title}
+          liveProject={live?.project}
+          phone={phone}
+          onClose={endSaving}
+        />
+      ) : null}
+    </>
+  );
 }));

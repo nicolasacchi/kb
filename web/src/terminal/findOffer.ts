@@ -19,6 +19,11 @@ export function offerFind(id: string, text: string): void {
   offer = { id, text, timer: window.setTimeout(forget, FIND_OFFER_MS) };
 }
 
+/** A text waits for the Find of terminal `id`. It is not taken. */
+export function findOffered(id: string): boolean {
+  return offer !== null && offer.id === id;
+}
+
 /** The text the Find of terminal `id` starts with, once; null when there is none. */
 export function takeFind(id: string): string | null {
   if (offer === null || offer.id !== id) return null;

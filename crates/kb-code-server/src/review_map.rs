@@ -504,7 +504,7 @@ pub async fn review_map_route(
     let repo_name = review.repo.clone();
     let ps_number = ps.ps_number;
 
-    let out = tokio::task::spawn_blocking(move || {
+    let out = crate::exec::spawn_blocking(move || {
         let files = files_changed(&root, &base, &tip)?;
         build_map_sync(&store, repo_id, id, &repo_name, ps_number, &files)
     })
@@ -532,7 +532,7 @@ pub async fn review_reading_order_route(
     let repo_name = review.repo.clone();
     let ps_number = ps.ps_number;
 
-    let out = tokio::task::spawn_blocking(move || {
+    let out = crate::exec::spawn_blocking(move || {
         let files = files_changed(&root, &base, &tip)?;
         build_order_sync(&store, repo_id, id, &repo_name, ps_number, &files)
     })

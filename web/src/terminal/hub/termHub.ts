@@ -21,7 +21,7 @@ import { runOf, type RunState, type TermActivity, type TitleSource } from "./run
 export type HubTier = "needs" | "pinned" | "working" | "idle" | "ended";
 
 export interface HubRow {
-  term: TermRow;
+  term: WholeTermRow;
   /** The live-status row whose `session_id` equals the term's; null when unbound or absent. */
   live: LiveStatusRow | null;
   tier: HubTier;
@@ -84,18 +84,28 @@ export const HUB_PATH = "/terminals";
  */
 export const UNPLACED_PROJECT = "Not answering";
 
+/** A `TermRow` whose runner facts are made whole ("" and 0 stand for "not known"); see `coerceTermFacts`. */
+export type WholeTermRow = Omit<TermRow, "harness" | "cwd" | "started_unix" | "pane_pid" | "cols" | "rows"> & {
+  harness: string;
+  cwd: string;
+  started_unix: number;
+  pane_pid: number;
+  cols: number;
+  rows: number;
+};
+
 /**
  * The daemon lists a terminal whose holder does not answer with EVERY runner
  * fact null (`harness`, `cwd`, `started_unix`, `pane_pid`, `cols`, `rows`),
  * whatever `TermRow` says. This is the row with those as ""/0, so nothing
  * downstream meets a null; a complete row is returned as it is.
  */
-export function coerceTermFacts(term: TermRow): TermRow {
+export function coerceTermFacts(term: TermRow): WholeTermRow {
   const t: Record<"harness" | "cwd" | "started_unix" | "pane_pid" | "cols" | "rows", unknown> = term;
   const str = (v: unknown): v is string => typeof v === "string";
   const num = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
   if (str(t.harness) && str(t.cwd) && num(t.started_unix) && num(t.pane_pid) && num(t.cols) && num(t.rows)) {
-    return term;
+    return term as WholeTermRow;
   }
   return {
     ...term,
@@ -139,11 +149,19 @@ const TIER_RANK: Readonly<Record<HubTier, number>> = {
   ended: 4,
 };
 
-/** Basename of a directory, "/" for the root. */
-export function cwdProject(cwd: string): string {
-  // `listTerms` already fills a stale row's null cwd with "" (normalizeTermRow);
-  // this guard keeps a row from any other source from crashing every page.
-  if (typeof cwd !== "string") return "/";
+/** The word for a runner fact that is not known (a stale holder reports every fact as null). */
+export const UNKNOWN_FACT = "unknown";
+
+/** The harness word to show: the runner's, or "unknown" when it reported none. */
+export function termHarness(term: Pick<TermRow, "harness">): string {
+  return typeof term.harness === "string" && term.harness !== "" ? term.harness : UNKNOWN_FACT;
+}
+
+/** Basename of a directory, "/" for the root, "unknown" when the runner reported none. */
+export function cwdProject(cwd: string | null | undefined): string {
+  // A stale row's cwd is null and stays null (the wire type says so); a
+  // non-string from any other source must not crash every page either.
+  if (typeof cwd !== "string") return UNKNOWN_FACT;
   const parts = cwd.split("/").filter((p) => p !== "");
   return parts.length === 0 ? "/" : parts[parts.length - 1];
 }
@@ -186,9 +204,10 @@ export function joinHub(
     const label = term.label || own(prefs.labels, term.id) || null;
     const pinned = term.pinned === true || prefs.pins.has(term.id);
     const project = isUnplaced(term) ? UNPLACED_PROJECT : cwdProject(term.cwd);
-    // Ended, for every surface and every reading of the row = the pane died or its holder does
-    // not answer. `tier === "ended"` holds exactly when `run === "ended"`.
-    const ended = term.pane_dead || term.stale;
+    // Ended, for every surface and every reading of the row = the pane died, its holder does
+    // not answer, or it carries an `ended` fact (BPH-S3: a paused one has no pane).
+    // `tier === "ended"` holds exactly when `run === "ended"`.
+    const ended = term.pane_dead || term.stale || term.ended !== undefined;
     const tier = tierOf(term, lv, pinned, ended);
     const run = runOf({
       paneDead: ended,
@@ -231,8 +250,11 @@ function cmpRows(a: HubRow, b: HubRow): number {
     c = (a.needsSince ?? 0) - (b.needsSince ?? 0); // oldest block first
   } else if (a.tier === "pinned") {
     c = cmpStr(a.label ?? "", b.label ?? "");
+  } else if (a.tier === "ended") {
+    // BPH-S3: ended rows read newest-ended first; a row with no `ended` fact falls back to its start time.
+    c = (b.term.ended?.at_unix ?? b.term.started_unix ?? 0) - (a.term.ended?.at_unix ?? a.term.started_unix ?? 0);
   } else {
-    c = b.term.started_unix - a.term.started_unix; // newest first
+    c = (b.term.started_unix ?? 0) - (a.term.started_unix ?? 0); // newest first
   }
   if (c !== 0) return c;
   return cmpStr(a.term.id, b.term.id);
@@ -266,7 +288,7 @@ export function hubFilterOptions(rows: readonly HubRow[]): {
   const uniq = (xs: string[]): string[] => [...new Set(xs.filter((x) => x !== ""))].sort(cmpStr);
   return {
     projects: uniq(rows.map((r) => r.project)),
-    harnesses: uniq(rows.map((r) => r.term.harness)),
+    harnesses: uniq(rows.map((r) => r.term.harness ?? "")),
   };
 }
 

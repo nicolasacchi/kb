@@ -48,7 +48,9 @@ import { useTouchGuard } from "../useScrollPin";
 import { useTermRail } from "../rail/context";
 import { useIdLinkDispatch } from "../useIdLinkGate";
 import { usePhoneConvView, type PhoneConvTerm } from "./usePhoneConvView";
+import { useVisualHeight } from "./useVisualHeight";
 import { altStateOf } from "../altState";
+import { findScreenNote, readScreenNote } from "../harnessCaps";
 import "./phone.css";
 
 const NO_CHIPS: StatusChip[] = [];
@@ -56,6 +58,10 @@ const NO_CHIPS: StatusChip[] = [];
 /** How long a Full tap waits for the browser to enter full screen before saying it did not. */
 const FULLSCREEN_GRACE_MS = 1500;
 const FULLSCREEN_FAILED = "Full screen is not available here.";
+/** Why Read did not open: another program lies over the agent. */
+const READ_COVERED = "Read is unavailable in a full-screen program";
+/** How long the note about Read or Find on the alternate screen stays: long enough to read two sentences. */
+const ALT_NOTE_MS = 6000;
 
 export type PhoneMode = "watch" | "read";
 
@@ -101,7 +107,7 @@ export interface PhoneStream {
 export interface PhoneTerminalProps {
   /** The harness name the title row shows (default "Terminal"). */
   harness?: string;
-  /** FSR2: this terminal's renderer; a `"fullscreen"` Claude has no Conversation view. */
+  /** FSR2: this terminal's renderer; a `"fullscreen"` Claude has no Conversation view, a `"fullscreen"` omp has. */
   renderer?: "fullscreen";
   term: PhoneTerm | null;
   profile: PhoneProfile | null;
@@ -134,6 +140,10 @@ export interface PhoneTerminalProps {
   onRequestEnd?: () => void;
   /** PHUI-TERM: rows the host adds to the More sheet. */
   menuItems?: MoreItem[];
+  /** The More sheet's rows about which view the terminal has. */
+  viewItems?: readonly MoreItem[];
+  /** The Conversation icon leaves for the conversation alone, instead of opening the view over the terminal. */
+  onConversation?: () => void;
   /** TERMEXPAND: the More sheet's Expand output row (absent when the harness does not offer it). */
   expand?: { state: ExpandState; send: () => boolean };
   /** PHUI-TERM: the bound session is blocked on the operator (the panel reads the live-status beat). */
@@ -342,11 +352,12 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
   // SCROLLPIN: a drag that starts on the chrome never scrolls or rubber-bands the page.
   useTouchGuard(root);
   // The Conversation view (sid, harness and terminal id come from the shell's rail context).
+  const agent = rail.harness || harness || "";
   const conv = usePhoneConvView({
     term: term as unknown as PhoneConvTerm | null,
     watch,
     mode,
-    harness: rail.harness || harness || "",
+    harness: agent,
     renderer: props.renderer,
     termId: rail.termId,
     sid: rail.sid || undefined,
@@ -358,23 +369,28 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
   // say so after a short grace instead of failing silently.
   const [fsNote, setFsNote] = useState<string | null>(null);
   // ALTSCREEN1: Read walks the normal screen's buffer, which a full-screen program is covering. Say so, do not
-  // open a stale transcript. The note clears itself.
-  const [altNote, setAltNote] = useState(false);
+  // open a stale transcript. FSR2: an agent that is full screen itself is named, with where its history is; Find
+  // then says the same as it opens. The note clears itself.
+  const [altNote, setAltNote] = useState<string | null>(null);
   useEffect(() => {
-    if (!altNote) return;
-    const id = window.setTimeout(() => setAltNote(false), 4000);
+    if (altNote === null) return;
+    const id = window.setTimeout(() => setAltNote(null), ALT_NOTE_MS);
     return () => window.clearTimeout(id);
   }, [altNote]);
+  const ownScreen = props.renderer === "fullscreen";
   const requestMode = useCallback(
     (m: PhoneMode): void => {
       if (m === "read" && altStateOf(termRef.current).alt) {
-        setAltNote(true);
+        setAltNote(ownScreen ? readScreenNote(agent) : READ_COVERED);
         return;
       }
       onMode(m);
     },
-    [onMode],
+    [onMode, ownScreen, agent],
   );
+  useEffect(() => {
+    if (findOpen && ownScreen && altStateOf(termRef.current).alt) setAltNote(findScreenNote(agent));
+  }, [findOpen, ownScreen, agent]);
   const readAltState = useCallback(() => altStateOf(termRef.current), []);
   const sendAlt = useCallback((bytes: string): void => void sendInput?.(bytes), [sendInput]);
   const fsOnRef = useRef(false);
@@ -534,24 +550,7 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
   }, [term, wrap, font, mode, refresh, measureCrop]);
 
   // Keyboard never resizes the pty: lay out from the visual viewport only.
-  useEffect(() => {
-    const vv = typeof window === "undefined" ? undefined : window.visualViewport;
-    if (!vv || !viewport) return;
-    const root = viewport.closest<HTMLElement>("[data-kb-term-root]");
-    if (!root) return;
-    const sync = (): void => {
-      // Less what the sheet draws above the root (its handle): the dock's last row then ends at the keyboard.
-      root.style.setProperty("--kb-term-vvh", `${Math.round(vv.height) - root.offsetTop}px`);
-    };
-    sync();
-    vv.addEventListener("resize", sync);
-    vv.addEventListener("scroll", sync);
-    return () => {
-      vv.removeEventListener("resize", sync);
-      vv.removeEventListener("scroll", sync);
-      root.style.removeProperty("--kb-term-vvh");
-    };
-  }, [viewport]);
+  useVisualHeight(root);
 
   // T18 — what "Fit to phone" fills: the wrapper's visible width and the Watch
   // area's allocated height, over the cell xterm renders at the phone's own font
@@ -588,16 +587,18 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
           binding,
           mode,
           onMode: requestMode,
-          conversation: conv.offered
-            ? {
-                open: conv.open,
-                toggle: () => {
-                  // The view lies over the live terminal: from Read mode the icon goes there first.
-                  if (mode === "read") onMode("watch");
-                  conv.toggle();
-                },
-              }
-            : undefined,
+          conversation: props.onConversation
+            ? { open: false, toggle: props.onConversation }
+            : conv.offered
+              ? {
+                  open: conv.open,
+                  toggle: () => {
+                    // The view lies over the live terminal: from Read mode the icon goes there first.
+                    if (mode === "read") onMode("watch");
+                    conv.toggle();
+                  },
+                }
+              : undefined,
           moreOpen,
           onMore: () => (moreOpen ? closeMore() : openMore()),
           moreRef: moreBtn,
@@ -605,9 +606,9 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
         }}
       />
       <div className="kb-term-phone__watch" hidden={mode === "read"} ref={setWatch}>
-        {altNote ? (
+        {altNote !== null ? (
           <span className="kb-term-phone__crop kb-term-phone__note" data-testid="kb-term-phone-alt-note" role="status">
-            Read is unavailable in a full-screen program
+            {altNote}
           </span>
         ) : null}
         {fsNote !== null ? (
@@ -720,6 +721,7 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
           // In full screen only this root is on screen, and the panels are outside it.
           onPanels={openPanels && !fs.on ? panelsFromMore : undefined}
           onRequestEnd={onRequestEnd}
+          viewItems={props.viewItems}
           menuItems={menuItems}
           expand={expand}
         />

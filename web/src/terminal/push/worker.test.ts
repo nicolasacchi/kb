@@ -1,0 +1,120 @@
+// The service worker as the browser runs it: its file, with a stand-in for its global scope.
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+// Node's fs via `process.getBuiltinModule`, typed by hand: web/ carries no Node typings, and Vite does not import
+// a file of the public folder.
+const node = globalThis as unknown as { process: { getBuiltinModule(name: string): unknown } };
+const fs = node.process.getBuiltinModule("node:fs") as { readFileSync(url: URL, enc: "utf8"): string };
+const source = fs.readFileSync(new URL("../../../public/push-sw.js", import.meta.url), "utf8");
+
+const CHROME = "Mozilla/5.0 (Linux; Android 15) Chrome/150.0 Mobile Safari/537.36";
+const SAFARI = "Mozilla/5.0 (iPhone; CPU iPhone OS 20_0 like Mac OS X) Version/20.0 Mobile Safari/604.1";
+
+interface Page {
+  url: string;
+  visibilityState: "visible" | "hidden";
+  focused: boolean;
+  focus: () => Promise<void>;
+  postMessage: (m: unknown) => void;
+}
+const page = (url: string, on = false): Page => ({
+  url: `https://kb.test${url}`,
+  visibilityState: on ? "visible" : "hidden",
+  focused: on,
+  focus: vi.fn(async () => undefined),
+  postMessage: vi.fn(),
+});
+
+let pages: Page[];
+let userAgent: string;
+const showNotification = vi.fn(async (_title: string, _options: Record<string, unknown>) => undefined);
+const openWindow = vi.fn(async (_url: string) => undefined);
+
+function start(): (type: string, event: Record<string, unknown>) => Promise<unknown> {
+  const on = new Map<string, (e: Record<string, unknown>) => void>();
+  const self = {
+    addEventListener: (type: string, fn: (e: Record<string, unknown>) => void) => on.set(type, fn),
+    navigator: { userAgent },
+    clients: { matchAll: async () => pages, openWindow },
+    registration: { showNotification },
+  };
+  new Function("self", source)(self);
+  return async (type, event) => {
+    let done: unknown;
+    on.get(type)!({ ...event, waitUntil: (p: unknown) => (done = p) });
+    await done;
+  };
+}
+const push = (message: unknown): Promise<unknown> => start()("push", { data: { json: () => message } });
+const tap = (term: string | null): Promise<unknown> =>
+  start()("notificationclick", { notification: { close: vi.fn(), data: { term } } });
+
+beforeEach(() => {
+  pages = [];
+  userAgent = CHROME;
+  showNotification.mockClear();
+  openWindow.mockClear();
+});
+
+describe("a push message", () => {
+  it.each([
+    ["asks", "Synthetic task needs you"],
+    ["finished", "Synthetic task finished its turn"],
+  ])("%s is one notification per terminal, by its name", async (kind, title) => {
+    await push({ v: 1, kind, term: "t1", name: "Synthetic task", project: "demo" });
+    expect(showNotification).toHaveBeenCalledTimes(1);
+    expect(showNotification.mock.calls[0][0]).toBe(title);
+    expect(showNotification.mock.calls[0][1]).toMatchObject({ body: "demo", tag: "kb-term-t1", data: { term: "t1" } });
+  });
+
+  it("a page in use says it itself, except where a browser wants every message shown", async () => {
+    pages = [page("/terminals", true)];
+    const asks = { v: 1, kind: "asks", term: "t1", name: "n", project: "p" };
+    await push(asks);
+    expect(showNotification).not.toHaveBeenCalled();
+    userAgent = SAFARI;
+    await push(asks);
+    expect(showNotification).toHaveBeenCalledTimes(1);
+  });
+
+  it("a page in the background does not, and a test always shows", async () => {
+    pages = [page("/terminals")];
+    await push({ v: 1, kind: "asks", term: "t1", name: "n", project: "p" });
+    pages = [page("/settings", true)];
+    await push({ v: 1, kind: "test", name: "", project: "" });
+    expect(showNotification.mock.calls.map((c) => c[0])).toEqual(["n needs you", "This device gets messages from kb"]);
+  });
+
+  it("one it cannot read still shows something", async () => {
+    await push({ v: 2, kind: "asks" });
+    await start()("push", {
+      data: {
+        json: () => {
+          throw new Error("no json");
+        },
+      },
+    });
+    await start()("push", { data: null });
+    expect(showNotification.mock.calls.map((c) => c[0])).toEqual(new Array(3).fill("Something in kb needs you"));
+  });
+});
+
+describe("a tap", () => {
+  it("opens the terminal when no page is open", async () => {
+    pages = [page("/search")];
+    await tap("t1");
+    await tap(null);
+    expect(openWindow.mock.calls.map((c) => c[0])).toEqual(["/terminals/t1", "/terminals"]);
+  });
+
+  it("goes to the page that shows it, else asks an open terminals page to go there", async () => {
+    pages = [page("/terminals/t2"), page("/terminals/t1")];
+    await tap("t1");
+    expect(pages[1].focus).toHaveBeenCalled();
+    expect(pages[1].postMessage).not.toHaveBeenCalled();
+    await tap("t3");
+    expect(pages[0].postMessage).toHaveBeenCalledWith({ type: "kb-open-terminal", term: "t3" });
+    expect(pages[0].focus).toHaveBeenCalled();
+    expect(openWindow).not.toHaveBeenCalled();
+  });
+});

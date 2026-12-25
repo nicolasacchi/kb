@@ -2,23 +2,27 @@
 // launch, End, Restart, the Commands button, the switcher). The page mounts one of these per pane; a pane
 // knows nothing of the other one.
 
-import { Suspense, lazy, useEffect, useMemo, useState, type ReactElement } from "react";
+import { Suspense, lazy, useEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import { StateCard } from "@kb/ui/StateCard";
 import { usePhonePanel } from "../../hooks/useIsMobile";
 import { useEndTerm } from "../../components/TermControls";
 import type { TermRow } from "../../api/terms";
 import { BindingChip } from "../BindingChip";
 import { CommandsButton } from "../commands/palette/CommandsButton";
+import { useOpenView } from "../convfirst/useOpenView";
 import { pressOf } from "../focusIntent";
 import { rowActions } from "../hub/hubActions";
 import { takeFirstPrompt } from "../hub/firstPromptStash";
 import { joinHub } from "../hub/termHub";
 import { useHubRowActions } from "../hub/useHubActions";
 import { useTermPrefs } from "../hub/useTermPrefs";
+import { setOpenAs, useOpenAs } from "../openAs";
+import type { MoreItem } from "../phone/moreItem";
 import { TermRestartContext, type TermRestartContextValue } from "../TermRestartContext";
 import TermSwitcher from "../switcher/TermSwitcher";
 import type { TermBinding } from "../binding";
 import { useTermTitle } from "../useTermTitle";
+import { EndedCard } from "../pause/EndedCard";
 
 const TerminalPanel = lazy(() => import("../TerminalPanel.lazy"));
 
@@ -27,12 +31,12 @@ function placeholderRow(id: string, harness: string): TermRow {
   return {
     id,
     harness,
-    cwd: "",
-    started_unix: 0,
+    cwd: null,
+    started_unix: null,
     resume_sid: null,
-    pane_pid: 0,
-    cols: 0,
-    rows: 0,
+    pane_pid: null,
+    cols: null,
+    rows: null,
     bracket_paste_flag: false,
     pane_dead: false,
     exit_code: null,
@@ -91,16 +95,34 @@ export interface TermPaneProps {
   onEnded: () => void;
   /** Desktop, two terminals on the page: they trade places. */
   onSwapSides?: () => void;
+  /** BPH-S3: after the ended card's Remove (absent: the list is read again, as after an End). */
+  onRemoved?: () => void;
 }
 
-export function TermPane({ termId, harness, row, binding, fitOnOpen, onClose, onEnded, onSwapSides }: TermPaneProps): ReactElement {
+export function TermPane({
+  termId,
+  harness,
+  row,
+  binding,
+  fitOnOpen,
+  onClose,
+  onEnded,
+  onSwapSides,
+  onRemoved,
+}: TermPaneProps): ReactElement {
   const phonePanel = usePhonePanel();
   // HUBPROMPT: the launch dialog's first prompt, consumed once (an effect, so a
   // dev double-render cannot eat it); a reload or a second visit gets none.
   const [first, setFirst] = useState<string | undefined>(undefined);
+  // The terminal, or its conversation alone. A first prompt is typed into the terminal, so it is there then.
+  const open = useOpenView({ termId, row, launched: fitOnOpen });
+  const openRef = useRef(open);
+  openRef.current = open;
   useEffect(() => {
     const text = takeFirstPrompt(termId);
-    if (text !== undefined) setFirst(text);
+    if (text === undefined) return;
+    setFirst(text);
+    if (openRef.current.view !== "terminal") openRef.current.showTerminal();
   }, [termId]);
   // "Open beside" of the More menu: the switcher's list opens and asks which one. Counted, so each press asks.
   const [asked, setAsked] = useState(0);
@@ -111,35 +133,73 @@ export function TermPane({ termId, harness, row, binding, fitOnOpen, onClose, on
   const name = named !== null && named.source !== "fallback" ? named.title : undefined;
   const ended = row?.pane_dead === true;
   const chip = binding.presumed ? <BindingChip /> : null;
+  const openAs = useOpenAs();
+  if (row?.ended !== undefined) {
+    // BPH-S3: a terminal that is not running (paused, killed, exited) shows its card in the pane's place:
+    // what happened, why, and one tap to resume. The rail beside it keeps the Conversation readable.
+    return (
+      <EndedCard
+        term={row}
+        name={named?.title ?? harness}
+        sessionId={binding.presumed ? null : (binding.sid ?? null)}
+        onRemoved={onRemoved ?? onEnded}
+      />
+    );
+  }
+  const loading = <StateCard kind="loading" title="Loading terminal" reason={harness} />;
+  /** What both views are given. */
+  const shared = {
+    termId,
+    sid: binding.sid ?? "",
+    harness,
+    onClose,
+    headerActions: (
+      <>
+        {chip}
+        {phonePanel ? null : <CommandsButton termId={termId} harness={harness} />}
+        <TermSwitcher currentId={termId} iconOnly askBeside={asked} />
+      </>
+    ),
+    switcher: <TermSwitcher currentId={termId} iconOnly sheet />,
+    binding: chip ?? undefined,
+    onRequestEnd: endCtl.available
+      ? () => void endCtl.end({ termId, name, harness, cwd: row?.cwd, stale: row?.stale === true, ended })
+      : undefined,
+    endRemove: ended || row?.stale === true,
+    endPending: endCtl.pending,
+    onOpenBeside: () => setAsked((n) => n + 1),
+    onSwapSides,
+  };
+  const openAsItem: MoreItem = {
+    id: "open-as",
+    label: "Open agents as a conversation",
+    icon: "Comment",
+    checked: openAs === "conversation",
+    onSelect: () => setOpenAs(openAs === "conversation" ? "terminal" : "conversation"),
+  };
+  const only: MoreItem = { id: "conversation-only", label: "Conversation without the terminal", icon: "Comment", onSelect: open.showConversation };
+  const viewItems = !phonePanel || !open.offered ? undefined : open.view === "terminal" && !open.first ? [only, openAsItem] : [openAsItem];
+
+  // Only "terminal" mounts the terminal: its panel is what connects.
+  let view = loading;
+  const { Panel } = open;
+  if (open.view === "terminal") {
+    view = (
+      <TerminalPanel
+        {...shared}
+        initialInput={first}
+        fitOnOpen={fitOnOpen}
+        viewItems={viewItems}
+        conversation={open.offered ? { show: open.showConversation, first: open.first } : undefined}
+      />
+    );
+  } else if (open.view === "conversation" && Panel !== null && row !== undefined) {
+    view = <Panel {...shared} row={row} viewItems={viewItems} onTerminal={open.showTerminal} />;
+  }
   return (
-    <Suspense fallback={<StateCard kind="loading" title="Loading terminal" reason={harness} />}>
+    <Suspense fallback={loading}>
       <TermRestartHost row={row} termId={termId} harness={harness}>
-        <TerminalPanel
-          termId={termId}
-          sid={binding.sid ?? ""}
-          harness={harness}
-          initialInput={first}
-          fitOnOpen={fitOnOpen}
-          onClose={onClose}
-          headerActions={
-            <>
-              {chip}
-              {phonePanel ? null : <CommandsButton termId={termId} harness={harness} />}
-              <TermSwitcher currentId={termId} iconOnly askBeside={asked} />
-            </>
-          }
-          switcher={<TermSwitcher currentId={termId} iconOnly sheet />}
-          binding={chip ?? undefined}
-          onRequestEnd={
-            endCtl.available
-              ? () => void endCtl.end({ termId, name, harness, cwd: row?.cwd, stale: row?.stale === true, ended })
-              : undefined
-          }
-          endRemove={ended || row?.stale === true}
-          endPending={endCtl.pending}
-          onOpenBeside={() => setAsked((n) => n + 1)}
-          onSwapSides={onSwapSides}
-        />
+        {view}
       </TermRestartHost>
     </Suspense>
   );

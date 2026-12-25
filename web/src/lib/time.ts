@@ -92,11 +92,14 @@ export function humanizeDuration(ms: number): string {
 /// match the session-card surface (most-seen): sub-minute → `now`, then
 /// `Nm` / `Nh` / `Nd` (to 14d) / `Nw` (to 60d) / `Nmo` / `Ny`.
 /// `nowMs` is injectable for deterministic tests (milliseconds).
+/// No usable time (null, 0, negative, NaN) reads as "": a row whose start the
+/// runner could not report (a stale terminal, filled with 0) is unknown, not
+/// "57y" old.
 export function relativeAge(
   unixSeconds: number | null | undefined,
   nowMs: number = Date.now(),
 ): string {
-  if (unixSeconds == null) return "";
+  if (unixSeconds == null || !(unixSeconds > 0)) return "";
   const diff = Math.max(0, Math.floor(nowMs / 1000) - unixSeconds);
   if (diff < 60) return "now";
   if (diff < 3600) return `${Math.floor(diff / 60)}m`;

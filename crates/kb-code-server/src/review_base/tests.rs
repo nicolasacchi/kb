@@ -1354,7 +1354,7 @@ async fn body_json(resp: axum::response::Response) -> serde_json::Value {
 async fn start_pr_and_snapshot_routes_capture_in_the_store_not_the_clone() {
     use axum::extract::{Path as AxumPath, State};
     use axum::response::IntoResponse;
-    let fx = tokio::task::spawn_blocking(fixture).await.unwrap();
+    let fx = crate::exec::spawn_blocking(fixture).await.unwrap();
     let tip0 = fx.push_pr(&fx.m1, &["a.rs"], "v1");
     let cfg = crate::config::KbCodeConfig {
         repos: vec![RepoEntry {
@@ -1378,7 +1378,7 @@ async fn start_pr_and_snapshot_routes_capture_in_the_store_not_the_clone() {
     let paths = kb_core::paths::KbPaths::rooted_at(tmp.path(), "kb-code");
     let state = crate::build_state_for_test(cfg, paths).await.unwrap();
     let st = state.clone();
-    tokio::task::spawn_blocking(move || {
+    crate::exec::spawn_blocking(move || {
         let id = match st.review_stores.register_repo(&st.store, REPO, None) {
             Registration::Member { store_id, .. } => store_id,
             other => panic!("registration: {other:?}"),
@@ -1505,7 +1505,7 @@ async fn start_pr_and_snapshot_routes_capture_in_the_store_not_the_clone() {
 async fn branch_review_auto_runs_the_store_chain_not_a_frozen_local_main() {
     use axum::extract::State;
     use axum::response::IntoResponse;
-    let fx = tokio::task::spawn_blocking(fixture).await.unwrap();
+    let fx = crate::exec::spawn_blocking(fixture).await.unwrap();
     let forge_main = fx.advance_main(2, "br");
     git(&fx.clone, &["checkout", "-q", "-b", "feature"]);
     commit(&fx.clone, "f.rs", "f");
@@ -1760,7 +1760,7 @@ async fn route_state_with(
 ) -> crate::state::SharedState {
     let state = unregistered_state_with(fx, github).await;
     let st = state.clone();
-    tokio::task::spawn_blocking(move || {
+    crate::exec::spawn_blocking(move || {
         if let Registration::Member { store_id, .. } =
             st.review_stores.register_repo(&st.store, REPO, None)
         {
@@ -1806,10 +1806,12 @@ async fn unregistered_state_with(
 
 const TOKEN_ALICE: &str = "ghp_FAKEaliceAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 
-/// A fake `gh` answering `auth status`/`auth token` for one account.
+/// A fake `gh` answering `auth status`/`auth token` for one account. Each
+/// start appends its arguments to `gh.calls` beside it.
 fn fake_gh(dir: &Path, login: &str) -> crate::review_store::GhCli {
     let script = format!(
         r#"#!/bin/sh
+echo "$*" >> "$0.calls"
 if [ "$1 $2" = "auth status" ]; then
   echo '{{"hosts":{{"github.com":[{{"state":"success","active":true,"host":"github.com","login":"{login}","tokenSource":"keyring","scopes":"repo","gitProtocol":"https"}}]}}}}'
   exit 0
@@ -1847,7 +1849,7 @@ async fn forge_api_reads_the_store_project_with_the_gh_cli_token() {
     use axum::extract::Path as AxumPath;
     use axum::http::HeaderMap;
     use std::sync::{Arc, Mutex};
-    let fx = tokio::task::spawn_blocking(fixture).await.unwrap();
+    let fx = crate::exec::spawn_blocking(fixture).await.unwrap();
     // origin = a personal FORK; the store's project is acme/widgets.
     git(
         &fx.clone,
@@ -1926,7 +1928,7 @@ async fn forge_api_reads_the_store_project_with_the_gh_cli_token() {
     let ambient_free = state.github.for_test().with_env_token_for_test(None);
     assert!(!ambient_free.has_ambient_token());
     let st = state.clone();
-    let row = tokio::task::spawn_blocking(move || {
+    let row = crate::exec::spawn_blocking(move || {
         let reg = st.review_stores.register_repo(
             &st.store,
             REPO,
@@ -1990,7 +1992,7 @@ async fn forge_api_reads_the_store_project_with_the_gh_cli_token() {
     // D12: the store recorded `alice`; gh now answers as `mallory`.
     let st = state.clone();
     let id = row.id;
-    tokio::task::spawn_blocking(move || {
+    crate::exec::spawn_blocking(move || {
         st.store
             .set_review_store_credential(id, "gh-cli", None, Some("alice"))
             .unwrap();
@@ -2095,7 +2097,7 @@ async fn fork_and_canonical_github() -> (
 async fn sweep_reads_the_store_project_and_a_fork_pr_can_never_close_the_review() {
     use crate::store::StoreBlocking;
     const CANON: &str = "cccccccccccccccccccccccccccccccccccccccc";
-    let fx = tokio::task::spawn_blocking(fixture).await.unwrap();
+    let fx = crate::exec::spawn_blocking(fixture).await.unwrap();
     git(
         &fx.clone,
         &[
@@ -2112,7 +2114,7 @@ async fn sweep_reads_the_store_project_and_a_fork_pr_can_never_close_the_review(
         .for_test()
         .with_env_token_for_test(Some("ambient-token"));
     let st = state.clone();
-    let row = tokio::task::spawn_blocking(move || {
+    let row = crate::exec::spawn_blocking(move || {
         let reg = st.review_stores.register_repo(
             &st.store,
             REPO,
@@ -2127,7 +2129,7 @@ async fn sweep_reads_the_store_project_and_a_fork_pr_can_never_close_the_review(
     let handle = store_handle_of(&row);
 
     let st = state.clone();
-    let id = tokio::task::spawn_blocking(move || {
+    let id = crate::exec::spawn_blocking(move || {
         let id = st
             .store
             .create_review(REPO, Some("t"), "main", "refs/kbc/pr/7", None, 1)
@@ -2236,6 +2238,138 @@ async fn sweep_reads_the_store_project_and_a_fork_pr_can_never_close_the_review(
             .map(|r| format!("{}/{}", r.owner, r.name)),
         Some("someone/widgets".to_string())
     );
+}
+
+/// How often a [`fake_gh`] was asked for its accounts (the first of the two
+/// commands of one credential resolution).
+fn gh_asked(dir: &Path) -> usize {
+    std::fs::read_to_string(dir.join("gh.calls"))
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| l.starts_with("auth status"))
+        .count()
+}
+
+/// The review list and one review say why PR metadata is missing, and that
+/// text depends on whether `gh` holds a credential. `gh` is started only when
+/// a review needs the text, once for several requests, and again when the
+/// store is bound to another account. The kept yes/no never serves a forge
+/// read: `forge_ctx` still starts `gh` each time and still refuses the
+/// account that does not match.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn review_reads_start_gh_only_for_a_missing_pr_text_and_reuse_the_answer() {
+    use crate::store::StoreBlocking;
+    use axum::response::IntoResponse;
+    let fx = crate::exec::spawn_blocking(fixture).await.unwrap();
+    let state = unregistered_state_with(&fx, crate::config::GithubSection::default()).await;
+    // A READY GitHub store, bound to `alice`: a token in the environment of
+    // whoever runs this test is not consulted for a bound store.
+    let st = state.clone();
+    let store_id = crate::exec::spawn_blocking(move || {
+        let reg = st.review_stores.register_repo(
+            &st.store,
+            REPO,
+            Some("https://github.com/acme/widgets.git"),
+        );
+        let Registration::Member { store_id, .. } = reg else {
+            panic!("{reg:?}");
+        };
+        st.review_stores.seed(&st.store, store_id, false).unwrap();
+        st.store
+            .set_review_store_credential(store_id, "gh-cli", None, Some("alice"))
+            .unwrap();
+        st.review_stores.handle_for_repo(&st.store, REPO).unwrap();
+        store_id
+    })
+    .await
+    .unwrap();
+    let pr_review = |n: i64, meta: Option<&'static str>| {
+        let state = state.clone();
+        async move {
+            state
+                .store
+                .run_blocking(move |s| {
+                    let head = format!("refs/kbc/pr/{n}");
+                    let id = s
+                        .create_review(REPO, Some("t"), "main", &head, None, n)
+                        .unwrap();
+                    s.set_review_pr_binding(id, n, "acme/widgets", None, meta, meta.map(|_| 1))
+                        .unwrap();
+                    id
+                })
+                .await
+        }
+    };
+    let gh_dir = tempfile::tempdir().unwrap();
+    let gh = fake_gh(gh_dir.path(), "alice");
+    let list = || {
+        let (state, gh) = (state.clone(), gh.clone());
+        async move {
+            let params = crate::reviews::ListReviewsParams {
+                repo: REPO.into(),
+                state: None,
+            };
+            let r = crate::reviews::list_reviews_with_gh(state, params, gh).await;
+            body_json(r.unwrap().into_response()).await
+        }
+    };
+    let one = |id: i64| {
+        let (state, gh) = (state.clone(), gh.clone());
+        async move {
+            let r = crate::reviews::get_review_with_gh(state, id, gh).await;
+            body_json(r.unwrap().into_response()).await
+        }
+    };
+    let code = |v: &serde_json::Value| v["pr_meta_unavailable_reason"]["code"].clone();
+
+    // No review needs the text.
+    let known = pr_review(1, Some(r#"{"title":"t"}"#)).await;
+    let body = list().await;
+    assert_eq!(body["reviews"].as_array().unwrap().len(), 1, "{body}");
+    assert!(code(&body["reviews"][0]).is_null(), "{body}");
+    assert!(code(&one(known).await).is_null());
+    assert_eq!(gh_asked(gh_dir.path()), 0, "no text, no gh");
+
+    // One does: asked once, whichever of the two routes comes first.
+    let unknown = pr_review(2, None).await;
+    for _ in 0..3 {
+        let body = list().await;
+        let row = body["reviews"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == unknown)
+            .unwrap();
+        assert_eq!(code(row), "not-found", "{body}");
+        assert_eq!(code(&one(unknown).await), "not-found");
+    }
+    assert_eq!(gh_asked(gh_dir.path()), 1, "one start for six requests");
+
+    // A forge read does not take the kept answer.
+    let repo = RepoEntry {
+        name: REPO.into(),
+        path: fx.clone.clone(),
+        projects: Vec::new(),
+    };
+    for n in 2..4 {
+        let ctx = crate::reviews::forge_ctx_with_gh(&state, &repo, None, gh.clone()).await;
+        assert!(ctx.client.has_credentials(), "{:?}", ctx.warnings);
+        assert_eq!(gh_asked(gh_dir.path()), n, "resolved fresh");
+    }
+
+    // The store is bound to another account: asked again, and `alice` is not
+    // that account.
+    state
+        .store
+        .run_blocking(move |s| {
+            s.set_review_store_credential(store_id, "gh-cli", None, Some("bob"))
+                .unwrap()
+        })
+        .await;
+    assert_eq!(code(&one(unknown).await), "no-credentials");
+    assert_eq!(gh_asked(gh_dir.path()), 4, "a changed binding asks again");
+    let ctx = crate::reviews::forge_ctx_with_gh(&state, &repo, None, gh.clone()).await;
+    assert_eq!(codes(&ctx.warnings), [warn::CREDENTIAL_ACCOUNT_MISMATCH]);
 }
 
 /// A6-8: what counts as "no store" vs "the lookup FAILED". A DB error or a
@@ -2640,7 +2774,7 @@ fn retrack_dry_run_reports_a_vanished_base_like_the_apply_does() {
 async fn retrack_bulk_skips_closed_reviews() {
     use axum::extract::State;
     use axum::response::IntoResponse;
-    let fx = tokio::task::spawn_blocking(fixture).await.unwrap();
+    let fx = crate::exec::spawn_blocking(fixture).await.unwrap();
     git(&fx.clone, &["checkout", "-q", "-b", "feature"]);
     commit(&fx.clone, "f.rs", "f");
     let state = route_state(&fx).await;
@@ -2717,7 +2851,7 @@ fn verdict_staleness_has_one_rule() {
 /// patchset-less orphan for the next sync to duplicate); success keeps it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_creation_step_discards_the_half_created_review() {
-    let fx = tokio::task::spawn_blocking(fixture).await.unwrap();
+    let fx = crate::exec::spawn_blocking(fixture).await.unwrap();
     let state = route_state(&fx).await;
     let mk = || {
         state
@@ -2794,7 +2928,7 @@ fn warning_codes(body: &serde_json::Value) -> Vec<String> {
 /// nothing proved the route called it).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn reuse_pr_review_refreshes_the_origin_base_before_capturing() {
-    let fx = tokio::task::spawn_blocking(fixture).await.unwrap();
+    let fx = crate::exec::spawn_blocking(fixture).await.unwrap();
     fx.push_pr(&fx.m1, &["a.rs"], "v1");
     let state = unregistered_state_with(&fx, crate::config::GithubSection::default()).await;
     let id = no_store_pr_review(&state, "refs/remotes/origin/main", "merge-base");
@@ -2834,7 +2968,7 @@ async fn reuse_pr_review_refreshes_the_origin_base_before_capturing() {
 /// (`explicit`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn reuse_pr_review_follows_a_forge_retarget_unless_the_base_was_explicit() {
-    let fx = tokio::task::spawn_blocking(fixture).await.unwrap();
+    let fx = crate::exec::spawn_blocking(fixture).await.unwrap();
     fx.push_pr(&fx.m1, &["a.rs"], "v1");
     push_develop(&fx);
     let state = unregistered_state_with(&fx, crate::config::GithubSection::default()).await;
@@ -2946,7 +3080,7 @@ async fn prepared_for_head(
 /// capture leaves no patchset-less orphan for the next sync to duplicate.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_first_capture_removes_the_atomically_created_row_at_the_call_site() {
-    let fx = tokio::task::spawn_blocking(fixture).await.unwrap();
+    let fx = crate::exec::spawn_blocking(fixture).await.unwrap();
     git(&fx.clone, &["checkout", "-q", "-b", "feature"]);
     commit(&fx.clone, "f.rs", "f");
     git(&fx.clone, &["checkout", "-q", "main"]);
@@ -3002,7 +3136,7 @@ async fn a_failed_first_capture_removes_the_atomically_created_row_at_the_call_s
 /// unbound orphan never reaches the next sync.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_binding_collision_rolls_the_whole_creation_back() {
-    let fx = tokio::task::spawn_blocking(fixture).await.unwrap();
+    let fx = crate::exec::spawn_blocking(fixture).await.unwrap();
     git(&fx.clone, &["checkout", "-q", "-b", "feature"]);
     commit(&fx.clone, "f.rs", "f");
     git(&fx.clone, &["checkout", "-q", "main"]);
@@ -3048,7 +3182,7 @@ async fn a_binding_collision_rolls_the_whole_creation_back() {
 /// freshly minted good patchset with it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_forge_error_during_enrichment_degrades_pr_meta_and_cannot_fail_creation() {
-    let fx = tokio::task::spawn_blocking(fixture).await.unwrap();
+    let fx = crate::exec::spawn_blocking(fixture).await.unwrap();
     let state = route_state(&fx).await;
     let gh = crate::github::GithubRepo {
         owner: "acme".into(),
@@ -3239,7 +3373,7 @@ fn a_base_fetch_memo_fetches_each_branch_once_per_run() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn retrack_bulk_apply_does_not_take_the_repo_guard_for_the_scan() {
     use axum::extract::State;
-    let fx = tokio::task::spawn_blocking(fixture).await.unwrap();
+    let fx = crate::exec::spawn_blocking(fixture).await.unwrap();
     git(&fx.clone, &["checkout", "-q", "-b", "feature"]);
     commit(&fx.clone, "f.rs", "f");
     let state = route_state(&fx).await;
@@ -3322,7 +3456,7 @@ async fn settle_job(state: &crate::state::SharedState, job_id: &str) -> serde_js
 async fn snapshot_retrack_and_bulk_run_as_daemon_jobs() {
     use axum::extract::{Path, Query, State};
     use axum::response::IntoResponse;
-    let fx = tokio::task::spawn_blocking(fixture).await.unwrap();
+    let fx = crate::exec::spawn_blocking(fixture).await.unwrap();
     git(&fx.clone, &["checkout", "-q", "-b", "feature"]);
     commit(&fx.clone, "f.rs", "f");
     let state = route_state(&fx).await;
@@ -3523,7 +3657,7 @@ fn a_forge_answering_403_or_404_leaves_the_target_unread_and_retrack_refuses_the
             let github = forge_answering(status).await;
             let state = unregistered_state_with(&fx, github).await;
             let st = state.clone();
-            let row = tokio::task::spawn_blocking(move || {
+            let row = crate::exec::spawn_blocking(move || {
                 st.review_stores.register_repo(
                     &st.store,
                     REPO,

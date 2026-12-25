@@ -40,7 +40,7 @@ use super::prompts::{
     stale_problem, validate_text, with_etag, write_private, IfMatch, StoreError as PromptError,
     ERR_PRECONDITION_REQUIRED,
 };
-use super::wire::{Harness, Renderer};
+use super::wire::Renderer;
 use crate::middleware::Identity;
 use crate::routes::terms::{free_text, parse_harness};
 use crate::state::KbHandles;
@@ -232,8 +232,8 @@ fn check(raw: TermLaunch) -> Result<TermLaunch, StoreError> {
         Some(r) => match Renderer::parse(r) {
             None => return Err(StoreError::BadLaunch("unknown renderer")),
             Some(Renderer::Classic) => None,
-            Some(Renderer::Fullscreen) if harness != Harness::Claude => {
-                return Err(StoreError::BadLaunch("renderer requires harness claude"))
+            Some(Renderer::Fullscreen) if !Renderer::has_fullscreen(harness) => {
+                return Err(StoreError::BadLaunch("renderer needs claude or omp"))
             }
             Some(r @ Renderer::Fullscreen) => Some(r.as_str().to_string()),
         },
@@ -692,6 +692,14 @@ mod tests {
         };
         assert!(renderer("claude", "huge").is_err());
         assert!(renderer("codex", "fullscreen").is_err());
+        for harness in ["claude", "omp"] {
+            let l = renderer(harness, "fullscreen").unwrap().list;
+            assert_eq!(
+                l.items.last().unwrap().renderer.as_deref(),
+                Some("fullscreen"),
+                "{harness}"
+            );
+        }
         let l = renderer("codex", "classic").unwrap().list;
         assert_eq!(l.items.last().unwrap().renderer, None, "classic is absent");
         let prompt = |p: String| {
@@ -758,7 +766,7 @@ mod tests {
                 ..l.items[0].clone()
             }
         );
-        // Full screen is Claude's: another harness needs it cleared with it.
+        // Codex has no full screen: a change to it needs that cleared with it.
         let codex = |renderer: Option<&str>| TermLaunchPatch {
             harness: Some("codex".into()),
             renderer: renderer.map(String::from),

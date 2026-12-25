@@ -7,10 +7,13 @@
 //! sessions recollect). These tests boot a real daemon whose
 //! `kb-embedder` is a fake script that embeds documents fine and then — once
 //! the flag file appears — answers every embed with an IPC error, and assert
-//! the fallback is reported on both routes while the keyword hits survive.
+//! the fallback is reported on both routes while the keyword hits survive. The
+//! same holds for an embedder that is alive but slower than the caller's
+//! `deadline_ms`, on every route that takes one and on `/api/turn`.
 //!
 //! Own test binary on purpose: it mutates process-global env
-//! (`KB_EMBEDDER_BIN`, `KB_FAKE_EMBED_FAIL`, `KB_FAKE_EMBED_SLOW`).
+//! (`KB_EMBEDDER_BIN`, `KB_FAKE_EMBED_FAIL`, `KB_FAKE_EMBED_SLOW`,
+//! `KB_FAKE_EMBED_LOG`).
 #![cfg(unix)]
 
 mod common;
@@ -20,7 +23,7 @@ use kb_core::config::{
 };
 use kb_core::paths::KbPaths;
 use kb_core::types::KbName;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::fs::PermissionsExt;
 
 const FAKE_EMBEDDER: &str = r#"#!/bin/sh
@@ -31,6 +34,7 @@ while IFS= read -r line; do
     *'"kind":"shutdown"'*) exit 0 ;;
     *'"kind":"embed"'*)
       rid=$(printf '%s' "$line" | sed 's/.*"req_id":\([0-9][0-9]*\).*/\1/')
+      printf '%s\n' "$line" >> "$KB_FAKE_EMBED_LOG"
       if [ -e "$KB_FAKE_EMBED_SLOW" ]; then sleep 4; fi
       if [ -e "$KB_FAKE_EMBED_FAIL" ]; then
         printf '{"kind":"error","req_id":%s,"msg":"fake embedder down"}\n' "$rid"
@@ -78,13 +82,26 @@ fn has_lane(body: &serde_json::Value, lane: &str, class: &str) -> bool {
     })
 }
 
-/// Any degraded entry of `class`. The timeout half asserts the CLASS, not the
-/// lane: once the embed has eaten the whole `deadline_ms`, the per-corpus
-/// arms behind it have zero budget left and are themselves named timeout.
-fn has_class(body: &serde_json::Value, class: &str) -> bool {
-    body["degraded"]
+/// The budget of the slow-embedder half: shorter than one slow embed (4 s).
+const BUDGET_MS: u64 = 3000;
+
+/// `body[rows]` is not empty, and the degraded lanes are exactly `lanes`, each
+/// for `timeout`. A lane without `.vector` in it would mean that the keyword
+/// query was cut too.
+fn assert_answered(body: &serde_json::Value, rows: &str, lanes: &[&str]) {
+    let found = body[rows].as_array().map_or(0, Vec::len);
+    assert!(found > 0, "no {rows} from the keyword fallback: {body}");
+    let named: BTreeSet<(&str, &str)> = body["degraded"]
         .as_array()
-        .is_some_and(|a| a.iter().any(|d| d["error_class"] == class))
+        .into_iter()
+        .flatten()
+        .map(|d| {
+            let of = |key: &str| d[key].as_str().unwrap();
+            (of("lane"), of("error_class"))
+        })
+        .collect();
+    let want: BTreeSet<_> = lanes.iter().map(|l| (*l, "timeout")).collect();
+    assert_eq!(named, want, "{body}");
 }
 
 #[tokio::test]
@@ -98,6 +115,8 @@ async fn dead_query_embedder_is_named_in_degraded_for_search_and_recall() {
     std::env::set_var("KB_FAKE_EMBED_FAIL", &flag);
     let slow_flag = tmp.path().join("embedder-slow.flag");
     std::env::set_var("KB_FAKE_EMBED_SLOW", &slow_flag);
+    let log = tmp.path().join("embeds.log");
+    std::env::set_var("KB_FAKE_EMBED_LOG", &log);
 
     let mem = tmp.path().join("mem");
     std::fs::create_dir_all(&mem).unwrap();
@@ -333,33 +352,63 @@ async fn dead_query_embedder_is_named_in_degraded_for_search_and_recall() {
         "a corpus without transcripts has nothing to degrade: {rec}"
     );
 
-    // The TIMEOUT half: the embedder is alive but slow (4 s per embed) and the
-    // caller's budget is 200 ms. Each lane must say `timeout`, not `embed`,
-    // and not stay silent. Fresh queries again so the embed cache cannot help.
+    // A slate to read in the turn below.
+    let posted = reqwest::Client::new()
+        .post(format!("http://{addr}/api/slates/otters/posts"))
+        .json(&serde_json::json!({
+            "kind": "ask",
+            "line": "which ledger is next?",
+            "prov": {"harness": "claude", "session_id": "s-asker"}
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(posted.status().as_u16(), 201);
+
+    // The TIMEOUT half: the embedder is alive but slow (4 s per embed, and one
+    // at a time) and the caller's budget is shorter than one embed. The embed
+    // may only use its share of it, so every route still answers with its
+    // keyword hits and names the vector lane, and only that one, `timeout`.
+    // Fresh queries again so the embed cache cannot help.
     std::fs::remove_file(&flag).unwrap();
     std::fs::write(&slow_flag, b"slow").unwrap();
-    let started = std::time::Instant::now();
-    let search = get_json(
-        addr,
-        "/api/search?q=sedge&scope=all&mode=hybrid&deadline_ms=200",
-    )
-    .await;
-    assert!(
-        has_class(&search, "timeout"),
-        "a slow embedder past deadline_ms must be named timeout on search: {search}"
-    );
-    let recall = get_json(addr, "/api/memory/recall?q=heron&scope=all&deadline_ms=200").await;
-    assert!(
-        has_class(&recall, "timeout"),
-        "a slow embedder past deadline_ms must be named timeout on recall: {recall}"
-    );
-    let rec = get_json(addr, "/api/sessions/recollect?q=badger&deadline_ms=200").await;
-    assert!(
-        has_class(&rec, "timeout"),
-        "a slow embedder past deadline_ms must be named timeout on recollect: {rec}"
-    );
-    assert!(
-        started.elapsed() < std::time::Duration::from_secs(8),
-        "the 200 ms budget must bound the request, not the 4 s embedder"
-    );
+    let within_budget = |path: &'static str| async move {
+        let started = std::time::Instant::now();
+        let body = get_json(addr, &format!("{path}&deadline_ms={BUDGET_MS}")).await;
+        // The margin is for the scheduler and the HTTP round trip.
+        let limit = std::time::Duration::from_millis(BUDGET_MS + 500);
+        assert!(started.elapsed() < limit, "{path}: over budget: {body}");
+        body
+    };
+    let search = within_budget("/api/search?q=sedge%20river&scope=all&mode=hybrid").await;
+    assert_answered(&search, "hits", &["search.vector"]);
+    let recall = within_budget("/api/memory/recall?q=heron%20marmot&scope=all").await;
+    assert_answered(&recall, "hits", &["recall.vector"]);
+    assert_eq!(degraded_kbs(&recall), ["mem"], "{recall}");
+    let rec = within_budget("/api/sessions/recollect?q=count%20otter").await;
+    assert_answered(&rec, "sessions", &["recollect.vector"]);
+    let vector_lanes = ["recall.vector", "recollect.vector", "artifacts.vector"];
+    let ctx = within_budget("/api/context?q=marmot%20otter%20river").await;
+    assert_answered(&ctx, "memories", &vector_lanes);
+    assert_answered(&ctx, "sessions", &vector_lanes);
+
+    // The per-prompt call: recall, then the pack, then the slate, under one
+    // budget.
+    let turn =
+        within_budget("/api/turn?q=otter%20reeds%20ledger&lanes=recall,context,slate&slate=otters")
+            .await;
+    assert_answered(&turn, "recalled", &vector_lanes);
+    let text = turn["text"].as_str().unwrap();
+    assert!(text.contains("1 prior session"), "the context lane: {turn}");
+    assert!(text.contains("kb slate otters"), "the slate: {turn}");
+    assert!(turn["head_seq"].as_u64().is_some(), "{turn}");
+    // The pack did not start the embed of the same text again. The embedder
+    // works through its queue one by one, so a second one would be in the log
+    // before the answer to a query asked now.
+    std::fs::remove_file(&slow_flag).unwrap();
+    let healed = get_json(addr, "/api/memory/recall?q=marmot%20healed&scope=all").await;
+    assert_answered(&healed, "hits", &[]);
+    let log = std::fs::read_to_string(&log).unwrap();
+    let asked = log.lines().filter(|l| l.contains("otter reeds ledger"));
+    assert_eq!(asked.count(), 1, "one embed per text and turn: {log}");
 }

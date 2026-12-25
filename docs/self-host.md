@@ -1338,7 +1338,8 @@ state — `index.db`, the `lance/` dataset, and the sidecar families
 `<state>/exports/<kb>-<timestamp>.tar.gz` (override with `--out PATH`).
 The daemon-wide state (`slates/`, `term-prompts/`, `term-commands.json`,
 `term-launches.json`, `dispatch/`, `guest/` (the guest acts ledger and drops), `saved-queries.json`,
-`memory-policy.json`, `tombstone-era.json`) rides in the same tarball for
+`memory-policy.json`, `tombstone-era.json`; not `term-push.json`, the devices that
+get push messages, which is a secret) rides in the same tarball for
 a single `kb backup <kb>`; `kb backup --all` and the schedule pack it once,
 into the first kb's tarball:
 
@@ -1427,7 +1428,7 @@ the restore is clean (no stale leftovers), which
 includes `.attachments/` and `.proposals/`. A tarball written before those
 were part of the backup carries neither, so `--force` with such a tarball
 prints a warning naming what it is about to delete. The daemon-wide
-members in a tarball (`slates/`, `term-prompts/`, `dispatch/`, `guest/`, the
+members in a tarball (`slates/`, `term-prompts/`, `dispatch/`, `term-pauses/`, `guest/`, the
 daemon JSON files) are restored only when the destination does not already have
 them; `--force` never replaces them. Not in a backup: `guest-access/` (the guest
 access log), `guest-tokens/` and `reader-tokens/`. After a restore onto a new
@@ -1762,11 +1763,13 @@ in-app capture sheet there instead.
 2. **Share into kb.** From any app's share sheet (a browser's "Share page…",
    a file manager, another PWA), pick kb. Chrome POSTs the file(s) + any
    shared `title`/`text`/`url` straight to `POST /capture` on the daemon —
-   no intermediate upload UI, no service worker in the loop (kb deliberately
-   ships none; the daemon handles the POST directly). A shared **URL or
+   no intermediate upload UI, no service worker in the loop (kb's only one
+   shows push messages and handles no request; the daemon handles the POST
+   directly). A shared **URL or
    plain-text selection** (no file) lands as a small `.md` stub — the daemon
-   never fetches the URL itself (SSRF ruling; the `[webhooks]` outbound POST
-   is the one place kb dials a URL, and even that pins/filters the resolved
+   never fetches the URL itself (SSRF ruling; kb dials a URL only for the
+   `[webhooks]` outbound POST and for [push messages](kb-term.md#push-messages),
+   and even then pins/filters the resolved
    IP — see [`configuration.md` § webhooks](configuration.md#webhooks)).
 3. **Pick the destination kb.** The share-target route carries no `{kb}` in
    its URL (the OS decides where to POST, not the user), so set

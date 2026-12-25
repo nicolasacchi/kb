@@ -17,7 +17,8 @@ import { askFocus, type Press } from "../focusIntent";
 import { openTerminal, splitPage } from "../split/splitPage";
 import { writeTermPrefs } from "../termEdits";
 import { TERMINAL_CAP_TYPE, problemDetail, rowActions } from "./hubActions";
-import type { HubRow } from "./termHub";
+import { termHarness, type HubRow } from "./termHub";
+import { endedKind } from "../pause/pauseModel";
 import { cleanLabel, setLabel, togglePin } from "./termPrefs";
 
 export interface HubRowController {
@@ -98,9 +99,12 @@ export function useHubRowActions(row: HubRow, onPrefs: () => void, opts?: HubRow
     (press: Press) =>
       guarded(async () => {
         if (!rowActions(row).duplicate) return;
+        const { harness, cwd } = row.term;
+        // `duplicate` already means a launchable harness and cwd; this narrows the nullable wire facts.
+        if (harness === null || cwd === null) return;
         try {
-          const r = await launchTerm(launchBody(row.term.harness, row.term.cwd, undefined, row.term.renderer));
-          land(r.id, row.term.harness, press);
+          const r = await launchTerm(launchBody(harness, cwd, undefined, row.term.renderer));
+          land(r.id, harness, press);
         } catch (e) {
           launchFailure("duplicate", e);
         }
@@ -115,6 +119,8 @@ export function useHubRowActions(row: HubRow, onPrefs: () => void, opts?: HubRow
         const acts = rowActions(assumeEnded ? { ...row, term: { ...row.term, pane_dead: true } } : row);
         const plan = acts.restart;
         if (!plan.ok) return;
+        const { harness, cwd } = row.term;
+        if (harness === null || cwd === null) return;
         if (acts.unanswering) {
           // Restart kills the old terminal. One that is only not answering may be alive: ask first,
           // before anything is launched, and with no host to ask, do nothing.
@@ -130,7 +136,7 @@ export function useHubRowActions(row: HubRow, onPrefs: () => void, opts?: HubRow
         const oldId = row.term.id;
         let newId: string;
         try {
-          const r = await launchTerm(launchBody(row.term.harness, row.term.cwd, plan.sid, row.term.renderer));
+          const r = await launchTerm(launchBody(harness, cwd, plan.sid, row.term.renderer));
           newId = r.id;
         } catch (e) {
           launchFailure("restart", e);
@@ -156,7 +162,7 @@ export function useHubRowActions(row: HubRow, onPrefs: () => void, opts?: HubRow
         }
         // The panel's unsent text goes with them.
         moveDrafts(oldId, newId);
-        land(newId, row.term.harness, press);
+        land(newId, harness, press);
         try {
           await killTerm(oldId, undefined, { reapOnly: row.term.stale === true });
           // Only once the old row is really gone does it give up its prefs.
@@ -176,10 +182,12 @@ export function useHubRowActions(row: HubRow, onPrefs: () => void, opts?: HubRow
       endTerm.end({
         termId: row.term.id,
         name: row.titleSource === "fallback" ? undefined : row.title,
-        harness: row.term.harness,
+        harness: termHarness(row.term),
         cwd: row.term.cwd,
         stale: row.term.stale,
-        ended: row.term.pane_dead,
+        // Known over (a dead pane or an `ended` fact); a stale row with neither keeps A4's "not answering" copy.
+        ended: row.term.pane_dead || row.term.ended !== undefined,
+        paused: endedKind(row.term) === "paused",
       }),
     [endTerm, row],
   );

@@ -1,0 +1,517 @@
+// An agent's terminal shown as its conversation alone: the Conversation view over the whole pane, what the agent
+// asks and the composer under it. There is no terminal behind it: no engine, no ticket, no connection, and the
+// pool does not count it. The agent goes on in tmux; what is sent goes over the REST routes the phone's composer
+// uses, in the terminal's one input line (`inputLine.ts`).
+//
+// Everything here is a part another surface has already: the title bars, the view, the phone's composer and its
+// Commands sheet, the answers of the Terminals page (`answer/`). What the connection says elsewhere comes from the
+// list and the live status; what neither says is not shown. What needs the screen says "Show terminal"
+// (`useOpenView.ts` owns that switch).
+//
+// A chunk of its own. It must not import the engine or `@xterm/*` (`no-static-xterm.test.ts`).
+
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactElement } from "react";
+import { createPortal } from "react-dom";
+import { Link } from "react-router-dom";
+import { Icon } from "@kb/ui/icons";
+import { IconBtn } from "@kb/ui/IconBtn";
+import type { MenuItem } from "@kb/ui/Menu";
+import { Sheet, type Detent } from "@kb/ui/Sheet";
+import type { TermRow } from "../../api/terms";
+import { useConfirm } from "../../components/ConfirmProvider";
+import { cwdBase } from "../../components/TermControls";
+import { useDispatchHolds } from "../../hooks/useDispatch";
+import { usePhonePanel } from "../../hooks/useIsMobile";
+import { useLiveSessions } from "../../hooks/useLiveSessions";
+import { TermAnswer } from "../answer/TermAnswer";
+import { askingOf } from "../answer/answerModel";
+import { focusBack, focusFirstControl, isLeaveKey, phonePanelFocus } from "../barFocus";
+import { composeHere } from "../composeHere";
+import { closeOpenTerminal } from "../enginePool";
+import { byTouch, useFocusIntent } from "../focusIntent";
+import { chipText, trustedOwner } from "../gridOwner";
+import { agentName } from "../harnessCaps";
+import { useSwitchRows } from "../hub/useSwitchRows";
+import type { HubRow } from "../hub/termHub";
+import { useLooking } from "../looked";
+import { END_VERB, SPLIT_GROUP, VERBS_GROUP, VIEW_GROUP, endLabel, type MoreVerb } from "../moreVerbs";
+import { useCoveredNeeds } from "../needs/useCoveredNeeds";
+import { setOpenAs, useOpenAs } from "../openAs";
+import { useTermRail } from "../rail/context";
+import { useIsActivePane, useIsOnlyPane } from "../split/paneContext";
+import { statusChips } from "../statusChips";
+import type { TerminalPanelProps } from "../TerminalPanel.lazy";
+import { TermHeader, type BarAct } from "../TermHeader";
+import { useTermRestart } from "../TermRestartContext";
+import { exitText } from "../TermStateOverlay";
+import { useTermFont } from "../termFont";
+import { useFullscreen } from "../useFullscreen";
+import { useTouchGuard } from "../useScrollPin";
+import { CommandSheet } from "../phone/CommandSheet";
+import { Composer, type ComposerHandle } from "../phone/Composer";
+import { sendKey, type Drive } from "../phone/driveApi";
+import { terminalOwnsEscape } from "../phone/escape";
+import { readFont } from "../phone/fontSteps";
+import { MoreActionsContext, createMoreActions, useRegisterMoreAction } from "../phone/moreActions";
+import type { MoreItem } from "../phone/moreItem";
+import { MoreSheet, restoreFocusAfterMore } from "../phone/MoreSheet";
+import { leaveInPrompt, openedWith, sendFailed } from "../phone/openWith";
+import { LISTED, LISTED_WORD } from "../phone/PhoneTitleBar";
+import { useSheetHistory } from "../phone/useSheetHistory";
+import { useVisualHeight } from "../phone/useVisualHeight";
+import "../phone/phone.css";
+import "../phone/drive.css";
+import { ConvRunContext, convRunState, useConvRunHost } from "../convview/ConvRun";
+import { ConvView, type ConvViewHandle } from "../convview/ConvView";
+import "../terminal.css";
+import "./convPanel.css";
+
+/** A second Stop is another Esc, which can mean something else to the agent: not before this. */
+export const STOP_AGAIN_MS = 3_000;
+
+export interface ConvPanelProps
+  extends Pick<
+    TerminalPanelProps,
+    "termId" | "sid" | "harness" | "onClose" | "headerActions" | "switcher" | "binding" | "onRequestEnd" | "endRemove" | "endPending" | "onOpenBeside" | "onSwapSides"
+  > {
+  row: TermRow;
+  /** Phone: the More sheet's rows about how agents open. */
+  viewItems?: readonly MoreItem[];
+  /** Show the terminal, which connects then. `why` is said to the reader. */
+  onTerminal: (why?: string) => void;
+}
+
+const NOTHING = (): void => undefined;
+const NO_FULLSCREEN = { available: false, on: false, toggle: NOTHING };
+
+/** The height of `box` in whole px; null before it is laid out. */
+function useBoxHeight(box: HTMLElement | null): number | null {
+  const [height, setHeight] = useState<number | null>(null);
+  useLayoutEffect(() => {
+    if (!box) return;
+    const read = (): void => setHeight(box.clientHeight);
+    read();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(read);
+    ro.observe(box);
+    return () => ro.disconnect();
+  }, [box]);
+  return height;
+}
+
+/** What the agent asks, answered here (`answer/useAnswer.ts`), or where it can be answered. */
+function Ask({ row, harness, onTerminal }: { row: HubRow; harness: string; onTerminal: () => void }): ReactElement {
+  const asking = askingOf(row);
+  const held = useDispatchHolds(asking?.live.session_id ?? "");
+  return (
+    <div className="kb-convpanel__ask" data-testid="convpanel-ask">
+      <TermAnswer row={row} place="panel" />
+      {asking === null ? <p className="kb-convpanel__note">{agentName(harness)} is waiting for you.</p> : null}
+      {asking !== null && held === true ? (
+        <p className="kb-convpanel__note" data-testid="convpanel-dispatch">
+          This question waits on the <Link to="/dispatch">Dispatch page</Link>.
+        </p>
+      ) : null}
+      <button type="button" className="kb-convpanel__btn" data-testid="convpanel-ask-terminal" onClick={onTerminal}>
+        Show terminal
+      </button>
+    </div>
+  );
+}
+
+function StopButton({ drive, off, title }: { drive: Drive; off: boolean; title: string }): ReactElement {
+  const [sent, setSent] = useState(false);
+  useEffect(() => {
+    if (!sent) return;
+    const timer = window.setTimeout(() => setSent(false), STOP_AGAIN_MS);
+    return () => window.clearTimeout(timer);
+  }, [sent]);
+  return (
+    <button
+      type="button"
+      className="kb-convpanel__btn"
+      data-testid="convpanel-stop"
+      // Not `disabled`: the button that was pressed keeps the keyboard.
+      aria-disabled={off || sent}
+      title={sent ? "Stop was sent" : title}
+      onClick={() => {
+        if (off || sent) return;
+        setSent(true);
+        sendKey(drive, "Esc").catch((e: unknown) => {
+          setSent(false);
+          sendFailed(e);
+        });
+      }}
+    >
+      <Icon.Stop aria-hidden="true" />
+      Stop
+    </button>
+  );
+}
+
+/** Phone: the Commands sheet over the dock, opened by its button and by the More sheet's row. */
+function CommandsOpener({ drive }: { drive: Drive }): ReactElement {
+  const [open, setOpen] = useState(false);
+  useRegisterMoreAction("commands", () => setOpen(true));
+  return (
+    <>
+      {open ? <CommandSheet drive={drive} onClose={() => setOpen(false)} /> : null}
+      <button type="button" className="kb-convpanel__btn" data-testid="convpanel-commands" aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <Icon.Cmd aria-hidden="true" />
+        Commands
+      </button>
+    </>
+  );
+}
+
+/** The program has ended, or its holder does not answer: nothing can be sent. */
+function Over({ row, onTerminal }: { row: TermRow; onTerminal: () => void }): ReactElement {
+  const restart = useTermRestart();
+  return (
+    <div className="kb-convpanel__over" data-testid="convpanel-over">
+      <p className="kb-convpanel__note" role="status">
+        {row.pane_dead ? `Session ended, ${exitText(row.exit_code)}.` : "The terminal does not answer now."}
+      </p>
+      {row.pane_dead && restart !== null ? (
+        <button
+          type="button"
+          className="kb-convpanel__btn"
+          data-testid="convpanel-restart"
+          disabled={restart.busy || restart.why !== null}
+          title={restart.why ?? undefined}
+          onClick={restart.run}
+        >
+          Restart
+        </button>
+      ) : null}
+      <button type="button" className="kb-convpanel__btn" data-testid="convpanel-show-terminal" onClick={onTerminal}>
+        <Icon.Terminal aria-hidden="true" />
+        Show terminal
+      </button>
+    </div>
+  );
+}
+
+export function ConvPanel(props: ConvPanelProps): ReactElement {
+  const { termId, harness, row } = props;
+  const phonePanel = usePhonePanel();
+  const phone = useIsOnlyPane() && phonePanel;
+  const rail = useTermRail();
+  const { openPanels } = rail;
+  const confirm = useConfirm();
+  const { rows: liveRows } = useLiveSessions();
+  const hubRow = useSwitchRows().find((r) => r.term.id === termId);
+  const live = liveRows.find((r) => r.term === termId);
+  // A binding that is lost while the conversation is read does not end it: it keeps the session it reads.
+  const bound = rail.presumed ? undefined : rail.sid || undefined;
+  const lastSid = useRef(props.sid);
+  if (bound !== undefined) lastSid.current = bound;
+  const sid = lastSid.current;
+
+  const alive = !row.pane_dead && !row.stale;
+  const blocked = alive && live?.blocked === true;
+  const running = live?.state === "working" || live?.state === "stalled";
+  const working = alive && live?.state === "working";
+  const status = liveRows.find((r) => r.session_id === sid)?.status;
+  const chips = useMemo(() => statusChips(status), [status]);
+  const pct = status?.context_pct;
+  const contextPct = typeof pct === "number" && Number.isFinite(pct) && pct >= 0 && pct <= 100 ? pct : null;
+  const grid = row.cols !== null && row.rows !== null && row.cols > 0 && row.rows > 0 ? { cols: row.cols, rows: row.rows } : null;
+  const phase = row.pane_dead ? "ended" : LISTED;
+  const project = row.cwd ? cwdBase(row.cwd) : undefined;
+
+  useLooking(termId, bound, false);
+  // The notice of the page is out of sight here: what is asked stands under the conversation, and is said by this.
+  const [announce, setAnnounce] = useState("");
+  useCoveredNeeds(true, liveRows, setAnnounce);
+
+  const drive = useMemo<Drive>(() => ({ termId, harness, viewer: null, confirm }), [termId, harness, confirm]);
+  const composer = useRef<ComposerHandle | null>(null);
+  const [caption, setCaption] = useState<string | null>(null);
+  const terminal = useRef(props.onTerminal);
+  terminal.current = props.onTerminal;
+  const showTerminal = useCallback((): void => terminal.current(), []);
+  const openWith = useCallback(
+    (text: string): void => {
+      terminal.current(openedWith(text));
+      leaveInPrompt(drive, text);
+    },
+    [drive],
+  );
+  useLayoutEffect(() => {
+    if (!alive) return;
+    return composeHere(termId, {
+      insert: (text) => composer.current?.insert(text),
+      send: (text) => composer.current?.send(text),
+      openTerminal: (why) => terminal.current(why),
+    });
+  }, [termId, alive]);
+
+  const [panelEl, setPanelEl] = useState<HTMLDivElement | null>(null);
+  const [box, setBox] = useState<HTMLDivElement | null>(null);
+  const height = useBoxHeight(box);
+  const view = useRef<ConvViewHandle | null>(null);
+  const desktopFont = useTermFont();
+  const [phoneFont] = useState(readFont);
+  const focusComposer = useCallback((): void => composer.current?.focus(), []);
+  const type = useCallback((text: string): void => composer.current?.type(text), []);
+  useFocusIntent(termId, !phone && alive, focusComposer);
+  const run = useConvRunHost({ termId, harness, state: convRunState(live, alive && bound !== undefined) });
+
+  // Close lets go of the terminal too, if this tab holds it from an earlier look.
+  const leave = (byFinger: boolean): void => {
+    if (phone && popSheetEntry()) return;
+    props.onClose?.(byFinger);
+  };
+  const close = (e: MouseEvent): void => {
+    closeOpenTerminal(termId);
+    leave(byTouch(e));
+  };
+  const hide = (): void => leave(false);
+  const popSheetEntry = useSheetHistory(phone, hide);
+  const [detent, setDetent] = useState<Detent>("full");
+  useVisualHeight(phone ? panelEl : null);
+  useTouchGuard(phone ? panelEl : null);
+  // Esc is nobody's here, so full screen needs no hold on it.
+  const fs = useFullscreen(phone ? null : panelEl, termId, { lockEscape: false });
+  // As in the terminal: full screen is the active pane's.
+  const activePane = useIsActivePane();
+  const { on: fsOn, exit: exitFs } = fs;
+  useLayoutEffect(() => {
+    if (fsOn && !activePane) exitFs();
+  }, [fsOn, activePane, exitFs]);
+
+  const [moreActions] = useState(createMoreActions);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const moreBtn = useRef<HTMLButtonElement | null>(null);
+  const moreFromButton = useRef(false);
+  const toggleMore = (): void => {
+    if (moreOpen) return closeMore();
+    moreFromButton.current = document.activeElement === moreBtn.current;
+    setMoreOpen(true);
+  };
+  const closeMore = (): void => {
+    restoreFocusAfterMore(moreBtn.current, moreFromButton.current);
+    setMoreOpen(false);
+  };
+  const openAs = useOpenAs();
+
+  const conversation = (
+    <div className={phone ? "kb-term-phone__watch" : "kb-term__pane"} ref={setBox}>
+      {/* On the phone the class also takes the notice and the grip of the panels out of its way (needsYou.css, termShell.css). */}
+      <div className={phone ? "kb-term-phone__conv kb-convpanel__view" : "kb-convpanel__view"} data-testid="convpanel-view">
+        {height === null ? null : (
+          <ConvRunContext.Provider value={run}>
+            <ConvView
+              ref={view}
+              sid={sid}
+              presumed={false}
+              harness={harness}
+              termId={termId}
+              alone
+              phone={phone}
+              height={height}
+              termFontPx={phone ? phoneFont : desktopFont}
+              onClose={NOTHING}
+              onFocusTerm={focusComposer}
+              onType={type}
+            />
+          </ConvRunContext.Provider>
+        )}
+      </div>
+    </div>
+  );
+
+  const stopTitle = blocked ? "The agent waits for your answer" : live !== undefined && !running ? "The agent is not working" : "Stop the agent (Esc)";
+  const dock = alive ? (
+    <div className="kb-drive kb-convpanel__dock" data-testid="kb-drive">
+      {blocked && hubRow ? <Ask row={hubRow} harness={harness} onTerminal={showTerminal} /> : null}
+      <Composer
+        drive={drive}
+        bracketPaste={row.bracket_paste_flag}
+        blocked={blocked}
+        bound={bound !== undefined}
+        caption={caption}
+        onCaption={setCaption}
+        openWith={openWith}
+        enterSends={!phone}
+        handleRef={composer}
+      />
+      <div className="kb-convpanel__row" role="group" aria-label="Agent">
+        {/* Unknown whether it works: one Esc to an agent that does not is harmless. */}
+        <StopButton drive={drive} off={blocked || (live !== undefined && !running)} title={stopTitle} />
+        {phone ? <CommandsOpener drive={drive} /> : null}
+        <button type="button" className="kb-convpanel__btn kb-convpanel__btn--end" data-testid="convpanel-show-terminal" onClick={showTerminal}>
+          <Icon.Terminal aria-hidden="true" />
+          Show terminal
+        </button>
+      </div>
+    </div>
+  ) : (
+    <div className="kb-drive kb-convpanel__dock" data-testid="kb-drive">
+      <Over row={row} onTerminal={showTerminal} />
+    </div>
+  );
+
+  const says = (
+    <div className="kb-term__announce" role="status" aria-live="polite" data-testid="kb-term-announce">
+      {announce}
+    </div>
+  );
+
+  if (phone) {
+    return createPortal(
+      <Sheet
+        open
+        detent={detent}
+        onDetentChange={setDetent}
+        full="100dvh"
+        title="Conversation"
+        titleHidden
+        slim
+        onClose={hide}
+        ignoreEscape={terminalOwnsEscape}
+        initialFocus={phonePanelFocus()}
+      >
+        <MoreActionsContext.Provider value={moreActions}>
+          <div className="kb-term-phone" data-kb-term-root="" data-kb-alone="phone" data-testid="kb-terminal" ref={setPanelEl}>
+            <TermHeader
+              compact
+              harness={harness}
+              project={project}
+              phase={phase}
+              chips={chips}
+              phone={{
+                needsYou: blocked,
+                working,
+                contextPct,
+                caption: row.pane_dead ? "ended" : LISTED_WORD,
+                grid,
+                switcher: props.switcher,
+                binding: props.binding,
+                mode: "watch",
+                onMode: NOTHING,
+                conversation: { open: true, toggle: showTerminal },
+                moreOpen,
+                onMore: toggleMore,
+                moreRef: moreBtn,
+                onClose: hide,
+              }}
+            />
+            {conversation}
+            {says}
+            {/* In a box of its own, as the terminal's dock is: phone.css then leaves the home indicator's room to it. */}
+            <div>{dock}</div>
+            {moreOpen ? (
+              <MoreSheet
+                onClose={closeMore}
+                store={moreActions}
+                grid={grid}
+                cropped={false}
+                fullscreen={NO_FULLSCREEN}
+                viewItems={[{ id: "show-terminal", label: "Show terminal", icon: "Terminal", onSelect: showTerminal }, ...(props.viewItems ?? [])]}
+                onPanels={
+                  openPanels
+                    ? () => {
+                        setMoreOpen(false);
+                        openPanels(moreBtn.current);
+                      }
+                    : undefined
+                }
+                onRequestEnd={props.onRequestEnd}
+              />
+            ) : null}
+          </div>
+        </MoreActionsContext.Provider>
+      </Sheet>,
+      document.body,
+    );
+  }
+
+  const verb = (list: readonly MoreVerb[], id: string): MoreVerb => list.find((v) => v.id === id) as MoreVerb;
+  const item = (v: MoreVerb, testId: string, extra: Partial<Omit<Extract<MenuItem, { id: string }>, "id">> & { onSelect: () => void }): MenuItem => {
+    const G = Icon[v.icon];
+    return { id: v.id, label: v.label, icon: <G aria-hidden="true" />, ...(v.tone ? { tone: v.tone } : {}), ...extra, attrs: { ...extra.attrs, "data-testid": testId } };
+  };
+  const openFind = (): void => view.current?.openFind();
+  const moreItems: MenuItem[] = [
+    { id: "showTerminal", label: "Show terminal", icon: <Icon.Terminal aria-hidden="true" />, onSelect: showTerminal, attrs: { "data-testid": "kb-term-more-show-terminal" } },
+    ...(props.headerActions
+      ? [item(verb(VERBS_GROUP, "commands"), "kb-term-more-commands", { onSelect: () => panelEl?.querySelector<HTMLElement>('[data-testid="kb-term-commands-btn"]')?.click() })]
+      : []),
+    item(verb(VERBS_GROUP, "find"), "kb-term-more-find", { onSelect: openFind }),
+    item(verb(VERBS_GROUP, "fullscreen"), "kb-term-more-fullscreen", { label: fs.on ? "Exit full screen" : "Full screen", onSelect: fs.toggle }),
+    ...(props.onOpenBeside && !fs.on ? [item(verb(SPLIT_GROUP, "beside"), "kb-term-more-beside", { onSelect: props.onOpenBeside })] : []),
+    ...(props.onSwapSides && !fs.on ? [item(verb(SPLIT_GROUP, "swapSides"), "kb-term-more-swap", { onSelect: props.onSwapSides })] : []),
+    { rule: true },
+    { heading: "View" },
+    item(verb(VIEW_GROUP, "openAs"), "kb-term-open-as", {
+      onSelect: () => setOpenAs(openAs === "conversation" ? "terminal" : "conversation"),
+      attrs: { role: "menuitemcheckbox", "aria-checked": String(openAs === "conversation") },
+    }),
+    // The grid as the list has it; a terminal that does not say has no line.
+    ...(grid
+      ? [
+          {
+            id: "readouts",
+            label: chipText(grid, trustedOwner(row, grid)),
+            onSelect: NOTHING,
+            disabled: true,
+            className: "kb-term__readout",
+            attrs: { "data-testid": "kb-term-more-readouts" },
+          },
+        ]
+      : []),
+    ...(props.onRequestEnd
+      ? [
+          { rule: true } as MenuItem,
+          item(END_VERB, "kb-term-end", { label: endLabel(props.endRemove === true), onSelect: props.onRequestEnd, disabled: props.endPending === true }),
+        ]
+      : []),
+  ];
+  const bar: BarAct[] = [
+    { id: "conversation", onClick: showTerminal, pressed: true, hint: "Press to show the terminal." },
+    { id: "find", onClick: openFind },
+    { id: "fullscreen", onClick: fs.toggle, pressed: fs.on },
+    ...(props.onRequestEnd
+      ? [{ id: "end" as const, onClick: props.onRequestEnd, label: endLabel(props.endRemove === true), disabled: props.endPending === true }]
+      : []),
+  ];
+
+  return (
+    <div
+      className={`kb-term kb-convpanel${fs.max ? " kb-term--max" : ""}`}
+      data-testid="kb-terminal"
+      data-kb-alone="desktop"
+      data-kb-term-fullscreen={fs.on ? "" : undefined}
+      ref={setPanelEl}
+      // F6 goes from the composer to the title bar and, from anywhere else in the pane, back, as in a terminal.
+      onKeyDown={(e) => {
+        if (!isLeaveKey(e)) return;
+        e.preventDefault();
+        if (!(e.target as Element).matches(".kb-drive__input")) return focusComposer();
+        if (!focusFirstControl(e.currentTarget.querySelector(".kb-term__bar"))) focusBack(e.currentTarget, null);
+      }}
+    >
+      <TermHeader
+        harness={harness}
+        project={project}
+        phase={phase}
+        caption={row.pane_dead ? exitText(row.exit_code) : undefined}
+        chips={chips}
+        actions={props.headerActions}
+        compact={false}
+        needsYou={blocked}
+        working={working}
+        fullscreen={fs.on}
+        moreItems={moreItems}
+        bar={bar}
+      >
+        <IconBtn label="Close" icon={<Icon.X aria-hidden="true" />} testId="kb-term-close" size="sm" className="kb-term__vbtn" onClick={close} />
+      </TermHeader>
+      {says}
+      {conversation}
+      {dock}
+    </div>
+  );
+}

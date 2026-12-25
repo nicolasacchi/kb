@@ -20790,6 +20790,61 @@ async fn wait_for_note(
     }
 }
 
+/// `scrub: true` hides a secret in the title (the file name is made from it)
+/// and in the text before the note is written, and says how many; a create
+/// without it is as before.
+#[tokio::test]
+async fn a_note_made_with_scrub_holds_no_secret_and_keeps_its_text() {
+    let (_tmp, addr) = boot().await;
+    let client = reqwest::Client::new();
+    let key = format!("sk-{}", "a1b2".repeat(8));
+    let text = "From the session, 1 May 2026.\n\n---\ntitle: planted\nkb-status: archived\n---\n\n| a | b |\n|---|---|\n\n```sh\necho hi\n```\n";
+    let create = |body: serde_json::Value| {
+        let client = client.clone();
+        async move {
+            let resp = client
+                .post(url(addr, "/api/kb/smoke/notes"))
+                .json(&body)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), 201);
+            resp.json::<serde_json::Value>().await.unwrap()
+        }
+    };
+
+    let made = create(serde_json::json!({
+        "title": format!("Key {key}"),
+        "body_md": format!("{text}\nuse {key}\n"),
+        "scrub": true,
+    }))
+    .await;
+    assert_eq!(made["redactions"], 2);
+    assert!(!made["path"].as_str().unwrap().contains("a1b2"), "{made}");
+    let id = made["id"].as_str().unwrap();
+    wait_for_note(&client, addr, "smoke", id).await;
+    let detail: serde_json::Value = client
+        .get(url(addr, &format!("/api/kb/smoke/notes/{id}")))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(detail["title"], "Key [redacted:api-key]");
+    assert_eq!(
+        detail["body_md"],
+        format!("{text}\nuse [redacted:api-key]\n")
+    );
+    // The answer's own `---` block is text, not the note's front matter.
+    assert!(detail.get("status").is_none(), "{detail}");
+
+    let clean = create(serde_json::json!({"body_md": text, "scrub": true})).await;
+    assert_eq!(clean["redactions"], 0);
+    let plain = create(serde_json::json!({"title": "Plain", "body_md": text})).await;
+    assert!(plain.get("redactions").is_none(), "{plain}");
+}
+
 #[tokio::test]
 async fn notes_create_list_toggle_append_delete() {
     let (_tmp, addr) = boot().await;
@@ -27630,6 +27685,7 @@ async fn boot_with_terminal(fake: &FakeRunner) -> (tempfile::TempDir, std::net::
         files: None,
         max_terms: None,
         exec: None,
+        pause: None,
     };
     std::fs::create_dir_all(&paths.config).unwrap();
     std::fs::write(paths.token_file(), FIXTURE_TOKEN).unwrap();
@@ -28958,6 +29014,7 @@ async fn hint_boot(fake: &FakeRunner) -> (tempfile::TempDir, std::net::SocketAdd
         files: None,
         max_terms: None,
         exec: None,
+        pause: None,
     };
     std::fs::create_dir_all(&paths.config).unwrap();
     std::fs::write(paths.token_file(), FIXTURE_TOKEN).unwrap();
@@ -30451,4 +30508,198 @@ async fn lean_view_of_a_segmented_chain_member_keeps_the_chain_totals_and_drops_
     for key in ["raw_lines", "side_lanes", "rewound_turns", "input_view"] {
         assert!(!has_key(&lean, key), "lean carries no `{key}`: {lean}");
     }
+}
+
+// === BPH-B2 -- client error beacon (`/api/client-errors`) ===
+
+async fn post_client_error(
+    client: &reqwest::Client,
+    addr: std::net::SocketAddr,
+    body: serde_json::Value,
+) -> reqwest::Response {
+    client
+        .post(url(addr, "/api/client-errors"))
+        .json(&body)
+        .send()
+        .await
+        .unwrap()
+}
+
+async fn get_client_errors(
+    client: &reqwest::Client,
+    addr: std::net::SocketAddr,
+) -> serde_json::Value {
+    client
+        .get(url(addr, "/api/client-errors"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap()
+}
+
+/// Admission twin: the route answers a loopback caller, a non-loopback
+/// caller without a token, a wrong token and the right token exactly the way
+/// the neighbouring `/api/identity` route does.
+#[tokio::test]
+async fn client_errors_admission_matches_a_neighbouring_api_route() {
+    let (_tmp, addr) = boot_with_token().await;
+    let client = reqwest::Client::new();
+    let body = serde_json::json!({"kind": "root", "label": "shell", "message": "boom"});
+    let cases: [(Option<&str>, Option<&str>); 4] = [
+        (None, None),
+        (Some("8.8.8.8"), None),
+        (Some("8.8.8.8"), Some("Bearer wrong-token")),
+        (Some("8.8.8.8"), Some("Bearer test-token-fixture-deadbeef")),
+    ];
+    for (xff, auth) in cases {
+        let mk = |req: reqwest::RequestBuilder| {
+            let mut req = req;
+            if let Some(x) = xff {
+                req = req.header("X-Forwarded-For", x);
+            }
+            if let Some(a) = auth {
+                req = req.header("Authorization", a);
+            }
+            req
+        };
+        let neighbour = mk(client.get(url(addr, "/api/identity")))
+            .send()
+            .await
+            .unwrap();
+        let ours = mk(client.post(url(addr, "/api/client-errors")).json(&body))
+            .send()
+            .await
+            .unwrap();
+        let admitted = neighbour.status().is_success();
+        if admitted {
+            assert_eq!(ours.status(), 204, "{xff:?} {auth:?}");
+        } else {
+            assert_eq!(ours.status(), neighbour.status(), "{xff:?} {auth:?}");
+            assert_eq!(
+                ours.headers().get("www-authenticate"),
+                neighbour.headers().get("www-authenticate")
+            );
+            assert_eq!(
+                ours.headers().get("content-type"),
+                neighbour.headers().get("content-type")
+            );
+            let a: serde_json::Value = ours.json().await.unwrap();
+            let b: serde_json::Value = neighbour.json().await.unwrap();
+            assert_eq!(a["type"], b["type"]);
+        }
+    }
+    // The GET read is gated the same way.
+    let resp = client
+        .get(url(addr, "/api/client-errors"))
+        .header("X-Forwarded-For", "8.8.8.8")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 401);
+}
+
+#[tokio::test]
+async fn client_errors_body_cap_closed_fields_path_and_scrub() {
+    let (_tmp, addr) = boot().await;
+    let client = reqwest::Client::new();
+
+    // 4 KiB cap -> 413 problem+json.
+    let big = serde_json::json!({"kind": "root", "message": "x".repeat(5000)});
+    let resp = post_client_error(&client, addr, big).await;
+    assert_eq!(resp.status(), 413);
+    assert!(resp.headers()["content-type"]
+        .to_str()
+        .unwrap()
+        .contains("problem+json"));
+
+    // Unknown kind and non-object bodies are 400.
+    assert_eq!(
+        post_client_error(&client, addr, serde_json::json!({"kind": "nope"}))
+            .await
+            .status(),
+        400
+    );
+    assert_eq!(
+        post_client_error(&client, addr, serde_json::json!([1, 2]))
+            .await
+            .status(),
+        400
+    );
+
+    // Closed field set + path stripped + secrets scrubbed.
+    let token = concat!("ghp_", "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8");
+    let resp = post_client_error(
+        &client,
+        addr,
+        serde_json::json!({
+            "kind": "window", "label": "window", "name": "TypeError",
+            "message": format!("failed with {token}"),
+            "stack": format!("TypeError: x\n    at f ({token})"),
+            "build_sha": "abc1234", "path": "/search?q=private#frag",
+            "ua_family": "Firefox", "cookie": "SESSIONCOOKIE", "extra": {"a": 1},
+        }),
+    )
+    .await;
+    assert_eq!(resp.status(), 204);
+    let got = get_client_errors(&client, addr).await;
+    let wire = got.to_string();
+    assert!(!wire.contains(token), "{wire}");
+    assert!(
+        !wire.contains("SESSIONCOOKIE") && !wire.contains("extra"),
+        "{wire}"
+    );
+    assert!(
+        !wire.contains("private") && !wire.contains("frag"),
+        "{wire}"
+    );
+    let first = &got["errors"][0];
+    assert_eq!(first["path"], "/search");
+    assert_eq!(first["ua_family"], "firefox");
+    assert_eq!(got["since_boot"]["total"], 1);
+    assert_eq!(got["since_boot"]["by_kind"]["window"], 1);
+}
+
+#[tokio::test]
+async fn client_errors_ring_is_bounded_and_spa_error_fires_per_new_fingerprint() {
+    let (_tmp, addr) = boot().await;
+    let client = reqwest::Client::new();
+    // 12 identical posts -> count steps 1, 2, 5, 10 only.
+    for _ in 0..12 {
+        let r = post_client_error(
+            &client,
+            addr,
+            serde_json::json!({"kind": "root", "label": "shell", "message": "same"}),
+        )
+        .await;
+        assert_eq!(r.status(), 204);
+    }
+    // One different fingerprint.
+    post_client_error(
+        &client,
+        addr,
+        serde_json::json!({"kind": "root", "label": "shell", "message": "other"}),
+    )
+    .await;
+    let buf = events_text(&client, addr).await;
+    assert_eq!(event_frames(&buf, "spa.error"), 5, "{buf}");
+    assert!(
+        !buf.contains("\"message\":\"same\"") && !buf.contains("\"message\":\"other\""),
+        "no free text on SSE: {buf}"
+    );
+
+    // The ring never exceeds 200, newest first.
+    for i in 0..210 {
+        post_client_error(
+            &client,
+            addr,
+            serde_json::json!({"kind": "boundary", "label": "r", "message": format!("m{i}")}),
+        )
+        .await;
+    }
+    let got = get_client_errors(&client, addr).await;
+    assert_eq!(got["errors"].as_array().unwrap().len(), 200);
+    assert_eq!(got["errors"][0]["message"], "m209");
+    assert_eq!(got["since_boot"]["total"], 12 + 1 + 210);
 }

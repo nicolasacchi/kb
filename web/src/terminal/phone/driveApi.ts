@@ -17,6 +17,8 @@
 import { currentDaemonBase } from "../../api/base";
 import { TERMINAL_INTENT_HEADER, TERMINAL_INTENT_VALUE } from "../../api/terms";
 import type { ConfirmOptions } from "../../components/ConfirmProvider";
+import { BROWSER_HEADER, browserId } from "../browserId";
+import { composerOf } from "../composeHere";
 import { inLine, keysInLine, type Overtakes } from "../inputLine";
 import { DriveError } from "./driveError";
 import { needsConfirm } from "./guards";
@@ -44,13 +46,20 @@ export function url(termId: string, op: string): string {
   return `${currentDaemonBase()}/api/terms/${encodeURIComponent(termId)}/${op}`;
 }
 
-async function postJson<T>(termId: string, op: string, body: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
+async function postJson<T>(
+  termId: string,
+  op: string,
+  body: Record<string, unknown>,
+  signal?: AbortSignal,
+  extra?: Record<string, string>,
+): Promise<T> {
   const res = await fetch(url(termId, op), {
     method: "POST",
     headers: {
       Accept: "application/json",
       "Content-Type": "application/json",
       [TERMINAL_INTENT_HEADER]: TERMINAL_INTENT_VALUE,
+      ...extra,
     },
     body: JSON.stringify(body),
     signal,
@@ -74,8 +83,10 @@ export interface Drive {
   confirm: ConfirmFn;
 }
 
-/** `POST …/paste`. Throws `DriveError` (422 `multi-line-refused`, …). */
+/** `POST …/paste`. Throws `DriveError` (422 `multi-line-refused`, …). Without the terminal on show: see `sendText`. */
 export async function paste(d: Drive, text: string): Promise<void> {
+  const composer = composerOf(d.termId);
+  if (composer !== null) return composer.insert(text);
   await inLine(d.termId, { send: (signal) => postJson(d.termId, "paste", withViewer({ text }, d.viewer), signal) });
   lineFact.feed(d.termId, { kind: "paste" });
 }
@@ -131,7 +142,8 @@ export interface GridData {
 
 /** `POST …/take-size`: the explicit "Fit to phone". 409 `grid-owned` carries the owner in `detail`. */
 export async function takeSize(d: Drive, cols: number, rows: number): Promise<GridData> {
-  return postJson<GridData>(d.termId, "take-size", withViewer({ cols, rows }, d.viewer));
+  const body = withViewer({ cols, rows }, d.viewer);
+  return postJson<GridData>(d.termId, "take-size", body, undefined, { [BROWSER_HEADER]: browserId() });
 }
 
 /**
@@ -216,12 +228,24 @@ interface PasteReply {
  * asks BEFORE any request. A paste failure throws (nothing was written); an
  * Enter refusal after a successful paste is a result, not a throw, because the
  * text already is in the pane and the caller must not offer a resend.
+ *
+ * While the terminal is not on show (`composeHere.ts`) text without Enter is not left in a prompt nobody sees:
+ * it goes into the message being written. `toPrompt`: the caller knows, and means the prompt.
+ *
+ * `ifFree`: nobody looks at the terminal, so the daemon writes nothing while its agent asks something, right
+ * after somebody typed there, or without a linked session (a 409, thrown). A `/` command is then entered too:
+ * the caller knows that it opens no menu.
  */
 export async function sendText(
   d: Drive,
   text: string,
-  opts: { enter: boolean },
+  opts: { enter: boolean; toPrompt?: boolean; ifFree?: boolean },
 ): Promise<SendTextResult> {
+  const composer = opts.enter || opts.toPrompt === true ? null : composerOf(d.termId);
+  if (composer !== null) {
+    composer.insert(text);
+    return { kind: "sent" };
+  }
   const copy = needsConfirm(d.harness, { kind: "text", text });
   if (copy !== null && !(await d.confirm(copy))) return { kind: "declined" };
   const reply = await inLine<PasteReply>(d.termId, {
@@ -231,7 +255,7 @@ export async function sendText(
       postJson<PasteReply>(
         d.termId,
         "paste",
-        withViewer(opts.enter ? { text, enter: true } : { text }, d.viewer),
+        withViewer({ text, ...(opts.enter ? { enter: true } : {}), ...(opts.ifFree === true ? { if_free: true } : {}) }, d.viewer),
         signal,
       ),
     // The Enter was refused: keys made after it must not meet the text without it.

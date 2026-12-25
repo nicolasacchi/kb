@@ -819,6 +819,24 @@ hook_capture_lock_dir() {
   fi
 }
 
+# hook_unsaved_dir - where kb keeps what an agent stopped writing to its own
+# session file: `<session key>.jsonl` (a copy omp can open, written by
+# kb-omp.ts) and `<session key>.note` (key=value lines, for `kb doctor
+# --hooks`). Private, like the spool.
+hook_unsaved_dir() {
+  if [ -n "${KB_UNSAVED_DIR:-}" ]; then
+    printf '%s' "$KB_UNSAVED_DIR"
+  elif [ -n "${KB_CACHE_DIR:-}" ]; then
+    printf '%s/unsaved-sessions' "$KB_CACHE_DIR"
+  elif [ -n "${XDG_CACHE_HOME:-}" ]; then
+    printf '%s/kb/unsaved-sessions' "$XDG_CACHE_HOME"
+  elif [ -n "${HOME:-}" ]; then
+    printf '%s/.cache/kb/unsaved-sessions' "$HOME"
+  else
+    return 1
+  fi
+}
+
 # hook_capture_key <path> - 24 hex of sha256(realpath). Fails (rc 1) when the
 # path cannot be canonicalised or hashed: the caller then runs unlocked.
 hook_capture_key() {
@@ -920,9 +938,11 @@ _hook_lock_break() {
 # own rc. No lock dir / key = cmd runs unlocked. flock when present; else a lock
 # directory, held by whoever creates its pid file and reclaimed when that owner
 # is dead or it is older than 2x the detached budget (KB_CAPTURE_NO_FLOCK=1
-# forces that path for tests).
+# forces that path for tests). In both modes the owner is the SUBSHELL that runs
+# cmd: a hook killed from outside leaves it at work, and the lock has to last as
+# long as the capture does.
 hook_capture_lock_run() {
-  local tpath="$1" wait_ms="$2" ldir key base rc t0 stale lockd pid mt
+  local tpath="$1" wait_ms="$2" ldir key base rc t0 stale lockd me pid mt
   shift 2
   case "$wait_ms" in '' | *[!0-9]*) wait_ms=0 ;; esac
   if ! ldir="$(hook_capture_lock_dir 2>/dev/null)" || ! key="$(hook_capture_key "$tpath" 2>/dev/null)" \
@@ -949,24 +969,26 @@ hook_capture_lock_run() {
   stale=$(( ${KB_CAPTURE_DETACHED_BUDGET_SECS:-120} * 2 ))
   lockd="$base.cap.lockd"
   t0="$(hook_now_ms)"
-  while :; do
-    if mkdir "$lockd" 2>/dev/null && _hook_create "$lockd/pid" "$$"; then
-      (
-        trap '_hook_lock_drop "$lockd" "$$"' EXIT
+  (
+    # bash 3.2 has no BASHPID; "$$" is the main shell in here.
+    me="${BASHPID:-$(exec sh -c 'echo "$PPID"')}"
+    while :; do
+      if mkdir "$lockd" 2>/dev/null && _hook_create "$lockd/pid" "$me"; then
+        trap '_hook_lock_drop "$lockd" "$me"' EXIT
         trap 'exit 143' TERM HUP INT
         "$@"
-      )
-      return $?
-    fi
-    pid="$(cat "$lockd/pid" 2>/dev/null)"
-    mt="$(_hook_mtime "$lockd")"
-    # mt 0: released a moment ago, so there is no lock to judge.
-    if [ "$mt" != 0 ] && { { [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; } || [ $(( $(date +%s) - mt )) -gt "$stale" ]; }; then
-      _hook_lock_break "$lockd" "$pid" "$mt" && continue
-    fi
-    [ $(( $(hook_now_ms) - t0 )) -lt "$wait_ms" ] || return 126
-    sleep 0.2 2>/dev/null || sleep 1
-  done
+        exit $?
+      fi
+      pid="$(cat "$lockd/pid" 2>/dev/null)"
+      mt="$(_hook_mtime "$lockd")"
+      # mt 0: released a moment ago, so there is no lock to judge.
+      if [ "$mt" != 0 ] && { { [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; } || [ $(( $(date +%s) - mt )) -gt "$stale" ]; }; then
+        _hook_lock_break "$lockd" "$pid" "$mt" && continue
+      fi
+      [ $(( $(hook_now_ms) - t0 )) -lt "$wait_ms" ] || exit 126
+      sleep 0.2 2>/dev/null || sleep 1
+    done
+  )
 }
 
 # --- capture intents --------------------------------------------------------
@@ -1080,12 +1102,15 @@ hook_intent_forget() {
 # detached worker that sweeps again when it has landed: one at a time, never a
 # burst. "Left behind" = older than the time an intent's own worker may still be
 # waiting for the lock; taking one too early is harmless (the lock and the claim
-# decide). Files of a gone transcript and unreadable ones are dropped. One that
+# decide). Files of a gone transcript and unreadable ones are dropped. One whose
+# path leads to another file than when it was written (a project directory that
+# was moved and linked) is renamed to the key that path has now: a worker looks
+# there, and an intent no worker finds would be the oldest for ever. One that
 # used up its tries is restarted too: its worker gives it up under the lock, with
 # a failed record (kb-capture.sh capture_locked), so a last try that is still
 # running keeps its file.
 hook_intent_sweep() {
-  local script="$1" dir f m n t now min best="" best_m=0
+  local script="$1" dir f m n t now min base best="" best_m=0
   dir="$(hook_capture_lock_dir 2>/dev/null)" || return 0
   [ -d "$dir" ] || return 0
   now="${EPOCHSECONDS:-$(date +%s)}"
@@ -1101,6 +1126,14 @@ hook_intent_sweep() {
     if [ -z "$t" ] || [ ! -f "$t" ]; then
       rm -f "$f" 2>/dev/null
       continue
+    fi
+    if base="$(hook_intent_base "$t")" && [ "${f%.intent*}" != "$base" ]; then
+      if [ -f "$base.intent" ]; then # it stands for the same transcript
+        rm -f "$f" 2>/dev/null
+        continue
+      fi
+      mv -n "$f" "$base.intent" 2>/dev/null || continue
+      f="$base.intent"
     fi
     if [ -z "$best" ] || [ "$m" -lt "$best_m" ]; then best="$f"; best_m="$m"; fi
   done

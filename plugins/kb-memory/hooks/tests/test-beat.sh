@@ -1286,6 +1286,66 @@ o="$(st_dry '{"session_id":"s-cap-4","status":{"capture":{"state":"weird"}}}' KB
 o="$(st_dry '{"session_id":"s-cap-5","status":{"capture":"refused"}}' KB_STATUS_NOW=1000)"
 [ -z "$o" ] && ok "capture: a non-object sends nothing" || bad "capture non-object sent: $o"
 
+# The closed `save` object: the state, a plausible time, and a copy only when it is plainly true.
+o="$(st_dry '{"session_id":"s-save-1","status":{"save":{"state":"behind","since":1800000000,"copy":true,"file":"/x"}}}' KB_STATUS_NOW=1000)"
+[ "$(jget "$o" '.status.save | tostring')" = '{"state":"behind","copy":true,"since":1800000000}' ] \
+  && ok "save: state, since and copy pass, unknown keys never ride" || bad "save passthrough: $o"
+o="$(st_dry '{"session_id":"s-save-2","status":{"save":{"state":"behind","since":5,"copy":"yes"}}}' KB_STATUS_NOW=1000)"
+[ "$(jget "$o" '.status.save | tostring')" = '{"state":"behind","copy":false}' ] && ok "save: a bad time and a bad copy are dropped" || bad "save bad fields: $o"
+o="$(st_dry '{"session_id":"s-save-3","status":{"save":{"state":"lost"}}}' KB_STATUS_NOW=1000)"
+[ -z "$o" ] && ok "save: an unknown state sends nothing" || bad "save unknown state sent: $o"
+
+# A Claude transcript that stopped growing: said after a second whole turn without a byte, taken back by the next one.
+SV_T="$TMPROOT/sv-transcript.jsonl"
+SV_LOG="$TMPROOT/sv.log"
+SV_NOTE="$XDG_CACHE_HOME/kb/unsaved-sessions/s-sv.note"
+sv() { # sv <event> [extra json]: one hook run; what it says goes to SV_LOG
+  jq -cn --arg t "$SV_T" --argjson x "${2:-null}" '{session_id:"s-sv",cwd:"/w",transcript_path:$t,prompt:"go on"} + ($x // {})' \
+    | env KB_BEAT_DRYRUN=1 KB_BEAT_COMPANION_LOG="$SV_LOG" "$BEAT" claude "$1" >/dev/null 2>&1
+}
+sv_said() { jq -r 'select(.status.save) | .status.save.state' "$SV_LOG" 2>/dev/null | paste -sd' ' -; }
+: >"$SV_LOG"
+sv prompt
+sv turn_end
+sv prompt
+sv turn_end
+[ -z "$(sv_said)" ] && [ ! -e "$SV_NOTE" ] && ok "save: a session without a transcript file is never judged" || bad "no-file session: $(sv_said)"
+echo one >"$SV_T"
+for n in 1 2 3; do
+  sv prompt
+  echo "$n" >>"$SV_T"
+  sv turn_end
+done
+[ -z "$(sv_said)" ] && ok "save: a transcript that grows every turn says nothing" || bad "growing transcript: $(sv_said)"
+sv prompt
+sv turn_end
+sv turn_end
+[ -z "$(sv_said)" ] && ok "save: one quiet turn proves nothing, however often its end is reported" || bad "one quiet turn: $(sv_said)"
+echo late >>"$SV_T"
+sv prompt
+sv turn_end
+[ -z "$(sv_said)" ] && ok "save: a late write between two turns starts the count again" || bad "late write: $(sv_said)"
+sv prompt '{"agent_id":"sub"}'
+sv turn_end '{"agent_id":"sub"}'
+[ -z "$(sv_said)" ] && ok "save: a subagent's turn is not counted" || bad "subagent turn: $(sv_said)"
+sv prompt
+sv turn_end
+[ "$(sv_said)" = behind ] && ok "save: the second whole turn without a byte is said" || bad "second quiet turn: '$(sv_said)'"
+[ "$(jq -r 'select(.status.save) | .status.save | [.copy, .since] | tostring' "$SV_LOG")" = "[false,$(stat -c %Y "$SV_T")]" ] \
+  && ok "save: no copy is claimed, and the time is the file's last write" || bad "save beat: $(cat "$SV_LOG")"
+grep -qx "bytes=$(stat -c %s "$SV_T")" "$SV_NOTE" 2>/dev/null && grep -qx 'copy=0' "$SV_NOTE" \
+  && ok "save: the note for kb doctor names the size the file stopped at" || bad "save note: $(cat "$SV_NOTE" 2>&1)"
+sv prompt
+echo again >>"$SV_T"
+sv turn_end
+[ "$(sv_said)" = "behind saved" ] && [ ! -e "$SV_NOTE" ] && ok "save: the first turn that is written takes it back" || bad "taken back: '$(sv_said)'"
+: >"$SV_LOG"
+for n in 1 2 3; do
+  sv prompt
+  KB_SAVE_CHECK=0 sv turn_end
+done
+[ -z "$(sv_said)" ] && ok "KB_SAVE_CHECK=0 turns it off" || bad "KB_SAVE_CHECK=0: $(sv_said)"
+
 # the pre-existing bodies carry no status key
 o="$(beat_dryrun claude start '{"session_id":"s-st-2","cwd":"/tmp/x"}')"
 [ "$(jget "$o" 'has("status")')" = false ] && ok "ordinary beats never carry a status key" || bad "start body has status: $o"

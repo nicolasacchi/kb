@@ -16,10 +16,11 @@ For the component/hook reference, see
 | `/search` | The full search page: query, one labelled control row (mode, scope, sort), results. Cmd+K is the quick version. |
 | `/memory` | Agent memory — recall-ranked memories with decay, salience and recall counts. |
 | `/sessions` | Worklog — captured agent sessions as title, outcome and one facts line each. |
-| `/sessions/<sid>` | One session's page. |
+| `/sessions/<sid>` | One session's page. With `#t-<id>` (the id of one turn) it opens the captured transcript at that turn; a session with no capture yet shows its page. |
 | `/dispatch` | The Dispatch board (only when `[dispatch]` is on; linked from the Worklog head): one row per act with who sent it (operator or claimed), the verb, the target, state and age, threads indented; a Needs-you section of CONSENT CARDS for acts waiting on the operator (DISP31): who (harness, session, claimed), what, to whom (a start shows the cwd basename), the full scrubbed text, the age and the time left of the five-minute window, and Approve / Edit / Deny (an INTERRUPT card, DISP33, carries one more plain, warning-styled line, "This will STOP what the target is doing right now (its current turn), then deliver the message. Anything unsaved in that turn is lost.": an interrupt is never free, so every one waits here, and the Approve tap is the only thing that ever sends the Esc); Approve RELEASES the act (it is delivered through the same path as a free act, re-checked at that moment), Edit rewrites the text first (the target's marker line then says `edited by operator`), one tap releases ONE message (there is no approve-all), an expired card is disabled, and an act whose raw text was lost in a daemon restart says so (`text-lost`) and can only be denied or approved with your own words; when kb hid a part of the text because it looks like a secret, the card says so and Approve (or Allow once, on a permission card) is off: approve your own words, answer in the terminal, or deny; a permission card also says when it cannot tell which file a call acts on, and shows invisible characters as `\u{202E}`; the sessions head shows a small "N waiting" chip next to the Dispatch link, linking to `/dispatch?pending=1`, which narrows the Acts list to the acts waiting for you; a global Pause toggle and per-session Hands-off toggles. `?view=columns` shows Waiting for you, Queued, Delivered, Done and Closed (the choice is remembered in this browser); `?act=d-N` scrolls to one act. Needs-you also holds permission cards (Allow once, Deny, Always allow this for…), one-tap answer cards for Claude questions and a keys fallback card. Standing rules (exact or prefix match, at most 24 hours) are listed with Create and Revoke. Approve, Deny, Pause, Hands-off and Stop chain ride the terminal-tier gate, so they need `[terminal]` on too; with it off the board is read-only. A stopped chain cancels only what was not yet delivered. Each chain has a summary row (who started it, children, open acts, depth) that holds Stop chain; its confirm dialog states how many undelivered acts stop and that running terminals are not killed. `?session=<sid>` or `?root=<act id>` narrows the Acts list to one session's chains or one chain, with a chip that clears it (Needs-you is never filtered). |
 | `/guests` | The Guests board (only when `[guest]` is on; linked from the Worklog head and from the More sheet, and present nowhere else: with the tier off no page carries the link and no page but `/guests` asks for `/api/guest`; with it on, the two doors and an `/inbox` section also read the overview for the count of drops that wait, and show a number only). A tier header with Pause all / Resume all and the notices the daemon raises; one card per key with four blocks, CAN REACH, DID, LEFT THIS MACHINE and ENDS, and a Pause or Resume button; a Calls and Decisions feed below, filterable by key, verb and refused, with consecutive reads of one document folded into one row. A key that may follow your sessions in progress says so, with the projects, under CAN REACH, and each session it read is a row that links to that session. A guest's search query is shown as quoted plain text with control and bidi characters made visible, never as Markdown or HTML. Pause is always available to the operator; Resume is disabled with its caption unless the browser session is admitted (`GET /api/identity` `guest.admitted`), and a refused resume is never retried. The overview refreshes on `guest.updated`, every 30 s (a key's last call is not an event), when the page is entered and when the window is focused again; if a refresh fails the board stays on screen with a line saying so and a retry. The cards keep the order they had when the page opened, so a button never moves under a tap, and a Resume that has just replaced a Pause is disabled for a second so a double tap cannot undo the stop. Numbers the daemon does not have (budgets not built, call log unreadable) read "not known", never 0. The feed is read on demand: only a gap in the event stream or a daemon restart re-reads it. **Drops (GSPA2):** a "Waiting for you (N)" block between the tier header and the key cards, absent when nothing is pending: the pending drops oldest first with the order fixed for the visit, each row the quoted title, the key's name and id, when and size; opening one expands it in place (one at a time, `?drop=<id>`) with who filed it, the verbatim source in a scrolling block (control and bidi characters made visible) or a Preview that shows links as text and address and images as text (a text over 64 KiB, over 2,000 lines or nested more than 200 deep on a line is not previewed and says to read the source; a Preview that cannot be drawn says so and leaves the rest of the page alone), and Promote and Reject side by side. Promote needs a corpus chosen (none is preselected), warns when the corpus is also open to reader links or guest keys, confirms with the title, corpus, folder and audience, and sends the hash of the text on screen; a 412 reloads and decides nothing. Reject takes an optional reason the agent can read and has no confirm. A "Decided" block under the activity feeds, collapsed, lists promoted, rejected (with Restore while the text is kept, 30 days) and withdrawn drops, paged by the server's cursor (when the newest pages hold only waiting drops it reads on by itself, up to five pages, then says how far it looked). A row says what the daemon says: a Restored drop is a normal Waiting row again, counted and openable. Promote and Restore are disabled when the session is not admitted; Reject is not. |
 | `/terminals` | The Terminals hub (only for a caller the terminal tier admits; see [kb-term.md](kb-term.md#the-terminals-hub)). |
+| `/terminals/_review` | To review: every terminal whose agent finished a turn since you last looked, one card each with its last answer and a field to reply (same callers as `/terminals`; see [kb-term.md](kb-term.md#to-review)). |
 | `/terminals/<id>` | One terminal's page: the terminals column (a list or a 44 px mini rail), the pane, the header with its switcher, and the seven-tab right rail (open, mini or hidden). With `?beside=<id>` a second terminal stands beside it on desktop (see [kb-term.md](kb-term.md#two-terminals-side-by-side)). `/term/<id>` and `/sessions?term=<id>` redirect here. |
 | `/send-file` | Confirm page for files picked with the **Upload a file** entry (capture sheet or Terminals hub header): choose a terminal, upload, then paste the path (terminal-admitted callers only; SPA-only, no server route; see [kb-term.md](kb-term.md#files-and-keep-in-kb)). |
 | `/replay/<kb>/<sid>` | Session replay — one captured session, scrubbed beat by beat (see below). |
@@ -28,7 +29,7 @@ For the component/hook reference, see
 | `/lists` | Reading lists. |
 | `/lists/<kb>/<id>` | One reading list. |
 | `/board/<kb>/<listId>` | A reading list laid out as a board. |
-| `/notes` | Notes (Markdown artifacts). Sits under the Lists door. |
+| `/notes` | Notes (Markdown artifacts). Sits under the Lists door. An agent's answer becomes one with **Save to kb** in the Conversation view (see [kb-term.md](kb-term.md#the-conversation-view)). |
 | `/review-notes` | Your private review notes (operator-only comments). |
 | `/inbox` | The attention inbox: what needs you across comments, lists and sessions. |
 | `/anchors` | Two tabs: **All** (pinned artifacts, the default) and **Stale** (`?filter=stale`, comments whose anchors broke on reindex). |
@@ -197,7 +198,8 @@ with kb-code), plus a per-view control row. It replaced the old 52px header,
   command palette.
 - **Attention.** The tab title shows `(n) ` for the n sessions blocked on you, and
   the installed app's badge follows where supported (same live-status query as
-  the waiting chip; no push, no service worker).
+  the waiting chip). With kb closed, a device can get a message instead: see
+  [Push messages](kb-term.md#push-messages).
 - **The Now band on `/sessions`.** Live sessions sit grouped by folder (or by state) in one-line rows that fill the viewport height, in columns from 1280px wide, with a sticky counts bar (not sticky on a phone) and only a session waiting on you taking a second line. On a phone the band is part of the page scroll rather than a scroller of its own, and folders start collapsed except those with a session waiting on you; each header shows the folder name, its session count and a need-you count.
 - **Themes.** The theme family comes from the shared kbc-theme/1 generator: the
   default **kb-classic** plus 13 other families (29 themes, each with dark and
@@ -606,6 +608,20 @@ goes only while that whole prompt is on the screen, and once; a command of which
 program shows only a part can be refused there, not approved (see
 [kb-term.md](kb-term.md#the-terminals-hub)).
 
+**To review** (`/terminals/_review`, from the header of the Terminals page, which
+shows how many wait) puts the terminals whose agent finished a turn since you last
+looked under each other, the oldest first: your last prompt, the agent's whole last
+answer, the files it changed, and a field to reply. A reply that was taken, or
+**Seen**, takes the card off and counts as a look at the terminal; **Mark all as
+seen** has an Undo. See [kb-term.md](kb-term.md#to-review).
+
+**Send to several** on `/terminals` writes one message to the terminals you choose:
+a box on every running agent's row, one for a whole project, and a line at the
+bottom with the text. Each terminal gets it once and its row says what came of it.
+One that asks something, or that somebody typed in a moment ago, gets nothing and
+can be tried again; a command that opens a menu is not sent (see
+[kb-term.md](kb-term.md#the-terminals-hub)).
+
 Resting the pointer on another terminal (a hub row, a mark or row of the
 column, a row of the header switcher) or focusing it from the keyboard shows a
 **hover preview**: its name, run badge, headline, facts and the last lines of
@@ -628,7 +644,10 @@ list and **Keep in kb**; Changes expands an edited file to its diff; Conversatio
 pages, searches and bookmarks turns (bookmarks stay in the browser) and copies a turn's
 full answer (the title bar's Conversation icon opens a reader of the same turns over the terminal, full screen or in the pane, whichever was used last, with the prompt kept visible under it; the terminal's own scroll stays raw; see [kb-term.md](kb-term.md#the-conversation-view)), and a line marks what is [new since you looked](kb-term.md#new-since-you-looked); Knowledge can
 Remember a memory and Flag one; the Now tab holds the per-project prompt queue (its Cost row shows a Claude `cost-state` total labelled "as reported at" the preceding record's time, and is omitted when none was reported);
-Settings has a **Terminal** tab (phone direct typing, which is on unless you opt out, the palette
+With **Open agents as: Conversation** (this browser only, Terminal by default) an agent's terminal opens as that
+conversation alone, with a composer and the answers under it, and connects the terminal only when you press **Show
+terminal** (see [kb-term.md](kb-term.md#conversation-first)).
+Settings has a **Terminal** tab (how agents open, phone direct typing, which is on unless you opt out, the palette
 chord, and the notifications switch) and a **Terminal commands** editor. Desktop keys: Alt+K (changeable in Settings > Terminal) opens
 the command palette, Alt+Down/Alt+Up/Alt+N switch terminals,
 Alt+Shift+Down/Alt+Shift+Up step through the open ones only, and `[` `]` `n` `N`
@@ -644,6 +663,44 @@ switched to. The terminal's text size (9 to 24 px, 14 by default) is set from
 the title bar and every fit plans at it. Where the browser has
 element fullscreen, the panel also goes full screen from the phone bar; see
 [kb-term.md](kb-term.md#desktop-panel).
+
+### Pause to free memory (terminal tier)
+
+The SPA half of the memory feature (the daemon half is in [kb-term.md](kb-term.md)). Every string lives
+in `web/src/terminal/pause/pauseCopy.ts`; the user-facing word is "Paused", and the host's own killer is
+named as what it is ("Stopped by the out-of-memory killer").
+
+- **Wire.** `GET /api/terms` rows may carry `ended` (reason, by, freed, idle, resume facts), `pausing`
+  (the warn window), `memory` and `keep_running`; `GET /api/terms/memory` feeds the strip. All of it is
+  decoded totally in `api/pauseDecode.ts` (an unknown enum reads as `unknown`, a fact the daemon could not read
+  stays `null`, never 0; the types are the daemon's generated `Term*` ones) and the UI
+  branches on `ended.reason` only, never on a missing process. A paused row keeps its reason and its Resume
+  across a page reload and a host reboot, because the daemon merges its own ledger into `GET /api/terms`. An older daemon sends none of it and the
+  hub looks as before. No new SSE connection: `term.pause` and `term.memory` are two more frames on the
+  shared stream, handled in the invalidation bridge (`["terms"]`, `["term","memory"]`).
+- **Words.** `paused_*` reads "Paused to free memory"; `oom_kill` is the only row that says "Stopped by the
+  out-of-memory killer" (and the only one that marks the tab bar); `signal`, `failed` and `unknown` read "Ended" and
+  still offer Resume when the daemon says it is available; only a plain `exited` never does. A row whose holder
+  is not answering (`unresponsive`) says "Not answering" and offers neither Resume nor Remove.
+- **Hub.** Groups: Paused to free memory (open while any row is under 24 h old, with Resume all only while
+  memory is calm), Stopped by the out-of-memory killer, Ended. A row in its warn window (`pausing.phase` `planned`) reads "Pausing in N s
+  to free memory" with Keep; once the stop is under way (`pausing`) it reads "Pausing to free memory"; Keep running is also in the row menu, next to Pause to free memory (asks first when the
+  session is working or blocked, and again when the daemon answers 409 `confirm-working`; a 409 `runner-too-old` says to
+  update the terminal runner). The pressure strip shows memory use and what would pause next; in Show
+  only mode it says nothing is paused.
+- **Ended card.** `/terminals/<id>` shows the card instead of a dead pane: what it was doing, why it stopped,
+  Resume (idempotent, same id and URL; "Resume anyway" while memory is tight), Remove, Read the conversation, and a
+  typed failure line when Resume is refused. The Conversation view stays readable.
+- **Alerts.** One toast per pause episode, batched; the out-of-memory killer is never folded and is the
+  only pause-family event that marks the Terminals tab (a dot, cleared when the hub shows it). No OS
+  notification for a pause.
+- **Settings.** `/settings#terminal-memory`: Off / Show only / On, idle threshold, three presets (Early, Balanced,
+  Late), notify toggle. Choosing On from Off first lands in Show only. It writes `terminal.pause.*` through
+  the whole-config save, so it restarts the daemon in process like any config edit.
+- **Dispatch.** A send refused because its target is paused shows a "Paused" chip and Resume and send, which resumes
+  the target, waits until it is live and bound, then sends the kept text; never automatic.
+- **Phone.** `styles/phone/pause.css` (`:root:root` rules, 44 px targets via `--touch-min`); the ended card's
+  Resume is sticky at the bottom; actions live in the row's sheet.
 
 ### Choice bar keys per harness
 

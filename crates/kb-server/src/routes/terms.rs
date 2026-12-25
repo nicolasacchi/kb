@@ -43,18 +43,20 @@ use crate::terminal::gate::{
     ERR_TERMINAL_REFUSED, ERR_TERMINAL_RUNNER_UNAVAILABLE, ERR_TERMINAL_TICKET_FULL,
     ERR_TERMINAL_TICKET_UNAVAILABLE,
 };
+use crate::terminal::grid_browser::{browser_of, GridBrowser};
 use crate::terminal::keys_allow::{
     is_named_key, is_valid_viewer_id, ERR_TERMINAL_BAD_KEY, MAX_KEYS_PER_REQUEST,
 };
 use crate::terminal::launch_guard::{
     at_cap, audit_fields, cap_facts, cap_refusal, count_live, emit_audit, renderer_unsupported,
-    Outcome,
+    runner_predates_renderer, Outcome,
 };
 use crate::terminal::runner_client::{RunnerError, UnixRunner};
 use crate::terminal::wire::{ExistsData, Harness, Renderer, RunnerReply, RunnerRequest};
 use axum::Extension;
 
 use kb_core::sessions::live::LiveState;
+use kb_core::terminal_pause::wire::{TermEnded, TermMemoryFacts, TermPausing};
 
 // R6: ONE kb-side term-id grammar (`^[a-z0-9]{1,32}$`), the validator in
 // `binding.rs`. Only the runner mints/validates 8..=12; an id inside this
@@ -70,6 +72,9 @@ const HINT_SCAN_LIMIT: u32 = 500;
 
 /// The maximum request body the relay parses before a 413.
 const MAX_BODY_BYTES: usize = 256 * 1024;
+
+/// The grid owner the runner knows every web client by.
+const WEB_GRID_OWNER: &str = "kb-term";
 
 /// The maximum decoded `paste.text` (a terminal injection beyond this is
 /// refused, never truncated).
@@ -110,42 +115,137 @@ fn not_found(detail: impl Into<String>) -> Response<Body> {
     ))
 }
 
-/// The `{"terms": ...}` list envelope (typed, no `json!`).
-/// One runner `list` item as a compile-checked struct: `id` and `pane_pid`
-/// are typed; every other runner field is preserved verbatim through the
-/// `extra` flatten so a newer runner's fields stay additive-readable. The
-/// additive enrichment fields (`session_id`, `state`, `blocked`) are real
-/// fields — never `obj.insert` on an opaque value — and always serialize
-/// (`None` as `null`, `blocked` as `bool`), never skipped.
+// The `{"terms": ...}` list envelope (typed, no `json!`).
+//
+// One runner `list` item as a compile-checked struct, and the SPA's generated
+// row type (`TermItem.ts`). EVERY fact the runner reports is named here and
+// typed as the runner sends it: a stale holder (socket on disk, nothing
+// answering) arrives as `{id, stale: true}` with every fact an explicit
+// `null`, so each runner fact is an `Option`. `harness` and `renderer` stay
+// plain strings on this path (not the closed `Harness`/`Renderer` enums): a
+// newer runner may report a value this daemon does not know yet, and a row
+// that fails to deserialize is dropped (see `parse_term_items_counted`), so a
+// closed enum here would make that terminal vanish from the list. Fields
+// this struct does not name still pass through `extra`, which is not part
+// of the generated type. The enrichment fields (`session_id`, `state`,
+// `blocked`, `session_hint`) are real fields, never `obj.insert` on an opaque
+// value, and always serialize (`None` as `null`, `blocked` as `bool`).
+// (Plain comments, not doc comments: ts-rs would copy a doc comment into the
+// generated TS file.)
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct TermItem {
     pub(crate) id: String,
-    pane_pid: Option<i64>,
-    #[serde(flatten)]
-    pub(crate) extra: serde_json::Map<String, serde_json::Value>,
     #[serde(default)]
-    session_id: Option<String>,
+    pub(crate) harness: Option<String>,
     #[serde(default)]
-    state: Option<LiveState>,
+    pub(crate) cwd: Option<String>,
     #[serde(default)]
-    blocked: bool,
+    pub(crate) started_unix: Option<i64>,
+    #[serde(default)]
+    pub(crate) resume_sid: Option<String>,
+    #[serde(default)]
+    pub(crate) pane_pid: Option<i64>,
+    #[serde(default)]
+    pub(crate) cols: Option<i64>,
+    #[serde(default)]
+    pub(crate) rows: Option<i64>,
+    #[serde(default)]
+    pub(crate) bracket_paste_flag: bool,
+    #[serde(default)]
+    pub(crate) pane_dead: bool,
+    #[serde(default)]
+    pub(crate) exit_code: Option<i64>,
+    #[serde(default)]
+    pub(crate) grid_owner: Option<String>,
+    #[serde(default)]
+    pub(crate) conf_version: i64,
+    #[serde(default)]
+    pub(crate) anchor_pid: Option<i64>,
+    #[serde(default)]
+    pub(crate) stale: bool,
+    // FSR2 — present (as "fullscreen") only for a full-screen Claude terminal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub(crate) renderer: Option<String>,
+    #[serde(default)]
+    pub(crate) session_id: Option<String>,
+    #[serde(default)]
+    pub(crate) state: Option<LiveState>,
+    #[serde(default)]
+    pub(crate) blocked: bool,
     // CONVBIND — a derived folder-match guess on an UNBOUND row; always
     // serialized (`null` when absent), computed per request, never stored,
     // never read by any gate.
     #[serde(default)]
-    session_hint: Option<SessionHint>,
+    pub(crate) session_hint: Option<SessionHint>,
+    // BPH-S2 — the pause facts, typed and named so they never ride `extra`.
+    // `keep_running` always serializes; the rest are absent when not
+    // applicable. They are filled by the daemon's merge (the ledger plus the
+    // runner's row), never taken from the runner's own keys of the same name
+    // (a runner shape that does not parse as these reads as absent).
+    #[serde(default)]
+    pub(crate) keep_running: bool,
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub(crate) ended: Option<TermEnded>,
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub(crate) pausing: Option<TermPausing>,
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub(crate) memory: Option<TermMemoryFacts>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub(crate) unresponsive: Option<bool>,
+    // Which browser took the size last (`terminal::grid_browser`); absent when
+    // no browser is known to have, never carried over from the runner's reply.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub(crate) grid_browser: Option<GridBrowser>,
+    // A newer runner's fields stay additive-readable on the wire but are
+    // not part of the generated type.
+    #[serde(flatten)]
+    #[cfg_attr(feature = "ts-export", ts(skip))]
+    pub(crate) extra: serde_json::Map<String, serde_json::Value>,
 }
 
-/// CONVBIND — the label on a guessed session link.
+// A fact this daemon types itself: whatever the wire carries under its name
+// that does not parse as the typed shape reads as absent, never as a dropped
+// row (the runner uses the same names for its own, differently shaped, facts).
+fn lenient<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let v = Option::<serde_json::Value>::deserialize(d)?;
+    Ok(v.and_then(|v| serde_json::from_value(v).ok()))
+}
+
+// CONVBIND — the label on a guessed session link.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum HintVia {
     Cwd,
 }
 
-/// CONVBIND — `{session_id, via:"cwd"}`: unverified, derived, not persisted.
+// CONVBIND — `{session_id, via:"cwd"}`: unverified, derived, not persisted.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct SessionHint {
+pub(crate) struct SessionHint {
     session_id: String,
     via: HintVia,
 }
@@ -154,13 +254,17 @@ struct SessionHint {
 /// array and the `{"terms": array}` envelope. `None` means the shape is
 /// neither (malformed): the caller must not replace the directory nor
 /// enrich. A valid array — including an empty one — is `Some`; a record
-/// without an `id` is dropped but its siblings are kept.
-pub(crate) fn parse_term_items(data: &serde_json::Value) -> Option<Vec<TermItem>> {
-    fn from_values(items: &[serde_json::Value]) -> Vec<TermItem> {
-        items
+/// that does not parse (no `id`, a fact of the wrong type) is dropped but
+/// its siblings are kept. The second value counts those dropped records, so
+/// a caller can say that rows went missing instead of dropping them silently.
+pub(crate) fn parse_term_items_counted(data: &serde_json::Value) -> Option<(Vec<TermItem>, usize)> {
+    fn from_values(items: &[serde_json::Value]) -> (Vec<TermItem>, usize) {
+        let parsed: Vec<TermItem> = items
             .iter()
             .filter_map(|item| serde_json::from_value(item.clone()).ok())
-            .collect()
+            .collect();
+        let dropped = items.len() - parsed.len();
+        (parsed, dropped)
     }
     if let Some(items) = data.as_array() {
         return Some(from_values(items));
@@ -169,6 +273,12 @@ pub(crate) fn parse_term_items(data: &serde_json::Value) -> Option<Vec<TermItem>
         return Some(from_values(items));
     }
     None
+}
+
+/// [`parse_term_items_counted`] without the dropped count, for the callers
+/// that only need the rows.
+pub(crate) fn parse_term_items(data: &serde_json::Value) -> Option<Vec<TermItem>> {
+    parse_term_items_counted(data).map(|(items, _)| items)
 }
 
 /// Serialize typed items back into the envelope shape `data` had (bare
@@ -184,35 +294,56 @@ fn serialize_items(items: &[TermItem], envelope: &serde_json::Value) -> serde_js
 }
 #[derive(Debug, Serialize)]
 struct TermsList {
+    // The rows (`TermItem`, see its comment), in the runner's own envelope
+    // shape; a malformed runner reply is relayed verbatim, which is why this
+    // stays an untyped value (counted by the wire ratchet).
     terms: serde_json::Value,
+    // How many runner rows did not parse and were left out. Absent when none
+    // were; the SPA says so instead of showing a shorter list silently.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dropped_rows: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     max_terms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     live_count: Option<u64>,
-    /// FSR2: the launch renderers the runner's `ping` reports (the Claude
-    /// full-screen capability). Absent when the runner predates the option
-    /// or the probe failed; the SPA then hides the choice.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    launch_renderers: Option<Vec<String>>,
+    #[serde(flatten)]
+    renderers: LaunchRenderers,
 }
 
-/// FSR2: the launch renderers a runner supports, from its `ping` reply.
-/// `None` for an older runner (no field) and for any failure: the probe
-/// never fails the list, it only withholds the capability.
-async fn runner_launch_renderers(state: &Arc<KbHandles>) -> Option<Vec<String>> {
-    match call(state, &RunnerRequest::Ping {}).await {
-        Ok(RunnerReply::Ok { data }) => {
-            let names = data.get("launch_renderers")?.as_array()?;
-            Some(
-                names
-                    .iter()
-                    .filter_map(|v| v.as_str())
-                    .filter(|n| Renderer::parse(n).is_some())
-                    .map(str::to_string)
-                    .collect(),
-            )
-        }
-        _ => None,
+/// FSR2: what a runner's `ping` says of full-screen launches. Both lists are
+/// absent for a runner that predates the option and for any failure: the
+/// probe never fails the list, it only withholds the capability, and the SPA
+/// then hides the choice.
+#[derive(Debug, Default, Serialize)]
+struct LaunchRenderers {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    launch_renderers: Option<Vec<String>>,
+    /// The harnesses that may be launched full screen. Absent beside a
+    /// present `launch_renderers`: a runner that takes it for Claude alone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fullscreen_harnesses: Option<Vec<String>>,
+}
+
+async fn runner_launch_renderers(state: &Arc<KbHandles>) -> LaunchRenderers {
+    let Ok(RunnerReply::Ok { data }) = call(state, &RunnerRequest::Ping {}).await else {
+        return LaunchRenderers::default();
+    };
+    let known = |key: &str, is_known: fn(&str) -> bool| -> Option<Vec<String>> {
+        let names = data.get(key)?.as_array()?;
+        Some(
+            names
+                .iter()
+                .filter_map(|v| v.as_str())
+                .filter(|n| is_known(n))
+                .map(str::to_string)
+                .collect(),
+        )
+    };
+    LaunchRenderers {
+        launch_renderers: known("launch_renderers", |n| Renderer::parse(n).is_some()),
+        fullscreen_harnesses: known("fullscreen_harnesses", |n| {
+            parse_harness(n).is_some_and(Renderer::has_fullscreen)
+        }),
     }
 }
 
@@ -549,13 +680,17 @@ fn refresh_directory(state: &KbHandles, data: &serde_json::Value, now_unix: i64)
 /// `state` and `blocked` from the live registry, on the typed fields (never
 /// an opaque `obj.insert`). `bound: None` means "state unknown".
 fn enrich_terms(state: &KbHandles, items: &mut [TermItem], now_unix: i64) {
+    let now = Instant::now();
     for item in items.iter_mut() {
         let gate = state.live_registry.term_gate(&item.id, now_unix);
         item.session_id = gate.bound;
         item.state = gate.state;
         item.blocked = gate.blocked;
-        // The hint is never carried over from the runner's reply.
+        // Neither is ever carried over from the runner's reply.
         item.session_hint = None;
+        item.grid_browser = (item.grid_owner.as_deref() == Some(WEB_GRID_OWNER))
+            .then(|| state.terminals.grid_browsers.holder(&item.id, now))
+            .flatten();
     }
 }
 
@@ -567,13 +702,12 @@ fn hint_wanted(items: &[TermItem]) -> Vec<(usize, String, String, String, Option
         .iter()
         .enumerate()
         .filter(|(_, i)| i.session_id.is_none())
-        .filter(|(_, i)| i.extra.get("pane_dead").and_then(|v| v.as_bool()) != Some(true))
-        .filter(|(_, i)| i.extra.get("stale").and_then(|v| v.as_bool()) != Some(true))
+        .filter(|(_, i)| !i.pane_dead)
+        .filter(|(_, i)| !i.stale)
         .filter_map(|(n, i)| {
-            let harness = i.extra.get("harness")?.as_str()?.to_string();
-            let cwd = i.extra.get("cwd")?.as_str()?.to_string();
-            let started = i.extra.get("started_unix").and_then(|v| v.as_i64());
-            Some((n, i.id.clone(), harness, cwd, started))
+            let harness = i.harness.clone()?;
+            let cwd = i.cwd.clone()?;
+            Some((n, i.id.clone(), harness, cwd, i.started_unix))
         })
         .collect()
 }
@@ -713,30 +847,46 @@ pub async fn list(
     }
     match call(&state, &RunnerRequest::List {}).await {
         Err(e) => e,
-        Ok(RunnerReply::Ok { data }) => {
+        Ok(RunnerReply::Ok { mut data }) => {
             let now_unix = chrono::Utc::now().timestamp();
+            // BPH-S2: the runner's own `ended`/`memory`/`unresponsive` keys
+            // come off the rows first; the daemon's typed facts of the same
+            // names are merged back below from the ledger plus these.
+            let row_facts = crate::terminal::pause::split_pause_facts(&mut data);
             // Typed boundary: a parseable list refreshes the directory and
             // is enriched on its typed fields; a malformed one relays
             // verbatim — never a directory wipe, never an enrichment pass.
             let cap = state.config.read().await.terminal.max_terms();
             let mut facts: Option<(u64, u64)> = None;
-            let terms = match parse_term_items(&data) {
-                Some(mut items) => {
+            let mut dropped_rows: Option<u64> = None;
+            let terms = match parse_term_items_counted(&data) {
+                Some((mut items, dropped)) => {
+                    if dropped > 0 {
+                        tracing::warn!(dropped, "runner list rows did not parse and were left out");
+                        dropped_rows = Some(dropped as u64);
+                    }
                     facts = Some(cap_facts(&items, cap));
                     refresh_directory(&state, &data, now_unix);
                     enrich_terms(&state, &mut items, now_unix);
                     attach_session_hints(&state, &mut items, now_unix).await;
+                    // The ledger opens lazily (the tick usually has); a list
+                    // read must not depend on that for the reload requirement.
+                    let _ = crate::terminal::pause::ledger(&state).await;
+                    let items = crate::terminal::pause_rows::merge_for_list(
+                        &state, items, &row_facts, now_unix,
+                    );
                     serialize_items(&items, &data)
                 }
                 None => data,
             };
-            let launch_renderers = runner_launch_renderers(&state).await;
+            let renderers = runner_launch_renderers(&state).await;
             no_store(
                 axum::Json(TermsList {
                     terms,
+                    dropped_rows,
                     max_terms: facts.map(|(_, c)| c),
                     live_count: facts.map(|(l, _)| l),
-                    launch_renderers,
+                    renderers,
                 })
                 .into_response(),
             )
@@ -756,7 +906,7 @@ struct LaunchBody {
     cwd: Option<String>,
     cols: Option<u16>,
     rows: Option<u16>,
-    /// FSR2: `"classic"` (the default) or `"fullscreen"`, Claude only.
+    /// FSR2: `"classic"` (the default) or `"fullscreen"`, Claude and omp.
     /// Parsed against the closed set below; never echoed back.
     renderer: Option<String>,
 }
@@ -842,20 +992,20 @@ async fn launch_admitted(
             return bad(bad_request("handoff_from requires an absolute cwd"));
         }
     }
-    // FSR2: the renderer is a closed enum (`classic` | `fullscreen`), Claude
-    // only, never with a handoff (which always stays classic). `classic` is
-    // forwarded as ABSENT so an older runner keeps working.
+    // FSR2: the renderer is a closed enum (`classic` | `fullscreen`) for
+    // Claude and omp. A handoff into Claude always stays classic. `classic`
+    // is forwarded as ABSENT so an older runner keeps working.
     let renderer_fwd = match parsed.renderer.as_deref() {
         None => None,
         Some(name) => {
             let Some(renderer) = Renderer::parse(name) else {
                 return bad(bad_request("unknown renderer"));
             };
-            if harness != Harness::Claude {
-                return bad(bad_request("renderer requires harness claude"));
+            if !Renderer::has_fullscreen(harness) {
+                return bad(bad_request("renderer requires harness claude or omp"));
             }
-            if parsed.handoff_from.is_some() {
-                return bad(bad_request("renderer excludes handoff_from"));
+            if parsed.handoff_from.is_some() && harness == Harness::Claude {
+                return bad(bad_request("renderer excludes handoff_from to claude"));
             }
             Some(renderer).filter(|r| *r == Renderer::Fullscreen)
         }
@@ -877,6 +1027,7 @@ async fn launch_admitted(
         resume_sid: parsed.resume_sid.clone(),
         handoff_from: parsed.handoff_from.clone(),
         renderer: renderer_fwd,
+        id: None,
         cwd: parsed.cwd.clone().unwrap_or_else(|| "/".to_string()),
         cols: parsed.cols,
         rows: parsed.rows,
@@ -948,12 +1099,9 @@ async fn launch_admitted(
             )
         }
         Ok(RunnerReply::Err { code, message }) => {
-            // An older runner rejects the unknown `renderer` field at parse
-            // time (`deny_unknown_fields`): name it as a typed refusal
-            // instead of a generic 400.
-            if renderer_fwd.is_some()
-                && code == "bad-request"
-                && message.contains("unknown field `renderer`")
+            // A runner too old for this launch: a typed refusal instead of
+            // a generic 400.
+            if renderer_fwd.is_some() && code == "bad-request" && runner_predates_renderer(&message)
             {
                 return (renderer_unsupported(), Outcome::BadRequest);
             }
@@ -1046,14 +1194,18 @@ pub async fn ticket(
                 Duration::from_secs(ttl_secs),
                 Instant::now(),
             ) {
-                Ok(token) => no_store(
-                    axum::Json(TicketResponse {
-                        ticket: token,
-                        expires_in: ttl_secs,
-                        term: id.clone(),
-                    })
-                    .into_response(),
-                ),
+                Ok(token) => {
+                    let browser = browser_of(&headers);
+                    state.terminals.tickets.name_browser(&token, browser);
+                    no_store(
+                        axum::Json(TicketResponse {
+                            ticket: token,
+                            expires_in: ttl_secs,
+                            term: id.clone(),
+                        })
+                        .into_response(),
+                    )
+                }
                 Err(crate::terminal::ticket::TicketError::Full) => no_store(Problem::response(
                     ERR_TERMINAL_TICKET_FULL,
                     StatusCode::TOO_MANY_REQUESTS,
@@ -1088,9 +1240,47 @@ struct PasteBody {
     /// Enter does not undo the paste (see [`PasteEnterReply`]).
     #[serde(default)]
     enter: bool,
+    /// Nobody looks at the terminal: write only while it is free ([`not_free`]),
+    /// else a 409 and nothing is written. The caller vouches that a `/` command
+    /// opens no menu, so its Enter goes too.
+    #[serde(default)]
+    if_free: bool,
     /// T18: the panel's viewer id (the OSC 52 typing clock).
     #[serde(default)]
     viewer: Option<String>,
+}
+
+/// A text the operator typed less than this ago may still stand in the input
+/// line. The same span keeps dispatch away under `draft_guard = "hold"`.
+const LINE_HELD: Duration =
+    Duration::from_secs(crate::dispatch_delivery::OPERATOR_QUIET_SECS as u64);
+
+/// Why a text must not go into terminal `id` unseen, as the refusal: whether
+/// its session asks something is not known, it does ask, or a text may stand in
+/// its input line, to which this one would be added.
+fn not_free(state: &KbHandles, id: &str) -> Option<Response<Body>> {
+    let term_gate = state
+        .live_registry
+        .term_gate(id, chrono::Utc::now().timestamp());
+    if term_gate.bound.is_none() {
+        return Some(not_sent(
+            crate::terminal::gate::ERR_TERM_UNBOUND,
+            "no session is bound to this terminal: nothing was written",
+        ));
+    }
+    if term_gate.blocked {
+        return Some(not_sent(
+            crate::terminal::gate::ERR_TERM_BLOCKED,
+            "the bound session is blocked: nothing was written",
+        ));
+    }
+    if state.terminals.operator_input.may_hold_text(id, LINE_HELD) {
+        return Some(not_sent(
+            crate::terminal::gate::ERR_TERM_JUST_TYPED,
+            "somebody just typed in the terminal: nothing was written",
+        ));
+    }
+    None
 }
 
 /// The answer to a paste that asked for Enter: the runner's paste data
@@ -1145,6 +1335,14 @@ pub async fn paste(
         return runner_down();
     };
     ensure_spa_viewer(&state, &id).await;
+    // Right before the paste and within the turn: opening the viewer can take a
+    // moment, and another request may have typed while this one waited.
+    if parsed.if_free {
+        if let Some(refusal) = not_free(&state, &id) {
+            return refusal;
+        }
+    }
+    let command = parsed.text.starts_with('/');
     let req = RunnerRequest::Paste {
         id: id.clone(),
         viewer: SPA_VIEWER.to_string(),
@@ -1158,7 +1356,11 @@ pub async fn paste(
             notify_typed(&state, &id, typed_by.as_deref(), &reply).await;
             match reply {
                 RunnerReply::Ok { data } if parsed.enter => {
-                    let reply = paste_then_enter(&state, &id, data).await;
+                    let how = EnterHow {
+                        if_free: parsed.if_free,
+                        command,
+                    };
+                    let reply = paste_then_enter(&state, &id, data, how).await;
                     no_store(axum::Json(reply).into_response())
                 }
                 reply => relay(reply),
@@ -1167,14 +1369,27 @@ pub async fn paste(
     }
 }
 
+/// What the Enter after a paste must know of it.
+#[derive(Clone, Copy)]
+struct EnterHow {
+    if_free: bool,
+    /// The text is a `/` command.
+    command: bool,
+}
+
 /// The Enter half of a paste-with-enter: the same gates as `POST …/enter`
 /// (a blocked bound session, then the runner's paste-only / quiet / cap
 /// guards), but a refusal is reported inside the answer instead of failing
 /// the request, since the paste already landed.
+///
+/// With `if_free` nobody is there to press an Enter that was held back. The
+/// screen of an agent that works never stands still, so after the runner's
+/// wait the Enter goes as the named key, unless the session asks by then.
 async fn paste_then_enter(
     state: &Arc<KbHandles>,
     id: &str,
     paste: serde_json::Value,
+    how: EnterHow,
 ) -> PasteEnterReply {
     let refused = |status: StatusCode, r#type: &'static str, detail: String| PasteEnterReply {
         paste: paste.clone(),
@@ -1185,28 +1400,52 @@ async fn paste_then_enter(
             detail,
         }),
     };
-    let term_gate = state
-        .live_registry
-        .term_gate(id, chrono::Utc::now().timestamp());
-    if term_gate.blocked {
-        return refused(
+    let asks = || {
+        state
+            .live_registry
+            .term_gate(id, chrono::Utc::now().timestamp())
+            .blocked
+    };
+    let blocked = || {
+        refused(
             StatusCode::CONFLICT,
             crate::terminal::gate::ERR_TERM_BLOCKED,
             "the bound session is blocked".to_string(),
-        );
+        )
+    };
+    if asks() {
+        return blocked();
     }
+    let began = Instant::now();
     let req = RunnerRequest::Enter {
         id: id.to_string(),
         viewer: SPA_VIEWER.to_string(),
         blocked: false,
-        from_composer: true,
+        from_composer: !(how.if_free && how.command),
     };
-    match call(state, &req).await {
-        Ok(RunnerReply::Ok { .. }) => PasteEnterReply {
-            paste: paste.clone(),
-            entered: true,
-            enter_error: None,
-        },
+    let mut reply = call(state, &req).await;
+    if how.if_free && matches!(&reply, Ok(RunnerReply::Err { code, .. }) if code == "busy") {
+        if asks() {
+            return blocked();
+        }
+        let req = RunnerRequest::Keys {
+            id: id.to_string(),
+            viewer: SPA_VIEWER.to_string(),
+            input: crate::terminal::wire::KeyInput::Named {
+                named: vec!["Enter".to_string()],
+            },
+        };
+        reply = call(state, &req).await;
+    }
+    match reply {
+        Ok(RunnerReply::Ok { .. }) => {
+            state.terminals.operator_input.entered(id, began);
+            PasteEnterReply {
+                paste: paste.clone(),
+                entered: true,
+                enter_error: None,
+            }
+        }
         Ok(RunnerReply::Err { code, message }) => {
             let (status, urn, detail) = runner_err_parts(&code, &message);
             refused(status, urn, detail)
@@ -1511,6 +1750,13 @@ pub async fn kill(
             grace_secs: None,
         }
     };
+    // BPH-S2: an ended or paused id the pause ledger knows is removed from it
+    // once the runner no longer holds it, or the ledger would bring the row
+    // back (and a ledger-only row after a reboot has nothing to reap, so the
+    // runner answers `not-found` and the ledger is still the thing to clear).
+    let had_ended_record = crate::terminal::pause::view(&state)
+        .get(&id)
+        .is_some_and(|r| r.is_ended());
     let reply = match call(&state, &req).await {
         Err(e) => return e,
         Ok(reply) => reply,
@@ -1529,6 +1775,23 @@ pub async fn kill(
                 ));
             }
         }
+    }
+    let runner_has_none = match &reply {
+        RunnerReply::Ok { .. } => true,
+        RunnerReply::Err { code, .. } => matches!(code.as_str(), "not-found" | "no-session"),
+    };
+    if had_ended_record && runner_has_none {
+        let mut row = kb_core::terminal_pause::ledger::Row::new(
+            kb_core::terminal_pause::ledger::Kind::Remove,
+            &id,
+            chrono::Utc::now().timestamp(),
+        );
+        row.by = Some(kb_core::terminal_pause::wire::TermEndedBy::Operator);
+        if let Err(e) = crate::terminal::pause::append(&state, row).await {
+            tracing::warn!(error = %e, term = %id, "pause ledger remove row not written");
+        }
+    }
+    if reap_only {
         if matches!(reply, RunnerReply::Ok { .. }) {
             // The leftovers are gone: the same `term.ended` a stale kill
             // emits. No viewer exists for a holder that did not answer.
@@ -1672,7 +1935,7 @@ pub async fn take_size(
         id: id.clone(),
         cols: parsed.cols,
         rows: parsed.rows,
-        owner: "kb-term".to_string(),
+        owner: WEB_GRID_OWNER.to_string(),
         // Not forced: the runner's precedence (`grid::decide_take`) lets the
         // web owner take over a local attach WITHOUT force, while a foreign
         // non-local owner still surfaces grid-owned (409).
@@ -1682,6 +1945,15 @@ pub async fn take_size(
         Err(e) => e,
         Ok(reply) => {
             notify_typed(&state, &id, typed_by.as_deref(), &reply).await;
+            if matches!(reply, RunnerReply::Ok { .. })
+                && state
+                    .terminals
+                    .grid_browsers
+                    .took(&id, browser_of(&headers))
+            {
+                // The new size reaches the pages with the stream; whose it is does not.
+                crate::terminal::events::emit_row_changed(&state, &id);
+            }
             relay(reply)
         }
     }
@@ -1782,14 +2054,19 @@ pub async fn release_size(
         return bad_request("malformed release-size body");
     }
     // The relay's single grid owner: the SPA can always release the
-    // grid it took through `take-size` (same `"kb-term"` owner).
+    // grid it took through `take-size`.
     let req = RunnerRequest::ReleaseSize {
         id: id.clone(),
-        owner: "kb-term".to_string(),
+        owner: WEB_GRID_OWNER.to_string(),
     };
     match call(&state, &req).await {
         Err(e) => e,
-        Ok(reply) => relay(reply),
+        Ok(reply) => {
+            if matches!(reply, RunnerReply::Ok { .. }) {
+                state.terminals.grid_browsers.forget_holder(&id);
+            }
+            relay(reply)
+        }
     }
 }
 
@@ -1963,6 +2240,8 @@ mod tests {
     /// A daemon with a runner whose terminal shows `screen` (`None`: it cannot
     /// be read) and answers every other call with ok, and what it was asked.
     struct Rig {
+        /// Set: the screen never stands still, so an Enter is refused as busy.
+        moving: Arc<std::sync::atomic::AtomicBool>,
         /// Set: the runner refuses every key.
         refusing: Arc<std::sync::atomic::AtomicBool>,
         _tmp: tempfile::TempDir,
@@ -2016,6 +2295,44 @@ mod tests {
         async fn token(&self) -> String {
             let prompt = self.prompt().await;
             prompt["token"].as_str().expect("a prompt").to_string()
+        }
+
+        /// One message for a terminal nobody looks at.
+        async fn say(&self, text: &str) -> (StatusCode, serde_json::Value) {
+            let (identity, headers) = operator(&self.state);
+            let body = serde_json::json!({"text": text, "enter": true, "if_free": true});
+            let resp = paste(
+                State(self.state.clone()),
+                identity,
+                headers,
+                Path("abcd1234".to_string()),
+                axum::body::Bytes::from(body.to_string()),
+            )
+            .await;
+            let status = resp.status();
+            (status, serde_json::from_str(&text_of(resp).await).unwrap())
+        }
+
+        /// The calls that write to the terminal, in order.
+        fn writes(&self) -> Vec<String> {
+            self.seen
+                .lock()
+                .unwrap()
+                .iter()
+                .filter_map(|v| v["op"].as_str())
+                .filter(|op| matches!(*op, "paste" | "enter" | "keys"))
+                .map(str::to_string)
+                .collect()
+        }
+
+        /// Nothing goes to the terminal, for the reason `urn`.
+        async fn keeps_out(&self, urn: &str) {
+            let before = self.writes();
+            let (status, body) = self.say("start it in parallel").await;
+            assert_eq!(status, StatusCode::CONFLICT, "{body}");
+            assert_eq!(body["type"], format!("urn:kb:errors:{urn}"), "{body}");
+            assert!(!body.to_string().contains("parallel"), "{body}");
+            assert_eq!(self.writes(), before);
         }
 
         async fn press(&self, key: &str, token: Option<&str>) -> (StatusCode, String) {
@@ -2083,21 +2400,27 @@ mod tests {
         let screen = Arc::new(std::sync::Mutex::new(None::<String>));
         let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
         let refusing = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let (shown, log, busy) = (screen.clone(), seen.clone(), refusing.clone());
+        let moving = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (shown, log) = (screen.clone(), seen.clone());
+        let (busy, moves) = (refusing.clone(), moving.clone());
         tokio::spawn(async move {
             loop {
                 let Ok((stream, _)) = listener.accept().await else {
                     return;
                 };
-                let (shown, log, busy) = (shown.clone(), log.clone(), busy.clone());
+                let (shown, log) = (shown.clone(), log.clone());
+                let (busy, moves) = (busy.clone(), moves.clone());
                 tokio::spawn(async move {
                     let mut reader = tokio::io::BufReader::new(stream);
                     let mut line = String::new();
                     let _ = reader.read_line(&mut line).await;
                     let req: serde_json::Value = serde_json::from_str(&line).unwrap_or_default();
                     let is_read = req["op"] == "read";
-                    let refused =
-                        req["op"] == "keys" && busy.load(std::sync::atomic::Ordering::SeqCst);
+                    let refused = match req["op"].as_str() {
+                        Some("keys") => busy.load(std::sync::atomic::Ordering::SeqCst),
+                        Some("enter") => moves.load(std::sync::atomic::Ordering::SeqCst),
+                        _ => false,
+                    };
                     log.lock().unwrap().push(req);
                     let text = shown.lock().unwrap().clone();
                     let reply = match (is_read, text) {
@@ -2118,6 +2441,7 @@ mod tests {
             }
         });
         Rig {
+            moving,
             refusing,
             _tmp: tmp,
             state,
@@ -2150,6 +2474,7 @@ mod tests {
             tool_update: ToolUpdate::Keep,
             last_tool: None,
             background: None,
+            background_known: false,
             term: Some("abcd1234".to_string()),
             term_bound_unix: None,
             status: None,
@@ -2161,6 +2486,69 @@ mod tests {
         state
             .live_registry
             .record_beat_term(row, at, BlockEffect::Set, true);
+    }
+
+    /// The same session reports that it asks nothing (any more).
+    fn works(state: &KbHandles, at: i64) {
+        use crate::live_registry::BlockEffect;
+        reports(state, "claude", at);
+        let (row, _, _) = state
+            .live_registry
+            .session_for_term("abcd1234", at)
+            .expect("a bound session");
+        state
+            .live_registry
+            .record_beat_term(row, at, BlockEffect::Clear, false);
+    }
+
+    #[tokio::test]
+    async fn a_text_for_an_unseen_terminal_is_written_only_while_it_is_free() {
+        let rig = rig().await;
+        let now = chrono::Utc::now().timestamp();
+        // Nobody knows whether it asks.
+        rig.keeps_out("term-unbound").await;
+        reports(&rig.state, "claude", now);
+        rig.keeps_out("term-blocked").await;
+        works(&rig.state, now);
+        // The key bar; a browser's keyboard stamps the same book.
+        assert_eq!(rig.press("Down", None).await.0, StatusCode::OK);
+        rig.keeps_out("term-just-typed").await;
+        rig.is_quiet();
+        let before = rig.writes().len();
+        let (status, body) = rig.say("start it in parallel").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["entered"], true, "{body}");
+        assert_eq!(rig.writes()[before..], ["paste", "enter"]);
+        // That Enter left the line empty: the next message need not wait.
+        assert_eq!(rig.say("and use the CI").await.0, StatusCode::OK);
+        assert_eq!(rig.press("Down", None).await.0, StatusCode::OK);
+        rig.keeps_out("term-just-typed").await;
+    }
+
+    /// The runner gives no Enter to a screen that keeps moving, and the text
+    /// would be left in the line of every agent that works.
+    #[tokio::test]
+    async fn the_enter_reaches_an_agent_whose_screen_never_stands_still() {
+        let rig = rig().await;
+        works(&rig.state, chrono::Utc::now().timestamp());
+        rig.moving.store(true, std::sync::atomic::Ordering::SeqCst);
+        let (status, body) = rig.say("start it in parallel").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["entered"], true, "{body}");
+        assert_eq!(rig.writes(), ["paste", "enter", "keys"]);
+        assert_eq!(rig.written(), vec![serde_json::json!(["Enter"])]);
+    }
+
+    #[tokio::test]
+    async fn a_command_for_an_unseen_terminal_is_entered_and_a_file_list_is_not() {
+        let rig = rig().await;
+        works(&rig.state, chrono::Utc::now().timestamp());
+        for (text, from_composer) in [("/compact", false), ("@notes", true), ("go on", true)] {
+            assert_eq!(rig.say(text).await.0, StatusCode::OK);
+            let seen = rig.seen.lock().unwrap();
+            let enter = seen.iter().rfind(|v| v["op"] == "enter").unwrap();
+            assert_eq!(enter["from_composer"], from_composer, "{text}");
+        }
     }
 
     /// Claude asks about `command`.
@@ -2451,6 +2839,73 @@ mod tests {
         let wrapped = serialize_items(&items, &serde_json::json!({"terms": []}));
         assert!(wrapped.get("terms").is_some(), "{wrapped}");
         assert_eq!(wrapped["terms"][0]["id"], "abc123");
+    }
+
+    fn fixture_rows() -> Vec<(String, serde_json::Value)> {
+        let doc: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/terms-list-v1.json"
+        ))
+        .unwrap();
+        assert_eq!(doc["schema"], "terms-list-v1");
+        doc["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| (e["name"].as_str().unwrap().to_string(), e["row"].clone()))
+            .collect()
+    }
+
+    /// The shared goldens (read by the SPA's vitest too) round-trip through
+    /// the typed row unchanged: a live row, a stale row (every fact an
+    /// explicit null), a dead pane, and a harness/renderer this build does
+    /// not know. Only the last carries a field the struct does not name.
+    #[test]
+    fn shared_goldens_round_trip_through_the_typed_row() {
+        for (name, row) in fixture_rows() {
+            let item: TermItem = serde_json::from_value(row.clone())
+                .unwrap_or_else(|e| panic!("{name} must parse: {e}"));
+            // BPH-S2: `keep_running` is the one key that always serializes
+            // (false here, the goldens predate it); everything else is the row.
+            let mut out = serde_json::to_value(&item).unwrap();
+            assert_eq!(
+                out.as_object_mut().unwrap().remove("keep_running"),
+                Some(serde_json::json!(false)),
+                "{name}"
+            );
+            assert_eq!(out, row, "{name}");
+            let named_by_the_struct = name != "unknown_harness";
+            assert_eq!(
+                item.extra.is_empty(),
+                named_by_the_struct,
+                "{name}: {:?}",
+                item.extra
+            );
+        }
+    }
+
+    #[test]
+    fn an_unknown_harness_or_renderer_does_not_make_a_terminal_vanish() {
+        let rows: Vec<serde_json::Value> = fixture_rows().into_iter().map(|(_, r)| r).collect();
+        let (items, dropped) = parse_term_items_counted(&serde_json::json!(rows)).unwrap();
+        assert_eq!((items.len(), dropped), (4, 0));
+        let unknown = items.iter().find(|i| i.id == "feed0002").unwrap();
+        assert_eq!(unknown.harness.as_deref(), Some("hermes"));
+        assert_eq!(unknown.renderer.as_deref(), Some("wide"));
+    }
+
+    #[test]
+    fn rows_that_do_not_parse_are_counted_not_silently_lost() {
+        let data = serde_json::json!({"terms": [
+            {"id": "a1"},
+            {"harness": "omp"},
+            {"id": "b2", "cols": "wide"},
+            {"id": "c3", "pane_pid": null},
+        ]});
+        let (items, dropped) = parse_term_items_counted(&data).unwrap();
+        let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(ids, ["a1", "c3"]);
+        assert_eq!(dropped, 2);
+        assert!(parse_term_items_counted(&serde_json::json!({"oops": 1})).is_none());
     }
 
     #[test]

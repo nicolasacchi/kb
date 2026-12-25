@@ -1,0 +1,70 @@
+/* BPH-S3 phone stylesheet: Pause to free memory on a phone (the PH2 contract).
+   Convention (the cascade trap): every selector here is `:root:root .x`, never `:root .x`.
+   Every tap target is `--touch-min` (44 px), the sheet rows included. No hover-only affordance.
+   Every `var()` resolves (`lint:css-vars`). */
+@media (max-width: 860px) {
+  :root:root .kb-pause__resume {
+    box-sizing: border-box;
+    justify-content: center;
+    min-height: var(--touch-min);
+    min-width: var(--touch-min);
+  }
+  :root:root .kb-pause__keep,
+  :root:root .kb-pause__btn {
+    min-height: var(--touch-min);
+    min-width: var(--touch-min);
+  }
+  :root:root .kb-pause__stripbtn {
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+  }
+  :root:root .kb-pause__group > summary {
+    min-height: var(--touch-min);
+  }
+  :root:root .kb-pause__strip {
+    flex-wrap: nowrap;
+  }
+  :root:root .kb-pause__queue--phone {
+    padding: var(--pad-3);
+  }
+  :root:root .kb-pause__cand {
+    min-height: var(--touch-min);
+  }
+  :root:root .kb-pause__candacts {
+    flex-basis: 100%;
+    margin-left: 0;
+  }
+  /* The ended card fills the viewport; Resume is sticky at the bottom, above the tab bar. */
+  :root:root .kb-pausecard {
+    box-sizing: border-box;
+    width: 100%;
+    max-width: none;
+    margin: 0;
+    padding: var(--pad-3);
+    padding-bottom: calc(var(--touch-min) + var(--pad-4));
+  }
+  :root:root .kb-pausecard__actions {
+    flex-direction: column;
+    align-items: stretch;
+    width: 100%;
+  }
+  :root:root .kb-pausecard__primary {
+    position: sticky;
+    bottom: var(--pad-3);
+    z-index: var(--z-bar);
+    width: 100%;
+  }
+  :root:root .kb-pausecard__primary,
+  :root:root .kb-pausecard__btn {
+    box-sizing: border-box;
+    min-height: var(--touch-min);
+  }
+  :root:root .kb-pauseset__modes {
+    flex-direction: column;
+  }
+  :root:root .kb-pauseset select,
+  :root:root .kb-pauseset button,
+  :root:root .kb-pauseset label {
+    min-height: var(--touch-min);
+  }
+}

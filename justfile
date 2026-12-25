@@ -95,6 +95,7 @@ ci-selfcheck:
     python3 scripts/ci/fast-bins-key.py --self-test
     python3 scripts/ci/fast-bins-key.py check
     python3 scripts/ci/cache-gc.py --self-test
+    python3 scripts/ci/soak.py --self-test
     python3 scripts/ci/witness_selftest.py
     python3 scripts/check-posture-swallow.py --self-test
     python3 scripts/check-posture-swallow.py
@@ -389,27 +390,16 @@ ci-code-e2e: ci-code-spa ci-spa && ci-code-e2e-run
 # The Playwright half of `ci-code-e2e`: install, then run the suite. It takes
 # target/fast/{kb-code-server,kb-server}, web-code/dist and web/dist as it
 # finds them.
-ci-code-e2e-run: ci-code-e2e-install
-    cd web-code/e2e && npm test
-
-# web-code/e2e's deps and chromium. ci.yml's code-e2e job calls it alone: it
-# unpacks the binaries its build-fast job compiled once for every Playwright
-# lane and starts the suite's shards itself (scripts/ci/e2e-pair.py). A cargo
-# dependency here would recompile both daemons on that runner from a cold
-# target dir.
-ci-code-e2e-install:
+ci-code-e2e-run:
     cd web-code/e2e && npm ci
     # --with-deps shells out to the distro package manager (apt); a host
     # without apt-get (a local Arch dev box) falls back to the browser-only
-    # install, trusting system deps are already present. NOT the CI runner:
-    # that used to be claimed here and in ci.yml, and it was wrong — CI jobs
-    # run on GitHub-hosted ubuntu runners with apt and passwordless
-    # sudo, so the fallback branch never fires there. The bad assumption
-    # cost a red `e2e` job (browsers installed, then failed to launch on a
-    # missing libglib-2.0.so.0). Parenthesized so
-    # `cd` scopes over both branches of the fallback (bare `a && b || c`
-    # would run `c` from the original directory on failure).
+    # install, trusting system deps are already present. CI does not come
+    # here: its jobs install the packages with .github/actions/browser-deps.
+    # Parenthesized so `cd` scopes over both branches of the fallback (bare
+    # `a && b || c` would run `c` from the original directory on failure).
     cd web-code/e2e && (npx playwright install chromium --with-deps || npx playwright install chromium)
+    cd web-code/e2e && npm test
 
 # Regenerate web/src/api/generated/ from the Rust wire types (ts-rs,
 # feature ts-export). TS_RS_LARGE_INT=number — this API serialises
@@ -525,10 +515,7 @@ ci-e2e: ci-spa
     # binary (the reading-list import/export round-trip).
     cargo build --profile fast -p kb-cli
     cd tests/e2e && npm ci
-    # Same apt-less-host fallback as `ci-code-e2e-install` above (see its comment):
-    # --with-deps shells out to apt-get, which a local Arch box doesn't have;
-    # fall back to the browser-only install there. CI's ubuntu runner
-    # container always takes the first branch.
+    # Same apt-less-host fallback as `ci-code-e2e-run` above (see its comment).
     cd tests/e2e && (npx playwright install chromium --with-deps || npx playwright install chromium)
     cd tests/e2e && npm test
 

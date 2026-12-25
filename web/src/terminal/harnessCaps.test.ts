@@ -2,7 +2,7 @@
 // OMP-CONV - the one capability table, and the strings that moved onto it.
 
 import { describe, expect, it } from "vitest";
-import { agentName, harnessCaps } from "./harnessCaps";
+import { agentName, agentOnAltScreen, findScreenNote, harnessCaps, isPlainCommand, readScreenNote, takesWhileWorking } from "./harnessCaps";
 import { BLOCKED_FOOTER, blockedFooter } from "./convview/convState";
 
 describe("harnessCaps", () => {
@@ -25,9 +25,24 @@ describe("harnessCaps renderer (FSR2)", () => {
     expect(harnessCaps("claude", "classic")).toEqual(harnessCaps("claude"));
     expect(harnessCaps("claude", undefined)).toEqual({ conversation: true, backgroundGuard: true, expandKey: true, bangShell: true });
   });
+  it("a fullscreen omp keeps the Conversation view: its prompt stays at the bottom of the screen", () => {
+    expect(harnessCaps("omp", "fullscreen")).toEqual(harnessCaps("omp"));
+  });
   it("another harness gains no capability from a renderer", () => {
-    expect(harnessCaps("omp", "fullscreen")).toEqual({ conversation: false, backgroundGuard: false, expandKey: false, bangShell: true });
     expect(harnessCaps("codex", "fullscreen")).toEqual({ conversation: false, backgroundGuard: false, expandKey: false, bangShell: false });
+  });
+  it("only a fullscreen omp is the agent itself on the alternate screen", () => {
+    expect(agentOnAltScreen("omp", "fullscreen")).toBe(true);
+    // An omp that was not launched full screen is there for a picker, a pager or an editor.
+    expect(agentOnAltScreen("omp")).toBe(false);
+    expect(agentOnAltScreen("claude", "fullscreen")).toBe(false);
+    expect(agentOnAltScreen("codex", "fullscreen")).toBe(false);
+  });
+  it("Find and Read point to the Conversation only where there is one", () => {
+    expect(findScreenNote("omp")).toBe("Find sees only this screen: omp scrolls its own history. Open the Conversation to search all of it.");
+    expect(findScreenNote("claude")).toBe("Find sees only this screen: Claude scrolls its own history.");
+    expect(readScreenNote("omp")).toBe("Read has no history here: omp scrolls its own. Open the Conversation to read it all.");
+    expect(readScreenNote("claude")).toBe("Read has no history here: Claude scrolls its own.");
   });
 });
 
@@ -47,6 +62,22 @@ describe("harnessCaps expandKey (TERMEXPAND)", () => {
     expect(harnessCaps("omp").expandKey).toBe(false);
     expect(harnessCaps("omp", "fullscreen").expandKey).toBe(false);
     for (const h of ["codex", "", "constructor"]) expect(harnessCaps(h).expandKey, h).toBe(false);
+  });
+});
+
+describe("isPlainCommand", () => {
+  it("knows the commands that open no menu, with arguments too; everything else may open one", () => {
+    for (const t of ["/compact", " /compact keep the plan ", "/new", "/retry"]) expect(isPlainCommand("omp", t), t).toBe(true);
+    for (const t of ["/model", "/resume", "/tree", "/compacted", "/clear", "compact", "", "/compact\nrm x"]) expect(isPlainCommand("omp", t), t).toBe(false);
+    expect(isPlainCommand("claude", "/clear")).toBe(true);
+    for (const h of ["codex", "", "constructor"]) expect(isPlainCommand(h, "/compact"), h).toBe(false);
+  });
+});
+
+describe("takesWhileWorking", () => {
+  it("says it of omp alone: of the others nothing here knows it", () => {
+    expect(takesWhileWorking("omp")).toMatch(/running turn/);
+    for (const h of ["claude", "codex", "", "constructor"]) expect(takesWhileWorking(h), h).toBeNull();
   });
 });
 

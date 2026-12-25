@@ -18,6 +18,7 @@ import type { TermRow } from "../api/terms";
 import { NOT_STALE_MESSAGE, isNotStale, killTerm } from "../api/terms";
 import { toast } from "../lib/toast";
 import { useConfirmOptional, type ConfirmOptions } from "./ConfirmProvider";
+import { pauseCopy } from "../terminal/pause/pauseCopy";
 
 export type EndTarget = {
   termId: string;
@@ -30,6 +31,9 @@ export type EndTarget = {
   /// The runner reported the pane dead: "Remove" clears the ended entry and its exit
   /// status. It wins when both are set (a reported exit is a fact, a missed probe is not).
   ended?: boolean;
+  /// BPH-S3: the row is paused to free memory (or stopped by the out-of-memory killer) and is still
+  /// resumable: Remove says that the conversation stays in Sessions.
+  paused?: boolean;
 };
 
 /** What a terminal that does not answer is, in one sentence, wherever its removal is confirmed. */
@@ -43,6 +47,10 @@ export function endWord(t: Pick<EndTarget, "stale" | "ended">): "End" | "Remove"
 /** The confirm a kill of this target asks with. */
 export function endConfirm(t: EndTarget): ConfirmOptions {
   const what = `${t.harness} session${t.cwd ? ` in ${t.cwd}` : ""}`;
+  // BPH-S3: a paused (or out-of-memory) row has no holder, so it is also `stale`; its own copy comes first.
+  if (t.paused === true) {
+    return { title: pauseCopy.removeTitle, body: pauseCopy.removeBody, confirmLabel: pauseCopy.removeConfirm };
+  }
   if (t.ended === true) {
     return {
       title: "Remove ended terminal",
@@ -147,12 +155,13 @@ export function TerminalControls({
   return <EndTerminalButton target={target} className={className} onEnded={onEnded} />;
 }
 
-export function cwdBase(cwd: string): string {
+export function cwdBase(cwd: string | null | undefined): string {
+  if (typeof cwd !== "string") return "";
   const parts = cwd.split("/").filter((p) => p !== "");
   return parts.length ? (parts[parts.length - 1] as string) : cwd;
 }
 
 /** A terminal the operator can still reach (not a dead/stale leftover). */
-export function isLive(r: Pick<TermRow, "pane_dead" | "stale">): boolean {
-  return !r.pane_dead && !r.stale;
+export function isLive(r: Pick<TermRow, "pane_dead" | "stale"> & { ended?: unknown }): boolean {
+  return !r.pane_dead && !r.stale && r.ended === undefined;
 }

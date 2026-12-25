@@ -1199,25 +1199,28 @@ pub fn with_comment_lines(
     out
 }
 
-/// "2 comments - Comment here", for the section with this number (from 1).
+/// "2 comments", then "Comment here", for the section with this number (from 1).
 fn comment_here(l: &Links, kb: &str, id: &str, section: usize, open: usize) -> String {
     let href = escape(&l.section_comments(kb, id, section));
     let count = match open {
         0 => String::new(),
-        1 => format!("<a href=\"{href}\">1 comment</a> - "),
-        n => format!("<a href=\"{href}\">{n} comments</a> - "),
+        1 => format!("<a href=\"{href}\">1 comment</a> "),
+        n => format!("<a href=\"{href}\">{n} comments</a> "),
     };
     format!("\n<p class=\"hc\">{count}<a href=\"{href}#kbr-comment-form\">Comment here</a></p>\n")
 }
 
-/// "Page 4 of 9 - 40%", with the ways back to the start and to the furthest
-/// page. Nothing for a document of one page that keeps no place.
+/// "Page 4 of 9 - 40%", or "- Read" once the document is, with the ways back
+/// to the start and to the furthest page. Nothing for a document of one page
+/// that keeps no place.
 fn page_line(l: &Links, v: &DocView, article: bool) -> String {
     if v.pages <= 1 && v.reading.is_none() {
         return String::new();
     }
     let mut s = format!("<p class=\"pl\">Page {} of {}", v.page, v.pages);
-    if v.reading.is_some() {
+    if is_done(v) {
+        s.push_str(" - Read");
+    } else if v.reading.is_some() {
         s.push_str(&format!(" - {}%", v.pct));
     }
     if !article {
@@ -2193,9 +2196,13 @@ mod tests {
         assert!(page.contains("You have read this document."), "{page}");
         assert!(page.contains(">Mark as unread</button>"), "{page}");
         assert!(!page.contains("Finished"), "{page}");
+        // Marked by hand on an earlier page, the top of the page says it.
+        let early = render_doc(&l, p, &reading_view(4, 9, ReadState::Read));
+        assert!(early.contains("Page 4 of 9 - Read<"), "{early}");
         // A new version of it can be finished again.
         read.reading.as_mut().unwrap().changed = true;
         let page = render_doc(&l, p, &read);
+        assert!(page.contains("Page 9 of 9 - 40%"), "{page}");
         assert!(page.contains("Changed since you read it."), "{page}");
         assert!(page.contains(">Finished</button>"), "{page}");
     }
@@ -2251,6 +2258,7 @@ mod tests {
         assert!(a < out.find("<h2>B</h2>").unwrap(), "{out}");
         assert!(out.find("<p>b</p>").unwrap() < b, "{out}");
         assert_eq!(out.matches("Comment here").count(), 2);
+        assert!(!out.contains("</a> - "), "{out}");
         // No text is lost or repeated.
         for part in ["<h2>A</h2>", "<p>a</p>", "<h2>B</h2>", "<p>b</p>"] {
             assert_eq!(out.matches(part).count(), 1, "{part}: {out}");

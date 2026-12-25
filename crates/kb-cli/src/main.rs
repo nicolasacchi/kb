@@ -764,10 +764,11 @@ enum Cmd {
         json: bool,
         /// Remove the per-session marker files under `~/.cache/kb` older
         /// than 30 days: `slate-cursor-*`, `slate-topic-*`, `context-scent-*`,
-        /// `beat-heartbeat-*`, `beat-tool-*`, `status-*`, `distill-nudged-*`,
-        /// `distill-scan-*` and `waked-*`. Also remove the temporary raw
-        /// transcripts a killed capture left in the private capture spool more
-        /// than one hour ago. Every other `--hooks` check stays read-only.
+        /// `beat-heartbeat-*`, `beat-tool-*`, `status-*`, `save-*`,
+        /// `distill-nudged-*`, `distill-scan-*` and `waked-*`. Also remove the
+        /// temporary raw transcripts a killed capture left in the private
+        /// capture spool more than one hour ago. Every other `--hooks` check
+        /// stays read-only.
         // Provenance: D30 (v0.42)
         #[arg(long)]
         fix: bool,
@@ -3268,6 +3269,11 @@ enum SessionsAction {
         /// Write to this file instead of stdout.
         #[arg(long)]
         out: Option<PathBuf>,
+        /// The copy kb keeps on this machine of a session omp stopped saving
+        /// to its own file, in omp's format (`omp --resume FILE` opens it).
+        /// Needs no daemon and never writes over an existing file.
+        #[arg(long, conflicts_with_all = ["chain", "daemon"])]
+        saved_copy: bool,
         #[arg(long)]
         daemon: Option<String>,
     },
@@ -6954,8 +6960,12 @@ async fn run(cli: Cli) -> Result<()> {
                 session_id,
                 chain,
                 out,
+                saved_copy,
                 daemon,
             } => {
+                if saved_copy {
+                    return commands::sessions_unsaved::recover(&session_id, out.as_deref());
+                }
                 let bearer = read_bearer();
                 commands::sessions::recover(
                     &session_id,

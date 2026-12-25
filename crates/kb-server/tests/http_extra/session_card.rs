@@ -728,6 +728,43 @@ async fn resume_targets_the_root_for_omp_children_over_http() {
             "live lane carries no `{forbidden}` (scrub grammar stays in live-status)"
         );
     }
+    assert!(card["live"].get("save").is_none(), "{card}");
+
+    // A session whose own file fell behind says so on its live row and its
+    // card, and stops saying it once the file is up to date again.
+    for (save, want) in [
+        (
+            json!({"state": "behind", "since": 1_800_000_000, "copy": true}),
+            true,
+        ),
+        (json!({"state": "saved"}), false),
+    ] {
+        let resp = client
+            .post(url(addr, "/api/sessions/beat"))
+            .json(&json!({
+                "v": 1,
+                "session_id": "child-1",
+                "harness": "omp",
+                "event": "status",
+                "at": chrono::Utc::now().to_rfc3339(),
+                "status": {"save": save},
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200, "status beat for child-1");
+        let (_, live, _) = get_json(&client, addr, "/api/sessions/live-status").await;
+        let reg = live["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["session_id"] == "child-1")
+            .expect("registry row for child-1")
+            .clone();
+        assert_eq!(reg["status"]["save"]["state"], save["state"], "{reg}");
+        let (_, card, _) = get_json(&client, addr, "/api/sessions/child-1/card").await;
+        assert_eq!(card["live"].get("save").is_some(), want, "{card}");
+    }
 }
 
 /// Research/decisions lanes ride the card (happy path): counts and first
@@ -941,6 +978,7 @@ async fn boot_terminal(
             files: None,
             max_terms: None,
             exec: None,
+            pause: None,
         },
         dispatch: Default::default(),
         reader: Default::default(),

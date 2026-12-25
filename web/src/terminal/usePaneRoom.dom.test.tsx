@@ -31,6 +31,7 @@ vi.mock("./hub/HubSwitcher", async () => {
   };
 });
 
+import { browserId } from "./browserId";
 import { WINDOW_SETTLE_MS, useGridActions } from "./GridControls";
 import { HubFrame } from "./hub/HubFrame";
 import { SWITCH_OPEN_KEY } from "./hub/switchModel";
@@ -145,6 +146,8 @@ beforeEach(() => {
   qc.setQueryData(["terms"], rows(), { updatedAt: 1 });
   heard = [];
   stopHearing = onLayout((cause) => heard.push(cause));
+  // Made once per browser, with its first ticket: no choice of the reader.
+  browserId();
   writes = [];
   const set = Storage.prototype.setItem;
   vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, k: string, v: string) {

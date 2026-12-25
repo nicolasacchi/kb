@@ -150,7 +150,9 @@ permissions: {}
 # lint families are check-shaped: rmeta only, no codegen, no test binaries.
 # Earlier per-entry measurements, for scale: 1.03 GB (workspace), 1.06
 # (embedder), 0.69 (the old e2e-fast), ~0.3 for each of the two Playwright
-# browser entries (`playwright-…` and `playwright-code-…`), plus
+# browser entries (`playwright-…` and `playwright-code-…`), 0.24 for the
+# browsers' system packages (`browser-debs-…`, four entries per runner image,
+# written and read by .github/actions/browser-deps), plus
 # bench-nightly.yml's own family. If the total ever does tip over again,
 # GitHub evicts LRU — and the least recently used entry is by construction
 # the nightly bench's (touched once a day, versus every PR for these), so the
@@ -1156,16 +1158,8 @@ jobs:
           fi
           python3 ../../scripts/ci/e2e-pair.py cut e2e --shards "${{ matrix.shards }}" --list "$RUNNER_TEMP/e2e-all.json" --out "$RUNNER_TEMP/e2e"
 
-      - name: Install the browser engines these shards' projects use
-        # --with-deps is load-bearing: a hosted runner does not ship the
-        # browsers' system libraries, and without it they install fine and
-        # then die at launch with `error while loading shared libraries:
-        # libglib-2.0.so.0` — which reads as dozens of failing specs (every
-        # one that touches `page`) while the API-only specs keep passing and
-        # the summary still says "13 passed". Playwright prints the fix in
-        # the log ("Host system is missing dependencies to run browsers").
-        # The justfile's own ci-e2e recipe passes --with-deps too.
-        #
+      - name: Name the browser engines these shards' projects use
+        id: engines
         # Firefox is installed for the `firefox` project in
         # playwright.config.ts — a Gecko-only slice (grepped to `@selection`)
         # that covers the selection→comment relay. Gecko's selection-event
@@ -1229,8 +1223,29 @@ jobs:
           browsers=(chromium)
           if grep -q firefox "$all"; then browsers+=(firefox); fi
           if grep -q webkit "$all"; then browsers+=(webkit); fi
-          echo "installing: ${browsers[*]}"
-          npx playwright install --with-deps "${browsers[@]}"
+          echo "engines: ${browsers[*]}"
+          echo "names=${browsers[*]}" >> "$GITHUB_OUTPUT"
+
+      - name: Install the engines' system packages
+        # Load-bearing: a hosted runner does not ship the browsers' system
+        # libraries, and without them the browsers install fine and then die
+        # at launch with `error while loading shared libraries:
+        # libglib-2.0.so.0` — which reads as dozens of failing specs (every
+        # one that touches `page`) while the API-only specs keep passing and
+        # the summary still says "13 passed". Playwright prints the fix in
+        # the log ("Host system is missing dependencies to run browsers").
+        uses: ./.github/actions/browser-deps
+        with:
+          directory: tests/e2e
+          engines: ${{ steps.engines.outputs.names }}
+
+      - name: Install the engines
+        working-directory: tests/e2e
+        env:
+          ENGINES: ${{ steps.engines.outputs.names }}
+        run: |
+          read -ra engines <<< "$ENGINES"
+          npx playwright install "${engines[@]}"
 
       - name: Save Playwright browsers (main only)
         # Main only: an entry saved on a PR ref is readable by that PR alone
@@ -1990,14 +2005,9 @@ jobs:
     # reports and holds the floor. Each shard drives a fresh git
     # fixture repo, on the fast-profile kb-code-server + kb-server binaries
     # `build-fast` built (the `fast-bins` artifact — no Rust toolchain,
-    # rust-cache, protoc or free-disk here). The setup is
-    # `just ci-code-spa-build ci-spa ci-code-e2e-install`: the two SPA bundles,
-    # then the install half of `just ci-code-e2e`. It caches
-    # its OWN Playwright browsers (a `code-`-prefixed key — see the restore
-    # step) and `just ci-code-e2e-install` still runs `npx playwright install
-    # chromium --with-deps` itself, which on a cache hit finds the binaries
-    # already present and downloads nothing. Path-filtered like the `code-*`
-    # jobs above, but at JOB level and from build-fast's verdict
+    # rust-cache, protoc or free-disk here). It caches its OWN Playwright
+    # browsers (a `code-`-prefixed key — see the restore step). Path-filtered
+    # like the `code-*` jobs above, but at JOB level and from build-fast's verdict
     # (scripts/ci/code-changed.sh), like `e2e-shard`: the job waits for
     # build-fast anyway, and a skipped matrix queues no runner to print
     # "Skipped". `ci-gate` accepts the `skipped` result only while build-fast
@@ -2058,6 +2068,10 @@ jobs:
         with:
           node-version: "22"
 
+      - name: Install Playwright deps
+        working-directory: web-code/e2e
+        run: npm ci
+
       # The `e2e-shard` job's browser-cache steps (version detection, path,
       # key shape, save on main only), against this suite's own lockfile.
       - name: Resolve Playwright version (browser-cache key)
@@ -2087,16 +2101,12 @@ jobs:
       # an eviction, or when that run is cancelled before the save, it is the
       # next push that touches a filtered path. Until then every PR downloads
       # Chromium itself (measured: 8 s).
-      - name: Download Chromium for main's cache entry
-        # Before the SPA builds, because most runs on main are cancelled by the
-        # next push and a later save would be lost with them.
-        # This step runs on a miss on main only; the recipe below then finds the
-        # browser and adds the system libraries (--with-deps).
-        if: github.ref == 'refs/heads/main' && steps.browsers.outputs.cache-hit != 'true'
+      - name: Install Chromium
+        # Downloads nothing on a hit. Before the SPA builds, because most runs
+        # on main are cancelled by the next push and a later save would be
+        # lost with them.
         working-directory: web-code/e2e
-        run: |
-          npm ci
-          npx playwright install chromium
+        run: npx playwright install chromium
 
       - name: Save Playwright browsers (main only)
         # No status function in the `if:`: a failed download skips the save
@@ -2107,7 +2117,14 @@ jobs:
           path: ~/.cache/ms-playwright
           key: playwright-code-${{ runner.os }}-${{ steps.playwright-version.outputs.version }}
 
-      - name: just ci-code-spa-build ci-spa ci-code-e2e-install
+      - name: Install Chromium's system packages
+        # Load-bearing on a hosted runner (see the e2e-shard job).
+        uses: ./.github/actions/browser-deps
+        with:
+          directory: web-code/e2e
+          engines: chromium
+
+      - name: just ci-code-spa-build ci-spa
         # `ci-code-spa-build`, not `ci-code-spa`: the web-code lints and
         # vitest are witnessed by the `code-spa` job, and re-running them
         # here cost ~30 s. `ci-spa` builds web/dist for roundtrip.spec.ts's
@@ -2116,7 +2133,7 @@ jobs:
         # e2e-shard job's SPA step); web-code/dist carries no stamp.
         env:
           KB_GIT_SHA: ${{ steps.bins.outputs.build_sha }}
-        run: just ci-code-spa-build ci-spa ci-code-e2e-install
+        run: just ci-code-spa-build ci-spa
 
       - name: Cut the suite into shards of equal time (scripts/ci/e2e-shards.py)
         # See the e2e-shard job's step of the same name.
@@ -2904,10 +2921,16 @@ jobs:
           # The e2e shards' entry (see that job's step of the same name).
           key: playwright-${{ runner.os }}-${{ steps.playwright-version.outputs.version }}
 
+      - name: Install Chromium's system packages
+        # Load-bearing on a hosted runner (see the e2e-shard job).
+        uses: ./.github/actions/browser-deps
+        with:
+          directory: tests/e2e
+          engines: chromium
+
       - name: Install Chromium
-        # --with-deps is load-bearing on a hosted runner (see the e2e-shard job).
         working-directory: tests/e2e
-        run: npx playwright install --with-deps chromium
+        run: npx playwright install chromium
 
       - name: Save Playwright browsers (main only)
         # Skipped when the install failed (see the e2e-shard job's step of

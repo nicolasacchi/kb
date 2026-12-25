@@ -121,6 +121,7 @@ import { edgeTurns, placeDelta, readPlace, type ConvPlace, type ReadingPlace } f
 import type { ReaderMove } from "./readerKeys";
 import { agentName } from "../harnessCaps";
 import { answerText, promptText } from "./convState";
+import { ConvSaveContext } from "./save/saveContext";
 import { ConvProvisionalContext } from "./tailContext";
 import { IN_PROGRESS, IN_PROGRESS_COPY_TITLE } from "./tailText";
 
@@ -221,6 +222,11 @@ interface Props {
    * reader who scrolled up is never moved. Absent = no live tail (nothing follows).
    */
   followKey?: string;
+  /**
+   * LIVEWORDS: the message being written (`ConvWriting`), after the last turn. It is no turn: it has no id, no
+   * place to remember and nothing to fold, and the finished message takes its place as a turn or a part of one.
+   */
+  writing?: ReactElement | null;
   /**
    * CVRICH1: group runs of folded tool calls and thoughts under one row. Desktop only (the phone
    * view ignores it and keeps its own run fold). Absent = on, the preference's own default.
@@ -590,6 +596,10 @@ const TurnView = memo(function TurnView(props: TurnProps): ReactElement {
   const phone = useContext(ConvPhoneContext);
   const inProgress = useContext(ConvProvisionalContext) === turn.id;
   const human = turn.role === "human";
+  // "Save to kb" is for a written answer: not for a prompt, nor for a turn that only ran tools.
+  const save = useContext(ConvSaveContext);
+  const written = !human && turn.items.some((it) => it.item === "Prose" && it.text.trim() !== "");
+  const onSave = save !== null && written ? () => save(turn) : null;
   const time = timeOf(turn.ts);
   const rows: ReactElement[] = [];
   // PHUICONV: on the phone, consecutive folded items collect here and flush as ONE summary row.
@@ -657,9 +667,23 @@ const TurnView = memo(function TurnView(props: TurnProps): ReactElement {
   });
   flushRun();
   const pictures = pictureCount(turn);
+  const copyAnswer = human ? null : (
+    <button
+      type="button"
+      className="kb-convview__copy"
+      data-testid="convview-copy-answer"
+      aria-label="Copy answer"
+      title={inProgress ? IN_PROGRESS_COPY_TITLE : `Copies ${agentName(harness)}'s written answer for this turn. Tool output is not included.`}
+      {...(inProgress ? { "aria-disabled": true } : {})}
+      onMouseDown={keepFocus}
+      onClick={() => (inProgress ? undefined : copy(answerText(turn)))}
+    >
+      <ConvIcon name="copy" phone={phone} />
+    </button>
+  );
   return (
     <div
-      className={`kb-convview__turn kb-convview__turn--${human ? "human" : "assistant"}`}
+      className={`kb-convview__turn kb-convview__turn--${human ? "human" : "assistant"}${onSave !== null ? " kb-convview__turn--acts" : ""}`}
       data-turn={turn.id}
       data-testid="convview-turn"
     >
@@ -683,19 +707,23 @@ const TurnView = memo(function TurnView(props: TurnProps): ReactElement {
           >
             <ConvIcon name="copy" phone={phone} />
           </button>
+        ) : onSave !== null && !inProgress ? (
+          <span className="kb-convview__acts">
+            <button
+              type="button"
+              className="kb-convview__copy"
+              data-testid="convview-save-answer"
+              aria-label="Save to kb"
+              title="Save this answer to kb as a note"
+              onMouseDown={keepFocus}
+              onClick={onSave}
+            >
+              <Icon.Note width={phone ? 20 : 14} height={phone ? 20 : 14} aria-hidden="true" focusable={false} />
+            </button>
+            {copyAnswer}
+          </span>
         ) : (
-          <button
-            type="button"
-            className="kb-convview__copy"
-            data-testid="convview-copy-answer"
-            aria-label="Copy answer"
-            title={inProgress ? IN_PROGRESS_COPY_TITLE : `Copies ${agentName(harness)}'s written answer for this turn. Tool output is not included.`}
-            {...(inProgress ? { "aria-disabled": true } : {})}
-            onMouseDown={keepFocus}
-            onClick={() => (inProgress ? undefined : copy(answerText(turn)))}
-          >
-            <ConvIcon name="copy" phone={phone} />
-          </button>
+          copyAnswer
         )}
       </div>
       {rows}
@@ -1129,10 +1157,12 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
     [jumpTo, scrollToEnd, breakAt],
   );
 
-  // First blocks: restore the remembered place, else open at the newest turn.
+  // First blocks: restore the remembered place, else open at the newest turn. A first answer that is only
+  // being written is content too, and is followed.
   const placedRef = useRef(false);
+  const nothing = blocks.length === 0 && !props.writing;
   useLayoutEffect(() => {
-    if (placedRef.current || blocks.length === 0 || props.placePending) return;
+    if (placedRef.current || nothing || props.placePending) return;
     placedRef.current = true;
     const at = place === null ? null : openingPlace(place, drawn.current);
     if (at) {
@@ -1143,7 +1173,7 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
       scrollToEnd();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [blocks.length, props.placePending]);
+  }, [nothing, props.placePending]);
 
   // Follow the end while the operator is there; a prepend keeps the turn being read in place.
   const lastBlock = blocks.length > 0 ? blocks[blocks.length - 1] : undefined;
@@ -1482,6 +1512,7 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
           ) : (
             rows.map((r) => <div key={r.key}>{renderRow(r)}</div>)
           )}
+          {props.writing}
         </div>
         </ConvOpenedContext.Provider>
       </ConvBlockHostContext.Provider>

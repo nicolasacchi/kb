@@ -6,7 +6,7 @@
 //! Split into two steps: [`embed_query`] is an async fn that internally
 //! wraps the genuinely BLOCKING embed call (the `kb_core::embed_ipc`
 //! stdin/stdout round-trip — see `Embedder::embed_one`'s doc) in
-//! `tokio::task::spawn_blocking` itself — mirrors kb-server's own
+//! `exec::spawn_blocking` itself — mirrors kb-server's own
 //! `embed_cache::embed_query` convention exactly (a blocking Mutex-held
 //! call on a tokio worker thread starves whatever else that thread was
 //! about to run, so the wrap lives INSIDE the helper, not left to every
@@ -67,7 +67,7 @@ pub fn validate_query(q: &str, limit: Option<u32>) -> Result<(String, u32)> {
 pub async fn embed_raw(embedder: &Arc<Mutex<Embedder>>, text: &str) -> Result<Vec<f32>> {
     let embedder = embedder.clone();
     let owned = text.to_string();
-    let result = tokio::task::spawn_blocking(move || {
+    let result = crate::exec::spawn_blocking(move || {
         let mut guard = embedder.lock().unwrap_or_else(|e| e.into_inner());
         guard.embed_one(&owned)
     })

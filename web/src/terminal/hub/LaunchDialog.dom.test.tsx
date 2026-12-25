@@ -12,7 +12,7 @@ import { LaunchDialog, type LaunchDialogProps } from "./LaunchDialog";
 import { dropFocusIntent } from "../focusIntent";
 import { LiveTerminal } from "../focusTestKit";
 import { toast } from "../../lib/toast";
-import { setLaunchRenderers } from "../../api/terms";
+import { setFullscreenHarnesses } from "../../api/terms";
 import { resetFirstPromptStash, takeFirstPrompt } from "./firstPromptStash";
 import {
   loadLastTermHarness,
@@ -27,9 +27,10 @@ let launchReply: { status: number; body: unknown };
 let sessionRows: Record<string, unknown>[];
 let resumeRows: Record<string, unknown>[];
 let details: Record<string, { status: number; body: unknown } | "throw">;
-let termRows: { cwd: string }[];
+let termRows: { id: string; cwd: string }[];
 let limitFields: Record<string, number>;
 let launchRenderersField: string[] | null;
+let fullscreenHarnessesField: string[] | null;
 
 const srow = (p: Record<string, unknown> = {}) => ({
   id: "i",
@@ -60,7 +61,8 @@ beforeEach(() => {
   termRows = [];
   limitFields = {};
   launchRenderersField = null;
-  setLaunchRenderers(null);
+  fullscreenHarnessesField = null;
+  setFullscreenHarnesses([]);
   localStorage.clear();
   vi.stubGlobal(
     "fetch",
@@ -72,7 +74,12 @@ beforeEach(() => {
         new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
       if (method === "POST") return json(launchReply.status, launchReply.body);
       if (url.startsWith("/api/terms")) {
-        return json(200, { terms: termRows, ...limitFields, ...(launchRenderersField ? { launch_renderers: launchRenderersField } : {}) });
+        return json(200, {
+          terms: termRows,
+          ...limitFields,
+          ...(launchRenderersField ? { launch_renderers: launchRenderersField } : {}),
+          ...(fullscreenHarnessesField ? { fullscreen_harnesses: fullscreenHarnessesField } : {}),
+        });
       }
       const m = /^\/api\/sessions\/([^/?]+)$/.exec(url);
       if (m) {
@@ -301,7 +308,7 @@ describe("suggestions", () => {
       srow({ session_id: "b", cwd: "/new", started_at: 9, project_key: "p" }),
       srow({ session_id: "c", cwd: "rel", started_at: 99, project_key: "q" }),
     ];
-    termRows = [{ cwd: "/live" }, { cwd: "/new" }];
+    termRows = [{ id: "t-live", cwd: "/live" }, { id: "t-new", cwd: "/new" }];
     mount();
     await waitFor(() => {
       const opts = [...document.querySelectorAll("datalist option")].map((o) => o.getAttribute("value"));
@@ -889,7 +896,7 @@ describe("phone launch sheet (PHUIHUB)", () => {
   });
 });
 
-describe("FSR2: the Claude full-screen choice", () => {
+describe("FSR2: the full-screen choice", () => {
   const FULL = ["classic", "fullscreen"];
   const termsRead = () => calls.some((c) => c.method === "GET" && c.url.startsWith("/api/terms"));
   const settle = async () => {
@@ -915,7 +922,7 @@ describe("FSR2: the Claude full-screen choice", () => {
     expect(screen.queryByTestId("launch-fullscreen")).toBeNull();
   });
 
-  it("shows for Claude with the capability, with the one line saying what is given up, and only for Claude", async () => {
+  it("a runner that knows it for Claude alone: shows for Claude, with the one line saying what is given up, and for no other", async () => {
     launchRenderersField = FULL;
     mount();
     await waitFor(() => expect(screen.getByTestId("launch-fullscreen")).toBeTruthy());
@@ -930,6 +937,33 @@ describe("FSR2: the Claude full-screen choice", () => {
     }
     fireEvent.click(screen.getByTestId("launch-harness-claude"));
     expect(screen.getByTestId("launch-fullscreen")).toBeTruthy();
+  });
+
+  it("a runner that takes it for omp: omp has the choice too, says what stays, and sends it", async () => {
+    launchRenderersField = FULL;
+    fullscreenHarnessesField = ["claude", "omp"];
+    mount();
+    await waitFor(() => expect(screen.getByTestId("launch-fullscreen")).toBeTruthy());
+    // A tick is for the harness it was set on.
+    fireEvent.click(screen.getByTestId("launch-fullscreen"));
+    fireEvent.click(screen.getByTestId("launch-harness-omp"));
+    expect(screen.getByText("Full screen (omp)")).toBeTruthy();
+    expect((screen.getByTestId("launch-fullscreen") as HTMLInputElement).checked).toBe(false);
+    const note = screen.getByTestId("launch-fullscreen-note").textContent;
+    expect(note).toContain("The Conversation view stays.");
+    expect(note).toContain("omp 19.3");
+    for (const id of ["codex", "opencode", "grok"]) {
+      fireEvent.click(screen.getByTestId(`launch-harness-${id}`));
+      expect(screen.queryByTestId("launch-fullscreen")).toBeNull();
+    }
+    fireEvent.click(screen.getByTestId("launch-harness-omp"));
+    fireEvent.click(screen.getByTestId("launch-fullscreen"));
+    type("/tmp/x");
+    review();
+    expect(screen.getByTestId("launch-confirm-renderer").textContent).toContain("Full screen");
+    confirm();
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    expect(posts()[0].body).toEqual({ harness: "omp", cwd: "/tmp/x", renderer: "fullscreen" });
   });
 
   it("the body carries renderer ONLY when ticked, and the confirm names it", async () => {

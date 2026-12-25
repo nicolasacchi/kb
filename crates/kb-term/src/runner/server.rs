@@ -115,11 +115,16 @@ pub async fn serve<S: Supervisor + 'static>(
     shutdown: broadcast::Receiver<()>,
 ) -> std::io::Result<()> {
     let mut shutdown = shutdown;
+    let idle_close = tokio::spawn(close_idle_viewers_forever(Arc::downgrade(&runner)));
     loop {
         tokio::select! {
             _ = shutdown.recv() => {
                 // Stop accepting, close anchor masters, remove the socket,
                 // leave every holder alone.
+                // The idle close must have ended before the viewers go, or it
+                // could record the emptied set as the durable one.
+                idle_close.abort();
+                let _ = idle_close.await;
                 runner.close_all_anchors().await;
                 runner.close_viewers_for_all().await;
                 drop(listener);
@@ -141,6 +146,19 @@ pub async fn serve<S: Supervisor + 'static>(
                 }
             }
         }
+    }
+}
+
+/// Close the hidden clients that nobody has typed through for a while, once
+/// per [`IDLE_CHECK_EVERY`](crate::viewer::IDLE_CHECK_EVERY). Holds the runner
+/// only during a pass, so a dropped runner ends the task.
+async fn close_idle_viewers_forever<S: Supervisor + 'static>(runner: std::sync::Weak<Runner<S>>) {
+    loop {
+        tokio::time::sleep(crate::viewer::IDLE_CHECK_EVERY).await;
+        let Some(runner) = runner.upgrade() else {
+            return;
+        };
+        runner.close_idle_viewers().await;
     }
 }
 
@@ -188,6 +206,7 @@ async fn handle_connection<S: Supervisor + 'static>(runner: Arc<Runner<S>>, stre
             epoch,
             mseq,
             history,
+            profile,
         }) = rpc::parse_request(line.as_bytes())
         {
             if !crate::runner::ids::valid_id(&id) {
@@ -203,6 +222,7 @@ async fn handle_connection<S: Supervisor + 'static>(runner: Arc<Runner<S>>, stre
             // here), the write half is the one the RPC loop holds.
             let client_read = reader.into_inner();
             let history = history.filter(|_| !runner.tap_wants_no_history_field(&id));
+            let profile = profile.unwrap_or(crate::wire::Profile::Desktop);
             let (tap, viewer, _slot) = match crate::runner::stream::connect_tap(
                 &runner,
                 &id,
@@ -210,6 +230,7 @@ async fn handle_connection<S: Supervisor + 'static>(runner: Arc<Runner<S>>, stre
                 epoch.as_deref(),
                 mseq,
                 history,
+                profile,
             )
             .await
             {
@@ -240,6 +261,7 @@ async fn handle_connection<S: Supervisor + 'static>(runner: Arc<Runner<S>>, stre
                     epoch.as_deref(),
                     mseq,
                     None,
+                    profile,
                 );
                 let answered = match plain {
                     Ok(plain) => {

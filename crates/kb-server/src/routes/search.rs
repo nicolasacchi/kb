@@ -1750,7 +1750,7 @@ async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String)
     let wants_vector = matches!(params.mode.as_str(), "hybrid" | "semantic");
     let mut vec_by_model: std::collections::HashMap<String, Vec<f32>> =
         std::collections::HashMap::new();
-    // A3-5 — a requested vector embed that FAILED (or missed `deadline_ms`)
+    // A3-5 — a requested vector embed that FAILED (or was too slow)
     // for a model. Each corpus on that model falls back to BM25 below and
     // names the fallback in `degraded[]` instead of returning a silently
     // shorter, still-"hybrid" 200.
@@ -1758,22 +1758,27 @@ async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String)
         String,
         crate::routes::context::QueryErrorClass,
     > = std::collections::HashMap::new();
+    let embed_misses = crate::routes::context::EmbedMisses::default();
     if wants_vector {
         for (_, ctx, _) in &corpora {
             if let Some(emb) = &ctx.embedder {
                 // Cached beside the mutex; do not lock just to read the name.
                 // A cold slot's guard drops inside the helper, before the await.
-                let model = crate::embed_cache::embedder_model_name(emb).to_string();
+                let model_name = crate::embed_cache::embedder_model_name(emb);
+                let model = model_name.to_string();
                 if embed_failures.contains_key(&model) {
                     continue;
                 }
                 if let std::collections::hash_map::Entry::Vacant(slot) =
                     vec_by_model.entry(model.clone())
                 {
-                    // The embed is bounded by the request's `deadline_ms`
-                    // like every fan-out arm (the IPC timeout alone is 60 s).
-                    match crate::routes::context::within_deadline(
+                    // The embed gets a share of the request's `deadline_ms`
+                    // (the IPC timeout alone is 60 s), so the keyword arms
+                    // below still have time to answer.
+                    match crate::routes::context::embed_within_share(
                         deadline,
+                        &embed_misses,
+                        model_name,
                         crate::embed_cache::embed_query(&state.embed_cache, emb, &params.q),
                     )
                     .await
@@ -1789,7 +1794,7 @@ async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String)
                                 .insert(model, crate::routes::context::QueryErrorClass::Embed);
                         }
                         Err(()) => {
-                            tracing::warn!(model = %model, "federated search: query embed missed deadline_ms; vector arms fall back to keyword");
+                            tracing::warn!(model = %model, "federated search: query embed missed its share of deadline_ms; vector arms fall back to keyword");
                             embed_failures
                                 .insert(model, crate::routes::context::QueryErrorClass::Timeout);
                         }

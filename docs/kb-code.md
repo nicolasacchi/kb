@@ -1969,6 +1969,47 @@ program, no external diff or textconv, no signature program. So
 clean/smudge filters from your git configuration still run on a checkout. A
 fetch into your clone writes only the one ref it was asked for, and no tags.
 
+#### Limits on git
+
+Each git command that kb-code runs in your clone has a time limit, a limit on
+its output, and has to wait for a place. When a limit is reached, the command
+and everything it started are ended.
+
+| who | at once | time | output |
+|---|---|---|---|
+| a page: blame, a log, a diff of many files, a status, a merge check | 4 (`git_fanout`) | 120 s (`git_timeout_secs`), and as long to wait | 32 MiB (`git_output_max_mib`) |
+| a page: one ref, one object, the diff of one file | 16 | the same | the same |
+| a request that changes something | the places of pages | 30 min (`git_background_timeout_secs`) | 256 MiB |
+| background: the mirror, the index, review jobs | 4 expensive, 4 cheap | 30 min | 256 MiB |
+| background: walks over a whole history (backfills) | 2 | 30 min | 256 MiB |
+| commands that change a clone (checkout, worktree, refs) | 4 for pages, 4 for background | 30 min; a fetch has its own | 256 MiB |
+
+Pages and background work have separate places, so neither waits for the other.
+The keys are in [configuration.md](configuration.md), section `[server]`.
+
+A page whose git reached a limit gets an error that says so. It never gets an
+empty list or a shortened diff:
+
+| `type` | status | meaning |
+|---|---|---|
+| `urn:kb:errors:git-timeout` | 504 | git did not finish in time and was stopped |
+| `urn:kb:errors:git-output-too-large` | 413 | git printed more than a page may hold; ask for a smaller part |
+| `urn:kb:errors:git-busy` | 503 | no place became free in time, or too many requests are waiting; `Retry-After` is set |
+
+Where a reply already has a word for a part that could not be read, that part
+says it and the rest of the reply stands: the file tree's git lane, a comment's
+blame, the conflict radar's hunk count, a doc-lens line that could not be
+mapped.
+
+When you close a page, the git it was waiting for is ended too. A request that
+changes something always runs to its end.
+
+`GET /api/repos/{name}/store` counts the commands since the start of the
+daemon, for pages and for background work, under `runtime.git_runs`: `started`,
+`running` (now), `refused`, `timed_out`, `too_large`, and `abandoned` (the
+client left first). The review store's own fetches and housekeeping have
+deadlines of their own and are not in these numbers.
+
 No bearer route in this crate hands out a kb-internal path. Everything
 secret-adjacent — `cred_reason`, `cred_account`, `key_fingerprint`,
 `key_read_only` — never leaves the store DB.
@@ -2291,7 +2332,12 @@ table was NOT adopted; these are envelope.rs's".
 
 A `review list` that times out on a large repository is usually a first read: the
 daemon runs one git process per review whose diff it has not read since it
-started, and keeps the result in memory. Repeat the command.
+started, and keeps the result in memory. Repeat the command. A list with a
+review whose PR metadata is missing also asks `gh` whether it holds a
+credential, to say why (`pr_meta_unavailable_reason`). That yes or no is reused
+for 3 minutes, or until the store's credential or base URL changes; after a `gh
+auth login` run `kb-code credentials test` to have it asked again. It is used for
+this text only: every fetch and every forge call resolves its credential anew.
 
 A reader that closes the pipe early (`kb-code tree | head -1`) changes none of
 these: the rest of the output is dropped and the verb keeps its own code. A
@@ -5976,7 +6022,7 @@ which is also why the radar needs no write access to the repo at all.
   `budget.candidates` and a pre-rendered `caption`;
 - one scratch ODB per pair, dropped before the next, plus the boot-time
   orphan sweep for a `kill -9`;
-- every child under the daemon-wide `git_fanout` semaphore;
+- all children of one request in one of the daemon-wide `git_fanout` places;
 - conflict `kind` derived from the STAGE SET (`both-modified`,
   `modify-delete`, `delete-modify`, `add-add`, `other`) rather than scraped
   from git's English prose;

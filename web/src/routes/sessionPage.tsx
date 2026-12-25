@@ -6,8 +6,8 @@
 // `<details>` — open on desktop (viewport wider than useIsMobile's 860px
 // MOBILE_MAX_WIDTH), collapsed on mobile.
 
-import { Suspense, lazy, useEffect, useMemo, useState, type ReactNode } from "react";
-import { Link, useLocation, useParams } from "react-router-dom";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { Link, Navigate, useLocation, useParams } from "react-router-dom";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { StateCard } from "@kb/ui/StateCard";
 import { Icon } from "@kb/ui/icons";
@@ -40,12 +40,11 @@ import {
   outcomeLine,
   substanceBadge,
 } from "../lib/sessionChips";
-import { replayUrl } from "../lib/sessionsUrl";
+import { replayUrl, turnOfHash } from "../lib/sessionsUrl";
 import { artifactHref } from "../lib/artifactHref";
 import { relativeAge } from "../lib/time";
-
-// T21 — the Images strip rides its own lazy chunk (it pulls the picture cache + lightbox).
-const ImagesStrip = lazy(() => import("../terminal/ImagesStrip"));
+import { unsavedNote } from "../lib/unsaved";
+import { ImagesSection } from "../terminal/ImagesSection";
 
 function fmtDate(unixSeconds: number): string {
   if (!unixSeconds) return "";
@@ -258,6 +257,17 @@ export function ChildrenSection({
   );
 }
 
+/// The agent no longer saves this session to its own file: since when, and
+/// whether kb has a copy. Nothing while it does.
+function UnsavedLine({ live }: { live: LiveLane }) {
+  const note = unsavedNote(live.available ? live.save : null);
+  return note ? (
+    <p className="kb-sp__caption" data-testid="session-unsaved">
+      {note.text}
+    </p>
+  ) : null;
+}
+
 /// FUWEBOPEN — the page of a session the live registry knows but that has no
 /// capture yet (`card.capture_pending`). Header + live state, one caption
 /// saying when the rest arrives, the Terminal section (the same `<details
@@ -325,6 +335,7 @@ function LiveOnlyPage({
             </span>
           )}
         </p>
+        <UnsavedLine live={live} />
         <p className="kb-sp__caption" data-testid="session-capture-pending">
           No transcript yet. This session was heard from live; its transcript,
           files, commits and the rest land at the end of its first turn, and
@@ -461,6 +472,12 @@ export default function SessionPage() {
       ? artifactHref(card.kb, detail.source_relative)
       : null;
 
+  // An address that names a turn (a note saved from an answer has one) is for the transcript, where the turns are.
+  const turn = turnOfHash(location.hash);
+  if (turn !== null && detail?.source_relative != null) {
+    return <Navigate to={artifactHref(card.kb, detail.source_relative, { turn })} replace />;
+  }
+
   const leaf = (n: string) => "/sessions/" + encodeURIComponent(n);
 
   // PH2-SES-A - what the phone title bar's More sheet holds: lineage (root/parent, continued from/in), then the
@@ -549,6 +566,7 @@ export default function SessionPage() {
           </span>
         )}
       </p>
+      <UnsavedLine live={card.live} />
       {lead && <p className="kb-sp__lead">{lead.text}</p>}
     </>
   );
@@ -699,7 +717,7 @@ export default function SessionPage() {
       </Section>
       )}
 
-      <Suspense fallback={null}><ImagesStrip sid={sid} open={open} /></Suspense>
+      <ImagesSection sid={sid} open={open} />
 
       <ChildrenSection sid={sid} lane={card.children} open={open} />
 

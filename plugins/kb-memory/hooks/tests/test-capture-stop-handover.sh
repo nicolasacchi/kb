@@ -3,7 +3,8 @@
 # CLAUDE_CODE_SESSION_ATTENDED=1) records a capture INTENT, hands the capture to
 # the detached worker and returns at once; every other Stop stays synchronous.
 # Pinned here: no turn is lost when stops come close together, when the worker
-# is killed, or when the machine goes down before it ran; the intent carries no
+# is killed, when the machine goes down before it ran, or when the project was
+# moved meanwhile; captures never overlap; the intent carries no
 # transcript text; a failing capture still ends in the private spool, never raw
 # in the corpus. Real processes, a fake `kb`.
 #
@@ -199,6 +200,66 @@ rm -f "$tr"
 sweep
 check "an intent whose transcript is gone is dropped" "0" "$(intents)"
 check "without a capture" "0" "$(calls)"
+
+echo "== an intent whose transcript path now leads to another file =="
+# The project directory was moved and a link left in its place: the path still
+# works, but the key of the lock and of the intent is made from the real one.
+move_project() { mv "$rig/proj" "$rig/proj-new" && ln -s proj-new "$rig/proj"; }
+put_intent() { (. "$rig/hooks/kb-hook-lib.sh"; hook_intent_put "$1" "$2" "$rig"); }
+in_project() {
+  mkdir "$rig/proj"
+  mv "$tr" "$rig/proj/a.jsonl"
+  tr="$rig/proj/a.jsonl"
+}
+setup_rig moved
+in_project
+put_intent "$tr" sess-a
+age_intents
+move_project
+printf 'other' >"$rig/b.jsonl"
+put_intent "$rig/b.jsonl" sess-b
+find "$rig/locks" -name '*.intent' -newermt '-1 minute' -exec touch -d "@$(($(date +%s) - 600))" {} +
+sweep
+wait_for "its turn lands" pub_is v1
+wait_for "and it does not hold back the next one" test -f "$rig/sessions/b.jsonl.txt"
+wait_for "no intent is left" intents_is 0
+wait_for "the workers end" workers_gone
+setup_rig moved-again
+in_project
+put_intent "$tr" sess-a
+move_project
+put_intent "$tr" sess-a
+age_intents
+check "a turn after the move left an intent of its own" "2" "$(intents)"
+sweep
+wait_for "the turn lands" pub_is v1
+wait_for "no intent is left" intents_is 0
+wait_for "the worker ends" workers_gone
+check "one capture for both" "1" "$(calls)"
+
+echo "== a capture whose hook was killed keeps the lock =="
+# Only the hook's main shell is killed. What it started is an orphan and works
+# on in both lock modes; a second capture must not start beside it.
+worker() { payload_for sess-a "$tr" >"$rig/in"; PATH="$rig/bin:$PATH" exec bash "$rig/hooks/kb-capture.sh" --worker "$@" <"$rig/in"; }
+lock_free() { [ ! -e "$(find "$rig/locks" -name '*.cap.lockd')" ]; }
+for mode in flock mkdir; do
+  setup_rig "hook-killed-$mode"
+  [ "$mode" = mkdir ] && export KB_CAPTURE_NO_FLOCK=1
+  export MOCK_KB_SLEEP=6
+  worker &
+  main=$!
+  wait_for "$mode: the capture runs" calls_is 1
+  { kill -9 "$main" && wait "$main"; } 2>/dev/null
+  unset MOCK_KB_SLEEP
+  (worker --nowait)
+  check "$mode: no second capture beside it" "1" "$(calls)"
+  calls_is 1 && ended && bad "the rig was starved: the first capture ended before the second trigger"
+  wait_for "$mode: the orphan lands" pub_is v1
+  wait_for "$mode: and frees the lock" lock_free
+  printf 'v2' >"$tr"
+  (worker --nowait)
+  pub_is v2 && ok "$mode: the next capture runs" || bad "$mode: the lock stayed behind"
+done
 
 echo "== a failing capture =="
 setup_rig failing

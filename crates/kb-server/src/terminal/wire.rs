@@ -63,7 +63,7 @@ impl Harness {
     }
 }
 
-/// How a Claude terminal renders (closed set, mirrors kb-term's
+/// How the harness renders (closed set, mirrors kb-term's
 /// `wire::Renderer`). `classic` is the default and is never forwarded; the
 /// launch route sends `fullscreen` only. Anything else fails to parse.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,11 +71,18 @@ impl Harness {
 pub enum Renderer {
     /// The main-screen renderer (native scroll-back; the default).
     Classic,
-    /// Claude's own full-screen renderer on the alternate screen.
+    /// The harness's own full-screen renderer on the alternate screen
+    /// (Claude and omp have one, see [`Renderer::has_fullscreen`]).
     Fullscreen,
 }
 
 impl Renderer {
+    /// Whether `harness` can be launched full screen (mirrors kb-term's
+    /// `Renderer::FULLSCREEN_HARNESSES`).
+    pub fn has_fullscreen(harness: Harness) -> bool {
+        matches!(harness, Harness::Claude | Harness::Omp)
+    }
+
     /// The lowercase wire name of this renderer.
     pub fn as_str(self) -> &'static str {
         match self {
@@ -90,6 +97,15 @@ impl Renderer {
             .into_iter()
             .find(|r| r.as_str() == s)
     }
+}
+
+/// The profile a `stream` asks for. The runner also knows `desktop`, which is
+/// what it assumes when the field is absent and is never forwarded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StreamProfile {
+    /// A phone: it keeps 20,000 history lines, so no full join sends more.
+    Phone,
 }
 
 /// The shell an `exec` runs its command line with (closed set, mirrors
@@ -133,6 +149,54 @@ pub(crate) const EXEC_MIN_TIMEOUT_SECS: u64 = 1;
 /// The largest `exec` limit the runner applies, in seconds.
 pub(crate) const EXEC_MAX_TIMEOUT_SECS: u64 = 120;
 
+/// The guards of a runner `pause` (mirrors kb-term's `PauseGuards`; all eight
+/// keys are always sent). Plain data: the daemon decides, the runner re-checks.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PauseGuards {
+    /// Refuse when a viewer is attached.
+    pub check_viewers: bool,
+    /// Refuse when the terminal saw input recently.
+    pub check_input: bool,
+    /// How long counts as recently, in seconds.
+    pub input_quiet_secs: u64,
+    /// Refuse when the process tree is using the CPU.
+    pub check_cpu: bool,
+    /// The CPU use above which the tree counts as busy, in permille of a core.
+    pub cpu_max_permille: u32,
+    /// The gap between the two CPU samples, in seconds.
+    pub sample_gap_secs: u64,
+    /// Refuse when a foreground command runs in the pane.
+    pub check_foreground: bool,
+    /// Refuse when the composer holds unsent text.
+    pub check_composer: bool,
+}
+
+impl PauseGuards {
+    /// Every check on (the policy's pause), with the configured input quiet.
+    pub fn all_on(input_quiet_secs: u64) -> Self {
+        Self {
+            check_viewers: true,
+            check_input: true,
+            input_quiet_secs,
+            check_cpu: true,
+            cpu_max_permille: 20,
+            sample_gap_secs: 5,
+            check_foreground: true,
+            check_composer: true,
+        }
+    }
+
+    /// The operator's own pause: the operator is the viewer and the one who
+    /// last typed, so those two checks are off; the rest stay on.
+    pub fn manual(input_quiet_secs: u64) -> Self {
+        Self {
+            check_viewers: false,
+            check_input: false,
+            ..Self::all_on(input_quiet_secs)
+        }
+    }
+}
+
 /// Runner RPC request over the runner socket (tag `op`, snake_case).
 /// Unknown fields are rejected so a misspelled field never silently
 /// drops.
@@ -168,11 +232,19 @@ pub enum RunnerRequest {
         /// instead of the harness binary. Mutually exclusive with `resume_sid`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         handoff_from: Option<String>,
-        /// Claude renderer. Absent means `classic`; only `fullscreen` is
-        /// ever sent (an older runner rejects the unknown field, which the
-        /// launch route maps to a typed `renderer-unsupported` refusal).
+        /// The harness's renderer. Absent means `classic`; only `fullscreen`
+        /// is ever sent (an older runner rejects the unknown field, or takes
+        /// it for Claude alone; the launch route maps both to a typed
+        /// `renderer-unsupported` refusal).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         renderer: Option<Renderer>,
+        /// Reuse this terminal id (BPH-S2: resuming a paused or ended terminal
+        /// keeps its id). The runner accepts it only when no holder with that
+        /// id exists; absent means a freshly minted id. An older runner
+        /// rejects the unknown field, which the resume route maps to a typed
+        /// `runner-too-old` refusal.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
     },
     /// Kill a session.
     Kill {
@@ -465,6 +537,48 @@ pub enum RunnerRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         timeout_secs: Option<u64>,
     },
+    /// Host memory and per-terminal memory facts (BPH-S2); the runner answers
+    /// the nested shape the daemon reads as `pause::MemoryReply`. Every figure
+    /// the host cannot read is `null` or absent, never zero. `detail_ids` only
+    /// adds the `tmux` block for those ids (one process per id); the daemon
+    /// never sends it. An older runner answers `bad-request` (unknown variant
+    /// `memory`).
+    Memory {
+        /// Terminals to add the `tmux` detail block for (at most 64).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail_ids: Option<Vec<String>>,
+    },
+    /// Pause one terminal gracefully: re-verify the guards in the runner,
+    /// record the exit reason first, stop it through the harness's own exit
+    /// steps and finalise the record (BPH-S2). The runner rejects unknown
+    /// keys, so every field here is exactly the runner's. An older runner
+    /// answers `bad-request` (unknown variant `pause`).
+    Pause {
+        /// Session id.
+        id: String,
+        /// `paused_memory` or `paused_manual`.
+        reason: String,
+        /// `policy` or `operator`.
+        by: String,
+        /// Grace in seconds before the forced stop; absent = the runner's own.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        grace_secs: Option<u64>,
+        /// The guards the runner re-checks just before it stops the harness;
+        /// absent = the runner's defaults.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        guards: Option<PauseGuards>,
+        /// How long the session had been idle, for the exit record.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        idle_secs: Option<u64>,
+        /// The harness session id the exit record keeps as the resume identity.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resume_sid: Option<String>,
+    },
+    /// The exit records of terminals that are no longer running (BPH-S2):
+    /// paused, killed by the host, exited. The runner answers an array the
+    /// daemon reads as `pause::EndedRow`. An older runner answers
+    /// `bad-request` (unknown variant `ended`).
+    Ended {},
     /// Tell the tap that `viewer` just typed (T18), so an OSC 52
     /// clipboard write reaches only the device that typed.
     Typed {
@@ -493,6 +607,10 @@ pub enum RunnerRequest {
         /// older runner answers `bad-request` (unknown field `history`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         history: Option<u32>,
+        /// The viewer's profile; absent = desktop. An older runner answers
+        /// `bad-request` (unknown field `profile`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        profile: Option<StreamProfile>,
     },
 }
 
@@ -945,6 +1063,10 @@ mod tests {
                 include_str!("../../../kb-term/tests/golden/req_stream_history.json"),
             ),
             (
+                "req_stream_profile",
+                include_str!("../../../kb-term/tests/golden/req_stream_profile.json"),
+            ),
+            (
                 "req_take_size",
                 include_str!("../../../kb-term/tests/golden/req_take_size.json"),
             ),
@@ -1347,6 +1469,7 @@ mod tests {
             resume_sid: None,
             handoff_from: None,
             renderer: None,
+            id: None,
             cwd: "/work/proj".to_string(),
             cols: None,
             rows: None,
@@ -1362,6 +1485,7 @@ mod tests {
             resume_sid: None,
             handoff_from: None,
             renderer: None,
+            id: None,
             cwd: "/work/proj".to_string(),
             cols: None,
             rows: None,
@@ -1391,6 +1515,7 @@ mod tests {
             resume_sid: None,
             handoff_from: None,
             renderer: None,
+            id: None,
             cwd: "/work/proj".to_string(),
             cols: None,
             rows: None,
@@ -1406,6 +1531,20 @@ mod tests {
         assert!(out.contains(r#""handoff_from":"sid-1""#), "{out}");
         let back: RunnerRequest = serde_json::from_str(&out).unwrap();
         assert_eq!(back, launch);
+    }
+
+    /// The route and the runner answer alike which harness may be launched
+    /// full screen.
+    #[test]
+    fn fullscreen_harnesses_match_the_runners() {
+        let runners = kb_term::wire::Renderer::FULLSCREEN_HARNESSES.map(|h| h.as_str());
+        for harness in Harness::ALL {
+            assert_eq!(
+                Renderer::has_fullscreen(harness),
+                runners.contains(&harness.as_str()),
+                "{harness:?}"
+            );
+        }
     }
 
     /// FSR2: `renderer` is optional on the wire (absent parses as `None`,
@@ -1455,14 +1594,78 @@ mod tests {
             }
             RunnerReply::Err { .. } => panic!("must not err"),
         }
-        let stale_json = r#"{"id":"deadbeef","harness":null,"cwd":null,"started_unix":null,"resume_sid":null,"pane_pid":null,"cols":null,"rows":null,"bracket_paste_flag":false,"pane_dead":false,"exit_code":null,"grid_owner":null,"conf_version":0,"anchor_pid":null,"stale":true}"#;
-        let stale: SessionInfo = serde_json::from_str(stale_json).unwrap();
-        assert!(stale.stale);
-        assert!(stale.harness.is_none() && stale.pane_pid.is_none());
-        assert_eq!(
-            serde_json::to_string(&stale).unwrap(),
-            stale_json,
-            "stale SessionInfo must round-trip byte-identically (explicit nulls)"
-        );
+        // The list goldens are shared with the SPA (`terms-list-v1.json`, read by
+        // `web/src/api/terms.test.ts` too). The runner's facts are the row minus
+        // the daemon's enrichment; each must round-trip with explicit nulls.
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/terms-list-v1.json"
+        ))
+        .unwrap();
+        let mut checked = 0;
+        for entry in fixture["rows"].as_array().unwrap() {
+            let name = entry["name"].as_str().unwrap();
+            let mut runner_side = entry["row"].as_object().unwrap().clone();
+            for k in ["session_id", "state", "blocked", "session_hint"] {
+                runner_side.remove(k);
+            }
+            let runner_side = serde_json::Value::Object(runner_side);
+            if name == "unknown_harness" {
+                // The closed `Harness` enum refuses a harness this build does
+                // not know: why the list path keeps harness a plain string.
+                assert!(serde_json::from_value::<SessionInfo>(runner_side).is_err());
+                continue;
+            }
+            let info: SessionInfo = serde_json::from_value(runner_side.clone()).unwrap();
+            assert_eq!(
+                serde_json::to_value(&info).unwrap(),
+                runner_side,
+                "{name}: SessionInfo must round-trip byte-identically (explicit nulls)"
+            );
+            if name == "stale" {
+                assert!(info.stale);
+                assert!(info.harness.is_none() && info.pane_pid.is_none());
+            }
+            checked += 1;
+        }
+        assert_eq!(checked, 3);
+    }
+
+    /// BPH reconcile seam 1: every request case of the shared runner fixture
+    /// (also read by kb-term's own test) parses into this mirror and
+    /// serializes back to the same JSON, so a daemon guess can never fail as a
+    /// runner `bad-request`.
+    #[test]
+    fn runner_pause_fixture_requests_round_trip() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/runner-pause-v1.json"
+        ))
+        .unwrap();
+        let mut seen = 0;
+        for case in fixture["cases"].as_array().unwrap() {
+            if case["kind"].as_str() != Some("request") {
+                continue;
+            }
+            let name = case["name"].as_str().unwrap();
+            let req: RunnerRequest = serde_json::from_value(case["json"].clone())
+                .unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(serde_json::to_value(&req).unwrap(), case["json"], "{name}");
+            if name == "pause_request_policy" {
+                match req {
+                    RunnerRequest::Pause { guards, .. } => {
+                        assert_eq!(guards, Some(PauseGuards::all_on(300)));
+                    }
+                    other => panic!("{other:?}"),
+                }
+            } else if name == "pause_request_manual" {
+                match req {
+                    RunnerRequest::Pause { guards, .. } => {
+                        assert_eq!(guards, Some(PauseGuards::manual(300)));
+                    }
+                    other => panic!("{other:?}"),
+                }
+            }
+            seen += 1;
+        }
+        assert_eq!(seen, 8, "memory x2, pause x3, launch x2, ended");
     }
 }

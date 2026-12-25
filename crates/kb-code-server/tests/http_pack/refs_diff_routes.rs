@@ -61,6 +61,59 @@ async fn boot_with_repos(
     (tmp, format!("http://{addr}"), task)
 }
 
+/// git calls started so far on behalf of a request.
+async fn page_git_runs(client: &reqwest::Client, base: &str) -> u64 {
+    let card: serde_json::Value = client
+        .get(format!("{base}/api/repos/fixture/store"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    card["runtime"]["git_runs"]["page"]["started"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("no counter in {card}"))
+}
+
+/// What a route starts outside its request counts as background work, has the
+/// long limits, and goes on when the client has left.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn git_started_by_a_route_belongs_to_its_request() {
+    let _guard = SERIAL.lock().await;
+    let repo_tmp = tempfile::tempdir().unwrap();
+    let dir = std::fs::canonicalize(repo_tmp.path()).unwrap();
+    init_repo(&dir);
+    for text in ["one\n", "two\n"] {
+        std::fs::write(dir.join("a.txt"), text).unwrap();
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-q", "-m", "c"]);
+    }
+    let (_tmp, base, _task) = boot_with_repos(&[("fixture", &dir)]).await;
+    let client = reqwest::Client::new();
+
+    // The card may ask git something itself.
+    let first = page_git_runs(&client, &base).await;
+    let own = page_git_runs(&client, &base).await - first;
+    for route in [
+        "diff?repo=fixture&path=a.txt&from=HEAD~1&to=HEAD",
+        "compare?repo=fixture&from=HEAD~1&to=HEAD",
+        "blame?repo=fixture&path=a.txt",
+        "status?repo=fixture",
+        "merge-check?repo=fixture&from=HEAD~1&to=HEAD",
+    ] {
+        let before = page_git_runs(&client, &base).await;
+        let res = client
+            .get(format!("{base}/api/{route}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), 200, "{route}");
+        let ran = page_git_runs(&client, &base).await - before;
+        assert!(ran > own, "{route} ran git outside its request");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn refs_lists_branches_and_tags_with_head_marked() {
     let _guard = SERIAL.lock().await;

@@ -100,6 +100,13 @@ export const queryClient = new QueryClient({
 //                                  (not burst-gated — proposal.* is a
 //                                  one-write-per-human-action rate, same
 //                                  shape as board.updated below)
+//   ["client-errors"]              BPH-B2 -- the daemon's in-memory ring of
+//                                  browser error reports (`GET /api/client-
+//                                  errors`, Settings -> Overview line).
+//                                  Bridged on `spa.error`, which fires only
+//                                  on a NEW fingerprint or a count step
+//                                  (never per post), so a direct
+//                                  invalidation is enough
 //   ["inbox"]                      fleet-wide open-comments inbox (Z4)
 //   ["inbox", kb]                  W2.5 — kb-scoped comment-mass aggregation
 //                                  for the broadsheet view (`fetchInbox({kb})`,
@@ -238,6 +245,16 @@ export const queryClient = new QueryClient({
 //                                   never enter TanStack: the per-panel
 //                                   WebSocket is outside the SharedWorker
 //                                   (#24 carve-out).
+//   ["term", "memory"]             BPH-S3 — the pause feature's pressure facts and
+//                                   "Next to pause" queue (`GET /api/terms/memory`,
+//                                   `terminal/pause/usePause.ts`). Finite
+//                                   staleTime (30 s), a slow 30 s poll ONLY while
+//                                   the hub's strip is mounted, plus direct
+//                                   invalidation on `term.memory` (change-only,
+//                                   never per sample) and `term.pause`. Paused
+//                                   rows ride `["terms"]`, which `term.pause`
+//                                   and `term.ended` (now carrying reason and by)
+//                                   already re-list. No new stream (#24).
 //   ["sessions", "card", sid]      A4 — one session's `kb-session-card/1`
 //                                   (`GET /api/sessions/{sid}/card`,
 //                                   `hooks/useSessionCard.ts`). Finite
@@ -742,6 +759,9 @@ export function startSseInvalidationBridge(): () => void {
   for (const t of ["proposal.created", "proposal.resolved"]) {
     on(t, () => invalidate(["proposals"]));
   }
+  // BPH-B2 -- spa.error is already thinned server-side (new fingerprint or a
+  // count step), so no burst gate. The Settings line's query is the only holder.
+  on("spa.error", () => invalidate(["client-errors"]));
   // LSC-4 — session.state fires only on an actual derived-state TRANSITION
   // (never per beat, per LSC-2's server-side doc comment), so a direct
   // (un-gated) invalidation is enough — the same low-rate shape as
@@ -796,6 +816,14 @@ export function startSseInvalidationBridge(): () => void {
   on("term.created", () => invalidate(["terms"]));
   on("term.ended", () => invalidate(["terms"]));
   on("term.state", () => invalidate(["terms"]));
+  // BPH-S3 — pause to free memory. `term.pause` (planned/pausing/cancelled/paused/failed/would) changes a row (a warn
+  // window opens, a row ends as paused) and the "Next to pause" queue; `term.memory` fires only on a CHANGE of
+  // the pressure state (never per sample) and moves the strip alone. No new stream, no burst gate (#24).
+  on("term.pause", () => {
+    invalidate(["terms"]);
+    invalidate(["term", "memory"]);
+  });
+  on("term.memory", () => invalidate(["term", "memory"]));
   // CMDSETTINGS — the command catalogue overlay changed (payload is the rev only).
   on("term.commands", () => invalidate(["term", "commands"]));
   // The operator's saved launches changed (payload is the rev only).

@@ -118,6 +118,27 @@ describe("fetchConvTail", () => {
     expect(r.reason).toBe("tail-unavailable");
   });
 
+  it("takes the words being written and the times, also before there is a transcript", () => {
+    const writing = { secs: 24, blocks: [{ kind: "thinking", text: "hm" }, { kind: "text", text: "half an " }] };
+    const r = parseTail(body({ writing, last_entry_unix: 100, last_answer_unix: 90 }), null);
+    expect(r.writing).toEqual({ ...writing, cut: false });
+    expect([r.lastEntryUnix, r.lastAnswerUnix]).toEqual([100, 90]);
+    expect(parseTail(body({ writing: { ...writing, cut: true } }), null).writing?.cut).toBe(true);
+    const first = parseTail({ schema: CONV_TAIL_SCHEMA, available: false, reason: "not-found", session_id: "s", turns: [], writing }, null);
+    expect(first).toMatchObject({ available: false, reason: "not-found", sessionId: "s", writing });
+  });
+
+  it("an older daemon sends none of them, and words off their shape spoil nothing else", () => {
+    const old = parseTail(body(), null);
+    expect("writing" in old || "lastEntryUnix" in old || "lastAnswerUnix" in old).toBe(false);
+    for (const writing of [null, "x", { secs: 1 }, { secs: "1", blocks: [] }, { secs: 1, blocks: [] }, { secs: 1, blocks: [null] }, { secs: 1, blocks: [{ kind: "html", text: "x" }] }]) {
+      const r = parseTail(body({ writing }), null);
+      expect(r.available, JSON.stringify(writing)).toBe(true);
+      expect(r.turns).toHaveLength(1);
+      expect(r.writing).toBeUndefined();
+    }
+  });
+
   it("an unknown reason word degrades to tail-unavailable", () => {
     const r = parseTail({ schema: CONV_TAIL_SCHEMA, available: false, reason: "surprise" }, null);
     expect(r.reason).toBe("tail-unavailable");

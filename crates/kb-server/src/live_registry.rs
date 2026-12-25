@@ -168,6 +168,12 @@ pub struct LiveRow {
     /// AH7 — what the turn_end beat that made this row human-held reported;
     /// display only, never a `derive_state` input.
     pub background: Option<BackgroundCounts>,
+    /// BPH — the turn_end beat vouched that its in-flight count is
+    /// trustworthy, so "no count" means "none in flight" (omp omits both a zero
+    /// and an unknown count). Same lifecycle as `background`: replaced by every
+    /// beat, human-held rows only. Display and eligibility evidence, never a
+    /// `derive_state` input.
+    pub background_known: bool,
     /// T13 — a VERIFIED terminal claim (beat.term matched the runner's pane_pid). Display/join
     /// only, never a `derive_state` input (pinned by `term_never_changes_the_derived_state`).
     pub term: Option<String>,
@@ -529,6 +535,7 @@ impl LiveRegistry {
         // `blocked`/`touches`/`last_tool`.
         if row.holder != Holder::Human {
             row.background = None;
+            row.background_known = false;
         }
 
         // STATREG: the stored status is carried forward (the input value is
@@ -693,6 +700,10 @@ impl LiveRegistry {
         // CAPFIX: an `ok` note is STORED so it clears an earlier refusal.
         if status.capture.is_some() {
             merged.capture = status.capture;
+        }
+        // Stored for the same reason: `saved` clears an earlier `behind`.
+        if status.save.is_some() {
+            merged.save = status.save;
         }
         let changed = prev.as_ref() != Some(&merged) || title_changed;
         row.status = Some(merged);
@@ -1110,6 +1121,7 @@ impl LiveRegistry {
                         tool_update: ToolUpdate::Keep,
                         last_tool: None,
                         background: None,
+                        background_known: false,
                         term: Some(term.to_string()),
                         term_bound_unix: Some(now_unix),
                         status: None,
@@ -1230,6 +1242,7 @@ mod tests {
             tool_update: ToolUpdate::Keep,
             last_tool: None,
             background: None,
+            background_known: false,
             term: None,
             term_bound_unix: None,
             status: None,
@@ -2157,6 +2170,34 @@ mod tests {
             stored(&reg, 100).status.unwrap().capture.unwrap().state,
             CaptureState::Ok
         );
+    }
+
+    #[test]
+    fn a_save_note_stays_until_saved_clears_it_and_reports_only_changes() {
+        use kb_core::sessions::live::{SaveNote, SaveState};
+        let reg = LiveRegistry::new();
+        reg.record_beat(row("a", Holder::Agent, 100, 100), 100);
+        let note = |state, copy| LiveStatusInfo {
+            save: Some(SaveNote {
+                state,
+                since: None,
+                copy,
+            }),
+            ..Default::default()
+        };
+        let behind = note(SaveState::Behind, true);
+        assert!(reg.record_status("a", "claude", behind.clone()).changed);
+        // the producer repeats it every turn: no change, so no event
+        assert!(!reg.record_status("a", "claude", behind.clone()).changed);
+        // neither an ordinary status nor a beat clears it
+        reg.record_status("a", "claude", st(Some("m"), None));
+        reg.record_beat(row("a", Holder::Human, 110, 110), 110);
+        assert_eq!(stored(&reg, 110).status.unwrap().save, behind.save);
+        let o = reg.record_status("a", "claude", note(SaveState::Saved, false));
+        assert!(o.changed);
+        let s = stored(&reg, 110).status.unwrap();
+        assert_eq!(s.save.unwrap().state, SaveState::Saved);
+        assert_eq!(s.model.as_deref(), Some("m"));
     }
 
     #[test]

@@ -61,7 +61,7 @@ import { useTermEngine } from "./useTermEngine";
 import { byTouch, useFocusIntent } from "./focusIntent";
 import { takeFind } from "./findOffer";
 import { FIT_MAX_FULL, FIT_MAX_INLINE, FIT_MIN_FULL, FIT_MIN_INLINE } from "./fit";
-import { GRID_FOLLOW_MS, MISMATCH_WHY, fitAttention, mismatchSentence, settleFit, settledSlack, type PanelFit } from "./fitMismatch";
+import { GRID_FOLLOW_MS, fitAttention, mismatchSentence, mismatchWhy, settleFit, settledSlack, type PanelFit } from "./fitMismatch";
 import { fitHostNow, fitInputs, gridWidth, referenceCell, writeFitSlack } from "./fitHost";
 import { createFitter, type Fitter } from "./fitter";
 import { readTermFont, useTermFont } from "./termFont";
@@ -73,8 +73,8 @@ import { Icon } from "@kb/ui/icons";
 import { IconBtn } from "@kb/ui/IconBtn";
 import type { MenuItem } from "@kb/ui/Menu";
 import type { LiveStatusRow } from "../api/sessions";
-import { BAR_GUIDE, END_VERB, FONT_RESET_VERB, SPLIT_GROUP, VERBS_GROUP, VIEW_GROUP, endLabel, type MoreVerb } from "./moreVerbs";
-import { chipText, trustedOwner } from "./gridOwner";
+import { BAR_GUIDE, CONVERSATION_ONLY_VERB, END_VERB, FONT_RESET_VERB, SPLIT_GROUP, VERBS_GROUP, VIEW_GROUP, endLabel, type MoreVerb } from "./moreVerbs";
+import { chipText, ownerClass, trustedOwner } from "./gridOwner";
 import { CROPPED_DESKTOP_HINT, CROPPED_LABEL } from "./cropHint";
 import type { WindowMeasure } from "./fitWindow";
 import type { OpenPicture } from "./gfx";
@@ -87,15 +87,16 @@ import { useTerminalPaste } from "./useTerminalPaste";
 import { inputLabel } from "./input";
 import type { IdLinkCtx } from "./idLinks";
 import { useIdLinkDispatch } from "./useIdLinkGate";
+import { setOpenAs, useOpenAs } from "./openAs";
 import { useTerms } from "./useTerms";
 import { LIVE_SESSIONS_KEY, useLiveSessions } from "../hooks/useLiveSessions";
 import { cwdBase } from "../components/TermControls";
 import { statusChips, withRendererChip } from "./statusChips";
-import { CONV_FULLSCREEN_REASON } from "./harnessCaps";
+import { agentOnAltScreen, CONV_FULLSCREEN_REASON, findScreenNote } from "./harnessCaps";
 import { EXPAND_BYTES, EXPAND_TITLE, expandState } from "./expandKey";
 import { TermHeader, type BarAct } from "./TermHeader";
 import { FindNote } from "./FindNote";
-import { LEAVE_HINT, focusBack, focusTerminal, inTerminal, isLeaveKey } from "./barFocus";
+import { LEAVE_HINT, focusBack, focusTerminal, inTerminal, isLeaveKey, phonePanelFocus } from "./barFocus";
 import { TermStateOverlay, announceText, overlayKind } from "./TermStateOverlay";
 import { initialInputDelivered, initialInputText, markInitialInputDelivered } from "./initialInput";
 import type { TerminalPanelProps } from "./TerminalPanel.lazy";
@@ -280,7 +281,10 @@ export function TerminalPanel(props: TerminalPanelProps) {
   const liveStatus = props.sid ? liveRows.find((r) => r.session_id === props.sid)?.status : undefined;
   // FSR2: a fullscreen terminal (from the terminal list, never from bytes) leads the row with its renderer chip.
   const renderer = termRow?.renderer;
-  const chips = useMemo(() => withRendererChip(statusChips(liveStatus), renderer), [liveStatus, renderer]);
+  const chips = useMemo(() => withRendererChip(statusChips(liveStatus), renderer, props.harness), [liveStatus, renderer, props.harness]);
+  const agentOnAlt = agentOnAltScreen(props.harness, renderer);
+  // FSR2: full screen, and the prompt is not at the bottom for the Conversation view to leave visible.
+  const convOff = renderer === "fullscreen" && !agentOnAlt ? { disabled: true, reason: CONV_FULLSCREEN_REASON } : {};
   // PHUI-TERM: the phone title bar's state mark and context bar read the same beat-derived row (never bytes).
   const termLive = liveRows.find((r) => r.term === props.termId);
   // TERMLINKS: id links read the VERIFIED binding only (the live row's session_id), never props.sid
@@ -342,6 +346,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
     if (ownerStale) setOwnerHint(null);
   }, [ownerStale]);
   const chipOwner: string | null | undefined = ownerStale ? undefined : gridOwner;
+  const sizedElsewhere = ownerClass(chipOwner) === "elsewhere";
 
   // BSTATE — the ONE polite region: a short sentence per state change.
   const [announce, setAnnounce] = useState("");
@@ -658,6 +663,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
     termInst,
     isMobile,
     harness: props.harness,
+    agentOnAlt,
     termId: props.termId,
     liveRows,
     phase: shownPhase,
@@ -670,6 +676,14 @@ export function TerminalPanel(props: TerminalPanelProps) {
     fitHeldRef: convFitHeldRef,
   });
   useCoveredNeeds(fs.max || conv.view?.full === true, liveRows, setAnnounce);
+  // The conversation alone, in the terminal's place: the page around it comes back first.
+  const alone = props.conversation;
+  const showAlone = (): void => {
+    fs.exit();
+    alone?.show();
+  };
+  const toggleConversation = alone?.first === true ? showAlone : conv.toggle;
+  const openAs = useOpenAs();
 
   // Closing Find hands the keyboard back to what opened it: the Find icon, or More when that icon is
   // folded. A bar with neither (the phone's) hands it to the terminal.
@@ -721,6 +735,10 @@ export function TerminalPanel(props: TerminalPanelProps) {
       runFind(1);
     },
   });
+  // FSR2: a full-screen agent scrolls its own history, so Find has the screen alone: say so as it opens.
+  useEffect(() => {
+    if (findOpen && renderer === "fullscreen" && termRef.current?.buffer.active.type === "alternate") say(findScreenNote(props.harness));
+  }, [findOpen, renderer, props.harness, say, termRef]);
   const findNote =
     found === null ? ""
     : found.inHistory && history !== "whole" ? shortCountNote(found.total, history)
@@ -747,7 +765,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
     // A terminal launched from this window is fitted to it once, when it first goes live and is really new.
     fitOnOpen: props.fitOnOpen === true,
     live: state.phase === "live",
-    startedUnix: termRow?.started_unix,
+    startedUnix: termRow?.started_unix ?? undefined,
     canAutoFit: () => !isMobileRef.current && !convFitHeldRef.current && engineRef.current?.phase === "live",
     // The reader's own clicks (Fit, a text-size step) need only a live stream and the desktop panel.
     phone: isMobile,
@@ -811,17 +829,18 @@ export function TerminalPanel(props: TerminalPanelProps) {
   const byId = (list: readonly MoreVerb[], id: string): MoreVerb => list.find((v) => v.id === id) as MoreVerb;
   const moreItems: MenuItem[] = [
     row(byId(VERBS_GROUP, "conversation"), {
-      onSelect: conv.toggle,
-      // FSR2: a full-screen terminal has no scroll-back for the view to read: disabled, and says why.
-      ...(renderer === "fullscreen" ? { disabled: true, reason: CONV_FULLSCREEN_REASON } : {}),
+      onSelect: toggleConversation,
+      ...convOff,
       attrs: { "data-testid": "kb-term-conversation" },
     }),
+    // Where the icon goes there already it is the same row twice.
+    ...(alone && !alone.first ? [row(CONVERSATION_ONLY_VERB, { onSelect: showAlone, attrs: { "data-testid": "kb-term-conversation-only" } })] : []),
     row(byId(VERBS_GROUP, "fit"), {
       onSelect: () => void gridActs.fit(),
       disabled: gridActs.busy,
       attrs: {
         "data-testid": "kb-term-more-fit",
-        ...(fitAttn ? { "data-attn": "mismatch", title: mismatchSentence(fitAttn) } : {}),
+        ...(fitAttn ? { "data-attn": "mismatch", title: mismatchSentence(fitAttn, sizedElsewhere) } : {}),
       },
     }),
     ...(gridActs.canRelease
@@ -873,6 +892,14 @@ export function TerminalPanel(props: TerminalPanelProps) {
       : []),
     { rule: true },
     { heading: "View" },
+    ...(alone
+      ? [
+          row(byId(VIEW_GROUP, "openAs"), {
+            onSelect: () => setOpenAs(openAs === "conversation" ? "terminal" : "conversation"),
+            attrs: { "data-testid": "kb-term-open-as", role: "menuitemcheckbox", "aria-checked": String(openAs === "conversation") },
+          }),
+        ]
+      : []),
     row(byId(VIEW_GROUP, "screenReader"), {
       onSelect: () => onScreenReader(!screenReader),
       attrs: {
@@ -916,15 +943,15 @@ export function TerminalPanel(props: TerminalPanelProps) {
   const barActs: BarAct[] = [
     {
       id: "conversation",
-      onClick: conv.toggle,
+      onClick: toggleConversation,
       pressed: conv.open,
-      ...(renderer === "fullscreen" ? { disabled: true, reason: CONV_FULLSCREEN_REASON } : {}),
+      ...convOff,
     },
     {
       id: "fit",
       onClick: () => void gridActs.fit(),
       disabled: gridActs.busy,
-      ...(fitAttn ? { attn: "mismatch", hint: MISMATCH_WHY[fitAttn] } : {}),
+      ...(fitAttn ? { attn: "mismatch", hint: mismatchWhy(fitAttn, sizedElsewhere) } : {}),
     },
     ...(gridActs.canRelease ? [{ id: "release" as const, onClick: () => void gridActs.release(), disabled: gridActs.busy }] : []),
     { id: "fontDown", onClick: () => font.step(-1), disabled: !font.canSmaller, tip: fontTip("Smaller text") },
@@ -969,6 +996,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
         slim
         onClose={leavePanel}
         ignoreEscape={terminalOwnsEscape}
+        initialFocus={phonePanelFocus()}
       >
         <PhoneTerminal
           harness={props.harness}
@@ -977,6 +1005,8 @@ export function TerminalPanel(props: TerminalPanelProps) {
           binding={props.binding}
           onRequestEnd={props.onRequestEnd}
           menuItems={props.menuItems}
+          viewItems={props.viewItems}
+          onConversation={alone?.first === true ? alone.show : undefined}
           expand={expand.offered ? { state: expand, send: sendExpand } : undefined}
           needsYou={termLive?.blocked === true}
           working={termLive?.state === "working"}

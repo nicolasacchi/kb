@@ -108,6 +108,18 @@ keystroke. A stream reserves its slot when it opens, whether or not it ever
 types, and holds it until the stream ends, so two simultaneous opens cannot
 both take the last slot.
 
+**Idle hidden clients close.** tmux draws all output for every attached client, also
+for a hidden one whose output is thrown away. So the runner looks once a minute and
+closes the hidden client of a viewer that has had no input for 10 minutes:
+
+- The **REST** viewer (the phone's keys, the composer and dispatch share one, named
+  `spa`) leaves the durable viewer set and frees its slot. The next key opens it again.
+  If other viewers took all the slots in the meantime, that key is refused with
+  `too-many-viewers`.
+- A browser **stream** loses only the hidden client. Its socket, its output and its slot
+  stay, and its next key opens the client again.
+- A local `kb-term attach` (viewer id `local:<pid>`) is never closed this way.
+
 `kb-termd` (Rust) is the runner: it fronts launch, kill, paste, keys, read and
 history over `runner.sock` (mode 0600, connections from another uid are
 rejected) and relays the tap stream for kb-server. `runner.sock` lives in its own
@@ -123,8 +135,12 @@ asks that terminal only. These counts do not grow with the number of terminals:
 | action | tmux processes |
 |---|---|
 | describe one terminal (all its options and pane facts in one chained call) | 1 |
-| first key, paste or Enter through a viewer (describe, attach, record the viewer) | 3, plus the paste itself |
+| first key, paste or Enter through a REST or `kb-term attach` viewer (describe, attach, record the viewer) | 3, plus the paste itself |
+| first key of a browser stream (describe, attach) | 2 |
 | later key or Enter | 0 |
+| first key after the idle close | the same as the first key |
+| idle close of a REST viewer (record the viewer set) | 1 |
+| idle close of a stream's hidden client, or the end of a stream | 0 |
 | paste through an open viewer | 1 |
 | take the grid | 5 |
 | write a label, a pin or both | 1 |
@@ -395,6 +411,15 @@ seed was taken at.
   tap lets it fall up to 24 MiB behind the head instead of the usual 8 MiB. A viewer
   that falls further behind gets `error{too-far-behind}` and the tap closes its
   socket, so the client reconnects.
+- **A phone keeps less history:** its terminal holds 20,000 lines and drops the rest.
+  `?profile=phone` on the WebSocket tells the tap, so a join for all the history sends
+  at most 20,000 lines and not 50,000: when the reader asks for the older lines, when a
+  later resume ends in a full join, and with a tap that does not know `history`. The
+  relay passes it on as the optional `profile` of the runner's `stream` request, and the
+  runner as the profile of the tap's `viewer-open`. Without it, or with `desktop`, the
+  relay leaves the field out. Any other value is a 400 that keeps the ticket. An older
+  runner refuses the field; the relay then asks again without it, and the phone gets the
+  long history. Every tap already knows the profile.
 - **The seed says which markers it covers:** `seed.mseq` is the newest marker
   sequence whose effect is already in it. A client stores it as its own `mseq`, or
   its first resume would replay every old grid change. It is absent from older taps.
@@ -603,7 +628,8 @@ to 20..=500 columns and 5..=200 rows.
     place where the operator sizes the session;
   - a local attach can **never** take the grid from the web, even forced: the
     take is refused `grid-owned` with a message naming the web panel;
-  - between web viewers the owner string is the same, so the latest take wins;
+  - between web viewers the owner string is the same, so the latest take wins
+    (what a window does by itself is narrower: see "Two browsers" below);
   - any other owner pair keeps the old rule: refused `grid-owned` unless forced
     (HTTP 409 over the relay).
 - **A stale local owner no longer blocks the web.** A crashed or killed attach
@@ -679,6 +705,19 @@ to 20..=500 columns and 5..=200 rows.
   disagree on how many rows of such a pane are history (tmux keeps one more row
   above the visible area), which shows as a top row the session's own screen
   does not have. The outer rows equal the twin's.
+- **Two browsers.** The daemon remembers which browser took a terminal's size last
+  and whether it still has the terminal open: a browser names itself with a random
+  id (`X-Kb-Browser`, kept as `kb-term-browser`) on a ticket and on a take, and the
+  list says it as `grid_browser: {id, here}`. While another browser holds the size,
+  say the phone after **Fit to phone**, a window that only follows its own size
+  (it was resized, a side panel moved, the terminal was opened) leaves it alone. The
+  size label then says "another browser", and Fit says why it is marked. A press on
+  Fit, a text-size step, a launch and full screen take it, without asking. A browser
+  counts as gone 60 seconds after its last connection to the terminal closed, so a
+  phone whose screen went dark for a moment keeps its size. Then a window that shows
+  the terminal follows its own size again by itself. Kept in memory: after a restart
+  of the daemon the size is nobody's in particular until the next take. All tabs and
+  windows of one browser are one.
 - **Release.** `release-size` clears the owner only when it matches the web
   owner; a local owner is not cleared by it.
 - **The tap follows the grid.** A take-size is a tmux `resize-window`, and tmux
@@ -720,6 +759,7 @@ time of writing (the profiles module is the authority):
 | harness | fresh-launch flags | profile env | resume tail | exit sequence | status |
 |---|---|---|---|---|---|
 | `omp` | none | `PI_FORCE_IMAGE_PROTOCOL=kitty`, `PI_CONFIG_FILES=<private overlay>` | `-r <sid>` | Ctrl-C, 300 ms, Ctrl-C, 300 ms, Ctrl-D | marked verified in the table's source comment |
+| `omp`, `renderer: fullscreen` | none | the same; the private overlay has three more keys | `-r <sid>` | the same | see [omp full-screen renderer](#omp-full-screen-renderer) |
 | `claude` | none | `CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1` (the default `classic` renderer) | `-r <sid>` | text `/exit`, Enter | exit sequence not verified; the cgroup kill is the backstop |
 | `claude`, `renderer: fullscreen` | none | `CLAUDE_CODE_NO_FLICKER=1` and the disable flag above is **absent** (and unset in the wrapper, in case the tmux server inherited it) | `-r <sid>` | text `/exit`, Enter | see [Claude full-screen renderer](#claude-full-screen-renderer) |
 | `codex` | `--no-alt-screen` | none | `resume <sid>` | Ctrl-C, 300 ms, Ctrl-C | not verified; the cgroup kill is the backstop |
@@ -737,7 +777,8 @@ Fixed rules:
   global omp config is never read or written): `tui.maxInlineImages: 0` (this
   means *keep every image*, not "off"), `tui.resizeScrollback: rebuild`,
   `display.collapseCompacted: false`. `kb-term doctor` fails if the on-disk
-  overlay does not carry these.
+  overlay does not carry these. A full-screen launch adds
+  [three keys](#omp-full-screen-renderer).
 - **Pane environment is an allowlist.** Copied from the runner's own environment:
   `HOME`, `USER`, `LOGNAME`, `SHELL`, `PATH`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TZ`,
   five `XDG_*` names, and the kb names `KB_DAEMON_URL`, `KB_CACHE_DIR`,
@@ -1118,6 +1159,40 @@ moves it up the order and puts a pin beside its name.
     request waiting there).
   - A notification or a toast never carries an answer. The question and the screen
     are held in memory only.
+- **Send to several.** One message for the terminals you choose. The button in the
+  header (on a phone the row in its More sheet) puts a box on every running row of
+  an agent and one for the whole project on each group's header, and opens a line at
+  the bottom with the text. A shell has no box (a sentence would run as a command),
+  nor has a completed row. Enter sends and Shift+Enter adds a new line; on a phone
+  Enter adds the line, as in its composer. Escape in the field, or Cancel, leaves the
+  choice and keeps the text until the page is loaded again. A filter does not take a
+  choice back: the line says how many of the chosen are not in view.
+  - **What is checked.** Nobody looks at these terminals, so each message is a paste
+    with `if_free` (`POST /api/terms/{id}/paste` in [http-api.md](http-api.md)): in the
+    request that writes it the daemon refuses, and writes nothing, when no session is
+    linked, when the session asks something, and when somebody typed there in the last
+    20 s without an Enter from the composer since. The page itself refuses a
+    terminal in whose input line it left a text. **Not checked:** a text that has stood
+    in the input line for longer. The daemon does not know of it and does not guess from
+    the screen, so the message would be added to it; the page says so.
+  - **An agent that works** can be chosen. Its row says what happens to the message as
+    far as that is known: omp takes it into the running turn (its `steeringTarget`
+    setting); of the others kb does not know it. Its screen never stands still, so the
+    runner's wait for a quiet pane ends without an Enter after 5 s; the daemon then
+    presses Enter all the same, unless the session asks something by then.
+  - **A command** goes only when it is known to open no menu in every chosen agent
+    (`PLAIN_COMMANDS` in `web/src/terminal/harnessCaps.ts`: `/compact` and the like).
+    With `/model` nothing is sent, and the page says why. A text that starts with `@`
+    is stopped too: it opens the list of files.
+  - **Once each**, at most three at a time. Every row then says what came of it: sent,
+    not sent and why, written but not sent (a question came between the text and its
+    Enter), or not known (no clear answer, a time-out for one). Only those that were not
+    sent stay chosen, and **Try again** sends to them. Nothing is sent again by itself,
+    and the box for a whole project leaves out a terminal that has, or may have, this
+    message. The field is emptied once every terminal took the text.
+  - The text is in the request body only: in no address, log, event or storage. It, the
+    choice and the results are held in the page's memory, so they are still there on the
+    way back from a terminal. There are no attachments and no list of past messages.
 - **A stale row.** The daemon lists a stale terminal with every runner fact
   null (harness, directory, start time, pane pid, grid size) and without its
   label, pin and title. The list read
@@ -1182,7 +1257,7 @@ moves it up the order and puts a pin beside its name.
   terminal that is only not answering stays, and the confirm says so: its holder may be
   alive and the kill would end it, so it is ended with its own End. The button is not
   offered when no row in view has a dead pane. **End all live**
-  (on a phone, the first row of the header's More sheet, with the live count) ends every running
+  (on a phone, a row of the header's More sheet, with the live count) ends every running
   terminal in the filtered view (never rows the filter hides) after one confirm
   that asks you to type `END`; it is disabled, with a caption, when nothing live
   is in view. The ended terminal's own page offers **Restart** next to Back to
@@ -1235,9 +1310,9 @@ moves it up the order and puts a pin beside its name.
   Session pages and list rows carry **Continue in terminal** doors to it (shown
   only when the session is resumable and has no live terminal). `/sessions` keeps
   one link to the hub.
-- **On a phone** the hub is one column. The header holds the title and three icon
+- **On a phone** the hub is one column. The header holds the title, **To review** and three icon
   buttons, **Search in all terminals** (it opens the field), **Upload a file** and **More** (a sheet headed "N of M terminals", warn at the cap,
-  holding End all live). The filter strip is one scrolling line: the needs-you pill is the
+  holding Send to several and End all live). The filter strip is one scrolling line: the needs-you pill is the
   Needs filter, and project chips lead with a folder icon. The state tally shows here too.
   A group is its header line and its rows; a row is a two-line card (the name and harness,
   then the run badge with its word for every state, the attention marks as icons and the
@@ -1248,6 +1323,50 @@ moves it up the order and puts a pin beside its name.
   label while the list is short, and hides while a sheet, the launcher or a rename input is open). The launcher
   sheet has one close control (the X at the top), a two-column grid of harness tiles and one
   full-width **Review launch**. Close on a terminal's panel goes back to the hub.
+
+#### To review
+
+**To review** in the header of the Terminals page, with the number that waits
+there, opens `/terminals/_review`: every terminal whose agent finished a turn
+since you last looked at it, one card under the other, to be read and answered on
+the spot. The turn that ended first comes first. No terminal id has an underscore,
+so the address is never a terminal's.
+
+- **Which ones.** The rule is that of the row's "finished 12m ago, not looked at
+  here since" (see [New since you looked](#new-since-you-looked)): the look is this
+  browser's. A terminal that was never looked at in this browser is there only when
+  this page load saw its turn end, which is when the Terminals page marks it as
+  finished; the empty page says how many others there are. One that asks something
+  is no card: a line on top says how many ask, and leads to them on the Terminals
+  page, where they can be answered.
+- **A card** shows the name, project, harness and when the turn ended, your last
+  prompt in one line, the agent's last answer as the Conversation view draws it
+  (its colours, its text size), and the files the agent edited or wrote since that
+  prompt, with a link to the session page, which has all changes of the session. A
+  subagent's files are not among them. An answer taller than about a screen is
+  folded, with **Show all**.
+- **Where the text is from.** The newest capture. When that is older than the end
+  of the turn, the terminal's live tail is read once and the card says so; when the
+  tail has nothing either, the card says that newer text may be missing. A card
+  reads its text when it is within one screen of the window, three at a time, and
+  again only when a new capture lands or its terminal finishes another turn.
+- **A reply** goes the way of the composer under [a conversation shown
+  alone](#conversation-first), with its quick replies, its picture button and its
+  refusals: the message is one request, `/compact` and the like are run, and what
+  may open a menu opens the terminal with the text in its prompt. A reply that was
+  taken takes the card off the page, and the keyboard goes to the next card's
+  field. One that did not go stays with its text and the reason. The text is the
+  same [draft](#phone-input-keys-and-the-drive-dock) the composer of that terminal
+  has.
+- **Seen** takes a card off without a reply. It leaves the mark that a look at the
+  terminal leaves, so the row on the Terminals page, the "finished" mark, the
+  number in the tab's title and the app's badge go with it. **Mark all as seen**
+  does it for every card. A toast offers **Undo** for the last of either.
+- **While you write**, a card stays even when its agent goes on by itself, until
+  the keyboard leaves it. When a card above the one you read leaves, what you read
+  stays where it is.
+- **With nothing to review** the page says so and lists the terminals that are
+  still working, and for how long.
 
 ### One page per terminal
 
@@ -1308,7 +1427,8 @@ session page's Terminal section is only a door to it.
   - **More** stays the complete labelled list whatever the bar shows (the same
     order as the phone More sheet; **Default text size** joins the two text rows
     only while the size is not the default), then **Open beside** and, with two
-    terminals on the page, **Swap sides** (not in full screen), plus the View rows: Screen reader mode (a
+    terminals on the page, **Swap sides** (not in full screen), plus the View rows: Open agents as a
+    conversation (see [Conversation first](#conversation-first)), Screen reader mode (a
     browser-local switch), Readouts and the **Icon guide**, which lists every
     icon the bar can show (its head stays in view while the list scrolls). The
     bar, the menu and the guide are derived from one
@@ -1903,8 +2023,9 @@ The **Conversation view** is a reader for the session's history: the session's
 captured turns (the same capture the rail's Conversation tab reads) drawn as a
 readable conversation over the terminal. The terminal's own scroll stays raw: a
 wheel, a scrollbar drag and Shift+PageUp on the terminal scroll its own
-scroll-back and never open the reader. The reader opens and closes only by your
-own act, and the prompt always keeps its room under it: the live strip at the
+scroll-back and never open the reader. Over a terminal the reader opens and closes
+only by your own act (it can also stand in the terminal's place, see
+[Conversation first](#conversation-first)), and the prompt always keeps its room under it: the live strip at the
 bottom of the terminal stays visible, keeps the keyboard and receives every key
 as before. The terminal is never resized for the reader and no grid is taken
 for it; only the font refits when the panel's box changes.
@@ -1913,7 +2034,9 @@ for it; only the font refits when the panel's box changes.
 of More (the same action). The icon is pressed while the reader is open,
 collapsed included, and a second press closes it. The press waits for the
 conversation read: a terminal with no captured conversation says "Conversation
-view: not available yet (no capture for this terminal)" and stays as it is. On
+view: not available yet (no capture for this terminal)" and stays as it is,
+unless the agent of a verified session is at its first turn, which the live tail
+(below) can draw alone. On
 a Claude terminal with the full-screen renderer the icon is disabled ("Not
 available in full screen"). Nothing else opens it: no scroll, no key, no
 question, no state of the capture.
@@ -1939,8 +2062,10 @@ and End, to give it more rows. When what is left above the strip is less than
 the reader's minimum (200 px), or a full-screen program has the terminal (the
 alternate screen), the reader **collapses to its bar** with one sentence saying
 why ("The prompt needs the room...", "The question needs the room...", "A
-full-screen program has the terminal..."), and comes back by itself, at the same
-reading place, when there is room. It does not close. While it is collapsed the
+full-screen program has the terminal..."; an omp launched
+[full screen](#omp-full-screen-renderer) is not such a program), and comes back
+by itself, at the same reading place, when there is room. It does not close.
+While it is collapsed the
 terminal's own scroll and scroll keys are the terminal's again, and the terminal
 shows its whole grid when that fits, else its bottom rows.
 
@@ -2007,6 +2132,31 @@ is never part of the answer; the time and the copy icon stand beside the turn's
 first line, never over its text, and show on hover or keyboard focus (on a touch
 screen the icon always shows, as a 44 px target, without the time; a narrow pane
 leaves the time out).
+
+**Save to kb.** Every finished answer has a second icon beside Copy: it makes a
+note out of the answer, without asking the agent for one. It is not on your
+prompts, on a turn that only ran tools, on an answer that is still being written,
+or on a subagent's turns.
+
+- **The sheet** asks for a title (the answer's first heading, else its first
+  sentence), a corpus and tags (none). The corpus is the last one you chose in this
+  browser for this project, else the one named like the project (or that lists it
+  in `project_slugs`), else the first; memory corpora are not offered. Enter saves.
+  The browser keeps the names of projects and corpora
+  (`kb-save-answer-corpus`), never a text.
+- **The note** is an ordinary [note](web-ui.md#layout--routes): the Markdown as the
+  agent wrote it, under one line that names the session, the date and links to that
+  turn (`/sessions/<id>#t-...`, which opens the transcript there). An answer whose
+  turn has no lasting id yet links to the session.
+- **What is changed in the text.** `[[words]]` outside code becomes a code span, so it is
+  no link in the note. A picture that is not on the web is not copied: its description
+  stands in its place and one line under the first says so. Tool output is never part
+  of an answer.
+- **Secrets.** kb puts the title and the text through the same secrets scrub as the
+  live tail before it writes the note. When it hid something, the sheet stays open
+  and says how much.
+- **Twice.** The same answer saved again before the page is reloaded says where it
+  is already, and makes a second note only when you press **Save again**.
 
 **Thinking.** A block of the agent's thinking is a row only when the transcript
 holds its text. Claude Code's thinking blocks usually arrive empty; an empty block
@@ -2099,7 +2249,7 @@ covers text.
 
 - **Opening it.** Only the **Conversation** icon in the phone's title bar. It
   takes the reading slot where the terminal has a conversation to read (a bound
-  Claude or omp session, not the full-screen renderer); Read mode is then a row
+  Claude or omp session, not Claude's full-screen renderer); Read mode is then a row
   of the More sheet. Everywhere else the slot stays Read mode. A drag of any
   length scrolls the terminal's own history and never opens the reader. When
   nothing has been read yet the press asks, and the answer opens the reader or
@@ -2210,8 +2360,11 @@ button is disabled until it closes, and a reader who has scrolled up is never mo
 tail is dropped up to it. If the tail cannot be joined to the capture (the daemon could
 not read back far enough) the view draws no tail turn and says "At least N newer turns not shown
 until the next capture". Find searches the live turns too, and the coverage caption says
-how many ("includes N live turns"). The footer reads "Live - N s behind" while working;
-with a refused capture it keeps its refusal text and adds "Live tail on". When the tail is
+how many ("includes N live turns"). While the agent works the footer says what it does and
+since when: "Writing for 24 s", counted from the newest entry of the transcript or from the
+prompt, or "Running Bash for 12 s" for a tool that has no result yet; when it waits for you,
+it says that. A daemon that sends no times leaves the older "Live - N s behind". With a
+refused capture the footer keeps its refusal text and adds "Live tail on". When the tail is
 unavailable (an older host runner, a harness other than Claude and omp, no verified
 binding, or any error) the view behaves exactly as without it, with no message, and asks again no
 sooner than every 60 seconds. A host runner that serves Claude transcripts only refuses an
@@ -2224,6 +2377,26 @@ secrets only: paths, prompts, reasoning and tool output are not scrubbed, which 
 the operator's content than the scrubbed capture shows; the route sits behind the same
 terminal gate as the terminal's own bytes. It is derived per request, stored nowhere, and
 adds no stream.
+
+**The message being written.** omp writes a message to its transcript when it is
+finished, so a long answer used to show nothing for many seconds. While you look at the
+view, kb's omp extension reports the text so far, at most once a second, and the view draws
+it after the last turn, marked "unfinished". Thinking is drawn as thinking, folded or open
+as its chip says; tool calls, figures and Run buttons wait for the finished message, which
+takes the same place. A reader at the end follows it, one who scrolled up is not moved, and
+a screen reader is not told of each change. The last word is missing until the next one
+begins, because it could be half of a password; secrets are scrubbed as in the rest of the
+view. Of a very long message only the start is shown, with a line that says so.
+
+- It needs a session started in a kb terminal with an extension and a daemon that know it;
+  without either, and for Claude, the footer alone says how long the agent has been writing.
+- Nobody looks (the view closed, the tab hidden): the extension sends no text, only asks
+  every 3 seconds while a message is being written. `KB_LIVE_WORDS=0` in omp's environment
+  turns it off, and so does `KB_BEAT_CONTENT=0`.
+- While there is text to show the view asks every second instead of every 3. Each answer
+  carries the whole text so far: a few KB as a rule, more for a long answer.
+- It is kept in the daemon's memory only, until the message ends, and it is in no list, no
+  notification, no search and no capture, and no guest is given it.
 
 **What it does not know.**
 
@@ -2242,8 +2415,57 @@ adds no stream.
 - A terminal bound only by working folder (the rail's presumed binding) shows the
   rail's caption, "Linked by folder: a guess until the harness reports. Nothing
   here is sent to it.", at the top of the list.
-- Nothing here changes what the daemon stores: the view is a presentation of
-  existing reads, derived per request, and adds no route or stream.
+- Nothing here changes what the daemon stores, except **Save to kb**, which writes
+  the one answer you save as a note: the view is a presentation of existing reads,
+  derived per request, and adds no route or stream.
+
+#### Conversation first
+
+A terminal's page can open as the conversation alone, with the terminal on
+demand. **Open agents as** (Settings > Terminal, or the **Open agents as a
+conversation** row of More) is Terminal or Conversation, kept in this browser
+(`kb.term.openAs`, Terminal by default, no key stored then). Changing it moves
+nothing on the page: it counts for the next terminal you open.
+
+- **What opens as a conversation.** A Claude or omp terminal with a verified
+  session (never the guess from the folder) whose conversation has something to
+  show, on desktop, on a phone and in each of two terminals side by side. The page
+  says "Loading terminal" until that is known, at most 4 s, and then shows the
+  right view, so neither one flashes by. A shell, a harness without a view, a
+  terminal with no session, Claude's full-screen renderer, a session with nothing
+  to show yet and a conversation that cannot be read open their terminal, as
+  always. So do a terminal launched from this window just now and a hit of the
+  hub's search, which is in the terminal's history. A session that is linked
+  after the page opened moves nothing.
+- **No terminal behind it.** Until you ask for the terminal there is no ticket, no
+  WebSocket, no terminal in memory and no place among the kept ones, so it opens
+  as fast as the conversation does. Only the terminal's code is loaded ahead. The
+  title, the state, whether it asks and the grid come from the terminals list and
+  the live status; what they do not say is not shown.
+- **Show terminal.** The button under the conversation, the same row of More, and
+  the title bar's Conversation icon connect the terminal then. The icon goes back
+  to the conversation, and the terminal stays open as any other one you leave (see
+  [The Terminals hub](#the-terminals-hub)). The message you are writing and your
+  place in the conversation are there both ways. A choice for one terminal holds
+  until the page is reloaded or the setting is changed. With the setting on
+  Terminal, **Conversation without the terminal** in More does the same for one
+  terminal, and says so when there is nothing to show.
+- **Writing.** The phone's composer stands under the conversation on desktop too:
+  Enter sends and Shift+Enter makes a new line on desktop, on a phone Send sends.
+  A few commands that open no menu are run in place: `/clear`, `/compact`, `/init`
+  and `/review` for Claude, `/new`, `/retry`, `/compact` and the `/kb-` commands
+  for omp. Any other `/` command, and a message that starts with `@`, opens the
+  terminal with the text in its prompt, says why, and leaves Enter to you. What
+  other parts of the page would leave in the prompt without Enter (a saved prompt,
+  a file's path, a memory, a turn that is resent) is added to the message instead.
+  **Stop** is one Esc; it is off while the agent does not work, while it asks, and
+  for 3 s after a press.
+- **Answering.** A question stands under the conversation with the prompt from the
+  screen and its keys, as on [a row of the hub](#the-terminals-hub): the answer is
+  bound to the prompt it was read from. A question that waits on the Dispatch page
+  says so. No message is sent while the agent asks.
+- **Ended.** An ended terminal with a session shows its conversation, says that it
+  ended and offers Restart and Show terminal.
 
 #### New since you looked
 
@@ -2524,13 +2746,22 @@ or switched off.
   is gated on a browser-local opt-in that defaults to off, set by the **Notify me
   when another terminal needs me** switch in Settings > Terminal. System
   notifications use the `Notification` constructor only where it works: with no
-  `Notification` API, or on Android Chrome (constructor throws, and the app
-  registers no service worker), the switch is disabled with the sentence "System
+  `Notification` API, or on Android Chrome (constructor throws) while
+  [push messages](#push-messages) are off and there is no service worker, the
+  switch is disabled with the sentence "System
   notifications are not available in this browser; you will still get the in-app
   banner and tab title". The tab-title count and the installed-app badge are
-  blocked sessions plus terminals that finished a turn and were not opened since
-  (`useDocumentTitle` owns the `(n) ` prefix; the finished count is added by the
+  blocked sessions plus terminals that finished a turn and since then were neither
+  opened nor taken off [To review](#to-review) (`useDocumentTitle` owns the `(n) ` prefix; the finished count is added by the
   notify host and dropped when the app root unmounts).
+- **An almost full context.** When a session's context passes the limit set in
+  Settings > Terminal (from 70, 80 or 90%, or off; 80% unless changed, kept in
+  this browser as `kb-term-context-notice`), one toast says how full it is, also
+  for the terminal on screen, whose bar only changes colour. Once per session,
+  and again after its context fell ten points below the limit (a compaction, a
+  new conversation). What is over the limit when the page opens is not
+  announced. The number is the one the agent reports: one that reports none is
+  never named. More than three at once are one notice.
 - **Shortcuts actually bound.**
 
   | keys | where | action |
@@ -2564,6 +2795,41 @@ or switched off.
   program sees them, and the keyboard goes on into the terminal that opens.
   Alt+Down, Alt+Up, `[` and `]` walk every live terminal, open
   or not (this project, then everywhere). The `?` sheet lists all of them.
+
+### Push messages
+
+A device can be told that a terminal needs the operator while no page of kb is
+open on it: Settings > Terminal, **Send this device a message when a terminal needs
+me**, off by default and set on each device.
+
+- **When.** A session bound to a terminal asks something (a permission, a
+  question, a plan review); with **Also when an agent finished its turn**, at the
+  end of a turn as well. The message goes out 8 seconds after that, and only if it
+  still holds: a question answered meanwhile at the desk sends nothing. After a
+  restart of the daemon the questions that were waiting already are not sent
+  again. A snooze is of one browser, so it does not stop a message.
+- **What it says.** That it needs you or finished its turn, the terminal's name
+  (your label, else the session's title, else the agent) and the project. Never the
+  question, a command or an answer. It is encrypted for that one browser. The push
+  service of the browser's maker (Google, Apple, Mozilla, Microsoft) delivers it:
+  it cannot read it, but sees that something was sent to the device, and when.
+- **On the device.** One notification per terminal, a newer one in the place of the
+  older. A tap opens the terminal, in the page that is open if there is one. While a
+  page of kb has the focus the device shows no notification, because the page says it
+  itself; Safari shows it all the same, or it would take the permission away.
+  A message waits four hours for a device that is off (the end of a turn one hour).
+- **What it needs.** A page opened over https and a browser with push. On an iPhone
+  or iPad only an app on the Home Screen has it. **Send a test** says whether the
+  push service took a message; whether the device shows it is up to its own
+  notification settings.
+- **The devices** are listed there, and each can be removed from any of them, at
+  most 20. A subscription the push service calls over is forgotten at the next
+  message. A browser that renewed its own registers it again the next time kb is
+  open.
+- **Service worker.** `/push-sw.js`, registered only when this is turned on. It
+  shows messages and has no fetch handler: no page and no request goes through it.
+- **Where it is kept.** `term-push.json` in the state dir, with the daemon's signing
+  key: a secret, not in a backup. After a restore every device turns it on again.
 
 ### Files and Keep in kb
 
@@ -2851,7 +3117,9 @@ The Drive dock (key bar, Commands sheet, choice bar, composer) is the same as in
 
 ### Settings > Terminal
 
-Settings has a **Terminal** tab for a terminal-admitted caller. It holds the two
+Settings has a **Terminal** tab for a terminal-admitted caller. It holds
+**Open agents as** (Terminal or Conversation, see
+[Conversation first](#conversation-first)) and the two
 browser-local preferences described above: the phone direct-typing checkbox
 (default on, with the caption "On by default. Browser-local. ...") and the
 **Notify me when another terminal needs me** switch (default off; it asks the
@@ -2904,7 +3172,8 @@ a short list of other safe Alt chords, or Off). Nothing in it is sent to the dae
   column, a row of the header switcher, the hover preview, an Alt chord, `[` `]`
   `n` `N`; a touch press on a hub or header-switcher row mints nothing) and this
   tab does not hold that terminal already, it starts the same mint POST so the next
-  panel's first connect need not wait for it. That ticket is held in memory
+  panel's first connect need not wait for it (not for a terminal that opens as its
+  [conversation](#conversation-first)). That ticket is held in memory
   (one per terminal, at most 8), handed out at most once and only while it has
   at least 10 s of its lifetime left; otherwise it is discarded and the panel
   mints its own. It changes nothing in the rules above: one ticket, one
@@ -2918,6 +3187,8 @@ a short list of other safe Alt chords, or Off). Nothing in it is sent to the dae
   page and an agent that was never told to type; it is not a hard boundary
   against a local process that sets headers. The deployment assumption is one
   machine, one operator.
+- **Push messages leave the host**, for the devices the operator registered and
+  only then: see [Push messages](#push-messages) for what they say.
 - **Terminal bytes are not scrubbed**, so they and the pictures never leave this
   gate. `/api/sessions/presence` and `/api/sessions/{id}/live` stay loopback-only.
 - **Restarts:** a config edit restarts the daemon in process and closes every
@@ -3347,8 +3618,8 @@ leave the terminal open too. The sizing and fit rules below describe the pane.
   or the slot gets focus, or the tab turns visible. The tab title carries the
   number of sessions blocked on you as `(n) ` and the installed app's badge
   follows where the browser supports it; both read the existing live-status
-  query (no new stream, no poll) and clear when the session is answered. There
-  is no service worker and no push: a closed or frozen page is not notified.
+  query (no new stream, no poll) and clear when the session is answered. A
+  closed or frozen page does none of this: see [Push messages](#push-messages).
 
 ## Phone
 
@@ -3385,7 +3656,7 @@ composer stay and Fit to phone floats over the pane.
     reading slot, **More** (an accent dot while the grid is cropped) and **Hide panel**.
     The reading slot is ONE button: **Conversation** (pressed while the reader is
     open) where the terminal has a conversation to read (a bound Claude or omp
-    session, not the full-screen renderer), with Read mode as a row of the More
+    session, not Claude's full-screen renderer), with Read mode as a row of the More
     sheet; everywhere else it is **Read mode** and More has no such row. A fifth
     icon would leave the name no room on a 360 px phone. From Read mode the
     Conversation icon goes back to the live terminal first. With a hardware
@@ -3401,6 +3672,8 @@ composer stay and Fit to phone floats over the pane.
     typing proxy or the composer when it opens, and is modal for the keyboard (Tab
     stays inside it): Fit to phone (with the grid size and "cropped" or
     "free"), Release grid, a Text size stepper (the sheet stays open while you step),
+    how agents open (a switch, with **Conversation without the terminal** or **Show
+    terminal** beside it, see [Conversation first](#conversation-first)),
     Read mode (only where the title bar's slot is Conversation), **Panels** (only on
     the terminal's own page, and not in full screen: it closes More and opens the panels sheet, over the
     Conversation view too, and leaves the soft keyboard as it is; the panels
@@ -3441,7 +3714,8 @@ composer stay and Fit to phone floats over the pane.
   - **Landscape phone** (POLISH2): the quick replies join the key row (one scrolling row) and the composer is one line with the attach button and Send beside it, so the Watch pane keeps at least half the sheet; portrait is unchanged. With the keyboard up the key bar gives way to the answer keys, to Find and to the Long message sheet, and the Commands sheet ends under the title bar. The panels sheet takes nearly the whole height.
   - Enter is never implied. The runner presses it only after the pane has been
     quiet for 400 ms (it gives up after 5 s with `busy`), and the server refuses
-    it with 409 while the bound session is blocked.
+    it with 409 while the bound session is blocked. Only Send to several goes on
+    after `busy` ([The Terminals hub](#the-terminals-hub)).
   - **Send is one request and one tmux process.** The composer's Send posts a
     single `paste` with `enter: true`; the server pastes, then runs the same Enter
     path as `enter` (quiet guard included) and answers `entered: true`, or
@@ -3665,6 +3939,13 @@ record (no socket) is listed as a stale row that carries its `ended` block.
 
 The runner enforces viewer presence only. How long a viewer must have been
 away is the daemon's job, since the runner has no memory of a detach.
+The web's REST viewer (`spa`) counts as present only until the idle close takes it, 10
+to 11 minutes after its last input. Until then an automatic pause answers
+`aborted:viewer`; after that a key or a Send of long ago no longer blocks one. An
+open browser stream or a local attach blocks it for as long as it is connected,
+also when its hidden client was closed. The two never collide: both work under the
+terminal's lock, and the idle close skips a terminal that a pause holds. A key that
+waited for that lock finds the terminal gone and opens no client.
 `session_activity` is tmux's best measure of "last client input" and is
 unverified for pasted input until the host drill.
 
@@ -3931,6 +4212,8 @@ What works, as observed on the real stack (tmux with `mouse off`, the tap,
   (one per half screen of travel); a still tap is a click report (on a picture
   it also opens the viewer). A long press
   does not open Read there: it says Read is unavailable in a full-screen program.
+  Over an agent launched full screen it says instead that the agent scrolls its
+  own history and, for omp, to open the Conversation.
 - **Selection**: with mouse tracking on, the program owns the mouse. Shift-drag
   selects (Option-drag on a Mac); the header caption says so once.
 - **Clipboard**: an OSC 52 copy from the program is written to the clipboard only
@@ -3952,7 +4235,8 @@ Known limits:
   still seeds without the mouse modes, and the wheel and click then reach the
   program only after it enables them again (many programs do on a resize or a
   key).
-- The Conversation view shows only its bar while a program is on the alternate
+- Except for an omp launched [full screen](#omp-full-screen-renderer), the
+  Conversation view shows only its bar while a program is on the alternate
   screen (it says why and comes back when the program ends), and Find and Read
   cover only the visible screen (Read is refused on a phone).
 - tmux with `mouse off` is the pinned configuration; the viewer's reports pass
@@ -3965,10 +4249,12 @@ Claude can render on the alternate screen (its own full-screen renderer, with
 its own scroll, selection and mouse handling). kb-term keeps the classic
 main-screen renderer as the default, because the Conversation view, the live
 tail, and Read and Find over scroll-back all work from the main screen's
-scroll-back. A Claude terminal can be launched with `renderer: "fullscreen"`
+scroll-back. (omp has the same choice, with less to give up: see
+[omp full-screen renderer](#omp-full-screen-renderer).) A Claude terminal can
+be launched with `renderer: "fullscreen"`
 instead (the launcher's "Full screen (Claude)" choice, desktop dialog and phone
-sheet alike). The option is a closed enum (`classic` | `fullscreen`), Claude
-only, never combined with a handoff (a handoff always stays classic), validated
+sheet alike). The option is a closed enum (`classic` | `fullscreen`), for Claude
+never combined with a handoff (a handoff into Claude always stays classic), validated
 at the route and again at the runner, and it never takes a free-form env
 variable: the profile owns both `CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN` and
 `CLAUDE_CODE_NO_FLICKER`.
@@ -3984,9 +4270,11 @@ variable: the profile owns both `CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN` and
   terminal list as `renderer`, so a reload, another tab and the hub know it.
   Restart and Duplicate from the hub keep the terminal's renderer.
 - **Version skew.** The runner reports the renderers it can launch in its
-  `ping` reply (`launch_renderers`); the daemon relays them as
-  `launch_renderers` on the terminal list. The launcher offers the choice only
-  when `fullscreen` is listed, so against an older runner there is no choice
+  `ping` reply (`launch_renderers`), and for which harnesses it takes
+  `fullscreen` (`fullscreen_harnesses`); the daemon relays both on the terminal
+  list. The launcher offers the choice only for a harness that is listed, and
+  for Claude alone when the runner lists `fullscreen` without saying for whom,
+  so against an older runner there is no choice
   and no error; a `fullscreen` launch that reaches an older runner anyway is
   refused with problem type `urn:kb:errors:terminal-renderer-unsupported`
   (409). A newer runner behind an older daemon sees an absent field, which is
@@ -3998,6 +4286,69 @@ variable: the profile owns both `CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN` and
   full-screen Claude (a native tool, the tmux paste buffer or OSC 52), `claude
   -r` under the full-screen renderer, and a crash exit without resets (the tap
   does reset the mouse modes on a leave-alt).
+
+## omp full-screen renderer
+
+omp 19.3 and newer can draw on the alternate screen and scroll its own
+transcript (`tui.screen: fullscreen`). A viewer that joins then needs one screen
+and no history, and a change of the grid repaints one screen instead of
+reprinting the whole session in every viewer. kb-term keeps the classic renderer
+as the default.
+
+**To try it:** Start a terminal, choose omp, tick **Full screen (omp)**, launch.
+A handoff into omp has the same box beside **Open in terminal**. The option is
+the one of Claude (`renderer: "fullscreen"`, checked at the route and again at
+the runner), so it is recorded, listed, saved with a launch and kept by Restart
+and Duplicate in the same way; a handoff into omp may carry it. An omp that is
+too old does not know the setting and starts as usual, still marked "Full
+screen": the launcher names the version it needs, and `kb-term doctor` shows the
+one that is installed.
+
+**What kb sets.** Three keys under `tui:` in the private overlay of that one
+launch. Your own omp settings are neither read nor written. As with every
+overlay key, `/settings` cannot change them in that session.
+
+| key | why |
+|---|---|
+| `screen: fullscreen` | the renderer itself |
+| `fullscreenMouse: true` | a viewer sends the wheel, and a finger's drag on a phone, as mouse reports; without them the browser's terminal turns a wheel into arrow keys, which walk through your old prompts |
+| `exitTranscript: true` | an omp that ends by itself writes its transcript to the normal screen, so the ended terminal can still be scrolled, searched and read |
+
+The last two are omp's defaults; they are set because your own settings may say
+otherwise. The rest is left to you: `tui.wheelLines` (0, the default, scrolls
+further the faster the reports come, up to six rows for each; 1 makes the text
+follow the finger on a phone), `tui.copyOnSelect` and `tui.scrollbar`.
+
+**What stays, what is different**
+
+- **The Conversation view stays**, live tail included: it reads the session's
+  file, not the screen. omp keeps its prompt, approvals and questions at the
+  bottom of the alternate screen, so the strip under the reader works as on the
+  normal screen. A picker that omp opens over its whole screen shows only its
+  last rows under the open reader; close the reader to use it.
+- **Find and Read** work from the terminal's scroll-back, and there is none.
+  Find searches the visible screen, Read on the phone does not open, and both
+  say why and point to the Conversation. omp's own search is Alt+/.
+- **Scrolling** is a round trip to the host for every step: the wheel, a drag,
+  PageUp and PageDown, Ctrl+Home and Ctrl+End. Shift+drag still selects in the
+  browser (Option+drag on a Mac).
+- **State, needs-you, the choice bar and answers from the list** work as before.
+  The state comes from omp's own reports. An answer is read from what the
+  terminal shows now, on either screen, and a question that is not whole on the
+  screen is still not answered from outside.
+- **Search over all terminals** covers the visible screen and whatever was on
+  the normal screen before omp started.
+- **At the end.** The transcript is written when omp quits by itself (`/exit`,
+  Ctrl+D). An omp that crashes writes none, and End removes the terminal with
+  what it shows, as always. The session's file has it in every case.
+- A `tui.screen: fullscreen` in your own settings also applies to a classic
+  launch. kb does not know of it then, and treats omp as any other program on
+  the alternate screen.
+
+**Not measured yet:** a real omp behind the web viewer (wheel, drag, a resize
+with two viewers, the transcript written at the end), pictures while the
+transcript scrolls, and the copy of a selection made inside omp (OSC 52 through
+the 10 s window above).
 
 ## Known limits and unverified
 
@@ -4044,11 +4395,11 @@ variable: the profile owns both `CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN` and
   sequences are unverified (the cgroup kill is the backstop). Claude's
   classic-renderer reprint behaviour is not characterised.
 - **Binding.** See [Binding a terminal to a session](#binding-a-terminal-to-a-session).
-- **Multi-viewer grid contention.** Every web client shares the one owner
-  `kb-term`, so two browsers cannot be told apart: the latest take wins
-  (a Fit, a text-size step, a full-screen change, a launch, or the grid
-  following a resized window or a toggled panel in either browser)
-  and the other keeps a grid it did not choose until it fits again. Two local
+- **Multi-viewer grid contention.** There is one grid, so between two browsers the
+  latest take wins (a Fit, a text-size step, a full-screen change or a launch in
+  either), and the other keeps a grid it did not choose until it fits again or
+  the first one is gone. Two windows of one browser are not told apart: each
+  follows its own size when it is resized. Two local
   attaches still contend as before (refusal and fallback). Sustained contention
   is not characterised.
 - **Web terminal 2 (kbt2).** Direct typing on a phone is on by default with an
@@ -4064,6 +4415,10 @@ variable: the profile owns both `CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN` and
   two unbound terminals in one folder both get the same cwd-derived session
   hint. See the kbt2 shipping note in [spike-findings.md](spike-findings.md) for
   the device-test list.
+- **Conversation first.** A conversation that is shown without its terminal knows
+  only what the list and the live status say, so an ask can be up to 10 s old
+  there. Text half typed in the terminal's own prompt is not seen from it and
+  goes with the next message.
 - **Names, preview and charts.** A name taken from the program's own terminal
   title is as fresh as the last list read (the list is not polled) unless a panel
   for that terminal is open,
@@ -4093,11 +4448,11 @@ ratchet upward); a dash means the lane has no kb-term-specific floor.
 | tmux integration | `term-int` | the pinned tmux 3.7c builds and passes a smoke test; real-tmux reseed equality and the end of a program (`term_int_reseed.rs`), the local mirror against a fake runner and tap (`term_int_attach.rs`) and the runner against real tmux with a fake harness, the search over all terminals included (the kb-term `integration` test); packaging and a real install of the archive with the real installer | `term-int` |
 | Real-stack end to end | `term-e2e` | real tmux, the compiled tap, `kb-termd`, three kb-server processes and the real SPA driven by synthetic harnesses (`spa-terminal-stack.spec.ts`), at device pixel ratios 1 and 2 | `term-e2e` |
 | Terminal specs (fake transport) | `e2e-shard` | the desktop panel (`spa-terminal.spec.ts`), phone Drive, the choice bar and its named Enter included (`spa-terminal-drive.spec.ts`), pictures drawn over placeholders at DPR 1, 2 and 3, and scrolling through a scroll-back with pictures (the contrast option does not change, the decorations stay bounded by the window, a wheel over a picture scrolls) (`spa-terminal-gfx.spec.ts`), the phone view on Pixel 7, iPhone 15 and WebKit emulation (`spa-terminal-phone.spec.ts`) | `e2e` |
-| Web terminal specs (fake transport) | `e2e-shard` | the hub: door, launcher, first prompt and row actions; the project groups in attention order with their state words, counts and Completed folds; a row's name, run badge, headline, facts and accessible name; the terminals column (the mini rail with no stored choice at each desktop width, a mark switching with a history push and no stored choice, one tab stop with arrows, Home, End and the foot links); the hover preview on the rail (name, state, headline, screen tail; Escape; none for the open terminal) (`spa-terminals-hub.spec.ts`); the saved launches: one click and one request, save, edit and delete, the menu beside New session, a change that shows on a second page (`spa-terminals-presets.spec.ts`); Clear completed under the groups and its tab order (`spa-terminals-hub-ended.spec.ts`); an answer given from the row of a terminal that asks and from its hover card, one per prompt, refused for a prompt that changed, no key without a prompt on the screen, and at a phone's width (`spa-terminals-answer.spec.ts`); the search over all terminals, its words, a hit that opens its terminal with Find on the text, and the phone's field (`spa-terminals-search.spec.ts`); the side panels giving the terminal its room in a narrow window: both shrunk and back with one take each, a panel opened by a click, the edge dragged over the limit, full screen, unfinished text (`spa-terminal-room.spec.ts`); two terminals side by side: one take per terminal for opening, closing, swapping and the divider, the pane that stays, Shift+F6, a window too narrow for two, links that name no second terminal, whose terminal the right panel and End mean (`spa-terminal-split.spec.ts`); who gets the keyboard after a click, a switch with the keys, Back and a held Enter (`spa-terminal-focus.spec.ts`); what is new since the operator looked: the line, its number, the way to it, the row of the Terminals page, on the desktop and the phone (`spa-terminal-since.spec.ts`); the phone hub (`spa-terminals-hub-phone.spec.ts`); the terminal page: the rail's open, mini and hidden modes and their stored keys, the title bar's state word for an idle terminal, the name from the harness's session title and from the program's own title, the tab title, the header switcher (`spa-term-shell.spec.ts`); the Now tab's pulse block and the mini strip's badge and needs-you jump (`spa-terminal-now.spec.ts`); layout probes and screenshots of the same surfaces (`spa-desktop-layout-probe.spec.ts`, `spa-terminal-phone-layout-probe.spec.ts`, `spa-terminal-visual.spec.ts`, `spa-terminal-vis2.spec.ts`, `spa-terminals-visual.spec.ts`) | `e2e` |
+| Web terminal specs (fake transport) | `e2e-shard` | the hub: door, launcher, first prompt and row actions; the project groups in attention order with their state words, counts and Completed folds; a row's name, run badge, headline, facts and accessible name; the terminals column (the mini rail with no stored choice at each desktop width, a mark switching with a history push and no stored choice, one tab stop with arrows, Home, End and the foot links); the hover preview on the rail (name, state, headline, screen tail; Escape; none for the open terminal) (`spa-terminals-hub.spec.ts`); the saved launches: one click and one request, save, edit and delete, the menu beside New session, a change that shows on a second page (`spa-terminals-presets.spec.ts`); Clear completed under the groups and its tab order (`spa-terminals-hub-ended.spec.ts`); an answer given from the row of a terminal that asks and from its hover card, one per prompt, refused for a prompt that changed, no key without a prompt on the screen, and at a phone's width (`spa-terminals-answer.spec.ts`); one message to several terminals: the boxes, a refusal and its second try, the text kept after Escape, and at a phone's width (`spa-terminals-many.spec.ts`); the To review page: from its door, a long answer folded and opened, a reply refused and then taken, the next card's field, Seen and Undo, and on a phone the targets and the reading place when a card above leaves (`spa-terminals-review.spec.ts`); the search over all terminals, its words, a hit that opens its terminal with Find on the text, and the phone's field (`spa-terminals-search.spec.ts`); a terminal opened as its conversation: no ticket and no socket on desktop and phone, an answer and a message without them, Show terminal and the way back (`spa-terminal-convfirst.spec.ts`); an answer saved to kb as a note, on desktop and phone: the filled-in sheet, one request, the second time (`spa-terminal-save-answer.spec.ts`); the side panels giving the terminal its room in a narrow window: both shrunk and back with one take each, a panel opened by a click, the edge dragged over the limit, full screen, unfinished text (`spa-terminal-room.spec.ts`); two terminals side by side: one take per terminal for opening, closing, swapping and the divider, the pane that stays, Shift+F6, a window too narrow for two, links that name no second terminal, whose terminal the right panel and End mean (`spa-terminal-split.spec.ts`); who gets the keyboard after a click, a switch with the keys, Back and a held Enter (`spa-terminal-focus.spec.ts`); what is new since the operator looked: the line, its number, the way to it, the row of the Terminals page, on the desktop and the phone (`spa-terminal-since.spec.ts`); the phone hub (`spa-terminals-hub-phone.spec.ts`); the terminal page: the rail's open, mini and hidden modes and their stored keys, the title bar's state word for an idle terminal, the name from the harness's session title and from the program's own title, the tab title, the header switcher (`spa-term-shell.spec.ts`); the Now tab's pulse block and the mini strip's badge and needs-you jump (`spa-terminal-now.spec.ts`); layout probes and screenshots of the same surfaces (`spa-desktop-layout-probe.spec.ts`, `spa-terminal-phone-layout-probe.spec.ts`, `spa-terminal-visual.spec.ts`, `spa-terminal-vis2.spec.ts`, `spa-terminals-visual.spec.ts`) | `e2e` |
 | Rust workspace | `workspace-test` | the gate matrix (`terms_gate.rs`), the WebSocket relay and ticket rules (`terms_ws.rs`), media (`terms_media.rs`), upload (`terminal_upload.rs`), the runner wire goldens (`wire_golden.rs`), profiles, doctor decisions and the docs tests; tmux-dependent kb-term tests return early here and only run with `KB_REQUIRE_TMUX=1`, which `term-int` sets; after the sweep the same job builds the pinned tmux and the tap and runs the kb-server WebSocket round trip through the compiled tap (`terms_ws_int.rs`, `KB_REQUIRE_TERM_INT=1`) | `nextest` |
 | Generated bindings | `workspace-test` | the TypeScript wire bindings equal what the Rust types generate (its last step, `just types-check`) | - |
 | SPA unit | `web-unit` | the terminal panel, session machine, phone scroller, composer, key bar, choice bar (its keys per harness, the Enter that says the marked option, the prompt each key names, what the daemon refuses: `choiceKeys.test.ts`, `ChoiceBar.test.tsx`, `ChoiceBar.omp.test.tsx`), gfx renderer and media cache, Images strip (vitest, including `renderToString` and jsdom cases) | `web-vitest` |
-| Web terminal unit | `web-unit` | run state, names and the activity line (`termHub.test.ts`, `autoName.test.ts`, `activity.test.ts`, `termPrefs.test.ts`, `useSwitchRows.dom.test.tsx`, `useTermTitle.dom.test.tsx`, `RunBadge.dom.test.tsx`) and the state marks (`marks.test.ts`, `marks.contrast.test.ts` under `ui/src`); the hub page, its groups and the terminals column (`terminalsPage.dom.test.tsx`, `hubGroups.test.ts`, `HubFrame.dom.test.tsx`, `HubSwitcher.dom.test.tsx`, `switchModel.test.ts`, `useDisconnect.test.ts`, `railModel.test.ts`, `HubPhone.dom.test.tsx`); the saved launches (`savedLaunches.dom.test.tsx`);search over all terminals (`HubSearch.dom.test.tsx`, `termSearch.test.ts`, `findOffer.dom.test.ts`);answers in a row and in the hover card (`answerModel.test.ts`, `TermAnswer.dom.test.tsx`, `HubItem.dom.test.tsx`); the hover preview (`PeekHost.dom.test.tsx`, `peekControl.test.ts`, `peekStore.test.ts`, `peekPlace.test.ts`, `screenTail.test.ts`); when a session counts as looked at and what is new since (`visit.test.ts`, `looked.dom.test.tsx`, `ConvViewSince.dom.test.tsx`); the room rule for the side panels (`paneRoom.test.ts`, `drafts.dom.test.tsx`, `usePaneRoom.dom.test.tsx`); the rail modes and the mini strip (`TermShell.dom.test.tsx`, `MiniRail.dom.test.tsx`, `miniModel.test.ts`); the pulse history, its view and the charts (`pulseStore.test.ts`, `PulseHost.dom.test.tsx`, `pulseView.test.ts`, `NowPulse.dom.test.tsx`, `geometry.test.ts`, `charts.dom.test.tsx`); the title bar, the header switcher and the tab title (`TermHeader.dom.test.tsx`, `TermSwitcher.dom.test.tsx`, `switcherModel.test.ts`, `termPage.dom.test.tsx`); write batching, the early ticket, the scroll keys and the chrome wheel, picture decorations and the contrast hold (`session.test.ts`, `ticketStash.test.ts`, `termWheel.test.ts`, `termWheel.dom.test.tsx`, `renderer.dom.test.ts`, `attach.dom.test.ts`); the `session.state` invalidation scope and the shared live rows (`queryClient.test.ts`, `useLiveSessions.dom.test.tsx`) | `web-vitest` |
+| Web terminal unit | `web-unit` | run state, names and the activity line (`termHub.test.ts`, `autoName.test.ts`, `activity.test.ts`, `termPrefs.test.ts`, `useSwitchRows.dom.test.tsx`, `useTermTitle.dom.test.tsx`, `RunBadge.dom.test.tsx`) and the state marks (`marks.test.ts`, `marks.contrast.test.ts` under `ui/src`); the hub page, its groups and the terminals column (`terminalsPage.dom.test.tsx`, `hubGroups.test.ts`, `HubFrame.dom.test.tsx`, `HubSwitcher.dom.test.tsx`, `switchModel.test.ts`, `useDisconnect.test.ts`, `railModel.test.ts`, `HubPhone.dom.test.tsx`); the saved launches (`savedLaunches.dom.test.tsx`);search over all terminals (`HubSearch.dom.test.tsx`, `termSearch.test.ts`, `findOffer.dom.test.ts`); how a terminal opens and what works without one (`convFirst.dom.test.tsx`, `openAs.dom.test.ts`);answers in a row and in the hover card (`answerModel.test.ts`, `TermAnswer.dom.test.tsx`, `HubItem.dom.test.tsx`); one message to several terminals (`many.dom.test.tsx`, `manyModel.test.ts`); the hover preview (`PeekHost.dom.test.tsx`, `peekControl.test.ts`, `peekStore.test.ts`, `peekPlace.test.ts`, `screenTail.test.ts`); when a session counts as looked at and what is new since (`visit.test.ts`, `looked.dom.test.tsx`, `ConvViewSince.dom.test.tsx`); the To review page, which terminals it lists, its cards, replies, Seen and Undo (`ReviewPage.dom.test.tsx`, `reviewModel.test.ts`); the room rule for the side panels (`paneRoom.test.ts`, `drafts.dom.test.tsx`, `usePaneRoom.dom.test.tsx`); the rail modes and the mini strip (`TermShell.dom.test.tsx`, `MiniRail.dom.test.tsx`, `miniModel.test.ts`); the pulse history, its view and the charts (`pulseStore.test.ts`, `PulseHost.dom.test.tsx`, `pulseView.test.ts`, `NowPulse.dom.test.tsx`, `geometry.test.ts`, `charts.dom.test.tsx`); the title bar, the header switcher and the tab title (`TermHeader.dom.test.tsx`, `TermSwitcher.dom.test.tsx`, `switcherModel.test.ts`, `termPage.dom.test.tsx`); write batching, the early ticket, the scroll keys and the chrome wheel, picture decorations and the contrast hold (`session.test.ts`, `ticketStash.test.ts`, `termWheel.test.ts`, `termWheel.dom.test.tsx`, `renderer.dom.test.ts`, `attach.dom.test.ts`); the `session.state` invalidation scope and the shared live rows (`queryClient.test.ts`, `useLiveSessions.dom.test.tsx`) | `web-vitest` |
 | Hook | `hook-omp` | the omp extension's beat and subagent guards (bun) | - |
 | Docs | `supply-chain` | doc line anchors, "pinned by" citations and the KT amendment text; this page is scanned | - |
 | Route table | `workspace-test` | `docs/api-routes.md` equals the router | `nextest` |
@@ -4117,6 +4472,10 @@ Specific pins cited by this page:
   `terms.rs::the_second_report_of_a_prompt_neither_changes_nor_reopens_it`; of two
   at once one is written: `terms.rs::of_two_answers_at_once_one_is_written` and
   `dispatch_keys.rs::an_answer_from_the_list_and_a_tap_at_once_write_one_key`.
+- A message for a terminal nobody looks at is written only while that is free:
+  `terms.rs::a_text_for_an_unseen_terminal_is_written_only_while_it_is_free`; and it is
+  entered although the agent works:
+  `terms.rs::the_enter_reaches_an_agent_whose_screen_never_stands_still`.
 - Ticket single use: `terms_ws.rs::ws_ticket_single_use`; close 1012 on restart:
   `terms_ws.rs::ws_shutdown_sends_close_1012_and_releases_the_connection`; the busy
   join retry: `terms_ws.rs::ws_busy_join_is_retried_and_the_browser_never_sees_it`.
@@ -4147,3 +4506,31 @@ mismatched pin.
 - **Licences.** JetBrains Mono is SIL OFL 1.1. The powerline glyphs come from the
   Nerd Fonts symbols table under MIT. The licence texts are in
   `web/public/fonts/licenses/`. No other Nerd Fonts glyph set is shipped.
+
+## Pause to free memory: the runner ops (BPH-S2 / BPH-S1)
+
+The daemon decides; the runner stops. Three ops carry the feature, each
+answering an older runner with `bad-request` (unknown variant), which the
+daemon turns into a typed `runner-too-old` refusal and otherwise ignores.
+
+- `memory {}` returns host figures (`psi_full_avg10`, `psi_some_avg10`,
+  `mem_available_bytes`, `swap_total_bytes`, `swap_free_bytes`, each `null`
+  when unreadable, never zero) and, per live terminal, `{id, harness, cwd,
+  renderer, started_unix, anon_bytes, peak_bytes, swap_bytes,
+  last_input_unix, viewers, foreground}`.
+- `pause {id, reason, by, grace_secs?, guards?, idle_secs?, resume_sid?}`
+  (`guards` is the eight-field object of `runner-pause-v1`: input, viewer,
+  cpu, foreground, composer and busy checks, `input_quiet_secs` and
+  `cpu_max_permille`; a manual pause sends them off, a policy pause on)
+  re-verifies the host-side guards (recent input, an
+  attached viewer, a busy foreground), records the exit reason BEFORE the
+  stop, stops the harness through its own exit steps and answers `{forced,
+  exit_status, freed_bytes_est, dirty_cwd, anon_bytes, peak_bytes,
+  swap_bytes}`. A guard that trips answers `aborted-input|viewer|cpu|
+  foreground|composer|busy` and the terminal keeps running.
+- `ended {}` returns the exit records of terminals that are no longer
+  running (`{id, reason, by, end_at, exit_status, forced, harness, cwd,
+  resume_sid, renderer, started_unix, ...}`), so a host kill or an exit the
+  daemon did not witness still reads back with its reason.
+- `launch` gains an optional `id`: a resume reuses the terminal's id, and the
+  runner accepts it only when no holder with that id exists.

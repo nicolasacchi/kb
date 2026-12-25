@@ -74,6 +74,13 @@ fn operator_router(state: Arc<KbHandles>) -> Router {
     let history_limiter = Arc::new(RateLimiter::new(
         rate_limits.history_per_min,
         std::time::Duration::from_secs(60),
+        trusted_proxies.clone(),
+    ));
+    // BPH-B2: the client-error beacon gets its own bucket (a crash loop must
+    // not starve the history beacons); fixed cap, no config key.
+    let client_errors_limiter = Arc::new(RateLimiter::new(
+        crate::client_errors::POSTS_PER_MIN,
+        std::time::Duration::from_secs(60),
         trusted_proxies,
     ));
     // Y-track — the attachment-upload body cap = the configured per-file
@@ -498,6 +505,13 @@ fn operator_router(state: Arc<KbHandles>) -> Router {
         .route("/terms/{id}/enter", post(routes::terms::enter))
         .route("/terms/{id}/keys", post(routes::terms::keys))
         .route("/terms/{id}/kill", post(routes::terms::kill))
+        .route("/terms/{id}/pause", post(routes::terms_pause::pause_term))
+        .route("/terms/{id}/resume", post(routes::terms_pause::resume_term))
+        .route(
+            "/terms/{id}/keep",
+            axum::routing::put(routes::terms_pause::keep_on).delete(routes::terms_pause::keep_off),
+        )
+        .route("/terms/memory", get(routes::terms_pause::memory))
         .route("/terms/{id}/take-size", post(routes::terms::take_size))
         .route("/terms/{id}/read", get(routes::terms::read))
         .route("/terms/{id}/history", get(routes::terms::history))
@@ -552,6 +566,11 @@ fn operator_router(state: Arc<KbHandles>) -> Router {
         .route("/term-launches", post(terminal::launches::add))
         .route("/term-launches/{id}", patch(terminal::launches::patch))
         .route("/term-launches/{id}", delete(terminal::launches::delete))
+        // The devices that get push messages (same tier, same gate).
+        .route("/term-push", get(terminal::push::list))
+        .route("/term-push", post(terminal::push::add))
+        .route("/term-push/{id}", delete(terminal::push::delete))
+        .route("/term-push/{id}/test", post(terminal::push::test))
         // kbt2 CMDSTORE — the command-catalogue overlay (terminal tier; the gate
         // runs in each handler). A static path wins over the bare
         // `/terms/{id}`, so `commands` is never read as a terminal id.
@@ -562,6 +581,10 @@ fn operator_router(state: Arc<KbHandles>) -> Router {
         // the gate runs in the handler; a static path like `commands`).
         .route("/terms/search", post(terminal::search::search))
         .route("/sessions/beat", post(routes::sessions::beat))
+        // LIVEWORDS — kb's omp extension reports the message being written,
+        // while somebody looks (the beat's posture; memory only, answered by
+        // the terminal tier's tail route alone).
+        .route("/sessions/writing", post(terminal::conv_tail_words::report))
         .route("/sessions/live-status", get(routes::sessions::live_status))
         // OL PRES1 — which files live agent sessions are touching. Same
         // posture as `live-status` directly above (`auth_bearer`, identical
@@ -1271,6 +1294,14 @@ fn operator_router(state: Arc<KbHandles>) -> Router {
         )
         .layer(from_fn_with_state(history_limiter, rate_limit));
 
+    // BPH-B2: the SPA's error beacon. Ordinary auth_bearer /api route (the
+    // layer below), rate-limited in its own sub-router; the 4 KiB body cap
+    // is enforced in the handler. The GET sits in the same router (a read,
+    // but cheap and bounded).
+    let client_errors_routes = Router::new()
+        .route("/client-errors", post(routes::client_errors::post))
+        .layer(from_fn_with_state(client_errors_limiter, rate_limit));
+
     let api = api
         .merge(search_routes)
         .merge(atlas_routes)
@@ -1281,6 +1312,8 @@ fn operator_router(state: Arc<KbHandles>) -> Router {
         .merge(terminal_files_routes)
         .merge(terminal_files_keep_routes)
         .merge(history_routes)
+        .merge(client_errors_routes)
+        .route("/client-errors", get(routes::client_errors::get))
         // v0.4 A2 — bearer-token auth on matched /api routes.
         // Loopback bypass keeps local CLI/TUI/SPA flows working without
         // a token; non-loopback requests need `Authorization: Bearer <t>`

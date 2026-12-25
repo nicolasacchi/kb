@@ -230,6 +230,10 @@ const V0_0_1_TYPES: &[&str] = &[
     // STATREG — a `status` beat fires this ONLY when the merged typed status
     // changed (never per beat); the payload names the session, never values.
     "session.status",
+    // BPH-B2 -- `POST /api/client-errors` fires this ONLY on a new
+    // fingerprint or a count step (never per post, #24); the payload is five
+    // token-grammar keys, never free text.
+    "spa.error",
     // SL2 (`docs/research/kb-slate-design-2026-09.html` §9 "SSE") — the
     // per-project blackboard. `slate.updated` fires ONCE PER APPEND, never
     // per read (#24); `kind` is the post's own kind, or the lifecycle verb
@@ -259,6 +263,12 @@ const V0_0_1_TYPES: &[&str] = &[
     "term.created",
     "term.ended",
     "term.state",
+    // BPH-S2 — pause to free memory: `term.pause` (a pause planned,
+    // started, cancelled, paused, failed, or only noted in dry run) and `term.memory` (the
+    // pressure state changed). Both fire on CHANGE only, never per tick.
+    // Emitter: `terminal::pause_tick` / `terminal::pause`.
+    "term.pause",
+    "term.memory",
     // kbt2 PQSTORE — the per-project prompt queue changed (one event per
     // durable mutation, payload `{project, rev}` only, never prompt text).
     // Emitter: `terminal::prompts`.
@@ -486,9 +496,12 @@ pub async fn per_type(Path((kind, version)): Path<(String, String)>) -> Response
         ]}),
         "session.state" => json!({"type": kind, "payload": SESSION_STATE_KEYS}),
         "session.status" => json!({"type": kind, "payload": SESSION_STATUS_KEYS}),
+        "spa.error" => json!({"type": kind, "payload": SPA_ERROR_KEYS}),
         "term.created" => json!({"type": kind, "payload": TERM_CREATED_KEYS}),
         "term.ended" => json!({"type": kind, "payload": TERM_ENDED_KEYS}),
         "term.state" => json!({"type": kind, "payload": TERM_STATE_KEYS}),
+        "term.pause" => json!({"type": kind, "payload": TERM_PAUSE_KEYS}),
+        "term.memory" => json!({"type": kind, "payload": TERM_MEMORY_KEYS}),
         "term.prompts" => json!({"type": kind, "payload": TERM_PROMPTS_KEYS}),
         "term.commands" => json!({"type": kind, "payload": TERM_COMMANDS_KEYS}),
         "term.launches" => json!({"type": kind, "payload": TERM_LAUNCHES_KEYS}),
@@ -520,6 +533,11 @@ pub const SESSION_STATE_KEYS: [&str; 9] = [
 /// live-status scrub floor, so none ride the event.
 pub const SESSION_STATUS_KEYS: [&str; 2] = ["session_id", "harness"];
 
+/// The declared payload keys of `spa.error` (emitted by
+/// `routes::client_errors::post` on a new fingerprint or count step). Free
+/// text (message, stack) stays in the memory-only ring, never on SSE.
+pub const SPA_ERROR_KEYS: [&str; 5] = ["fingerprint", "kind", "label", "build_sha", "count"];
+
 /// The declared payload keys of `term.created` (emitted by
 /// `terminal::events::emit_created` on a confirmed launch). A `?`
 /// suffix marks a key that is present only sometimes (see
@@ -529,7 +547,18 @@ pub const TERM_CREATED_KEYS: [&str; 4] = ["id", "harness", "cols", "rows"];
 /// The declared payload keys of `term.ended` (emitted exactly once per
 /// id by `terminal::events::emit_ended`). `exit_code` is present only
 /// when the runner/tap supplied one.
-pub const TERM_ENDED_KEYS: [&str; 2] = ["id", "exit_code?"];
+/// `reason` and `by` (BPH-S2) ride only an end the daemon knows the why of
+/// (a pause, an oom kill the runner recorded).
+pub const TERM_ENDED_KEYS: [&str; 4] = ["id", "exit_code?", "reason?", "by?"];
+
+/// The declared payload keys of `term.pause` (BPH-S2): `phase` is
+/// `planned|pausing|cancelled|paused|failed|would` (`pausing` = the stop is
+/// running; `paused`/`failed` end it; `would` is a dry-run note).
+pub const TERM_PAUSE_KEYS: [&str; 5] = ["id", "phase", "by?", "deadline_unix?", "why?"];
+
+/// The declared payload keys of `term.memory` (BPH-S2): the announced
+/// pressure state, mode, brake and nothing-idle flags, never figures.
+pub const TERM_MEMORY_KEYS: [&str; 4] = ["state", "mode", "brake", "nothing_idle"];
 
 /// The declared payload keys of `term.state` (emitted only on a
 /// `sizechanged` frame, on `ended`, on a written label or pin or when another

@@ -436,6 +436,29 @@ export async function installFakeTerminal(page, opts = {}) {
     }
     return route.continue();
   });
+  // BPH-S3: the app-wide notifier reads the pause policy's memory view once per page. The daemon under
+  // test has no terminal tier (this file fakes it), so it is faked too: calm, nothing to pause.
+  await page.route("**/api/terms/memory", (route) => {
+    if (route.request().method() !== "GET") return route.fallback();
+    return route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        mode: "off",
+        state: "calm",
+        brake: false,
+        nothing_idle: false,
+        psi_full_avg10: 0,
+        swap_pct: 0,
+        mem_available_bytes: 34359738368,
+        mem_total_bytes: 68719476736,
+        sessions: 1,
+        candidates: [],
+        last_acts: [],
+        would_pause_7d: 0,
+      }),
+    });
+  });
   await page.route("**/api/terms/*/ticket", (route) => {
     stats.tickets += 1;
     stats.ticketRequests.push({

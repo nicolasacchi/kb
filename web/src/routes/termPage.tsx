@@ -290,6 +290,14 @@ export default function TermPageRoute(): ReactElement {
               onClose={(byFinger) => close(id, byFinger)}
               onEnded={retry}
               onSwapSides={pair ? () => rewrite(swapPanes(ids)) : undefined}
+              onRemoved={() => {
+                // BPH-S3: the ended card's Remove. The other pane stays, alone; with none, the hub.
+                const rest = otherPane(ids, id);
+                if (rest !== null) {
+                  return void navigate(buildHubUrl({ id: rest }), { replace: true, state: keptState(location.state) });
+                }
+                void navigate(buildHubUrl({}), { replace: true });
+              }}
             />
           )}
         />

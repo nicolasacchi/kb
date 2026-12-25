@@ -17,6 +17,7 @@ pub mod command_store;
 pub mod commands;
 pub mod conv_tail;
 pub mod conv_tail_cache;
+pub mod conv_tail_words;
 pub mod deflate;
 pub mod dir_refresh;
 pub mod events;
@@ -24,13 +25,18 @@ pub mod exec;
 pub mod files_diff;
 pub mod files_read;
 pub mod gate;
+pub(crate) mod grid_browser;
 pub mod input_turn;
 pub mod keys_allow;
 pub mod launch_guard;
 pub mod launches;
 pub mod media;
 pub mod operator_input;
+pub mod pause;
+pub mod pause_rows;
+pub mod pause_tick;
 pub mod prompts;
+pub mod push;
 pub mod rebind;
 pub mod runner_client;
 pub mod search;
@@ -75,6 +81,9 @@ pub struct TerminalState {
     /// The ONE daemon-wide lock around every saved-launches load-modify-write
     /// (`launches::mutate`), held like `prompts_lock`.
     pub(crate) launches_lock: tokio::sync::Mutex<()>,
+    /// The ONE daemon-wide lock around every load-modify-write of the devices
+    /// that get push messages (`push::change`), held like `prompts_lock`.
+    pub(crate) push_lock: tokio::sync::Mutex<()>,
     /// kbt2 HUBGUARD — the ONE daemon-wide lock serialising the launch
     /// route's `list` -> count -> `launch` so concurrent launches cannot
     /// both pass the `max_terms` check. Held across those runner calls
@@ -83,6 +92,9 @@ pub struct TerminalState {
     /// SEARCH — held while one search over all terminals runs; a second one
     /// is refused, never queued.
     pub(crate) search_lock: tokio::sync::Mutex<()>,
+    /// Which browser took each terminal's size last, and whether it is still
+    /// there. In memory only; see [`grid_browser`].
+    pub(crate) grid_browsers: std::sync::Arc<grid_browser::GridBrowsers>,
     /// Whose turn it is to type into a terminal over REST: one fair lock per
     /// terminal in use. In memory only; see [`input_turn`].
     pub(crate) input_turns: input_turn::InputTurns,
@@ -90,10 +102,18 @@ pub struct TerminalState {
     /// (`conv_tail_cache`): scrubbed interpretation + the last composed
     /// answer, a 16-slot LRU. In memory only (LF-7); NOT the `/live` cache.
     pub(crate) conv_tail: conv_tail_cache::ConvTailCache,
+    /// LIVEWORDS — what the omp session of a terminal somebody looks at is
+    /// writing now, scrubbed. In memory only (LF-7), bounded, short-lived; see
+    /// [`conv_tail_words`].
+    pub(crate) words: conv_tail_words::WordsBook,
     /// DRAFTQ — last operator input per terminal, stamped by the WebSocket
     /// relay and the composer routes. In memory only (LF-7); see
     /// [`operator_input`].
     pub(crate) operator_input: operator_input::OperatorInputBook,
+    /// BPH-S2 — the pause policy's in-memory state (monitor, warning
+    /// windows, the lazily opened ledger). The ledger is the record; this is
+    /// rebuilt on restart.
+    pub(crate) pause: pause::PauseState,
     /// Held by whoever answers an agent's question with a key, around its
     /// read, its compare and its write. In memory only (LF-7); see [`ask`].
     pub(crate) answers: ask::AnswerLocks,

@@ -717,6 +717,14 @@
   border-color: var(--kbcv-accent);
 }
 
+/* An answer's two actions stay together: under the time where the strip is too short for all three, and one
+ * under the other where it holds a single button. */
+.kb-convview__acts {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
 .kb-convview__copy:focus-visible,
 .kb-cvmd__copy:focus-visible,
 .kb-cvmd__pre:focus-visible,
@@ -745,6 +753,11 @@
 
   .kb-convview__turn {
     min-height: 44px;
+  }
+
+  /* Always in sight here, so both actions need their place: stacked they would lie on the next turn's. */
+  .kb-convview:not([data-phone]) .kb-convview__turn--acts {
+    --kbcv-lane: 88px;
   }
 
   .kb-convview__turn > .kb-convview__turnhead--prov {
@@ -1357,6 +1370,31 @@
 /* TAILSPA: the turn still being written wears its mark at all times (the head is otherwise hover-only). */
 .kb-convview__turnhead--prov {
   opacity: 1;
+}
+
+/* LIVEWORDS: a line of the message being written that is not its text (a folded kind, "longer than this"). */
+.kb-convview__writingfold {
+  margin: 0;
+  padding-left: var(--kbcv-gutter);
+  font-size: 0.88em;
+  color: var(--kbcv-dim);
+}
+
+/* It goes on with the exchange above it, as the finished message will: the line between two exchanges waits,
+ * so the text stays where it is when it becomes a turn. A windowed list measures its rows and keeps the line. */
+.kb-convview__log:has(> .kb-convview__writing) > div:nth-last-child(2) > .kb-convview__block {
+  padding-bottom: 0;
+  margin-bottom: 0;
+  border-bottom: 0;
+}
+
+/* The phone's head is a 44 px box for the copy button, which this one does not have. */
+.kb-convview[data-phone] .kb-convview__writing .kb-convview__turnhead {
+  float: none;
+  justify-content: flex-start;
+  width: auto;
+  height: auto;
+  margin: 0 0 0 var(--kbcv-gutter);
 }
 
 /* It has the time's place until the turn is written: a second line would lie on a box that uses the strip. */

@@ -1,8 +1,7 @@
 //! `kb compact [--kb NAME] [--daemon URL] [--json]` — operator-triggered
 //! lance maintenance pass. Calls `POST /api/kb/{kb}/compact`, which
-//! runs `Table::optimize(OptimizeAction::All)` through the storage
-//! actor: merges small data fragments, rebuilds indices over new
-//! rows, and prunes manifest versions old enough to drop.
+//! runs `Storage::compact_all` through the storage actor: merges small
+//! data fragments and prunes manifest versions old enough to drop.
 //!
 //! Reach for this when search latency has crept up on a kb that's
 //! been reindexed many times — every reindex commits N fragments and
@@ -13,7 +12,7 @@
 //! daemon.
 //!
 //! Synchronous: the HTTP call blocks until lance finishes the
-//! compaction + index optimize + version prune pass. Increase the
+//! compaction + version prune pass. Increase the
 //! client timeout (`--timeout-seconds` via reqwest default is plenty
 //! for tens of thousands of fragments; we set it generous here).
 

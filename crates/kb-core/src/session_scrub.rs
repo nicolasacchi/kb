@@ -44,7 +44,7 @@
 
 use regex::{Captures, Regex};
 use std::collections::BTreeMap;
-use std::sync::OnceLock;
+use std::sync::{LazyLock, OnceLock};
 
 /// Which redaction layers to apply. All-off is a no-op.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -709,20 +709,90 @@ impl SecretScrubStream {
 /// last [`PEM_HOLD_WINDOW`] bytes matter — a BEGIN older than that is further
 /// from the cut than the PEM body bound, so it can no longer match across it.
 fn open_pem_tail(pending: &str) -> bool {
-    static RES: OnceLock<(Regex, Regex)> = OnceLock::new();
-    let (begin, end) = RES.get_or_init(|| {
+    let mut start = pending.len().saturating_sub(PEM_HOLD_WINDOW);
+    while !pending.is_char_boundary(start) {
+        start += 1;
+    }
+    open_pem_at(&pending[start..]).is_some()
+}
+
+/// Where the PEM private key that has a BEGIN marker in `w` and no END marker
+/// after it starts.
+fn open_pem_at(w: &str) -> Option<usize> {
+    static RES: LazyLock<(Regex, Regex)> = LazyLock::new(|| {
         (
             Regex::new(r"-----BEGIN [A-Z ]{0,32}PRIVATE KEY-----").expect("valid"),
             Regex::new(r"-----END [A-Z ]{0,32}PRIVATE KEY-----").expect("valid"),
         )
     });
-    let mut start = pending.len().saturating_sub(PEM_HOLD_WINDOW);
-    while !pending.is_char_boundary(start) {
-        start += 1;
-    }
-    let w = &pending[start..];
+    let (begin, end) = &*RES;
     let after_last_end = end.find_iter(w).last().map_or(0, |m| m.end());
-    begin.is_match(&w[after_last_end..])
+    begin
+        .find(&w[after_last_end..])
+        .map(|m| after_last_end + m.start())
+}
+
+/// The part of a text that is STILL BEING WRITTEN which may be shown now, with
+/// its secrets redacted. Always call it with the whole text so far.
+///
+/// A rule matches a whole secret only, so half of one would pass. What could
+/// still be half of one is therefore left out until more text settles it:
+/// - the last word. Apart from a private key no rule has a secret with
+///   whitespace in it, and a label before one stays in the text that is
+///   scrubbed. Scripts that put no space between words lose less: without a
+///   character that can belong to a label, a quote or a URL only the ASCII end
+///   of the word can be a secret.
+/// - a private key from its BEGIN marker on, until its END marker is there.
+///
+/// `ended`: nothing more follows, so the last word is whole.
+///
+/// The text is scrubbed as it is AND in the form it will have in the
+/// transcript, a JSON string, where some rules see line breaks they do not see
+/// in plain text: what is shown now is never less redacted than the finished
+/// message.
+pub fn scrub_growing(text: &str, ended: bool) -> String {
+    let text = if ended {
+        text
+    } else {
+        &text[..settled_len(text)]
+    };
+    // After the last word is gone: it may be the end of an END marker, and the
+    // key before it is then not redacted.
+    let text = &text[..open_pem_at(text).unwrap_or(text.len())];
+    scrub_text(text).map(|(t, _)| t).unwrap_or_default()
+}
+
+/// A finished text with its secrets redacted, and how many were. It is scrubbed
+/// as it is and as the JSON string it is in a transcript, so it is never less
+/// redacted than the same words read from a capture or the live tail. A text
+/// with no secret in it comes back unchanged. `None`: the redacted JSON form
+/// did not read back, and the text must not be used.
+pub fn scrub_text(text: &str) -> Option<(String, u32)> {
+    let opts = ScrubOptions::secrets_only();
+    let (plain, first) = scrub_transcript(text, &opts);
+    let json = serde_json::to_string(&plain).ok()?;
+    let (json, second) = scrub_transcript(&json, &opts);
+    let text = serde_json::from_str(&json).ok()?;
+    Some((text, first.total + second.total))
+}
+
+/// How much of a growing `text` ends before the word it is in the middle of.
+fn settled_len(text: &str) -> usize {
+    let word = text
+        .char_indices()
+        .rev()
+        .find(|(_, c)| c.is_whitespace())
+        .map_or(0, |(i, c)| i + c.len_utf8());
+    let last = &text[word..];
+    let shown = if last.contains([':', '=', '@', '"', '\'', '\\']) {
+        last.find(|c: char| c.is_ascii()).unwrap_or(0)
+    } else {
+        last.char_indices()
+            .rev()
+            .find(|(_, c)| !c.is_ascii())
+            .map_or(0, |(i, c)| i + c.len_utf8())
+    };
+    word + shown
 }
 
 /// Shannon entropy of `s` in bits per byte.
@@ -1820,5 +1890,91 @@ mod tests {
             assert_eq!(got, want, "{}", rule.re.as_str());
             assert_eq!(rep.total, n);
         }
+    }
+
+    /// Every rule's sample, written one character at a time: no cut shows the
+    /// start of the secret, and the finished text shows none of it.
+    #[test]
+    fn a_growing_text_never_shows_the_start_of_a_secret() {
+        for (rule, sample, secret) in canonical_samples() {
+            // The markers of a private key are no secret, its body is.
+            let start = if rule == "private-key" {
+                "MIIabc".to_string()
+            } else {
+                secret.chars().take(6).collect::<String>()
+            };
+            // The label put in its place may start like the secret itself.
+            let label = format!("[redacted:{rule}]");
+            let leaks = |shown: &str| shown.replace(&label, "").contains(&start);
+            let full = format!("so I use {sample} and go on");
+            let cuts = full.char_indices().map(|(i, _)| i).chain([full.len()]);
+            for cut in cuts {
+                let shown = scrub_growing(&full[..cut], false);
+                assert!(!leaks(&shown), "{rule} at {cut}: {shown}");
+            }
+            let shown = scrub_growing(&full, true);
+            assert!(!leaks(&shown), "{rule}, finished: {shown}");
+            assert!(shown.starts_with("so I use"), "{rule}: {shown}");
+            assert!(shown.ends_with("go on"), "{rule}: {shown}");
+        }
+    }
+
+    #[test]
+    fn a_growing_text_holds_back_its_last_word_only() {
+        for (text, want) in [
+            ("", ""),
+            ("one", ""),
+            ("one two", "one "),
+            ("one two\n", "one two\n"),
+            // No spaces between the words: only the ASCII end can be a secret.
+            ("使用这个接口", "使用这个接口"),
+            ("使用sk-abc", "使用"),
+            ("值=使用sk", "值"),
+            ("done\u{2014}sk-abc", "done\u{2014}"),
+            ("said \"quoted\\n\" text ", "said \"quoted\\n\" text "),
+        ] {
+            assert_eq!(scrub_growing(text, false), want, "{text:?}");
+        }
+        assert_eq!(scrub_growing("one two", true), "one two");
+    }
+
+    #[test]
+    fn a_private_key_without_its_end_is_held_back_even_when_the_text_ended() {
+        let open = "key:\n-----BEGIN PRIVATE KEY-----\nMIIabc123 \nQUJD \n";
+        assert_eq!(scrub_growing(open, false), "key:\n");
+        assert_eq!(scrub_growing(open, true), "key:\n");
+        // Its END marker stands at the very end: it is the last word, which is
+        // held back, and the key with it.
+        let closing = format!("{open}-----END PRIVATE KEY-----");
+        assert_eq!(scrub_growing(&closing, false), "key:\n");
+        let shut = format!("{open}-----END PRIVATE KEY-----\nthat was it");
+        let shown = scrub_growing(&shut, true);
+        assert_eq!(shown, "key:\n[redacted:private-key]\nthat was it");
+    }
+
+    #[test]
+    fn a_finished_text_is_redacted_and_counted_and_a_clean_one_is_unchanged() {
+        let clean = "---\ntitle: x\n---\n\n| a | b |\n|---|---|\n\n```sh\necho \"hi\\n\"\n```\n\t<template>\u{2014}</template>\n";
+        assert_eq!(scrub_text(clean), Some((clean.to_string(), 0)));
+
+        let key = format!("sk-{}", "a1B2".repeat(8));
+        // The second secret is one only the transcript form shows.
+        let text = format!(
+            "use {key} here\nmachine h.example.com\n  login demo\n  password EXAMPLElines\nok"
+        );
+        let (shown, n) = scrub_text(&text).expect("reads back");
+        assert_eq!(n, 2, "{shown}");
+        assert!(!shown.contains(&key) && !shown.contains("EXAMPLElines"));
+        assert!(shown.starts_with("use [redacted:api-key] here\n") && shown.ends_with("\nok"));
+        // Text that was scrubbed before counts nothing new.
+        assert_eq!(scrub_text(&shown), Some((shown.clone(), 0)));
+    }
+
+    /// A `.netrc` over real lines is redacted in a transcript line only: the
+    /// live text must not show what the finished message will hide.
+    #[test]
+    fn a_growing_text_is_as_redacted_as_its_transcript_line() {
+        let text = "machine h.example.com\n  login demo\n  password EXAMPLElines\nok ";
+        assert!(!scrub_growing(text, false).contains("EXAMPLElines"));
     }
 }

@@ -76,7 +76,7 @@ describe("no static xterm imports", () => {
     expect(codeOnly).not.toContain("lazy(");
   });
 
-  it("what the hub, its lists and the terminal page import statically pulls in neither @xterm nor the engine", () => {
+  it("what the hub, its lists, the terminal page and a conversation shown alone import statically pulls in neither @xterm nor the engine", () => {
     const dir = here("../../src/terminal/");
     /** The static imports of `file` that survive the build (no `import type`), relative ones as paths. */
     const importsOf = (file: string): string[] => {
@@ -88,7 +88,10 @@ describe("no static xterm imports", () => {
     const seen = new Set<string>();
     const outside = new Set<string>();
     const routes = here("../../src/routes/");
-    const queue = [routes + "termPage.tsx", routes + "terminalsPage.tsx", dir + "notify/NotifyHost.tsx", dir + "peek/PeekHost.tsx"];
+    const queue = [
+      ...["termPage.tsx", "terminalsPage.tsx", "terminalsReview.tsx"].map((f) => routes + f),
+      ...["notify/NotifyHost.tsx", "peek/PeekHost.tsx", "convfirst/ConvPanel.tsx"].map((f) => dir + f),
+    ];
     for (let file = queue.pop(); file !== undefined; file = queue.pop()) {
       if (seen.has(file)) continue;
       seen.add(file);
@@ -99,7 +102,7 @@ describe("no static xterm imports", () => {
       }
     }
     // The walk really follows imports.
-    for (const file of ["ticketStash.ts", "enginePool.ts", "useOpenTerminals.ts", "split/TermPane.tsx", "split/splitPage.ts"]) expect([...seen]).toContain(dir + file);
+    for (const file of ["ticketStash.ts", "enginePool.ts", "useOpenTerminals.ts", "split/TermPane.tsx", "split/splitPage.ts", "review/ReviewCard.tsx"]) expect([...seen]).toContain(dir + file);
     expect([...outside].filter((s) => s.startsWith("@xterm/"))).toEqual([]);
     expect([...seen]).not.toContain(dir + "engine.ts");
   });

@@ -1,0 +1,508 @@
+//! BPH-S2 — the pause wire over the REAL router with a FAKE unix runner:
+//! the reload requirement (a paused terminal keeps its reason and a resume
+//! object across a page reload and across a runner that forgot it), the reap
+//! writing its ledger `remove` row, the resume and keep routes, and the typed
+//! refusals. Rows are compared with the shared golden
+//! `tests/fixtures/terms-pause-v1.json`; runner shapes come from
+//! `tests/fixtures/runner-pause-v1.json`.
+
+mod common;
+
+use kb_core::config::{
+    DaemonSection, DefaultsSection, KbConfig, KbSection, TerminalSection, UiSection,
+};
+use kb_core::paths::KbPaths;
+use kb_core::terminal_pause::ledger::{Row, TermPauseLedger};
+use kb_core::types::KbName;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+
+fn kb_section(path: std::path::PathBuf) -> KbSection {
+    KbSection {
+        path,
+        skip_patterns: Vec::new(),
+        ui: UiSection::default(),
+        embedding_model: None,
+        reranker_model: None,
+        chunked_embeddings: false,
+        graph_boost: None,
+        outbound: None,
+        atlas: None,
+        templates: std::collections::BTreeMap::new(),
+        memory_scope: None,
+        project_slugs: Vec::new(),
+        default_search_category: None,
+        code_url: None,
+        code_repos: Default::default(),
+        decay_policy: None,
+        versions: None,
+        git_dir: None,
+        git_prefix: None,
+        reading_progress: None,
+        search: Default::default(),
+        indexable_extensions: None,
+        reconcile_secs: None,
+        capture_dir: None,
+        resurface: None,
+        slo: None,
+        id_patterns: Vec::new(),
+    }
+}
+
+struct FakeRunner {
+    reqs: Arc<Mutex<Vec<serde_json::Value>>>,
+    socket: std::path::PathBuf,
+}
+
+/// A fake runner answering one scripted JSON line per op; any other op gets
+/// `not-found` (the runner's word for "nothing here").
+fn spawn_fake(dir: &std::path::Path, replies: HashMap<String, String>) -> FakeRunner {
+    let sock = dir.join("runner.sock");
+    let listener = tokio::net::UnixListener::bind(&sock).unwrap();
+    let reqs: Arc<Mutex<Vec<serde_json::Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let sink = reqs.clone();
+    tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                return;
+            };
+            let replies = replies.clone();
+            let sink = sink.clone();
+            tokio::spawn(async move {
+                let mut line = String::new();
+                let mut reader = tokio::io::BufReader::new(stream);
+                if reader.read_line(&mut line).await.is_err() {
+                    return;
+                }
+                let parsed: serde_json::Value =
+                    serde_json::from_str(line.trim()).unwrap_or_default();
+                let op = parsed["op"].as_str().unwrap_or_default().to_string();
+                let reply = replies.get(&op).cloned().unwrap_or_else(|| {
+                    "{\"status\":\"err\",\"code\":\"not-found\",\"message\":\"no script\"}"
+                        .to_string()
+                });
+                sink.lock().unwrap().push(parsed);
+                let mut stream = reader.into_inner();
+                let _ = stream.write_all(reply.as_bytes()).await;
+                let _ = stream.write_all(b"\n").await;
+            });
+        }
+    });
+    FakeRunner { reqs, socket: sock }
+}
+
+fn runner_doc() -> serde_json::Value {
+    serde_json::from_str(include_str!("../../../tests/fixtures/runner-pause-v1.json")).unwrap()
+}
+
+fn terms_doc() -> serde_json::Value {
+    serde_json::from_str(include_str!("../../../tests/fixtures/terms-pause-v1.json")).unwrap()
+}
+
+fn runner_row(name: &str) -> serde_json::Value {
+    runner_doc()["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == name)
+        .unwrap_or_else(|| panic!("runner case {name}"))["json"]
+        .clone()
+}
+
+fn golden(name: &str) -> serde_json::Value {
+    terms_doc()["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == name)
+        .unwrap_or_else(|| panic!("golden row {name}"))
+        .clone()
+}
+
+fn list_reply(rows: &[serde_json::Value]) -> String {
+    serde_json::json!({"status": "ok", "data": rows}).to_string()
+}
+
+/// Boot the real router; `seed` runs on the daemon's paths BEFORE it starts
+/// (the pause ledger is a file the daemon opens lazily).
+async fn boot(
+    fake: &FakeRunner,
+    seed: impl FnOnce(&KbPaths),
+) -> (tempfile::TempDir, std::net::SocketAddr) {
+    let tmp = tempfile::tempdir().unwrap();
+    let source = tmp.path().join("corpus");
+    std::fs::create_dir_all(&source).unwrap();
+    std::fs::write(source.join("seed.md"), "# seed\n\none doc\n").unwrap();
+    let daemon_name = format!("test-{}", tmp.path().file_name().unwrap().to_string_lossy());
+    let mut kb_map: BTreeMap<KbName, KbSection> = BTreeMap::new();
+    kb_map.insert(KbName::new("smoke").unwrap(), kb_section(source));
+    let terminal = TerminalSection {
+        enabled: Some(true),
+        runner_socket: Some(fake.socket.clone()),
+        ..Default::default()
+    };
+    let cfg = KbConfig {
+        daemon: DaemonSection {
+            name: Some(daemon_name.clone()),
+        },
+        ui: UiSection::default(),
+        kb: kb_map,
+        defaults: DefaultsSection {
+            embedding_model: None,
+            disable_embedder_fallback: true,
+        },
+        terminal,
+        ..Default::default()
+    };
+    let paths = KbPaths::rooted_at(tmp.path(), daemon_name);
+    seed(&paths);
+    let (addr, _task) = kb_server::serve_on_random_port_with_paths(cfg, paths)
+        .await
+        .expect("serve");
+    common::wait_http_up(addr).await;
+    (tmp, addr)
+}
+
+fn seed_ledger(rows: &[serde_json::Value]) -> impl FnOnce(&KbPaths) + '_ {
+    move |paths: &KbPaths| {
+        let ledger = TermPauseLedger::open(paths).unwrap();
+        for r in rows {
+            let mut r = r.clone();
+            let o = r.as_object_mut().unwrap();
+            o.entry("seq").or_insert(serde_json::json!(0));
+            o.entry("at").or_insert(serde_json::json!(1_766_498_000));
+            let row: Row = serde_json::from_value(r).expect("ledger row");
+            ledger.append(row).unwrap();
+        }
+    }
+}
+
+fn get_terms(addr: std::net::SocketAddr) -> reqwest::RequestBuilder {
+    reqwest::Client::new()
+        .get(format!("http://{addr}/api/terms"))
+        .header("x-kb-intent", "terminal")
+}
+
+fn post(addr: std::net::SocketAddr, path: &str) -> reqwest::RequestBuilder {
+    reqwest::Client::new()
+        .post(format!("http://{addr}{path}"))
+        .header("Origin", format!("http://{addr}"))
+        .header("x-kb-intent", "terminal")
+}
+
+fn row_of(body: &serde_json::Value, id: &str) -> Option<serde_json::Value> {
+    body["terms"]
+        .as_array()?
+        .iter()
+        .find(|r| r["id"] == id)
+        .cloned()
+}
+
+fn ledger_text(paths_root: &std::path::Path) -> String {
+    // The ledger sits under the daemon's state dir inside the tempdir.
+    let mut found = String::new();
+    for e in walk(paths_root) {
+        if e.file_name().is_some_and(|n| n == "ledger.jsonl")
+            && e.parent()
+                .and_then(|p| p.file_name())
+                .is_some_and(|n| n == "term-pauses")
+        {
+            found.push_str(&std::fs::read_to_string(e).unwrap_or_default());
+        }
+    }
+    found
+}
+
+fn walk(root: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else {
+            continue;
+        };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else {
+                out.push(p);
+            }
+        }
+    }
+    out
+}
+
+/// THE reload requirement: a page reload is a fresh `GET /api/terms`. A paused
+/// terminal the runner still lists (its exit record on the row) and one only
+/// the ledger knows (a host reboot wiped the runner) both come back with their
+/// reason and a resume object.
+#[tokio::test]
+async fn a_paused_terminal_survives_a_reload_with_reason_and_resume() {
+    let paused = golden("paused_memory_survives_reload");
+    let mut replies = HashMap::new();
+    replies.insert(
+        "list".to_string(),
+        list_reply(&[runner_row("list_gone_row_paused")]),
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path(), replies);
+    let ledger = paused["ledger"].as_array().unwrap().clone();
+    let (_t, addr) = boot(&fake, seed_ledger(&ledger)).await;
+    for reload in 0..2 {
+        let resp = get_terms(addr).send().await.unwrap();
+        assert_eq!(resp.status().as_u16(), 200);
+        let body: serde_json::Value = resp.json().await.unwrap();
+        let row = row_of(&body, "c0ffee01").unwrap_or_else(|| panic!("reload {reload}: {body}"));
+        assert_eq!(row, paused["row"], "reload {reload}");
+        assert_eq!(row["ended"]["reason"], "paused_memory");
+        assert_eq!(row["ended"]["resume"]["available"], true);
+    }
+}
+
+#[tokio::test]
+async fn a_paused_terminal_the_runner_forgot_is_still_listed() {
+    let reboot = golden("paused_after_reboot_ledger_only");
+    let mut replies = HashMap::new();
+    replies.insert("list".to_string(), list_reply(&[]));
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path(), replies);
+    let ledger = reboot["ledger"].as_array().unwrap().clone();
+    let (_t, addr) = boot(&fake, seed_ledger(&ledger)).await;
+    let body: serde_json::Value = get_terms(addr).send().await.unwrap().json().await.unwrap();
+    let row = row_of(&body, "c0ffee01").unwrap_or_else(|| panic!("{body}"));
+    assert_eq!(row, reboot["row"]);
+    assert_eq!(
+        body["live_count"].as_u64().unwrap_or(0),
+        0,
+        "a ledger-only row never counts toward the launch cap"
+    );
+}
+
+/// The reap clears the ledger, or the row would come straight back; a
+/// ledger-only row (the runner answers not-found) is cleared the same way.
+#[tokio::test]
+async fn removing_an_ended_row_writes_the_ledger_remove_row() {
+    let reboot = golden("paused_after_reboot_ledger_only");
+    let mut replies = HashMap::new();
+    replies.insert("list".to_string(), list_reply(&[]));
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path(), replies);
+    let ledger = reboot["ledger"].as_array().unwrap().clone();
+    let (t, addr) = boot(&fake, seed_ledger(&ledger)).await;
+    let before: serde_json::Value = get_terms(addr).send().await.unwrap().json().await.unwrap();
+    assert!(row_of(&before, "c0ffee01").is_some());
+    let resp = post(addr, "/api/terms/c0ffee01/kill").send().await.unwrap();
+    // The runner has no such terminal: its own answer is relayed, and the
+    // ledger row is still cleared.
+    assert_eq!(resp.status().as_u16(), 404);
+    let after: serde_json::Value = get_terms(addr).send().await.unwrap().json().await.unwrap();
+    assert!(
+        row_of(&after, "c0ffee01").is_none(),
+        "the removed row must not come back: {after}"
+    );
+    let text = ledger_text(t.path());
+    assert!(text.contains("\"kind\":\"remove\""), "{text}");
+}
+
+#[tokio::test]
+async fn keep_pins_and_unpins_a_terminal() {
+    let mut replies = HashMap::new();
+    replies.insert(
+        "list".to_string(),
+        list_reply(&[runner_row("list_live_row_with_memory")]),
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path(), replies);
+    let (_t, addr) = boot(&fake, |_| {}).await;
+    let put = reqwest::Client::new()
+        .put(format!("http://{addr}/api/terms/abcd1234/keep"))
+        .header("Origin", format!("http://{addr}"))
+        .header("x-kb-intent", "terminal");
+    assert_eq!(put.send().await.unwrap().status().as_u16(), 204);
+    let body: serde_json::Value = get_terms(addr).send().await.unwrap().json().await.unwrap();
+    assert_eq!(row_of(&body, "abcd1234").unwrap()["keep_running"], true);
+    let del = reqwest::Client::new()
+        .delete(format!("http://{addr}/api/terms/abcd1234/keep"))
+        .header("Origin", format!("http://{addr}"))
+        .header("x-kb-intent", "terminal");
+    assert_eq!(del.send().await.unwrap().status().as_u16(), 204);
+    let body: serde_json::Value = get_terms(addr).send().await.unwrap().json().await.unwrap();
+    assert_eq!(row_of(&body, "abcd1234").unwrap()["keep_running"], false);
+}
+
+#[tokio::test]
+async fn resume_relaunches_under_the_same_id_with_the_recorded_session() {
+    let paused = golden("paused_memory_survives_reload");
+    let mut replies = HashMap::new();
+    replies.insert("list".to_string(), list_reply(&[]));
+    replies.insert("launch".to_string(), runner_row("launch_reply").to_string());
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path(), replies);
+    let ledger = paused["ledger"].as_array().unwrap().clone();
+    let (_t, addr) = boot(&fake, seed_ledger(&ledger)).await;
+    let resp = post(addr, "/api/terms/c0ffee01/resume")
+        .header("content-type", "application/json")
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 200);
+    let body: serde_json::Value = resp.json().await.unwrap();
+    assert_eq!(
+        body,
+        serde_json::json!({"id": "c0ffee01", "already_running": false, "advisory": null})
+    );
+    let launch = fake
+        .reqs
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|r| r["op"] == "launch")
+        .cloned()
+        .expect("the runner saw a launch");
+    assert_eq!(launch["id"], "c0ffee01");
+    assert_eq!(launch["harness"], "claude");
+    assert_eq!(launch["resume_sid"], "11111111-2222-4333-8444-555555555555");
+    assert_eq!(launch["cwd"], "/work/other");
+}
+
+/// A holder that still answers is not an error: the terminal is running.
+#[tokio::test]
+async fn resume_is_idempotent_when_the_runner_says_a_holder_answers() {
+    let paused = golden("paused_memory_survives_reload");
+    let mut replies = HashMap::new();
+    let mut live = runner_row("list_live_row_with_memory");
+    live["id"] = serde_json::json!("c0ffee01");
+    replies.insert("list".to_string(), list_reply(&[live]));
+    replies.insert(
+        "launch".to_string(),
+        runner_row("launch_err_holder_answers").to_string(),
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path(), replies);
+    let ledger = paused["ledger"].as_array().unwrap().clone();
+    let (_t, addr) = boot(&fake, seed_ledger(&ledger)).await;
+    let resp = post(addr, "/api/terms/c0ffee01/resume")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 200);
+    let body: serde_json::Value = resp.json().await.unwrap();
+    assert_eq!(body["already_running"], true);
+}
+
+#[tokio::test]
+async fn resume_refusals_carry_a_machine_reason() {
+    let signal = golden("signal_no_sid_not_resumable");
+    let mut replies = HashMap::new();
+    replies.insert("list".to_string(), list_reply(&[]));
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path(), replies);
+    let ledger = signal["ledger"].as_array().unwrap().clone();
+    let (_t, addr) = boot(&fake, seed_ledger(&ledger)).await;
+    let resp = post(addr, "/api/terms/5151beef/resume")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 409);
+    let p: serde_json::Value = resp.json().await.unwrap();
+    assert_eq!(p["type"], "urn:kb:errors:resume-unavailable");
+    assert_eq!(p["reason"], "no_sid");
+    // An id nobody knows is a plain 404.
+    let resp = post(addr, "/api/terms/00000f0f/resume")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 404);
+}
+
+#[tokio::test]
+async fn a_missing_working_directory_is_its_own_refusal() {
+    let paused = golden("paused_memory_survives_reload");
+    let mut replies = HashMap::new();
+    replies.insert("list".to_string(), list_reply(&[]));
+    replies.insert(
+        "launch".to_string(),
+        "{\"status\":\"err\",\"code\":\"bad-request\",\"message\":\"cwd does not exist\"}"
+            .to_string(),
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path(), replies);
+    let ledger = paused["ledger"].as_array().unwrap().clone();
+    let (_t, addr) = boot(&fake, seed_ledger(&ledger)).await;
+    let resp = post(addr, "/api/terms/c0ffee01/resume")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 409);
+    let p: serde_json::Value = resp.json().await.unwrap();
+    assert_eq!(p["type"], "urn:kb:errors:resume-cwd-missing");
+    assert_eq!(p["reason"], "cwd_missing");
+}
+
+/// A terminal with no verified session is refused before anything is planned.
+#[tokio::test]
+async fn pause_refuses_a_terminal_with_no_verified_session() {
+    let mut replies = HashMap::new();
+    let mut live = runner_row("list_live_row_with_memory");
+    live["harness"] = serde_json::json!("omp");
+    replies.insert("list".to_string(), list_reply(&[live]));
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path(), replies);
+    let (t, addr) = boot(&fake, |_| {}).await;
+    let resp = post(addr, "/api/terms/abcd1234/pause")
+        .header("content-type", "application/json")
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 409);
+    let p: serde_json::Value = resp.json().await.unwrap();
+    assert_eq!(p["type"], "urn:kb:errors:not-pausable");
+    assert_eq!(p["reason"], "no_session");
+    assert!(
+        !ledger_text(t.path()).contains("pause_planned"),
+        "nothing is planned for a refused pause"
+    );
+    // The runner never saw a pause.
+    assert!(!fake.reqs.lock().unwrap().iter().any(|r| r["op"] == "pause"));
+}
+
+#[tokio::test]
+async fn pause_refuses_a_shell_and_an_unknown_terminal_and_a_bad_body() {
+    let mut replies = HashMap::new();
+    let mut shell = runner_row("list_live_row_with_memory");
+    shell["harness"] = serde_json::Value::Null;
+    replies.insert("list".to_string(), list_reply(&[shell]));
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path(), replies);
+    let (_t, addr) = boot(&fake, |_| {}).await;
+    let resp = post(addr, "/api/terms/abcd1234/pause")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 409);
+    let p: serde_json::Value = resp.json().await.unwrap();
+    assert_eq!(p["reason"], "shell_terminal");
+    let resp = post(addr, "/api/terms/feed9999/pause")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 404);
+    let resp = post(addr, "/api/terms/abcd1234/pause")
+        .header("content-type", "application/json")
+        .body("{\"surprise\":true}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 400);
+    // The terminal gate: no intent header, no entry.
+    let resp = reqwest::Client::new()
+        .post(format!("http://{addr}/api/terms/abcd1234/pause"))
+        .header("Origin", format!("http://{addr}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 403);
+}

@@ -26,7 +26,7 @@ export function blockedTermCount(
   if (!rows) return 0;
   let n = 0;
   for (const r of rows) {
-    if (r.blocked === true && !r.pane_dead && !r.stale && !(r.session_id && snoozedSids?.has(r.session_id))) n += 1;
+    if (r.blocked === true && !r.pane_dead && !r.stale && r.ended === undefined && !(r.session_id && snoozedSids?.has(r.session_id))) n += 1;
   }
   return n;
 }

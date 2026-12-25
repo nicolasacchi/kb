@@ -15,6 +15,7 @@ import {
   needsYouIds,
   orderHub,
   parseHubUrl,
+  termHarness,
   type HubFilter,
   type HubPrefs,
   type HubRow,
@@ -145,12 +146,13 @@ describe("joinHub", () => {
       rows: null,
       stale: true,
       session_id: null,
-    } as unknown as Partial<TermRow>);
+    });
     const [r] = joinHub([raw], [], NOPREFS);
     // Nothing is known of it, so it is not a root-directory project and not "starting".
     expect(r.project).toBe("Not answering");
     expect(r.title).toBe("s");
     expect(r.run).toBe("ended");
+    expect(termHarness(raw)).toBe("unknown");
     expect(needsYouIds(joinHub([raw], [], NOPREFS))).toEqual([]);
   });
 });

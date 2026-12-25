@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // T18 — the native composer: which calls Send makes, in which order, and what it says.
 
-import { act, useState } from "react";
+import { act, createRef, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, useLocation } from "react-router-dom";
@@ -10,7 +10,7 @@ import { effectiveBody } from "../commands/settings/commandsFake.testkit";
 import { EMPTY_OVERLAY } from "../commands/settings/overlayOps";
 import { TERM_COMMANDS_KEY } from "../commands/settings/useTermCommands";
 import type { OverlayPut } from "../../api/generated/OverlayPut";
-import { Composer, DRAFT_DEBOUNCE_MS, DRAFT_TTL_MS } from "./Composer";
+import { Composer, DRAFT_DEBOUNCE_MS, DRAFT_TTL_MS, saveDraft, type ComposerHandle, type ComposerProps } from "./Composer";
 import type { Drive } from "./driveApi";
 import { UPLOAD_MAX_BYTES } from "../upload";
 import { CAPTION } from "./planSend";
@@ -35,6 +35,7 @@ let rig: FetchRig;
 let more: MoreActionsStore;
 
 beforeEach(() => {
+  localStorage.clear();
   rig = rigFetch();
   more = createMoreActions();
 });
@@ -92,6 +93,91 @@ const send = async (): Promise<void> => {
   click(byId(m!.host, "kb-drive-send"));
   await settle();
 };
+
+describe("without its terminal on the page (openWith)", () => {
+  function Alone(p: Partial<ComposerProps>) {
+    const [caption, setCaption] = useState<string | null>(null);
+    return (
+      <MoreActionsContext.Provider value={more}>
+        <Composer drive={mkDrive({ harness: "omp" })} bracketPaste blocked={false} bound caption={caption} onCaption={setCaption} {...p} />
+      </MoreActionsContext.Provider>
+    );
+  }
+
+  it("a command that opens no menu is run: its text, then the named Enter", async () => {
+    const openWith = vi.fn();
+    m = mount(<Alone openWith={openWith} />);
+    typeInto(input(), "/compact keep the plan");
+    await send();
+    expect(rig.calls.map((c) => [c.url.split("/").pop(), c.json?.text ?? c.json?.keys, c.json?.enter])).toEqual([
+      ["paste", "/compact keep the plan", undefined],
+      ["keys", ["Enter"], undefined],
+    ]);
+    expect(input().value).toBe("");
+    expect(openWith).not.toHaveBeenCalled();
+  });
+
+  it("what may open a menu, and a message to an unbound terminal, go to the host; the draft goes with them", async () => {
+    const openWith = vi.fn();
+    for (const [text, bound] of [
+      ["/model", true],
+      ["@src/main.rs explain", true],
+      ["hello", false],
+    ] as const) {
+      m = mount(<Alone openWith={openWith} bound={bound} />);
+      typeInto(input(), text);
+      await send();
+      expect(openWith).toHaveBeenLastCalledWith(text);
+      m.unmount();
+      m = mount(<Alone openWith={openWith} />);
+      expect(input().value).toBe("");
+      m.unmount();
+      m = null;
+    }
+    expect(rig.calls).toHaveLength(0);
+  });
+
+  it("nothing is typed into a question; the message waits", async () => {
+    m = mount(<Alone openWith={vi.fn()} blocked />);
+    typeInto(input(), "go ahead");
+    await send();
+    expect(rig.calls).toHaveLength(0);
+    expect(caption()).toBe(CAPTION.answerFirst);
+    expect(input().value).toBe("go ahead");
+  });
+
+  it("Enter sends only where asked to, never with Shift nor while an input method chooses a word", async () => {
+    const enter = async (init: KeyboardEventInit = {}): Promise<void> => {
+      act(() => void input().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...init })));
+      await settle();
+    };
+    m = mount(<Alone openWith={vi.fn()} />);
+    typeInto(input(), "one");
+    await enter();
+    expect(rig.calls).toHaveLength(0);
+    m.unmount();
+
+    m = mount(<Alone openWith={vi.fn()} enterSends />);
+    typeInto(input(), "one");
+    await enter({ shiftKey: true });
+    await enter({ isComposing: true });
+    expect(rig.calls).toHaveLength(0);
+    await enter();
+    expect(rig.calls.map((c) => c.json?.text)).toEqual(["one"]);
+  });
+
+  it("another part of the page adds to the message, or sends beside it", async () => {
+    const handle = createRef<ComposerHandle>();
+    m = mount(<Alone openWith={vi.fn()} handleRef={handle} />);
+    act(() => handle.current!.insert("look at"));
+    act(() => handle.current!.insert("/a/path"));
+    expect(input().value).toBe("look at /a/path");
+    act(() => handle.current!.send("run the tests"));
+    await settle();
+    expect(rig.calls.map((c) => c.json?.text)).toEqual(["run the tests"]);
+    expect(input().value).toBe("look at /a/path");
+  });
+});
 
 describe("Composer", () => {
   it("is a real textarea with the phone IME attributes, not inputmode none", () => {
@@ -745,6 +831,36 @@ describe("Composer PHONEMIN2: onSent is the send signal, onTyped stays the typin
     expect(rig.urls()).toEqual(["/api/terms/abcd1234/upload", "/api/terms/abcd1234/paste"]);
     expect(onTyped).toHaveBeenCalledTimes(1);
     expect(onSent).not.toHaveBeenCalled();
+  });
+
+  it("says whether the Enter went, after the draft is gone: the host may take the composer away at once", async () => {
+    const drafts: Array<string | null> = [];
+    const onSent = vi.fn(() => void drafts.push(localStorage.getItem("kb.term.draft.abcd1234")));
+    saveDraft("abcd1234", "go on");
+    m = mount(<Host drive={mkDrive()} onSent={onSent} />);
+    await send();
+    expect(onSent).toHaveBeenLastCalledWith(true);
+    rig.reply(200, { entered: false, enter_error: { status: 409, detail: "the screen moves" } });
+    typeInto(input(), "go on");
+    await send();
+    expect(onSent).toHaveBeenLastCalledWith(false);
+    expect(drafts).toEqual([null, null]);
+  });
+
+  it("a host that says itself why nothing was sent gets the reason instead of a toast, and the text stays", async () => {
+    const err = vi.spyOn(toast, "err").mockImplementation(() => 0);
+    const onFailed = vi.fn();
+    rig.reply(503, { type: "urn:kb:errors:terminal-runner-unavailable", detail: "down" });
+    m = mount(
+      <MoreActionsContext.Provider value={more}>
+        <Composer drive={mkDrive()} bracketPaste blocked={false} bound caption={null} onCaption={() => undefined} onFailed={onFailed} />
+      </MoreActionsContext.Provider>,
+    );
+    typeInto(input(), "keep me");
+    await send();
+    expect(onFailed.mock.calls).toEqual([["down"]]);
+    expect(err).not.toHaveBeenCalled();
+    expect(input().value).toBe("keep me");
   });
 
   it("a refused multi-line send calls neither", async () => {

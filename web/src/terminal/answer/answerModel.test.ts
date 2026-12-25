@@ -1,17 +1,16 @@
 // Answer from the list: which rows ask something that can be answered, which keys are offered and how they are
 // named, and how much of a prompt is shown.
 import { describe, expect, it } from "vitest";
-import type { TermRow } from "../../api/terms";
 import type { BlockedRequest } from "../../api/generated/BlockedRequest";
 import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
 import { mkLive, mkTerm } from "../hub/switchTestKit";
-import { joinHub } from "../hub/termHub";
+import { joinHub, type WholeTermRow } from "../hub/termHub";
 import { choiceKeysFor } from "../phone/choiceKeys";
 import { SHOWN_COLS, answerKeys, askingOf, markedOption, movesOnly, refuses, shownLines, withOptions } from "./answerModel";
 
 const REQUEST = { kind: "permission", tool: "Bash", summary: "cargo test" } as const;
 
-const rowOf = (live: Partial<LiveStatusRow> = {}, term: Partial<TermRow> = {}) =>
+const rowOf = (live: Partial<LiveStatusRow> = {}, term: Partial<WholeTermRow> = {}) =>
   joinHub(
     [mkTerm("a", term)],
     [mkLive("s-a", { term: "a", blocked: true, blocked_since_unix: 100, request: { ...REQUEST }, ...live })],

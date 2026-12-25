@@ -49,7 +49,8 @@ import { pruneLeftSuppressed } from "../terminal/phone/lineFact";
 import { prunePrefs } from "../terminal/hub/termPrefs";
 import { useSwitchRows } from "../terminal/hub/useSwitchRows";
 import { EndAllLive } from "../terminal/hub/EndAllLive";
-import { clearCompletedPlan } from "../terminal/hub/hubActions";
+import { clearCompletedPlan, isEndedRow } from "../terminal/hub/hubActions";
+import { HubItem } from "../terminal/hub/HubItem";
 import { groupHub } from "../terminal/hub/hubGroups";
 import { HubGroupSection } from "../terminal/hub/HubGroupSection";
 import { HubSearch } from "../terminal/hub/HubSearch";
@@ -57,7 +58,16 @@ import { countRuns } from "../terminal/hub/runState";
 import { RunTally } from "../terminal/charts";
 import { prefetchTerminalPanel } from "../terminal/prefetchPanel";
 import { splitChips } from "../terminal/hub/splitChips";
+import { PressureStrip } from "../terminal/pause/PressureStrip";
+import { pauseCopy } from "../terminal/pause/pauseCopy";
+import { groupHub as groupByPause, pausedGroupOpen, resumeAllOffered, resumeAllTargets } from "../terminal/pause/pauseModel";
+import { markKilledSeen } from "../terminal/pause/killedSeen";
+import { usePauseActions, useTermMemory } from "../terminal/pause/usePause";
 import { HubFab, HubMenuSheet } from "../terminal/hub/HubPhone";
+import { ReviewDoor } from "../terminal/review/ReviewDoor";
+import { ManyBar, ManyDoor } from "../terminal/many/ManyBar";
+import { canChoose } from "../terminal/many/manyModel";
+import { useMany } from "../terminal/many/manyStore";
 import {
   buildHubUrl,
   FROM_HUB_STATE,
@@ -101,6 +111,12 @@ function HubList(): ReactElement {
     return () => window.clearTimeout(timer);
   }, []);
   const fetching = useIsFetching({ queryKey: ["terms"] });
+  // BPH-S3: the pressure facts (strip, "Resume all" only while calm, the killed row's "turn on" hint).
+  const { mem } = useTermMemory({ poll: true });
+  const pauseActions = usePauseActions();
+  // "Resume all" re-checks calm before EACH resume (a rise in pressure stops the sweep): a ref the sweep reads.
+  const memCalm = useRef(false);
+  memCalm.current = mem?.state === "calm";
   const [clearing, setClearing] = useState(false);
   const { filter } = useMemo(() => parseHubUrl(loc.pathname, loc.search), [loc.pathname, loc.search]);
 
@@ -116,6 +132,9 @@ function HubList(): ReactElement {
     deep?.resume ? { resumeSid: deep.resume } : undefined,
   );
   const newBtn = useRef<HTMLButtonElement | null>(null);
+  // The choice of several terminals for one message. Its way in keeps the focus when the choice is left.
+  const choosing = useMany((s) => s.on);
+  const manyDoor = useRef<HTMLButtonElement | null>(null);
   // Keyed on the navigation entry: the mount-time latch covers first paint, and
   // an in-page navigation to `?launch=1&resume=` (a later Continue door) is
   // consumed the same way, once per entry.
@@ -159,7 +178,13 @@ function HubList(): ReactElement {
   // ordered list keeps its order, so the page sorts nothing itself.
   const all = useSwitchRows();
   const rows = useMemo(() => filterHub(all, filter), [all, filter]);
-  const groups = useMemo(() => groupHub(rows), [rows]);
+  // BPH-S3: paused and out-of-memory rows have groups of their own; the project groups hold the rest.
+  const pauseGroups = useMemo(() => groupByPause(rows, isEndedRow), [rows]);
+  const projectRows = useMemo(() => {
+    const own = new Set([...pauseGroups.paused, ...pauseGroups.killed]);
+    return own.size === 0 ? rows : rows.filter((r) => !own.has(r));
+  }, [rows, pauseGroups]);
+  const groups = useMemo(() => groupHub(projectRows), [projectRows]);
   // Every terminal, whatever the filter: how many are working, how many stopped.
   const tally = useMemo(() => countRuns(all.map((r) => r.run)), [all]);
   // Drop labels/pins of terminals that are gone, but only from a SUCCESSFUL,
@@ -207,9 +232,21 @@ function HubList(): ReactElement {
   }
 
   const filtered = filter.project !== null || filter.harness !== null || filter.needs;
+  const pausedRows = pauseGroups.paused;
+  const killedRows = pauseGroups.killed;
+  const killedIdKey = killedRows.map((r) => r.term.id).join(",");
+  // The hub showing the killed group IS the operator seeing it: the tab bar's mark clears.
+  useEffect(() => {
+    if (state === null && killedIdKey !== "") markKilledSeen(killedIdKey.split(","));
+  }, [state, killedIdKey]);
+  const resumeTargets = resumeAllTargets(pausedRows);
+  const offerResumeAll = resumeAllOffered(mem, resumeTargets);
+  const offHint = mem !== null && mem.mode === "off";
+  const itemProps = { now, phone, onBusy: markBusy };
   // Dead panes plus stale rows. A stale row is removed reap-only (BPH-A4), so one that answers after
-  // all is named and left running (see `clearCompletedPlan`).
-  const clearPlan = clearCompletedPlan(rows);
+  // all is named and left running (see `clearCompletedPlan`). Paused and out-of-memory rows are not
+  // in it (BPH-S3): they resume, so each is removed on its own.
+  const clearPlan = clearCompletedPlan(projectRows);
   const clearable = clearPlan.targets;
   const clearEnded = async (): Promise<void> => {
     if (clearing || clearable.length === 0) return;
@@ -267,7 +304,7 @@ function HubList(): ReactElement {
       )}
     </Link>
   );
-  const fabHidden = launchOpen || menuOpen || busyIds.size > 0;
+  const fabHidden = launchOpen || menuOpen || busyIds.size > 0 || (choosing && state === null);
   const shortList = rows.length <= 3;
 
   const needsPill = (
@@ -325,6 +362,7 @@ function HubList(): ReactElement {
     <section className={`kb-hub${phone ? " kb-hub--phone" : ""}`} data-testid="hub-page" aria-label="Terminals">
       <header className={`kb-hub__head${phone ? " kb-hub__head--phone" : ""}`}>
         <h1 className="kb-hub__title">Terminals</h1>
+        <ReviewDoor rows={all} />
         {phone ? (
           <>
             {state === null ? (
@@ -342,6 +380,7 @@ function HubList(): ReactElement {
             ) : null}
             <UploadEntry variant="icon" />
             <button
+              ref={manyDoor}
               type="button"
               className="kb-hub__iconbtn"
               data-testid="hub-menu"
@@ -357,6 +396,7 @@ function HubList(): ReactElement {
         ) : (
           <>
             <TermLimitNote variant="hub" />
+            {state === null && (choosing || all.some(canChoose)) ? <ManyDoor innerRef={manyDoor} /> : null}
             <UploadEntry variant="compact" />
             <button
               ref={newBtn}
@@ -380,6 +420,7 @@ function HubList(): ReactElement {
       <div className="kb-hub__tally" data-testid="hub-tally">
         <RunTally counts={tally} label="Terminals by state" />
       </div>
+      <PressureStrip rows={all} phone={phone} />
       <nav className="kb-hub__filters" aria-label="Filter terminals">
         {needsPill}
         {phone && (options.projects.length > 0 || options.harnesses.filter(isLaunchHarness).length > 0) ? (
@@ -417,6 +458,56 @@ function HubList(): ReactElement {
               <HubGroupSection key={g.project} group={g} now={now} phone={phone} onBusy={markBusy} />
             ))}
           </div>
+          {pausedRows.length > 0 && (
+            <details
+              className="kb-pause__group kb-hub__ended"
+              data-testid="hub-paused"
+              data-kind="paused"
+              open={pausedGroupOpen(pausedRows, now)}
+            >
+              <summary>
+                {phone ? <Icon.Chevron className="kb-hub__chev" aria-hidden="true" width={14} height={14} /> : null}
+                <span>{pauseCopy.groupPaused(pausedRows.length)}</span>
+                {offerResumeAll ? (
+                  <button
+                    type="button"
+                    className="kb-pause__keep kb-pause__all"
+                    data-testid="hub-resume-all"
+                    disabled={pauseActions.all.running}
+                    onClick={(e) => {
+                      // A button inside <summary> must not toggle the group.
+                      e.preventDefault();
+                      e.stopPropagation();
+                      void pauseActions.resumeAll(resumeTargets, () => memCalm.current);
+                    }}
+                  >
+                    {pauseActions.all.running
+                      ? pauseCopy.resumeAllBusy(pauseActions.all.done, pauseActions.all.total)
+                      : pauseCopy.resumeAll(resumeTargets.length)}
+                  </button>
+                ) : null}
+              </summary>
+              <ul className="kb-hub__list">
+                {pausedRows.map((r) => (
+                  <HubItem key={r.term.id} row={r} {...itemProps} />
+                ))}
+              </ul>
+            </details>
+          )}
+          {killedRows.length > 0 && (
+            <details className="kb-pause__group kb-hub__ended" data-testid="hub-killed" data-kind="killed" open>
+              <summary>
+                {phone ? <Icon.Chevron className="kb-hub__chev" aria-hidden="true" width={14} height={14} /> : null}
+                <Icon.Warn aria-hidden="true" width={14} height={14} />
+                <span>{pauseCopy.groupKilled(killedRows.length)}</span>
+              </summary>
+              <ul className="kb-hub__list">
+                {killedRows.map((r) => (
+                  <HubItem key={r.term.id} row={r} {...itemProps} offHint={offHint} />
+                ))}
+              </ul>
+            </details>
+          )}
           {phone && clearable.length === 0 ? null : (
             <div className="kb-hub__tools" data-testid="hub-tools">
               {phone ? null : <EndAllLive rows={rows} admitted filtered={filtered} onDone={refresh} />}
@@ -445,6 +536,9 @@ function HubList(): ReactElement {
       )}
       </>
       )}
+      {state === null && choosing ? (
+        <ManyBar rows={all} shown={rows} phone={phone} onLeave={() => manyDoor.current?.focus()} />
+      ) : null}
       {phone ? (
         <HubFab innerRef={newBtn} extended={state !== null || shortList} hidden={fabHidden} onClick={openLaunch} />
       ) : null}

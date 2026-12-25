@@ -278,6 +278,96 @@ describe("useConvTail", () => {
     expect(h.result.current.result?.turns[0]).toBe(turns?.[0]);
   });
 
+  it("polls every second only while there are words, and keeps an unchanged text's identity", async () => {
+    const d = new FakeDaemon();
+    d.write("t-1", "a");
+    let text: string | null = null;
+    fake.answer = (after, cursor) => ({
+      ...d.answer(after, cursor),
+      ...(text === null ? {} : { writing: { secs: 5, blocks: [{ kind: "text", text }], cut: false } }),
+    });
+    const h = setup(ON);
+    await advance(0);
+    expect(h.result.current.writing).toBeUndefined();
+    await advance(2_900);
+    expect(fake.calls).toHaveLength(1);
+    text = "half ";
+    await advance(110);
+    expect(fake.calls).toHaveLength(2);
+    expect(h.result.current.writing?.blocks[0].text).toBe("half ");
+    const { blocks } = h.result.current.writing!;
+    await advance(1_010);
+    expect(fake.calls).toHaveLength(3);
+    expect(h.result.current.writing?.blocks).toBe(blocks);
+    text = "half a line ";
+    await advance(1_010);
+    expect(h.result.current.writing?.blocks[0].text).toBe("half a line ");
+    // Out of sight nothing is asked, words or not.
+    const n = fake.calls.length;
+    setVisibility("hidden");
+    await advance(10_000);
+    expect(fake.calls).toHaveLength(n);
+  });
+
+  it("the words stay until the transcript grew, and go in the answer that brings the message", async () => {
+    const d = new FakeDaemon();
+    d.write("t-1", "a");
+    const writing = { secs: 5, blocks: [{ kind: "text", text: "half " }], cut: false };
+    let words = true;
+    fake.answer = (after, cursor) => ({ ...d.answer(after, cursor), ...(words ? { writing } : {}) });
+    const seen: string[] = [];
+    const h = setup(ON);
+    const look = async (ms: number): Promise<void> => {
+      await advance(ms);
+      const r = h.result.current;
+      seen.push(`${r.writing?.blocks[0].text ?? "-"}|${r.result?.turns.length}`);
+    };
+    await look(0);
+    // The message ended; the file is read a moment later.
+    words = false;
+    await look(1_010);
+    d.close();
+    d.write("t-2", "the whole line");
+    await look(1_010);
+    expect(seen).toEqual(["half |1", "half |1", "-|2"]);
+  });
+
+  it("words of an answer that was given up go by themselves, and those of another session are not shown", async () => {
+    const d = new FakeDaemon();
+    d.write("t-1", "a");
+    const writing = { secs: 5, blocks: [{ kind: "text", text: "half " }], cut: false };
+    let over: Record<string, unknown> = { writing };
+    fake.answer = (after, cursor) => ({ ...d.answer(after, cursor), ...over });
+    const h = setup(ON);
+    await advance(0);
+    over = {};
+    await advance(3_000);
+    expect(h.result.current.writing).toBeDefined();
+    await advance(2_000);
+    expect(h.result.current.writing).toBeUndefined();
+    over = { writing, sessionId: "sid-2" };
+    await advance(POLL);
+    expect(h.result.current.writing).toBeUndefined();
+  });
+
+  it("the final read takes the words away with the turn it brings, whatever the daemon still holds", async () => {
+    const d = new FakeDaemon();
+    d.write("t-1", "a");
+    const writing = { secs: 5, blocks: [{ kind: "text", text: "half " }], cut: false };
+    fake.answer = (after, cursor) => ({ ...d.answer(after, cursor), writing });
+    const h = setup(ON);
+    await advance(0);
+    d.close();
+    d.write("t-2", "the whole line");
+    d.close();
+    h.rerender({ ...ON, working: false });
+    // Not gone before the read that replaces them.
+    expect(h.result.current.writing?.blocks[0].text).toBe("half ");
+    await advance(10);
+    expect(h.result.current.writing).toBeUndefined();
+    expect(h.result.current.result?.turns).toHaveLength(2);
+  });
+
   it("a new `after` starts without a cursor", async () => {
     const d = new FakeDaemon();
     fake.answer = (after, cursor) => d.answer(after, cursor);

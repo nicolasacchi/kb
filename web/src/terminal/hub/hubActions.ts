@@ -37,7 +37,7 @@ export interface RowActions {
 
 /** Ended = the pane died or the holder is gone; `kill` is what clears it. */
 export function isEndedRow(row: HubRow): boolean {
-  return row.tier === "ended" || row.term.pane_dead || row.term.stale;
+  return row.tier === "ended" || row.term.pane_dead || row.term.stale || row.term.ended !== undefined;
 }
 
 export interface ClearCompletedPlan {
@@ -78,7 +78,11 @@ function restartPlan(row: HubRow): RestartPlan {
   if (!isEndedRow(row)) return { ok: false, why: "this terminal is still running" };
   const sid = resumeToken(row);
   if (sid === null) return { ok: false, why: "this terminal never bound a session to resume" };
-  const refusal = resumeRefusal({ session_id: sid, harness: row.term.harness, cwd: row.term.cwd });
+  const refusal = resumeRefusal({
+    session_id: sid,
+    harness: row.term.harness ?? "",
+    cwd: row.term.cwd ?? undefined,
+  });
   return refusal === null ? { ok: true, sid } : { ok: false, why: refusal };
 }
 
@@ -88,7 +92,7 @@ export function rowActions(row: HubRow): RowActions {
   const over = isEndedRow(row);
   return {
     restart: restartPlan(row),
-    duplicate: isLaunchHarness(row.term.harness) && validateCwd(row.term.cwd) === null,
+    duplicate: isLaunchHarness(row.term.harness) && row.term.cwd !== null && validateCwd(row.term.cwd) === null,
     end: !over,
     remove: over,
     unanswering: row.term.stale && !row.term.pane_dead,

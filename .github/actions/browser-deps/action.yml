@@ -1,0 +1,73 @@
+# The system packages of Playwright's browser engines, from the Actions cache.
+#
+# A hosted runner lacks them, and `playwright install --with-deps` fetches them
+# from Ubuntu's mirror on every run: 7 MB of package lists, then 22 MB for
+# chromium, 55 with firefox, 140 with webkit. That takes seconds, except when
+# the mirror stalls: of 337 installs in December 2026 12 took from 2 to 17
+# minutes (60 kB/s in the two that were read), each in front of a whole lane.
+#
+# The key names the engines, the Playwright version and the runner image, so an
+# entry holds exactly what this runner lacks, and apt installs it without the
+# network. On a miss, or when apt refuses the files, Playwright fetches the
+# packages from the mirror as before.
+#
+# The caller has checked out the repository and run `npm ci` in `directory`.
+name: browser-deps
+description: Install the system packages of Playwright's browser engines, from the Actions cache
+inputs:
+  directory:
+    description: The directory whose node_modules holds Playwright
+    required: true
+  engines:
+    description: "Browser engines, separated by spaces: chromium firefox webkit"
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Name the entry
+      id: entry
+      shell: bash
+      working-directory: ${{ inputs.directory }}
+      env:
+        ENGINES: ${{ inputs.engines }}
+      run: |
+        version="$(node -p "require('./node_modules/@playwright/test/package.json').version")"
+        echo "key=browser-debs-${ENGINES// /+}-$version-$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
+    - name: Restore the packages
+      id: restore
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/browser-debs
+        key: ${{ steps.entry.outputs.key }}
+    - name: Install the packages
+      shell: bash
+      working-directory: ${{ inputs.directory }}
+      env:
+        ENGINES: ${{ inputs.engines }}
+        HIT: ${{ steps.restore.outputs.cache-hit }}
+      run: |
+        debs="$HOME/.cache/browser-debs"
+        if [ "$HIT" = true ]; then
+          # Without its sources, or apt takes the same versions from the mirror
+          # although it is handed the files.
+          if sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            -o Dir::Etc::SourceList=/dev/null -o Dir::Etc::SourceParts=/dev/null "$debs"/*.deb; then
+            exit 0
+          fi
+          echo "::warning::apt refused the cached browser packages; fetching them from the mirror"
+        fi
+        # What apt keeps from here on is this install's, and becomes the entry.
+        sudo apt-get clean
+        read -ra engines <<< "$ENGINES"
+        npx playwright install-deps "${engines[@]}"
+        mkdir -p "$debs"
+        cp /var/cache/apt/archives/*.deb "$debs"/
+    - name: Save the packages (main only)
+      # Like every other entry (the CACHING note in ci.yml): one saved on a
+      # pull request is readable by that pull request alone and still counts
+      # against the 10 GB. A failed install skips this step.
+      if: github.ref == 'refs/heads/main' && steps.restore.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/browser-debs
+        key: ${{ steps.entry.outputs.key }}

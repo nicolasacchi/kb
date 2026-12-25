@@ -151,10 +151,12 @@ fn resolve_browse_root(entry: &str) -> Result<std::path::PathBuf, RunnerError> {
 /// hidden client is still attached. That client is a tmux client of this
 /// very holder, so it ends when the holder does and its pump closes; a kill
 /// also removes the socket. `false` means "ask the holder", not "dead".
+/// Asking counts as input, so the idle close cannot take the client between
+/// this answer and the bytes.
 async fn viewer_ready<S: Supervisor>(runner: &Runner<S>, id: &str, viewer: &str) -> bool {
     runner.holder_socket(id).exists()
         && runner
-            .viewer_pump(id, viewer)
+            .viewer_pump_for_input(id, viewer)
             .await
             .is_some_and(|pump| !pump.is_closed())
 }
@@ -185,6 +187,14 @@ async fn require_input_viewer<S: Supervisor>(
         return Err(RunnerError::NoSession(format!("no session {id}")));
     }
     if !runner.has_viewer(id, viewer).await {
+        // The idle close gives a viewer's slot away. When others hold every
+        // slot, say that: `no-viewer` reads as a terminal that is gone.
+        if runner.viewers_full(id).await {
+            return Err(RunnerError::TooManyViewers(format!(
+                "session {id} already has {} viewers",
+                runner.cfg.max_viewers_per_session
+            )));
+        }
         return Err(RunnerError::NoViewer(format!(
             "no viewer `{viewer}` for {id}"
         )));
@@ -192,22 +202,13 @@ async fn require_input_viewer<S: Supervisor>(
     Ok(())
 }
 
-/// How long typed bytes wait for a hidden client that is still starting.
-const CLIENT_START_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
-
-/// Type `bytes` through a hidden client, once it has taken over its pty.
-/// tmux sets the pty raw before it first draws, so its first output is the
-/// signal. Bytes written earlier pass the pty's line discipline: Enter
-/// arrives as a newline, and C-c signals the client. An open viewer has long
-/// drawn and waits for nothing.
+/// Type `bytes` through a hidden client, once it has taken over its pty
+/// (see [`crate::viewer::client_started`]).
 async fn type_bytes(
     pump: &crate::responder::PumpHandle,
     bytes: Vec<u8>,
 ) -> Result<(), RunnerError> {
-    let start = std::time::Instant::now();
-    while pump.bytes_drained() == 0 && !pump.is_closed() && start.elapsed() < CLIENT_START_WAIT {
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
+    crate::viewer::client_started(pump).await;
     pump.write(bytes).await
 }
 
@@ -236,13 +237,16 @@ async fn dispatch_inner<S: Supervisor>(
     req: &Request,
 ) -> Result<Value, RunnerError> {
     match req {
-        // `launch_renderers` is the capability list a newer runner adds:
-        // kb-server relays it so the UI offers the Claude full-screen
-        // choice only against a runner that accepts the field. An older
-        // runner answers `{"pong":true}` alone.
+        // `launch_renderers` and `fullscreen_harnesses` are capability
+        // lists: kb-server relays them so the UI offers the full-screen
+        // choice only for a harness this runner accepts it for. An older
+        // runner answers without the second (Claude alone), an even older
+        // one `{"pong":true}` alone.
         Request::Ping {} => Ok(json!({
             "pong": true,
             "launch_renderers": crate::wire::Renderer::ALL.map(crate::wire::Renderer::as_str),
+            "fullscreen_harnesses":
+                crate::wire::Renderer::FULLSCREEN_HARNESSES.map(crate::wire::Harness::as_str),
             // BPH-S1: what a newer runner adds (see `RUNNER_CAPABILITIES`).
             // An older runner has no such key.
             "capabilities": crate::wire::RUNNER_CAPABILITIES,
@@ -857,6 +861,7 @@ mod parse_tests {
                 epoch: None,
                 mseq: None,
                 history: None,
+                profile: None,
             }
         );
         let kill = parse_request(br#"{"v":1,"op":"kill","id":"abcd1234","grace_secs":null}"#)
@@ -876,6 +881,18 @@ mod parse_tests {
     /// shape to say `runner-too-old`; this test pins the wording it relies on.
     #[test]
     fn an_unknown_op_answers_bad_request_naming_the_variant() {
+        // A field of `stream` that the runner does not know is named too.
+        // kb-server looks for that wording about `history` and `profile` in
+        // the refusal of an older runner and then opens the stream without
+        // the field.
+        let err = parse_request(br#"{"op":"stream","id":"abcd1234","from":null,"zz_new":"a"}"#)
+            .expect_err("unknown field");
+        assert_eq!(err.code(), "bad-request");
+        assert!(
+            err.message().contains("unknown field `zz_new`"),
+            "unexpected message: {}",
+            err.message()
+        );
         let err = parse_request(br#"{"v":1,"op":"zz_future_op","id":"abcd1234","path":"a"}"#)
             .expect_err("unknown op");
         assert_eq!(err.code(), "bad-request");
@@ -930,7 +947,7 @@ mod parse_tests {
     }
 }
 
-/// FSR2: the `ping` reply carries the launch-renderer capability list; BPH-S1
+/// FSR2: the `ping` reply carries the launch-renderer capability lists; BPH-S1
 /// adds the `capabilities` list a caller reads before using a newer op.
 #[cfg(test)]
 mod ping_tests {
@@ -950,6 +967,7 @@ mod ping_tests {
                 json!({
                     "pong": true,
                     "launch_renderers": ["classic", "fullscreen"],
+                    "fullscreen_harnesses": ["claude", "omp"],
                     "capabilities": ["launch_id", "memory", "ended", "pause", "exit_records"],
                 })
             ),
@@ -1162,6 +1180,85 @@ mod process_count_tests {
         }
         host.typed(b"\x1b[Ay").await;
         assert_eq!(host.calls(), opened, "an open viewer types for free");
+    }
+
+    /// The web relay's viewer closes after ten minutes without input, counted
+    /// from the last key. That frees its slot and takes it out of the durable
+    /// set; the next key opens it again and is delivered.
+    #[tokio::test]
+    async fn an_idle_web_viewer_is_closed_and_the_next_key_opens_it_again() {
+        use crate::viewer::{pass_time, IDLE_CLOSE_AFTER};
+        let host = FakeHost::new(&[]);
+        let id = IDS[0];
+        ok(&host, open(id)).await;
+        ok(&host, key(id, "y")).await;
+        host.typed(b"y").await;
+
+        // Two waits that only together are long enough, with a key between.
+        let part = IDLE_CLOSE_AFTER * 2 / 3;
+        pass_time(part).await;
+        ok(&host, key(id, "y")).await;
+        host.typed(b"yy").await;
+        pass_time(part).await;
+        let before = host.calls();
+        host.runner.close_idle_viewers().await;
+        assert!(host.runner.has_viewer(id, "spa").await, "it typed since");
+        assert_eq!(host.calls(), before, "looking starts nothing");
+
+        pass_time(part).await;
+        host.runner.close_idle_viewers().await;
+        assert!(!host.runner.has_viewer(id, "spa").await);
+        assert_eq!(host.runner.viewer_slots(id).await, 0, "the slot is free");
+        let closed = host.calls().split_off(before.len());
+        assert_eq!(closed.len(), 1, "{closed:?}");
+        assert!(closed[0].ends_with("@kb_viewers "), "{closed:?}");
+
+        // What the web relay sends for a key: open, then type.
+        ok(&host, open(id)).await;
+        ok(&host, key(id, "Enter")).await;
+        host.typed(b"yy\r").await;
+        let reopened = host.calls().split_off(before.len() + 1);
+        assert_eq!(reopened.len(), 3, "describe, attach, record: {reopened:?}");
+    }
+
+    /// When other viewers took the slot an idle close freed, the next input
+    /// names that reason, and works again once a slot is free.
+    #[tokio::test]
+    async fn input_after_an_idle_close_on_a_full_terminal_is_too_many_viewers() {
+        let mut host = FakeHost::new(&[]);
+        host.runner.cfg.max_viewers_per_session = 1;
+        let id = IDS[0];
+        ok(&host, open(id)).await;
+        crate::viewer::pass_time(crate::viewer::IDLE_CLOSE_AFTER).await;
+        host.runner.close_idle_viewers().await;
+        let slot = host
+            .runner
+            .reserve_stream_slot(id, "ws-aaaa1111bb")
+            .await
+            .unwrap();
+        for req in [open(id), key(id, "y"), paste(id, "x"), enter(id)] {
+            assert_eq!(refused(&host, req).await, "too-many-viewers");
+        }
+        drop(slot);
+        ok(&host, open(id)).await;
+        ok(&host, key(id, "y")).await;
+        host.typed(b"y").await;
+    }
+
+    /// A hidden client can end while its terminal lives on. The next open
+    /// replaces it, so input is not refused for as long as someone types.
+    #[tokio::test]
+    async fn an_open_replaces_a_hidden_client_that_ended() {
+        let host = FakeHost::new(&[]);
+        let id = IDS[0];
+        ok(&host, open(id)).await;
+        host.client_attached().await;
+        host.runner.viewer_pump(id, "spa").await.unwrap().close();
+        assert_eq!(refused(&host, key(id, "y")).await, "busy-pty");
+        ok(&host, open(id)).await;
+        ok(&host, key(id, "y")).await;
+        host.typed(b"y").await;
+        assert_eq!(host.runner.viewer_slots(id).await, 1);
     }
 
     #[tokio::test]

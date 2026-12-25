@@ -3,7 +3,8 @@
 // derives attention events with the pure core and raises toasts (and, when the
 // operator opted in and the tab is hidden, a browser Notification).
 
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState, type ReactElement } from "react";
+import { QueryClientContext } from "@tanstack/react-query";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useIdentity } from "../../hooks/useArtifactHost";
 import { useLiveSessions } from "../../hooks/useLiveSessions";
@@ -14,19 +15,21 @@ import { joinHub, parseHubUrl } from "../hub/termHub";
 import { useTermPrefs } from "../hub/useTermPrefs";
 import { askFocus } from "../focusIntent";
 import { openTerminal, seenTerminals, useSplitPage } from "../split/splitPage";
-import { NONE_VIEWED, deriveAttention, holdStale, transitions, type AttnEvent, type AttnRow } from "./derive";
+import { MAX_INDIVIDUAL, NONE_VIEWED, deriveAttention, holdStale, transitions, type AttnRow } from "./derive";
 import { setMarks, __resetMarks, type TermMarks } from "./attention";
-import { eventLabel, eventTag, eventText, eventUrl } from "./notifyText";
+import { contextLabel, contextTag, contextText, eventLabel, eventTag, eventText, eventUrl } from "./notifyText";
+import { contextStep, getContextLimit } from "./contextFull";
 import { getNotifyPref } from "./notifyPref";
 import { setExtraAttention } from "../../hooks/useDocumentTitle";
 import { finishedUnseenCount } from "./attentionCount";
 import { findSwRegistration, markNotifyConstructorBroken, notifySupport } from "./notifySupport";
+import { PauseNotifier } from "../pause/usePauseNotifications";
 
 function hidden(): boolean {
   return typeof document !== "undefined" && document.hidden === true;
 }
 
-export default function NotifyHost(): null {
+export default function NotifyHost(): ReactElement | null {
   const admitted = useIdentity()?.terminal_admitted === true;
   const { terms, isLoading, isError } = useNotifyTerms(admitted);
   const { rows: live, loading: liveLoading } = useLiveSessions();
@@ -43,6 +46,8 @@ export default function NotifyHost(): null {
   }, []);
   const prevRef = useRef<readonly AttnRow[] | null>(null);
   const finishedRef = useRef<Set<string>>(new Set());
+  // The sessions whose context was named as almost full (contextFull.ts).
+  const fullRef = useRef<ReadonlySet<string> | null>(null);
   const navRef = useRef(navigate);
   navRef.current = navigate;
 
@@ -53,6 +58,9 @@ export default function NotifyHost(): null {
   // `settled`: both reads delivered. A loading/errored refetch is NOT a reason to
   // forget: only a non-admitted state resets; a failed poll keeps every mark.
   const settled = !isLoading && !isError && !liveLoading;
+  // BPH-S3: pause and out-of-memory-kill notices ride the same rows (no new stream, one finite-stale read).
+  // Mounted only under a query client (a bare unit mount of this host has none).
+  const hasQueryClient = useContext(QueryClientContext) !== undefined;
   const pageId = parseHubUrl(pathname, "").id ?? legacyId(pathname);
   const split = useSplitPage();
 
@@ -60,6 +68,7 @@ export default function NotifyHost(): null {
     if (!admitted) {
       prevRef.current = null;
       finishedRef.current = new Set();
+      fullRef.current = null;
       __resetMarks();
       setExtraAttention(0);
       return;
@@ -67,11 +76,13 @@ export default function NotifyHost(): null {
     if (!settled) return;
     // A holder that missed one probe is stale for this read and may answer the next. Such a read is not an
     // ending: nothing is raised or forgotten for it, and its last real row stays the baseline (derive.ts
-    // `holdStale`). Only a dead pane ends a terminal here.
+    // `holdStale`). Only a dead pane or an `ended` fact (BPH-S3) ends a terminal here.
     const stale = new Set<string>();
     // The operator's hub labels name a terminal in toasts exactly as they do in the hub (label, else title).
-    const read: AttnRow[] = joinHub(terms, live, prefs).map((h) => {
-      if (h.term.stale && !h.term.pane_dead) stale.add(h.term.id);
+    const joined = joinHub(terms, live, prefs);
+    const read: AttnRow[] = joined.map((h) => {
+      // BPH-S3: a row with an `ended` fact (paused, or killed for memory) is known over, not a missed probe.
+      if (h.term.stale && !h.term.pane_dead && h.term.ended === undefined) stale.add(h.term.id);
       return {
         termId: h.term.id,
         sid: h.term.session_id ?? null,
@@ -80,7 +91,8 @@ export default function NotifyHost(): null {
         blocked:
           !snoozed.has(h.term.session_id ?? h.live?.session_id ?? "") &&
           (h.term.blocked === true || h.live?.blocked === true),
-        ended: h.term.pane_dead,
+        // BPH-S3: a paused or killed terminal has no pane; it is ended all the same and never notifies as "finished".
+        ended: h.term.pane_dead || h.term.ended !== undefined,
         title: h.title,
         project: h.project,
       };
@@ -123,12 +135,36 @@ export default function NotifyHost(): null {
         openTerminal(navRef.current, e.termId);
       };
       toast.info(text, { label: eventLabel(e), onClick: go });
-      if (wantOs) osNotify(e, text, go);
+      if (wantOs) osNotify(eventTag(e), text, e.kind === "summary" ? null : e.termId, go);
+    }
+
+    const context = contextStep(
+      fullRef.current,
+      joined.flatMap((h) => {
+        const sid = h.term.session_id;
+        // BPH-S3: a paused or killed terminal is over like a dead pane: no context notice for it.
+        if (!sid || h.term.pane_dead || h.term.ended !== undefined) return [];
+        return [{ sid, termId: h.term.id, title: h.title, project: h.project, pct: h.activity.contextPct }];
+      }),
+      getContextLimit(),
+    );
+    fullRef.current = context.told;
+    // The terminal on screen is named too: its bar only changes colour.
+    for (const group of context.full.length > MAX_INDIVIDUAL ? [context.full] : context.full.map((r) => [r])) {
+      const text = contextText(group);
+      const one = group.length === 1 ? group[0].termId : null;
+      const go = (): void => {
+        if (one === null) return void navRef.current(eventUrl({ kind: "summary", count: group.length, asks: 0, finished: 0 }));
+        askFocus(one);
+        openTerminal(navRef.current, one);
+      };
+      toast.info(text, one !== null && viewed.has(one) ? undefined : { label: contextLabel(group), onClick: go });
+      if (wantOs) osNotify(contextTag(group), text, one, go);
     }
     // `prefs` is a dependency for the names only: a rename re-derives against the same states, which is no event.
   }, [admitted, settled, terms, live, split, pageId, vis, snoozed, prefs]);
 
-  return null;
+  return hasQueryClient && admitted ? <PauseNotifier settled={settled} terms={terms} live={live} /> : null;
 }
 
 function legacyId(pathname: string): string | null {
@@ -140,11 +176,12 @@ function osGranted(): boolean {
   return typeof Notification !== "undefined" && Notification.permission === "granted";
 }
 
-function osNotify(e: AttnEvent, body: string, go: () => void): void {
+/** `term`: what a tap opens where only the service worker can show it (`push-sw.js`); `go` elsewhere. */
+function osNotify(tag: string, body: string, term: string | null, go: () => void): void {
   const support = notifySupport();
   if (support === "ok") {
     try {
-      const n = new Notification("kb terminal", { body, tag: eventTag(e) });
+      const n = new Notification("kb terminal", { body, tag });
       n.onclick = () => {
         try {
           window.focus();
@@ -162,11 +199,11 @@ function osNotify(e: AttnEvent, body: string, go: () => void): void {
     return;
   }
   if (support === "needs-sw") {
-    // Only a registration the app does not make today could show it; best effort.
+    // Best effort: there is a registration only while push messages are on here.
     void findSwRegistration().then(
       (reg) => {
         try {
-          void reg?.showNotification("kb terminal", { body, tag: eventTag(e) });
+          void reg?.showNotification("kb terminal", { body, tag, data: { term } });
         } catch {
           // ignore
         }

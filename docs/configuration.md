@@ -289,7 +289,7 @@ convention: an explicit `0` restores the pre-knob lance behavior.
 |---|---|---|---|
 | `lance_index_cache_mb` | u64 | 256 | Cap for lance's per-connection index cache (MiB). Lance's own default is **6 GiB per kb connection** (byte-weighted, held for the table's lifetime) — the cap is what keeps a multi-kb daemon's heap bounded. `0` → lance's default. |
 | `lance_metadata_cache_mb` | u64 | 64 | Cap for lance's per-connection metadata cache (MiB; lance default 1 GiB). `0` → lance's default. |
-| `index_rebuild_min_secs` | u64 | 300 | Minimum interval between two updates of a corpus's full-text indexes, and independently between two updates of a vector (IVF-PQ) index. Updates run in the background once writes pause; no search waits for one. A full-text update removes the rows that are gone and reads the text of new and changed rows only; ranking is the same as after a full rebuild. The first update after a start is not held back, and a start over up-to-date indexes does none. Until an update lands, lance scans the rows the index lacks (flat BM25 for full text, brute force for vectors), so no rows are missed; only typo tolerance has to wait for the index. `0` → update after every pause in writes. |
+| `index_rebuild_min_secs` | u64 | 300 | Minimum interval between two updates of a corpus's full-text indexes, and independently between two updates of a vector (IVF-PQ) index. Updates run in the background once writes pause; no search waits for one. A full-text update removes the rows that are gone and reads the text of new and changed rows only; ranking is the same as after a full rebuild. The first update after a start is not held back, and a start over up-to-date indexes does none. Until an update lands, lance scans the rows the index lacks (flat BM25 for full text, brute force for vectors), so no rows are missed; only typo tolerance has to wait for the index. A vector index exists only on a corpus of 20,000 documents or more (it goes again below 10,000) and is trained anew once it lacks a tenth of them; on a smaller corpus every vector search compares all vectors, which is exact. `0` → update after every pause in writes. |
 
 ```toml
 [storage]
@@ -300,10 +300,22 @@ index_rebuild_min_secs = 300
 
 Related maintenance behavior (not knobs): after every successful index
 update and after `compact_all`, kb garbage-collects orphaned
-`<table>.lance/_indices/<uuid>` dirs — superseded index builds lance's own
-cleanup never reaps. Only uuid-shaped dirs not referenced by the current
+`<table>.lance/_indices/<uuid>` dirs — superseded index builds, which lance's
+own cleanup removes only with the last version that names them. Only uuid-shaped dirs not referenced by the current
 manifest and older than a 60-minute grace window are removed; reclamations
 are logged at INFO (`orphan index GC reclaimed …`).
+
+Every write leaves the version before it on disk, with the files only that
+version uses. These old versions are deleted once they are 24 hours old: by
+every compaction, and every 6 hours on a corpus that needs none. So an old
+version stays for 24 to about 30 hours. Deletions are logged at INFO
+(`old versions removed`).
+
+A smaller corpus may still have a vector index from an older kb, in up to
+thousands of parts. The first start removes it (`vector index removed` at INFO),
+and the first compaction then joins the data files it had kept apart. That
+compaction rewrites most of the corpus once. Searches are answered meanwhile;
+changes to that corpus wait until it is done.
 
 ## `[defaults]`
 
@@ -514,6 +526,58 @@ from the working area copies a file only on the operator's explicit click;
 its content is indexed only when "index content" is ticked, and then it is
 HTML-escaped and secrets-scrubbed first.
 
+### `[terminal.pause]`
+
+Pause to free memory (BPH-S2). Under memory pressure the daemon can pause
+idle harness terminals: it stops the harness through its own exit steps,
+records why, and later resumes the SAME terminal id by hand from the hub
+(`POST /api/terms/{id}/resume`). Nothing is ever resumed automatically,
+including after a reboot, and nothing limits how many terminals you may open
+or gates a launch. `[terminal.pause]` is a sub-table of `[terminal]` (the
+`pause` key of `TerminalSection`) and only takes effect when
+`[terminal] enabled = true` and the runner is new enough to answer the
+`memory`, `pause` and `ended` ops (an old runner answers `runner-too-old`;
+nothing else changes).
+
+`mode` is read on EVERY tick, so flipping it is a kill switch with no restart.
+Every figure is clamped into the range shown; out of range reads as the
+nearest bound.
+
+| Key | Default | Range | Meaning |
+|---|---|---|---|
+| `mode` | `"off"` | `off` \| `dry_run` \| `on` | `off` decides nothing and announces nothing; `dry_run` records and announces what it WOULD pause and never stops a terminal; `on` pauses. Anything else reads as `off`. |
+| `idle_secs` | 1800 | 300-86400 | A terminal must have been quiet this long to be eligible. |
+| `idle_floor_secs` | 600 | 300-`idle_secs` | The floor the idle requirement escalates down to after `escalate_secs` of unrelieved pressure. |
+| `escalate_secs` | 300 | 30-3600 | How long pressure must stay tight before the idle requirement drops to the floor. |
+| `arm_psi` | 30 | 10-75 | Memory-stall level (PSI `full avg10`, percent) that arms the policy. |
+| `arm_hold_secs` | 15 | 5-300 | How long an arm condition must hold. |
+| `arm_swap_pct` | 70 | 40-75 | Swap-used percent that arms the policy together with low available memory. |
+| `arm_avail_mib` | 6144 | 512-65536 | Available memory below which high swap arms. |
+| `release_psi` | 10 | 1-`arm_psi` | PSI below which the policy calms. |
+| `release_swap_pct` | 60 | 20-`arm_swap_pct` | Swap-used percent below which the policy calms. |
+| `release_hold_secs` | 60 | 10-1800 | How long calm must hold before the state returns to calm. |
+| `settle_secs` | 45 | 10-3600 | The gap after one act before the next (so the effect of a pause is seen first). |
+| `max_per_hour` | 6 | 1-60 | The policy's acts per hour (dry-run acts count). |
+| `boot_grace_secs` | 600 | 60-3600 | After a daemon start the policy waits this long before acting. |
+| `warn_secs` | 20 | 0-120 | The warning window between "planned" and the stop; Keep, input or activity cancels it. 0 pauses at once. |
+| `stop_grace_secs` | 20 | 5-60 | Time the harness gets to exit on its own before a forced stop. |
+| `min_gain_mib` | 512 | 64-65536 | A pause must free at least this much to be worth doing. |
+| `viewer_quiet_secs` | 300 | 30-3600 | Reserved: the runner's viewer guard is now "any viewer attached", so this key no longer changes a pause. |
+| `input_quiet_secs` | 300 | 30-3600 | The runner refuses a policy pause (and a draft counts) while input arrived this recently. |
+| `resume_immunity_secs` | 3600 | 300-86400 | A resumed terminal is not paused again for this long. |
+| `retention_days` | 14 | 1-365 | How long a paused or ended record stays before it is swept. |
+| `notify` | `true` | bool | Announce on the event stream when a pause is planned. |
+| `reclaim_cache` | `false` | bool | Reserved; no effect. |
+| `prekill_hook` | `false` | bool | Reserved; no effect. |
+
+The policy only ever pauses a terminal whose harness session is VERIFIED
+bound and observed, whose human is the holder (waiting or cold), that has no
+blocked question, no draft, no dispatch act in flight, no background work
+(Claude reports a count today; a harness that reports none is never paused),
+that is not pinned with Keep and can be resumed. The ledger lives in the
+daemon-wide state member `term-pauses` (`<state>/term-pauses/ledger.jsonl`),
+included in `kb backup` and `kb restore`.
+
 ### Plugin environment for the terminal (not `kb.toml` keys)
 
 These are read by the kb-memory plugin's hooks on the machine that runs the
@@ -531,7 +595,10 @@ matching key.
 | `KB_CAPTURE_STOP_DETACH` | unset | Whether the end of a turn returns before its capture has landed. Unset: only when a person is at the session (Claude Code sets `CLAUDE_CODE_SESSION_ATTENDED=1`; omp has a UI); a headless run waits. `0` always waits, `1` never does. omp waits 15 s at most. |
 | `KB_CAPTURE_CLAUDE_SEGMENTS` | unset (on) | CAPSEG: `0` turns Claude segmented capture off: a transcript past one segment is captured whole by the single `kb sessions capture` call and one over the 48 MiB cap is refused (the CAPFIX behaviour). On by default; the omp adapter has its own `KB_CAPTURE_SEGMENTS`. |
 | `KB_CAPTURE_SEGMENT_BYTES` | `16777216` | The raw byte target of one segmented-capture part, for both Claude (CAPSEG) and omp: a transcript larger than this is cut into a chain of parts, each under the 48 MiB capture cap by construction. Tests lower it. |
-| `KB_DOCTOR_CAPTURE_LAG_SECS` | `1800` | CAPFIX: `kb doctor --hooks` WARNs when a session's last ok capture is older than its transcript by more than this (transcripts idle for 24 h are ignored). |
+| `KB_DOCTOR_CAPTURE_LAG_SECS` | `1800` | CAPFIX: `kb doctor --hooks` WARNs when a session's last ok capture is older than the last user or assistant line of its transcript by more than this (transcripts idle for 24 h are ignored). |
+| `KB_SAVE_CHECK` | unset (on) | `0` stops the check, once per turn, whether omp or Claude Code still saves the session to its own file. |
+| `KB_SAVE_RECHECK_SECS` | `20` | omp only: a file that lacks the newest entry is looked at again after this long before anyone is told. |
+| `KB_UNSAVED_DIR` | `~/.cache/kb/unsaved-sessions` | Where kb keeps its private copy (mode 0600) of a session omp stopped saving. `$KB_CACHE_DIR/unsaved-sessions` when that is set. |
 | `KB_STATUS_MIN_INTERVAL_SECS` | `5` | Floor between `status` beats (model, context %, cost, mode, branch); a status is sent only when it changed. |
 | `KB_STATUS_REFRESH_SECS` | `120` | An unchanged status is re-sent this often so the daemon's in-memory row stays fresh. |
 | `KB_BEAT_STATUS` | unset (on) | `0` turns every status send off (the statusLine tee, its companion and the omp extension). `KB_BEAT=0` still stops all beats. |
@@ -1188,7 +1255,8 @@ unusual.
   its WAL), `lance/`, `.review/`, `.attachments/`, `.proposals/`. The
   daemon-wide state (`slates/`, `term-prompts/`, `term-commands.json`,
   `term-launches.json`, `dispatch/`, `guest/` (the guest acts ledger and drops),
-  `saved-queries.json`, `memory-policy.json`, `tombstone-era.json`) is packed into **one** kb's tarball — the first
+  `saved-queries.json`, `memory-policy.json`, `tombstone-era.json`; not `term-push.json`, a secret:
+  after a restore each device turns its messages on again) is packed into **one** kb's tarball — the first
   kb in name order — and only that kb's skip check watches it, so a slate
   append no longer forces a full export of every kb.
 * **Writes atomically.** The tarball is built as `<name>.<pid>.partial`
@@ -1800,19 +1868,19 @@ repo's refs so a review read is served from the store instead of the user's
 working tree. The whole table is optional and is resolved **once at boot**
 (`crates/kb-code-server/src/review_store/settings.rs`'s
 `StoreSettings::resolve`, from `ReviewStoreSection` at
-`crates/kb-code-server/src/config.rs:1389`); there is no live reload.
+`crates/kb-code-server/src/config.rs:1465`); there is no live reload.
 
 | key | type | default | meaning |
 |---|---|---|---|
-| `root` | string (path) | `<state_dir>/git` | Where the stores live. `~` is expanded (`review_store/settings.rs:165-170`); absent ⇒ the daemon's own `kb-code` state dir joined with `git` (`crates/kb-code-server/src/config.rs:1390-1391`, `review_store/settings.rs:32-33`). Every store is one bare repo at `<root>/<uuid>.git` (`seed::store_dir`, `review_store/seed.rs:258-261`) — nothing else lives under `root`, and the `keys/`/`ssh/` directories the section's own doc comment names (`crates/kb-code-server/src/config.rs:1382`) deliberately do **not** follow it. (This build creates neither directory: its fetch ladder has no deploy-key rung — see `credential` below.) **Must be absolute, and must neither sit inside nor contain any configured `[[repos]]` entry or its git directories** (work tree, `.git`, shared common dir) — see "the store-disabled guard" below. |
-| `seed_on_boot` | bool | `true` | Seed `absent` stores in the background after boot, for repos that already have reviews (`crates/kb-code-server/src/config.rs:1395`). **Local only — no credential, no network**: a boot seed never fetches, and base branches arrive with the first explicit `store sync` or capture (`review_store/boot.rs:15-18`). |
-| `allow_inherited_credentials` | bool | `false` | Whether the ambient-environment (`inherit`) rung of the fetch ladder may be used at all (`crates/kb-code-server/src/config.rs:1414`). **`false` (the default) REMOVES the rung**: under `auto` it is **skipped** with the recorded reason `allow_inherited_credentials = false` (`review_store/cred.rs:1126-1138`), and an explicit `credential = "inherit"` is a **refused error**, not a fall-through to another rung (`review_store/cred.rs:1010-1016`). `inherit` is the weakest rung — the only one that neither clears the environment nor resets `credential.helper` — so an unconfigured daemon does not start there; set this to `true` to opt back in (a deliberately ambient-identity install), which resolves amber rather than silently (`cred_kind = inherit`, a `credential-inherit` doctor warning). |
-| `base_fetch_timeout_secs` | integer (seconds) | `1800` (30 min) | The deadline for **one base (network) store fetch** — the fetch a review `create`/`snapshot`/`store sync` makes against the forge (`crates/kb-code-server/src/config.rs:1415-1441`). **A configured value outside `10 × WORK_FETCH_TIMEOUT … SEED_FETCH_TIMEOUT` (1200 s … 3600 s) is still honoured — it is your lever — but it warns, and the warning is a `store doctor` finding.** Both directions are real: below the floor the fetch is killed before a 748 MB clone can transfer, which is the defect this key exists to fix; above the ceiling a base fetch outlives the whole-clone seed import that precedes it. The compile-time pins guard the DEFAULT only — a configured value is range-checked at boot, not by the compiler. Absent ⇒ the daemon's own `BASE_FETCH_TIMEOUT` (`review_store/git.rs:135`), resolved at boot into `StoreSettings::base_fetch_timeout` (`review_store/settings.rs:140-147`, `review_store/settings.rs:202-224`) and threaded into the store spawner once (`review_store/git.rs:578-585`, `review_store/registry.rs:481-482`); every base fetch reads it back off the spawner (`review_store/git.rs:570-576`) — there is no second path to the value. **Why 1800 and not 30:** the fleet this store exists for is five member clones carrying ~3.6 GB of `.git` between them, one ~748 MB (README §5.2); 1800 s moves that clone at a sustained ~0.4 MB/s, and a 30 s bound could not (it is exactly what failed the U13 acceptance run's `create` and `snapshot`). **It is still a hard deadline**, enforced on the fetch's whole PROCESS GROUP, which is SIGKILLed when it expires (`review_store/proc.rs:181-198`) — a hung fetch cannot wedge a store. `0` is **not** "no deadline": it is refused at resolve time with a warning and the default is used (`review_store/settings.rs:204-210`). |
+| `root` | string (path) | `<state_dir>/git` | Where the stores live. `~` is expanded (`review_store/settings.rs:165-170`); absent ⇒ the daemon's own `kb-code` state dir joined with `git` (`crates/kb-code-server/src/config.rs:1467-1468`, `review_store/settings.rs:32-33`). Every store is one bare repo at `<root>/<uuid>.git` (`seed::store_dir`, `review_store/seed.rs:258-261`) — nothing else lives under `root`, and the `keys/`/`ssh/` directories the section's own doc comment names (`crates/kb-code-server/src/config.rs:1449`) deliberately do **not** follow it. (This build creates neither directory: its fetch ladder has no deploy-key rung — see `credential` below.) **Must be absolute, and must neither sit inside nor contain any configured `[[repos]]` entry or its git directories** (work tree, `.git`, shared common dir) — see "the store-disabled guard" below. |
+| `seed_on_boot` | bool | `true` | Seed `absent` stores in the background after boot, for repos that already have reviews (`crates/kb-code-server/src/config.rs:1471`). **Local only — no credential, no network**: a boot seed never fetches, and base branches arrive with the first explicit `store sync` or capture (`review_store/boot.rs:15-18`). |
+| `allow_inherited_credentials` | bool | `false` | Whether the ambient-environment (`inherit`) rung of the fetch ladder may be used at all (`crates/kb-code-server/src/config.rs:1490`). **`false` (the default) REMOVES the rung**: under `auto` it is **skipped** with the recorded reason `allow_inherited_credentials = false` (`review_store/cred.rs:1126-1138`), and an explicit `credential = "inherit"` is a **refused error**, not a fall-through to another rung (`review_store/cred.rs:1010-1016`). `inherit` is the weakest rung — the only one that neither clears the environment nor resets `credential.helper` — so an unconfigured daemon does not start there; set this to `true` to opt back in (a deliberately ambient-identity install), which resolves amber rather than silently (`cred_kind = inherit`, a `credential-inherit` doctor warning). |
+| `base_fetch_timeout_secs` | integer (seconds) | `1800` (30 min) | The deadline for **one base (network) store fetch** — the fetch a review `create`/`snapshot`/`store sync` makes against the forge (`crates/kb-code-server/src/config.rs:1491-1517`). **A configured value outside `10 × WORK_FETCH_TIMEOUT … SEED_FETCH_TIMEOUT` (1200 s … 3600 s) is still honoured — it is your lever — but it warns, and the warning is a `store doctor` finding.** Both directions are real: below the floor the fetch is killed before a 748 MB clone can transfer, which is the defect this key exists to fix; above the ceiling a base fetch outlives the whole-clone seed import that precedes it. The compile-time pins guard the DEFAULT only — a configured value is range-checked at boot, not by the compiler. Absent ⇒ the daemon's own `BASE_FETCH_TIMEOUT` (`review_store/git.rs:135`), resolved at boot into `StoreSettings::base_fetch_timeout` (`review_store/settings.rs:140-147`, `review_store/settings.rs:202-224`) and threaded into the store spawner once (`review_store/git.rs:578-585`, `review_store/registry.rs:481-482`); every base fetch reads it back off the spawner (`review_store/git.rs:570-576`) — there is no second path to the value. **Why 1800 and not 30:** the fleet this store exists for is five member clones carrying ~3.6 GB of `.git` between them, one ~748 MB (README §5.2); 1800 s moves that clone at a sustained ~0.4 MB/s, and a 30 s bound could not (it is exactly what failed the U13 acceptance run's `create` and `snapshot`). **It is still a hard deadline**, enforced on the fetch's whole PROCESS GROUP, which is SIGKILLed when it expires (`review_store/proc.rs:181-198`) — a hung fetch cannot wedge a store. `0` is **not** "no deadline": it is refused at resolve time with a warning and the default is used (`review_store/settings.rs:204-210`). |
 
 ### `[[review.repos]]`
 
 Per-repo store settings — array-of-tables, default `[]`, resolved into a
-`name → RepoStoreSettings` map at boot (`crates/kb-code-server/src/config.rs:1373`, `crates/kb-code-server/src/config.rs:1459`;
+`name → RepoStoreSettings` map at boot (`crates/kb-code-server/src/config.rs:1440`, `crates/kb-code-server/src/config.rs:1526`;
 `review_store/settings.rs:225-274`). One entry per `[[repos]]` name; several repos can share
 one store, and the first member carrying an entry is the one whose settings
 drive the store-wide fetch credential (`review_store/registry.rs:402-446`).
@@ -1821,13 +1889,13 @@ at resolve time, not by the deserializer.
 
 | key | type | default | meaning |
 |---|---|---|---|
-| `name` | string | — required | A configured `[[repos]]` name — the join key; an entry naming no configured repo is meaningless. Trimmed before matching; a blank name, a name matching no `[[repos]]`, or a duplicate is **ignored with a warning, never an error** (`crates/kb-code-server/src/config.rs:1461`; `review_store/settings.rs:226-243`, where a duplicate keeps the FIRST entry). |
+| `name` | string | — required | A configured `[[repos]]` name — the join key; an entry naming no configured repo is meaningless. Trimmed before matching; a blank name, a name matching no `[[repos]]`, or a duplicate is **ignored with a warning, never an error** (`crates/kb-code-server/src/config.rs:1528`; `review_store/settings.rs:226-243`, where a duplicate keeps the FIRST entry). |
 | `base_url` | string | none | Rung 2 of the registration base-URL ladder (`review_store/ladder.rs:6-7`) — below the explicit `store set-base-url` rung, so an operator statement always wins. Must name a forge project URL; anything else is refused as `base-url-invalid` (`review_store/ladder.rs:246`, `review_store/ladder.rs:263-281`). If the repo already has a store and the URL normalizes to a different store key, that is a **doctor error** — "a store is never re-keyed" (`review_store/routes.rs:256-265`) — not a silent re-key. |
-| `credential` | enum | `auto` | `auto \| gh-cli \| deploy-key \| token \| anonymous \| inherit \| none` (`crates/kb-code-server/src/config.rs:1465`; `review_store/cred.rs:706-717`). A pinned rung that fails is an error, never a fall-through. `deploy-key` **parses but is refused at resolve time in this build** — "deploy keys are Phase 2" (`review_store/cred.rs:985-989`); under `auto` that rung is recorded as skipped, not tried (`review_store/cred.rs:1068-1073`). Unknown value: warning + `auto`. |
-| `gh_user` | string | none | Which `gh` account must answer, for the `gh-cli` rung (`crates/kb-code-server/src/config.rs:1467`; `review_store/cred.rs:545-554`). Setting it **binds the store to that account**: with a pinned `gh_user` or a recorded `cred_account`, any gh-cli failure — logged out, `gh` missing, keyring locked, `gh` too old — **stops the ladder** rather than falling through to `token_file`/`anonymous`/`inherit`, which would silently swap the identity the store fetches as (`review_store/cred.rs:1037-1054`). A different account answering later is a typed `credential-account-mismatch` (`review_store/cred.rs:118-125`, `review_store/cred.rs:563-583`). |
-| `token_file` | string (path) | none | An owner-only token file for the `token` rung; `~` is expanded (`crates/kb-code-server/src/config.rs:1469`; `review_store/settings.rs:265-269`). **Read on the `token` rung AND on rung 4 of the `auto` ladder** — the latter whenever `token_file` is configured, the remote has an https form, and no `gh_user` is pinned and no account is recorded. That is the DEFAULT posture (neither `gh_user` nor a recorded `cred_account` is set unless you set them), so configuring `token_file` alone and leaving `credential = "auto"` DOES open the file on every fetch. Only if the file is owner-only — mode `0600`/`0400`, the same rule as `[github] token_file`; anything group- or world-readable is refused unread (`review_store/cred.rs:919-925`). |
-| `default_branch` | string | none | Pins the project's default branch (`crates/kb-code-server/src/config.rs:1470`). Read as the first rung of the default-branch ladder, ahead of the store's cached forge symref and its `refs/remotes/base/*` candidates; when it is set the forge `ls-remote --symref` probe is skipped entirely (`review_base/capture.rs:1012-1031`, `review_base.rs:687-723`). Also the documented fix for the `default-branch-guessed` / ambiguous-default refusals (`review_base.rs:704-723`). |
-| `forge` | enum | `auto` | `auto \| github \| gitlab \| gitea \| forgejo \| bitbucket-server \| none` (`crates/kb-code-server/src/config.rs:1472`; `review_store/settings.rs:50-61`). Unknown value: warning + `auto`. `auto` is resolved against the store key's host and detects **only** `github.com`, `gitlab.com` and `codeberg.org` (→ `forgejo`); every other host is *unknown* and must be named with `forge = …` (`review_store/settings.rs:98-109`). **GitHub is the only forge verified in this build** (`review_store/settings.rs:111-114`). |
+| `credential` | enum | `auto` | `auto \| gh-cli \| deploy-key \| token \| anonymous \| inherit \| none` (`crates/kb-code-server/src/config.rs:1532`; `review_store/cred.rs:706-717`). A pinned rung that fails is an error, never a fall-through. `deploy-key` **parses but is refused at resolve time in this build** — "deploy keys are Phase 2" (`review_store/cred.rs:985-989`); under `auto` that rung is recorded as skipped, not tried (`review_store/cred.rs:1068-1073`). Unknown value: warning + `auto`. |
+| `gh_user` | string | none | Which `gh` account must answer, for the `gh-cli` rung (`crates/kb-code-server/src/config.rs:1534`; `review_store/cred.rs:545-554`). Setting it **binds the store to that account**: with a pinned `gh_user` or a recorded `cred_account`, any gh-cli failure — logged out, `gh` missing, keyring locked, `gh` too old — **stops the ladder** rather than falling through to `token_file`/`anonymous`/`inherit`, which would silently swap the identity the store fetches as (`review_store/cred.rs:1037-1054`). A different account answering later is a typed `credential-account-mismatch` (`review_store/cred.rs:118-125`, `review_store/cred.rs:563-583`). |
+| `token_file` | string (path) | none | An owner-only token file for the `token` rung; `~` is expanded (`crates/kb-code-server/src/config.rs:1536`; `review_store/settings.rs:265-269`). **Read on the `token` rung AND on rung 4 of the `auto` ladder** — the latter whenever `token_file` is configured, the remote has an https form, and no `gh_user` is pinned and no account is recorded. That is the DEFAULT posture (neither `gh_user` nor a recorded `cred_account` is set unless you set them), so configuring `token_file` alone and leaving `credential = "auto"` DOES open the file on every fetch. Only if the file is owner-only — mode `0600`/`0400`, the same rule as `[github] token_file`; anything group- or world-readable is refused unread (`review_store/cred.rs:919-925`). |
+| `default_branch` | string | none | Pins the project's default branch (`crates/kb-code-server/src/config.rs:1537`). Read as the first rung of the default-branch ladder, ahead of the store's cached forge symref and its `refs/remotes/base/*` candidates; when it is set the forge `ls-remote --symref` probe is skipped entirely (`review_base/capture.rs:1012-1031`, `review_base.rs:687-723`). Also the documented fix for the `default-branch-guessed` / ambiguous-default refusals (`review_base.rs:704-723`). |
+| `forge` | enum | `auto` | `auto \| github \| gitlab \| gitea \| forgejo \| bitbucket-server \| none` (`crates/kb-code-server/src/config.rs:1539`; `review_store/settings.rs:50-61`). Unknown value: warning + `auto`. `auto` is resolved against the store key's host and detects **only** `github.com`, `gitlab.com` and `codeberg.org` (→ `forgejo`); every other host is *unknown* and must be named with `forge = …` (`review_store/settings.rs:98-109`). **GitHub is the only forge verified in this build** (`review_store/settings.rs:111-114`). |
 
 ```toml
 [review]
@@ -1893,7 +1961,7 @@ written after one of those headers is read as a key of that subtable and the
   mispermissioned file leaks nothing — it just never produces a credential.
 - **The `[[repos]]` dependency.** `name` is a `[[repos]]` name, so
   `[[review.repos]]` only has meaning next to a `[[repos]]` table of
-  `{ name, path }` entries (`crates/kb-code-server/src/config.rs:431-435`) — this file cross-references
+  `{ name, path }` entries (`crates/kb-code-server/src/config.rs:498-502`) — this file cross-references
   `[[repos]]` but does not document it. A `[[review.repos]]` entry that names
   nothing configured is ignored, so a typo in a repo name degrades to "no
   store settings for that repo", not to a boot failure.
@@ -1994,12 +2062,23 @@ matching provider instead of one.
 ### `[server]` — V70-A2 hardening keys
 
 `addr` is the pre-existing listen address. V70-A2 ("local-daemon
-hardening," the v7 security critique's SEC-02/SEC-15) adds two keys.
+hardening," the v7 security critique's SEC-02/SEC-15) adds `hostnames` and
+`git_fanout`; the other `git_` keys limit what one git command may take.
 
 | key | type | default | meaning |
 |---|---|---|---|
 | `hostnames` | [string] | `[]` | Non-loopback `Host:` values this daemon answers to, beside the always-allowed loopback forms (`localhost`, `127.0.0.1`, `[::1]`, `::1`, any port). |
-| `git_fanout` | int | `4` | Permits on the daemon-wide git-subprocess semaphore (merge-check, the branches ahead/behind loop). `0` is coerced to `1`. |
+| `git_fanout` | int | `4` | Expensive git reads (blame, a log, a diff of many files, a merge check) that all pages together run at once. `0` is coerced to `1`. |
+| `git_timeout_secs` | int | `120` | Seconds one git read of a page may run, and may wait for its turn. After that the page answers `504` or `503`. At least `5`. |
+| `git_background_timeout_secs` | int | `1800` | Seconds one git command of background work (the index, the live mirror, the history walks, a review job) may run, and one that changes a clone. At least `60`, and never less than `git_timeout_secs`. |
+| `git_output_max_mib` | int | `32` | MiB one git read of a page may print. More is a `413`, never a shortened answer. Between `1` and `1024`. |
+
+**When to change the git limits.** Raise `git_timeout_secs` if pages of a very
+large repository answer `504` on a host that is only slow. Lower `git_fanout`
+if page loads make the disk busy; raise it on a fast disk with many readers.
+Every page may hold `git_output_max_mib` in memory a few times over, so keep
+it small in a container with little memory. What happens at a limit is in
+[kb-code.md](kb-code.md#limits-on-git).
 
 **`hostnames` and the DNS-rebinding gate.** kb-code's `Host` allowlist is
 enforced **unconditionally for a loopback peer** (the raw TCP peer - a
@@ -2024,6 +2103,9 @@ hostnames = ["kbc.example.com"]
 Origins are checked against the same allowlist (plus the request's own
 `Host`, plus every `[doclens] origins` entry) — an absent `Origin` passes,
 matching kb's own `origin_allowlist` rule for curl/CLI/in-process callers.
+The exception is a request that the browser marks as loaded by a page of
+another site (`Sec-Fetch-Site: cross-site`), such as an image: it is refused.
+A link from another site still opens.
 Full admission table: `crates/kb-code-server/src/security/origin.rs`.
 
 The kb reader's Code chip (hint-first, upgraded by kb-code's doc-lens reads) needs

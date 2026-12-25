@@ -7,9 +7,8 @@ import { act, cleanup, fireEvent, render as rtlRender, screen, within } from "@t
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactElement, ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
-import type { TermRow } from "../../api/terms";
 import type { RunState, TermActivity } from "../hub/runState";
-import type { HubRow } from "../hub/termHub";
+import type { HubRow, WholeTermRow } from "../hub/termHub";
 
 type Reply = { text: string; truncated: boolean };
 
@@ -66,7 +65,7 @@ const render = (ui: ReactElement) => rtlRender(ui, { wrapper: Shell });
 
 function mkRow(
   id: string,
-  o: { term?: Partial<TermRow>; run?: RunState; title?: string; activity?: Partial<TermActivity> } = {},
+  o: { term?: Partial<WholeTermRow>; run?: RunState; title?: string; activity?: Partial<TermActivity> } = {},
 ): HubRow {
   const run = o.run ?? "working";
   return {

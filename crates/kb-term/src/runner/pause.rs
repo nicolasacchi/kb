@@ -6,7 +6,9 @@
 //!
 //! 1. **Guards.** The host-side half of "idle" is re-verified atomically,
 //!    twice, [`PauseGuards::sample_gap_secs`] apart: no viewer or stream
-//!    attached, no client input inside the quiet window, the unit's CPU
+//!    attached (the idle close, [`Runner::close_idle_viewers`], removes the
+//!    viewers nobody types through, so a key sent from the web long ago does
+//!    not veto), no client input inside the quiet window, the unit's CPU
 //!    growth under the ceiling, the pane's foreground command is the
 //!    harness (and the window has one pane), and the input line holds no
 //!    typed text. A guard that fails, or cannot be measured, answers a typed
@@ -906,6 +908,46 @@ exit 0
         pause_session(&host.runner, "abcd1234", args(manual))
             .await
             .expect("manual pause may proceed with a viewer");
+    }
+
+    /// The web relay's own viewer vetoes a pause only while it is in use: the
+    /// idle close takes it away and the terminal can be paused.
+    #[tokio::test]
+    async fn a_web_viewer_nobody_types_through_stops_vetoing_the_pause() {
+        let host = Host::new(&quiet_facts());
+        host.runner
+            .viewer_open("abcd1234", "spa", 120, 40)
+            .await
+            .unwrap();
+        let err = pause_session(&host.runner, "abcd1234", args(guards()))
+            .await
+            .expect_err("the viewer was just opened");
+        assert_eq!(err.code(), "aborted:viewer");
+        crate::viewer::pass_time(crate::viewer::IDLE_CLOSE_AFTER).await;
+        host.runner.close_idle_viewers().await;
+        pause_session(&host.runner, "abcd1234", args(guards()))
+            .await
+            .expect("nobody is attached any more");
+    }
+
+    /// A first key that comes while the guards run waits for the terminal's
+    /// lock. The pause goes through, and that key attaches no client to the
+    /// holder that is gone.
+    #[tokio::test]
+    async fn a_key_that_waited_out_a_pause_opens_no_client() {
+        let host = Host::new(&quiet_facts());
+        // The pause is polled first, so it holds the lock.
+        let (paused, opened) = tokio::join!(
+            biased;
+            pause_session(&host.runner, "abcd1234", args(guards())),
+            host.runner
+                .stream_viewer_open("abcd1234", "ws-viewer0001", 120, 40),
+        );
+        paused.expect("nobody was attached");
+        assert_eq!(opened.unwrap_err().code(), "no-session");
+        assert_eq!(host.runner.viewer_count("abcd1234").await, 0);
+        let calls = host.calls();
+        assert!(!calls.contains("attach-session"), "{calls}");
     }
 
     /// An oomd-style record written first is never overwritten and the pause

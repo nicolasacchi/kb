@@ -6,7 +6,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import SessionPage, { ChildrenSection } from "./sessionPage";
 import type { SessionDetail } from "../api/sessions";
 
@@ -262,15 +262,21 @@ function mockFetch(opts: {
   });
 }
 
-function renderPage() {
+function Reader() {
+  const at = useLocation();
+  return <output data-testid="reader">{at.pathname + at.search}</output>;
+}
+
+function renderPage(hash = "") {
   const qc = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
   return render(
     <QueryClientProvider client={qc}>
-      <MemoryRouter initialEntries={[`/sessions/${SID}`]}>
+      <MemoryRouter initialEntries={[`/sessions/${SID}${hash}`]}>
         <Routes>
           <Route path="/sessions/:sid" element={<SessionPage />} />
+          <Route path="/a/:kb/*" element={<Reader />} />
         </Routes>
       </MemoryRouter>
     </QueryClientProvider>,
@@ -280,16 +286,18 @@ function renderPage() {
 afterEach(cleanup);
 
 describe("SessionPage", () => {
+  it("an address that names a turn opens the transcript at that turn", async () => {
+    vi.stubGlobal("fetch", mockFetch({ card: fullCard() }));
+    renderPage("#t-0a1b2c3d4e5f");
+    expect((await screen.findByTestId("reader")).textContent).toBe("/a/demo/transcript.html?turn=t-0a1b2c3d4e5f");
+  });
   it("renders every section in the spec-3 order", async () => {
     vi.stubGlobal("fetch", mockFetch({ card: fullCard() }));
     const { container } = renderPage();
     await waitFor(() =>
       expect(screen.getByTestId("session-sec-outcome")).toBeTruthy(),
     );
-    // T21: the Images section rides a lazy chunk; wait for it to mount.
-    await waitFor(() =>
-      expect(screen.getByTestId("session-sec-images")).toBeTruthy(),
-    );
+    // Every heading is there from the first render: a late one would move those below it under a finger.
     const ids = [...container.querySelectorAll('[data-testid^="session-sec-"]')].map(
       (el) => el.getAttribute("data-testid"),
     );
@@ -880,12 +888,28 @@ function renderLiveOnly(entry = `/sessions/${SID}`) {
 }
 
 describe("SessionPage — live-only card (FUWEBOPEN)", () => {
+  it("says that the agent no longer saves the session", async () => {
+    const live = {
+      available: true,
+      state: "waiting",
+      holder: "human",
+      since_secs: 12,
+      blocked: false,
+      save: { state: "behind", since: 1_800_000_000, copy: false },
+    };
+    vi.stubGlobal("fetch", mockFetch({ card: liveOnlyCard({ live }) }));
+    renderLiveOnly();
+    await waitFor(() => expect(screen.getByTestId("session-unsaved")).toBeTruthy());
+    expect(screen.getByTestId("session-unsaved").textContent).toContain("kb has no copy");
+  });
+
   it("renders the header, the pending caption, the Terminal and Resume sections, and nothing capture-backed", async () => {
     const f = mockFetch({ card: liveOnlyCard() });
     vi.stubGlobal("fetch", f);
     const { container, qc } = renderLiveOnly();
     await waitFor(() => expect(screen.getByTestId("session-capture-pending")).toBeTruthy());
     expect(screen.getByTestId("session-live-state").textContent).toContain("waiting");
+    expect(screen.queryByTestId("session-unsaved")).toBeNull();
     expect(screen.getByTestId("session-sec-terminal")).toBeTruthy();
     expect(screen.getByTestId("kb-terminal-slot")).toBeTruthy();
     const ids = [...container.querySelectorAll('[data-testid^="session-sec-"]')].map((el) =>

@@ -25,6 +25,7 @@ pub const RESERVED_KB_NAMES: &[&str] = &[
     "runs",
     "slates",
     "state-instance",
+    "term-pauses",
     "term-prompts",
 ];
 
@@ -295,12 +296,37 @@ impl KbPaths {
         self.state.join("term-launches.json")
     }
 
+    /// `<state>/term-push.json` — the devices that get push messages from the
+    /// terminals, with the key that signs them (`kb-term-push/1`). A secret:
+    /// never packed into a backup.
+    pub fn term_push_file(&self) -> PathBuf {
+        self.state.join("term-push.json")
+    }
+
     /// `<state>/dispatch/` — the `kb-dispatch/1` ledger directory (kbt2
     /// DISP11): one daemon-wide ledger plus its rotated archives, outside
     /// every kb's state dir and source root, so `kb reset` and the indexer
     /// never touch it.
     pub fn dispatch_dir(&self) -> PathBuf {
         self.state.join("dispatch")
+    }
+
+    /// `<state>/term-pauses/` — the `kb-term-pauses/1` ledger directory
+    /// (BPH-S2): one daemon-wide ledger of pause, resume, keep and ended
+    /// facts for terminals, outside every kb's state dir and source root.
+    pub fn term_pauses_dir(&self) -> PathBuf {
+        self.state.join("term-pauses")
+    }
+
+    /// `<state>/term-pauses/ledger.jsonl` — the current generation.
+    pub fn term_pauses_ledger_file(&self) -> PathBuf {
+        self.term_pauses_dir().join("ledger.jsonl")
+    }
+
+    /// `<state>/term-pauses/ledger.<gen>.jsonl` — a rotated generation.
+    pub fn term_pauses_archive_file(&self, generation: u32) -> PathBuf {
+        self.term_pauses_dir()
+            .join(format!("ledger.{generation}.jsonl"))
     }
 
     /// `<state>/guest/` — the guest tier's daemon-wide state (GCONF): the
@@ -538,7 +564,16 @@ impl KbPaths {
                 Daemon,
                 Persistent(Copy),
             ),
+            // Not packed: whoever has it can send notifications to the
+            // operator's devices. After a restore a device registers again.
+            member("term-push.json", self.term_push_file(), Daemon, Regenerable),
             member("dispatch", self.dispatch_dir(), Daemon, Persistent(Copy)),
+            member(
+                "term-pauses",
+                self.term_pauses_dir(),
+                Daemon,
+                Persistent(Copy),
+            ),
             member("guest", self.guest_dir(), Daemon, Persistent(Copy)),
             // The access log: an operational audit window. Kept across
             // restarts (nothing deletes it), never packed, never an input of
@@ -1173,6 +1208,30 @@ mod tests {
         assert_eq!(m.path, paths.dispatch_dir());
         assert!(!paths.dispatch_dir().starts_with(paths.kb_state(&kb)));
         assert!(!paths.dispatch_dir().starts_with(tmp.path().join("corpus")));
+    }
+
+    #[test]
+    fn term_pauses_member_is_daemon_persistent_and_outside_every_kb_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = KbPaths::rooted_at(tmp.path(), "smoke");
+        let kb = KbName::new("canon").unwrap();
+        assert_eq!(
+            paths.term_pauses_ledger_file(),
+            tmp.path().join("state/smoke/term-pauses/ledger.jsonl")
+        );
+        assert_eq!(
+            paths.term_pauses_archive_file(2),
+            tmp.path().join("state/smoke/term-pauses/ledger.2.jsonl")
+        );
+        let members = paths.state_members(&kb);
+        let m = members
+            .iter()
+            .find(|m| m.name == "term-pauses")
+            .expect("term-pauses must be registered");
+        assert_eq!(m.scope, StateScope::Daemon);
+        assert!(m.is_persistent());
+        assert_eq!(m.path, paths.term_pauses_dir());
+        assert!(!paths.term_pauses_dir().starts_with(paths.kb_state(&kb)));
     }
 
     #[test]

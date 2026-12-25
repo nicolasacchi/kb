@@ -19,7 +19,7 @@ import { useLiveSessions } from "../../hooks/useLiveSessions";
 import { ChoiceBar } from "./ChoiceBar";
 import { Composer } from "./Composer";
 import type { Drive } from "./driveApi";
-import { ownerClass, trustedOwner } from "../gridOwner";
+import { trustedOwner, webOwns } from "../gridOwner";
 import { releaseGrid, takeGrid, type GridCtx } from "../takeGrid";
 import { fitDims, type PhoneMeasure } from "./fitPhone";
 import { useDirectInput } from "./directInput";
@@ -211,7 +211,7 @@ export function DriveDock(props: DriveDockProps) {
 
   // PHUI-TERM: the More sheet's Fit to phone / Release grid rows run the very same handlers; Release is
   // offered only while the web owns the grid and the owner is known (the old head row's rule).
-  const canRelease = ownerKnown && ownerClass(vouched) === "web";
+  const canRelease = ownerKnown && webOwns(vouched);
   useRegisterGridActions(
     () => void fit(),
     canRelease ? () => void release() : null,

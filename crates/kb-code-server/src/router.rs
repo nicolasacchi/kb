@@ -873,7 +873,7 @@ pub fn build_router(state: SharedState, auth: Arc<AuthConfig>) -> Router {
         // V72-J1 (D8) — `comments/1`: the comment index. Ordinary
         // `auth_bearer` READS of already-indexed metadata plus, for the
         // `doc` lane, a bounded `git blame` behind the daemon-wide
-        // `git_fanout` semaphore — strictly less than `GET /api/blame`
+        // `git_fanout` places — strictly less than `GET /api/blame`
         // already serves, and nothing here mutates. `/todos` above is now
         // a FILTERED VIEW over the same table (there is exactly one
         // scanner over these lines); `crate::comments::V72_J1_ROUTES`
@@ -1787,6 +1787,12 @@ pub fn build_router(state: SharedState, auth: Arc<AuthConfig>) -> Router {
         .merge(review_remote)
         .merge(doclens_read)
         .merge(doclens_pin)
+        // Innermost, so a refused request never gets here and the audit row
+        // carries the status the client saw.
+        .layer(from_fn_with_state(
+            state.clone(),
+            crate::exec::request_scope,
+        ))
         .layer(from_fn_with_state(
             state.clone(),
             security::audit::audit_mutations,
