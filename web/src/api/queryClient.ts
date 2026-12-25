@@ -828,6 +828,11 @@ export function startSseInvalidationBridge(): () => void {
   on("term.commands", () => invalidate(["term", "commands"]));
   // The operator's saved launches changed (payload is the rev only).
   on("term.launches", () => invalidate(["term", "launches"]));
+  // A session was looked at on some device (payload is the rev only). The page that said so has that list already.
+  on("term.looked", (p) => {
+    const known = queryClient.getQueryData<{ rev: number }>(["term", "looked"]);
+    if (known === undefined || known.rev !== p.rev) invalidate(["term", "looked"]);
+  });
   // PQUI — a project's prompt queue changed (payload {project, rev}), or what a
   // message marked "send when done" waits for (the same rev). Any rev
   // change, a drop back to 0 included, is a reload: invalidation never compares

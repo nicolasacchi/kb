@@ -3713,7 +3713,7 @@ GET    /api/terms/{id}/ws                    SPA-only terminal byte
                                             session is bound to the
                                             terminal (never per
                                             beat).
-                                            Three more kinds, all
+                                            Four more kinds, all
                                             payload-minimal and one per
                                             durable mutation:
                                             `term.prompts`
@@ -3723,10 +3723,12 @@ GET    /api/terms/{id}/ws                    SPA-only terminal byte
                                             reason, `rev` unchanged),
                                             `term.commands` `{rev}` (the
                                             command catalogue overlay
-                                            changed) and
+                                            changed),
                                             `term.launches` `{rev}` (the
-                                            saved launches changed).
-                                            None carries prompt,
+                                            saved launches changed) and
+                                            `term.looked` `{rev}` (a
+                                            session was looked at on some
+                                            device). None carries prompt,
                                             catalogue or launch text;
                                             clients refetch.
                                             Error table: unreachable or
@@ -5425,6 +5427,32 @@ DELETE /api/term-launches/{id}              remove one, answer the list;
                                             500 `launches-corrupt` (`launches-io`
                                             when it cannot be read or written)
                                             on every route [terminal]
+GET    /api/term-looked                     when each session was last looked at,
+                                            on any device: {rev, looks:[{session,
+                                            at, turn}]} + ETag "<rev>", oldest
+                                            first, the newest 200. `at` is epoch
+                                            milliseconds, `turn` the newest turn
+                                            the conversation showed (`null`: the
+                                            terminal's own screen was looked at).
+                                            One 0600 file (`kb-term-looked/1`),
+                                            packed by backup [terminal]
+POST   /api/term-looked                     {looks?:[{session, at, turn}],
+                                            undo?:[{session, at, was}]}, at most
+                                            200 of each: the list as it is then.
+                                            The newest look of a session wins, in
+                                            whatever order they come, so there is
+                                            no If-Match; one more than five
+                                            minutes in the future counts as now.
+                                            `undo` takes a look back: while the
+                                            session's look is still the one of
+                                            `at`, it is `was` again (`null`: it
+                                            had none). A bad id or time refuses
+                                            the whole request, 400 `bad-look`; a
+                                            write that changes nothing bumps and
+                                            emits nothing. A file with an unknown
+                                            schema is left untouched: 500
+                                            `looked-corrupt` (`looked-io` when it
+                                            cannot be read or written) [terminal]
 GET    /api/term-push                       {public_key, devices:[{id, name,
                                             finished, created_unix}]}: what a
                                             browser subscribes with (made at the

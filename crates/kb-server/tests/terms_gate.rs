@@ -3461,6 +3461,138 @@ async fn term_launches_if_match_flow_and_bounds_over_http() {
     );
 }
 
+// ---------------------------------------------------------------------------
+// When each session was last looked at — `/api/term-looked`. Same gate; the
+// newest look wins, and the runner is never dialled.
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn term_looked_has_the_gate_of_the_tier() {
+    let url = |addr| format!("{}/api/term-looked", base_url(addr));
+    let body = "{\"looks\":[{\"session\":\"s-1\",\"at\":5,\"turn\":null}]}";
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path(), Default::default());
+    let c = client();
+
+    let (off, addr) = boot(TerminalSection::default(), &fake, false).await;
+    for req in [c.get(url(addr)), c.post(url(addr)).body(body)] {
+        let req = req
+            .header("Origin", origin_header(addr))
+            .header("x-kb-intent", "terminal");
+        let (status, text) = body_text(req.send().await.unwrap()).await;
+        assert_eq!((status, text.as_str()), (404, ""));
+    }
+    assert!(find_file(off.path(), "term-looked.json").is_none());
+
+    for (bearer, urn) in [
+        (false, "terminal-intent-required"),
+        (true, "terminal-token-refused"),
+    ] {
+        let (on, addr) = boot(enabled_terminal(), &fake, bearer).await;
+        for req in [c.get(url(addr)), c.post(url(addr)).body(body)] {
+            let mut req = req.header("Origin", origin_header(addr));
+            if bearer {
+                req = req
+                    .header("x-kb-intent", "terminal")
+                    .header("Authorization", format!("Bearer {FIXTURE_TOKEN}"));
+            }
+            let (status, text) = body_text(req.send().await.unwrap()).await;
+            assert_eq!(status, 403, "{urn}: {text}");
+            assert_problem(&text, urn);
+        }
+        assert!(find_file(on.path(), "term-looked.json").is_none());
+    }
+    assert_eq!(fake.conns.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn a_look_on_one_device_is_in_the_list_of_the_other_and_can_be_taken_back() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path(), Default::default());
+    let (_tmp, addr) = boot(enabled_terminal(), &fake, false).await;
+    let c = client();
+    let url = format!("{}/api/term-looked", base_url(addr));
+    let post = |body: serde_json::Value| {
+        c.post(&url)
+            .header("Origin", origin_header(addr))
+            .header("x-kb-intent", "terminal")
+            .header("Content-Type", "application/json")
+            .body(body.to_string())
+            .send()
+    };
+    let look = |at: i64| serde_json::json!({"session": "s-1", "at": at, "turn": "t-0a1b2c"});
+    let mut stream = c
+        .get(format!("{}/api/events?types=term.looked", base_url(addr)))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stream.status().as_u16(), 200);
+
+    for (body, rev, at) in [
+        (serde_json::json!({"looks": [look(20)]}), 1, 20),
+        // Older than the one that is kept: nothing changes.
+        (serde_json::json!({"looks": [look(10)]}), 1, 20),
+        (serde_json::json!({"looks": [look(30)]}), 2, 30),
+        (
+            serde_json::json!({"undo": [{"session": "s-1", "at": 30, "was": look(20)}]}),
+            3,
+            20,
+        ),
+    ] {
+        let resp = post(body.clone()).await.unwrap();
+        assert_eq!(resp.status().as_u16(), 200, "{body}");
+        let v: serde_json::Value = resp.json().await.unwrap();
+        assert_eq!(v, serde_json::json!({"rev": rev, "looks": [look(at)]}));
+    }
+    let list: serde_json::Value = c
+        .get(&url)
+        .header("x-kb-intent", "terminal")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(list, serde_json::json!({"rev": 3, "looks": [look(20)]}));
+
+    for body in [
+        serde_json::json!({"looks": [{"session": "s 1", "at": 5, "turn": null}]}),
+        serde_json::json!({"looks": [{"session": "s-1", "at": 5, "turn": "some words"}]}),
+        serde_json::json!({"looks": [{"session": "s-1", "at": 0, "turn": null}]}),
+    ] {
+        let (status, text) = body_text(post(body.clone()).await.unwrap()).await;
+        assert_eq!(status, 400, "{body}");
+        assert_problem(&text, "bad-look");
+        assert!(!text.contains("words"));
+    }
+
+    // One event per change, with the revision only.
+    let mut raw = String::new();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !(raw.contains("\"rev\":3") && raw.ends_with("\n\n")) {
+        match tokio::time::timeout_at(deadline, stream.chunk()).await {
+            Ok(Ok(Some(b))) => raw.push_str(&String::from_utf8_lossy(&b)),
+            other => panic!("the stream ended early ({other:?}): {raw}"),
+        }
+    }
+    let payloads: Vec<serde_json::Value> = raw
+        .lines()
+        .filter_map(|line| line.strip_prefix("data:"))
+        .filter_map(|data| serde_json::from_str::<serde_json::Value>(data.trim()).ok())
+        .map(|event| event["payload"].clone())
+        .filter(|payload| payload["rev"].is_number())
+        .collect();
+    assert_eq!(
+        payloads,
+        [
+            serde_json::json!({"rev": 1}),
+            serde_json::json!({"rev": 2}),
+            serde_json::json!({"rev": 3})
+        ]
+    );
+    assert_eq!(fake.conns.load(Ordering::SeqCst), 0);
+}
+
 /// One SSE frame per durable mutation, `{rev}` only; a 412 and a no-op PATCH
 /// emit nothing.
 #[tokio::test]
