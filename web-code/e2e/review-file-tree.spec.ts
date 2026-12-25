@@ -62,8 +62,9 @@ test.describe("review file tree (V76-R2b)", () => {
     const map = page.locator("[data-kbc-rdiff-map]");
     await expect(map).toBeVisible({ timeout: 10_000 });
 
-    await expect(page.locator("[data-kbc-rdiff-map-folder='app']")).toBeVisible();
-    await expect(page.locator("[data-kbc-rdiff-map-folder='app/models']")).toBeVisible();
+    // `app` holds nothing but `models`, so the two are one row.
+    await expect(page.locator("[data-kbc-rdiff-map-folder='app/models']")).toContainText("app/models");
+    await expect(page.locator("[data-kbc-rdiff-map-folder='app']")).toHaveCount(0);
     await expect(page.locator(`[data-kbc-rdiff-map-row="${ADDED}"]`)).toBeVisible();
     await expect(page.locator('[data-kbc-file-kind="ruby"]')).toBeVisible();
     await expect(page.locator('[data-kbc-file-kind="rust"]').first()).toBeVisible();

@@ -6,14 +6,13 @@ import { Icon } from "@kb/ui/icons";
 export default function CmdkCodeRow({
   href,
   query,
-  active,
-  onHover,
+  row,
   onOpen,
 }: {
   href: string;
   query: string;
-  active: boolean;
-  onHover: () => void;
+  /** The palette's own row attributes (id, position, selected). */
+  row: { role: "option"; id: string; "aria-selected": boolean; "data-cmdk-row": number; tabIndex: number };
   onOpen: () => void;
 }) {
   return (
@@ -21,11 +20,9 @@ export default function CmdkCodeRow({
       href={href}
       target="_blank"
       rel="noopener noreferrer"
-      role="option"
-      aria-selected={active}
+      {...row}
       data-cmdk-code
-      className={`cmdk__hit cmdk__hit--code ${active ? "is-active" : ""}`}
-      onMouseEnter={onHover}
+      className={`cmdk__hit cmdk__hit--code ${row["aria-selected"] ? "is-active" : ""}`}
       onClick={(e) => {
         if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
         onOpen();

@@ -23,7 +23,7 @@ test.describe("Library card action cluster (keyboard)", () => {
     // nothing is hovered, focused or under the cursor yet: every cluster is transparent
     for (const c of await cluster.all()) expect(await opacity(c)).toBe(0);
 
-    // j moves the roving cursor onto a card (a few presses at most; the first may only arm it)
+    // j moves the roving cursor onto a card (the first press puts it on the first card in sight)
     for (let i = 0; i < 4 && (await page.locator('[data-kb-cursor="true"]').count()) === 0; i++) {
       await page.keyboard.press("j");
     }
@@ -33,7 +33,7 @@ test.describe("Library card action cluster (keyboard)", () => {
     // the three actions are all there, in the one cluster
     await expect(cursor.locator(".kb-card__actions .kb-card__action")).toHaveCount(3);
     // a card that is not the cursor stays hidden
-    const others = page.locator('[role="option"]:not([data-kb-cursor]) .kb-card__actions');
+    const others = page.locator('[role="listitem"]:not([data-kb-cursor]) .kb-card__actions');
     expect(await others.count()).toBeGreaterThan(0);
     expect(await opacity(others.first())).toBe(0);
   });
@@ -44,11 +44,14 @@ test.describe("Library card action cluster (keyboard)", () => {
     const first = page.locator(".kb-card").first();
     await first.locator(".kb-card__link").focus();
     await expect.poll(() => opacity(first.locator(".kb-card__actions"))).toBe(1);
-    // the next Tab lands on the NEXT card's first action (the buttons stay tab stops while transparent) and reveals it
+    // the actions stand before the link, and stay tab stops while transparent: Shift+Tab reaches them
+    await page.keyboard.press("Shift+Tab");
+    await expect(first.locator(".kb-card__action:focus")).toHaveCount(1);
+    await expect.poll(() => opacity(first.locator(".kb-card__actions"))).toBe(1);
+    // the grid is ONE tab stop: Tab from the link leaves it instead of walking every card
+    await first.locator(".kb-card__link").focus();
     await page.keyboard.press("Tab");
-    const focused = page.locator(".kb-card__action:focus");
-    await expect(focused).toHaveCount(1);
-    await expect.poll(() => opacity(focused.locator("xpath=.."))).toBe(1);
+    await expect(page.locator(".virtual-grid :focus")).toHaveCount(0);
     // the first card, now unfocused and unhovered, is quiet again
     await expect.poll(() => opacity(first.locator(".kb-card__actions"))).toBe(0);
   });

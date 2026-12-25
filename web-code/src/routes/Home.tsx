@@ -1,10 +1,11 @@
-import { StateCard } from "@kb/ui/StateCard";
+import { LoadingRows } from "@kb/ui/LoadingRows";
 import { Link } from "react-router";
 import DaemonStatus from "../components/home/DaemonStatus";
 import HomeContinue from "../components/home/HomeContinue";
 import HomeNeedsYou from "../components/home/HomeNeedsYou";
 import RepoCard from "../components/home/RepoCard";
 import EmptyState from "../components/EmptyState";
+import LoadFailed from "../components/LoadFailed";
 import MetaLine from "../components/MetaLine";
 import PageHeader from "../components/PageHeader";
 import IconLink from "../components/IconLink";
@@ -13,6 +14,7 @@ import { AttentionMark } from "@kb/ui/AttentionMark";
 import { useInboxAttention } from "../hooks/useInboxAttention";
 import { useIsMobile } from "../hooks/useIsMobile";
 import { useRepos } from "../hooks/useRepos";
+import { formatCount } from "../lib/format";
 import "../styles/home.css";
 
 /// OL-C7 — Home is a place, not a status page. Top to bottom: where you were
@@ -30,10 +32,9 @@ export default function Home() {
     (acc, r) => ({ files: acc.files + r.file_count, symbols: acc.symbols + r.symbol_count }),
     { files: 0, symbols: 0 },
   );
-  const showTotals = !repos.isLoading && !repos.error && list.length > 0;
 
   return (
-    <div className="kbc-home" id="main">
+    <main className="kbc-home" id="main">
       <PageHeader
         title="kb-code"
         // PH2-CSHELL — a phone has no ⌘K: the lede is not rendered there (TSX,
@@ -75,11 +76,15 @@ export default function Home() {
       <MetaLine
         className="kbc-home__meta"
         items={[
-          showTotals && (
+          list.length > 0 ? (
             <span data-kbc-home-summary>
-              {list.length} repo{list.length === 1 ? "" : "s"} · {totals.files} file
-              {totals.files === 1 ? "" : "s"} · {totals.symbols} symbol{totals.symbols === 1 ? "" : "s"}
+              {list.length} repo{list.length === 1 ? "" : "s"} · {formatCount(totals.files)} file
+              {totals.files === 1 ? "" : "s"} · {formatCount(totals.symbols)} symbol
+              {totals.symbols === 1 ? "" : "s"}
             </span>
+          ) : (
+            // Holds the line, so the sections below do not drop when it fills.
+            repos.isLoading && <span aria-hidden="true">{"\u00a0"}</span>
           ),
         ]}
       />
@@ -90,25 +95,27 @@ export default function Home() {
       </div>
 
       <div className="kbc-home__section kbc-home__section--repos">
-        <h2 className="kbc-home__label">Repos</h2>
-        {catchingUp.length > 0 && (
-          <StateCard
-            kind="degraded"
-            title="Indexing the mirror…"
-            reason={`Still indexing ${catchingUp.join(", ")}. Search results may be incomplete until it settles.`}
+        <div className="kbc-home__labelrow">
+          <h2 className="kbc-home__label">Repos</h2>
+          {/* Normal work, not a fault: a sentence beside the title, no warning card. */}
+          {catchingUp.length > 0 && (
+            <span className="kbc-home__catching" role="status" data-kbc-home-catching-up>
+              Still indexing {catchingUp.join(", ")}. Until it is done a search may miss a file.
+            </span>
+          )}
+        </div>
+        {repos.error && (
+          <LoadFailed
+            what="the repos"
+            error={repos.error}
+            onRetry={() => void repos.refetch()}
+            stale={repos.data !== undefined}
             headingLevel={3}
           />
         )}
         {repos.isLoading ? (
-          <StateCard kind="loading" title="Loading repos…" />
-        ) : repos.error ? (
-          <StateCard
-            kind="degraded"
-            title="Couldn't load repos."
-            reason={(repos.error as Error).message}
-            headingLevel={3}
-          />
-        ) : list.length === 0 ? (
+          <LoadingRows rows={1} rowHeight="240px" label="Loading repos" />
+        ) : !repos.data ? null : list.length === 0 ? (
           <EmptyState
             icon={<Icon.Folder />}
             title="No repos configured"
@@ -128,6 +135,6 @@ export default function Home() {
       </div>
 
       {list.length > 0 && <DaemonStatus />}
-    </div>
+    </main>
   );
 }

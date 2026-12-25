@@ -32,6 +32,13 @@
     /* The icon cells are 4px taller than the old text buttons; the tighter
        top margin pays it back so a column never grows. */
     margin-top: 2px;
+    container-type: inline-size;
+  }
+  /* In a narrow column a verb gives up its icon, not its word. */
+  @container (max-width: 240px) {
+    :root:root .slate-card__act--verb > svg {
+      display: none;
+    }
   }
   :root:root .slate-card__acts-spacer {
     flex: 1 1 0;
@@ -43,8 +50,7 @@
     height: 24px;
     white-space: nowrap;
   }
-  :root:root .slate-card__act--verb > svg,
-  :root:root .slate-card__act--verb > span[aria-hidden] {
+  :root:root .slate-card__act--verb > svg {
     flex: 0 0 auto;
   }
   :root:root .slate-card__act-word {

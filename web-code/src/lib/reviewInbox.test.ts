@@ -112,7 +112,7 @@ describe("inboxReasonChips", () => {
   });
 
   it("renders the awaiting-you count verbatim from the row's own term", () => {
-    expect(inboxReasonChips(inboxRow({ unanswered_questions: 3 }))[0]?.label).toBe("❓ 3 awaiting you");
+    expect(inboxReasonChips(inboxRow({ unanswered_questions: 3 }))[0]?.label).toBe("3 waiting for you");
   });
 
   it("never emits a chip for a false/zero term", () => {
@@ -125,7 +125,7 @@ describe("inboxReasonChips", () => {
   });
 
   it("renders the human_open count verbatim from the row's own term (V80-M4)", () => {
-    expect(inboxReasonChips(inboxRow({ human_open: 2 }))[0]?.label).toBe("🙋 2 from you");
+    expect(inboxReasonChips(inboxRow({ human_open: 2 }))[0]?.label).toBe("2 open from you");
   });
 });
 

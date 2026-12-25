@@ -42,8 +42,7 @@ test.describe("/notes — interactive todo notes", () => {
     expect(id).toBeTruthy();
 
     // 2. /notes lists it live (note.created SSE) with progress 1/2.
-    //    Scope to the main list — the same note also appears in the
-    //    contextual scope panel in the rail.
+    //    Scope to the main list: an open note stands beside it.
     await page.goto(`${base}/notes`);
     await expect(page.locator('[data-testid="notes-view"]')).toBeVisible();
     const row = page.locator(

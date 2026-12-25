@@ -3,19 +3,23 @@ import { Link, useParams } from "react-router";
 import type { CommentOut } from "../api/types";
 import EmptyState from "../components/EmptyState";
 import { Icon } from "../components/iconSet";
+import LoadFailed from "../components/LoadFailed";
 import MetaLine from "../components/MetaLine";
 import PageHeader from "../components/PageHeader";
 import { useComments, useCommentsSummary } from "../hooks/useComments";
+import { useRowKeys, type RowKeyProps } from "../hooks/useRowKeys";
 import { readerUrl } from "../lib/breadcrumbs";
 import {
   ACTIONABLE_STATES,
   dashboardQueryParams,
   freshnessCaption,
+  settledPrefix,
   type CommentsDashboardFilters,
 } from "../lib/comments";
+import { formatCount } from "../lib/format";
 import "../styles/comments.css";
 import { useListScrollRestoration } from "../hooks/useScrollRestoration";
-import { StateCard } from "@kb/ui/StateCard";
+import { LoadingRows } from "@kb/ui/LoadingRows";
 
 const KIND_LABELS: Record<string, string> = {
   doc: "Doc",
@@ -37,15 +41,36 @@ const STATE_LABELS: Record<string, string> = {
   none: "No state",
 };
 
+/// What a section's title means, in one line under it.
+const STATE_HINTS: Record<string, string> = {
+  drifted: "The code changed after the comment that describes it.",
+  aged: "TODO, FIXME and other notes that have stood for a long time.",
+  unreasoned: "A check is switched off here, and nothing says why.",
+};
+
 const PAGE_LIMIT_STEP = 100;
 const MAX_LIMIT = 500;
 
-function CommentRow({ repo, c }: { repo: string; c: CommentOut }) {
+function CommentRow({
+  repo,
+  c,
+  showState,
+  keys,
+}: {
+  repo: string;
+  c: CommentOut;
+  /// Off where the section's own title already says it on every row.
+  showState: boolean;
+  keys: RowKeyProps;
+}) {
+  const caption = freshnessCaption(c.state);
   return (
     <li className="kbc-comments-dash__row" data-kbc-comments-dash-row>
       <Link
         to={readerUrl(repo, c.path, undefined, c.line_start)}
         className="kbc-comments-dash__link"
+        title={!showState && caption ? caption : undefined}
+        {...keys}
       >
         <span className="kbc-comments-dash__kind" data-kbc-comment-kind={c.kind}>
           {KIND_LABELS[c.kind] ?? c.kind}
@@ -54,18 +79,33 @@ function CommentRow({ repo, c }: { repo: string; c: CommentOut }) {
         <span className="kbc-comments-dash__path">
           {c.path}:{c.line_start}
         </span>
-        <span className="kbc-comments-dash__text">{c.text}</span>
+        <span className="kbc-comments-dash__text" title={c.text}>
+          {c.text}
+        </span>
       </Link>
-      {c.state.state !== "none" && (
+      {showState && c.state.state !== "none" && (
         <span
           className={`kbc-comments-dash__state kbc-comments-dash__state--${c.state.state}`}
-          title={freshnessCaption(c.state)}
+          title={caption}
           data-kbc-comments-dash-state={c.state.state}
         >
           {c.state.state}
         </span>
       )}
     </li>
+  );
+}
+
+/// One list of comments: a single tab stop, the arrows walk its rows.
+function CommentList({ repo, rows, showState }: { repo: string; rows: CommentOut[]; showState: boolean }) {
+  const ids = rows.map((c) => `${c.path}:${c.line_start}:${c.kind}`);
+  const { listProps, rowProps } = useRowKeys(ids);
+  return (
+    <ul className="kbc-comments-dash__list" {...listProps}>
+      {rows.map((c, i) => (
+        <CommentRow key={ids[i]} repo={repo} c={c} showState={showState} keys={rowProps(ids[i])} />
+      ))}
+    </ul>
   );
 }
 
@@ -87,11 +127,20 @@ function ActionableSection({
   query: ReturnType<typeof useComments>;
 }) {
   const rows = query.data?.comments ?? [];
-  if (query.isLoading) {
+  // Checked before "empty": a lane that failed must never read as a lane with
+  // nothing in it.
+  if (query.error) {
     return (
       <section className="kbc-comments-dash__section" data-kbc-comments-dash-section={state}>
         <h2>{STATE_LABELS[state] ?? state}</h2>
-        <StateCard size="inline" kind="loading" title="Loading…" />
+        <LoadFailed
+          what="these comments"
+          error={query.error}
+          onRetry={() => void query.refetch()}
+          stale={rows.length > 0}
+          headingLevel={3}
+        />
+        {rows.length > 0 && <CommentList repo={repo} rows={rows} showState={false} />}
       </section>
     );
   }
@@ -100,18 +149,18 @@ function ActionableSection({
     <section className="kbc-comments-dash__section" data-kbc-comments-dash-section={state}>
       <h2>
         {STATE_LABELS[state] ?? state}{" "}
-        <span className="kbc-comments-dash__count">{query.data?.total ?? rows.length}</span>
+        <span className="kbc-comments-dash__count">{formatCount(query.data?.total ?? rows.length)}</span>
       </h2>
-      {query.data?.truncated && (
-        <p className="kbc-comments-dash__muted" data-kbc-comments-dash-truncated={state}>
-          Showing {rows.length} of {query.data.total}.
-        </p>
-      )}
-      <ul className="kbc-comments-dash__list">
-        {rows.map((c) => (
-          <CommentRow key={`${c.path}:${c.line_start}:${c.kind}:${state}`} repo={repo} c={c} />
-        ))}
-      </ul>
+      <p className="kbc-comments-dash__muted">
+        {STATE_HINTS[state]}
+        {query.data?.truncated && (
+          <span data-kbc-comments-dash-truncated={state}>
+            {" "}
+            Showing {formatCount(rows.length)} of {formatCount(query.data.total)}.
+          </span>
+        )}
+      </p>
+      <CommentList repo={repo} rows={rows} showState={false} />
     </section>
   );
 }
@@ -173,178 +222,207 @@ export default function Comments() {
     aged: agedQuery,
     unreasoned: unreasonedQuery,
   };
-  const actionableLoading = ACTIONABLE_STATES.some((s) => actionableQueries[s].isLoading);
+  // Drawn from the top down: a section that lands late (`drifted` runs `git
+  // blame`) may not push one that is already being read.
+  const lanesReady = settledPrefix(ACTIONABLE_STATES.map((s) => !actionableQueries[s].isLoading));
   const actionableAllEmpty =
-    !actionableLoading && ACTIONABLE_STATES.every((s) => (actionableQueries[s].data?.comments.length ?? 0) === 0);
+    lanesReady === ACTIONABLE_STATES.length &&
+    ACTIONABLE_STATES.every((s) => actionableQueries[s].data?.comments.length === 0);
 
   function applyPathPrefix() {
     setFilters((f) => ({ ...f, pathPrefix: pathInput.trim() || null }));
   }
 
-  const boundsCaption = summary.data
-    ? `${summary.data.total} comments indexed · ${summary.data.state_basis.excluded_reason}`
-    : null;
-
   return (
-    <div className="kbc-comments-dash" id="main" data-kbc-comments-dash>
+    <main className="kbc-comments-dash" id="main" data-kbc-comments-dash>
       <PageHeader
         title={`Comments — ${repo}`}
-        lede="comments/1: doc · annotation · directive · section · licence · generated · commented-out code · prose."
+        lede="Comments that need a look: outdated docs, old notes, and checks switched off without a reason."
       />
-      {boundsCaption && (
-        <MetaLine className="kbc-comments-dash__bounds" items={[boundsCaption]} />
-      )}
+      <MetaLine
+        className="kbc-comments-dash__bounds"
+        items={[
+          summary.data ? (
+            <span title={summary.data.state_basis.excluded_reason}>
+              {formatCount(summary.data.total)} comments indexed
+            </span>
+          ) : summary.isLoading ? (
+            <span aria-hidden="true">{"\u00a0"}</span>
+          ) : null,
+        ]}
+      />
+      {summary.isLoading ? (
+        // The filter chips are built from this answer and stand above the
+        // lists: lists drawn before them would jump when they arrive.
+        <LoadingRows rows={8} rowHeight="38px" label="Loading comments" />
+      ) : (
+        <>
+          {summary.error && (
+            <LoadFailed
+              what="the comment counts"
+              error={summary.error}
+              onRetry={() => void summary.refetch()}
+              stale={summary.data !== undefined}
+            />
+          )}
 
-      <div className="kbc-comments-dash__filters">
-        <div className="kbc-comments-dash__chipgroup">
-          <span className="kbc-comments-dash__chipgroup-label">Kind</span>
-          <div className="kbc-comments-dash__chips" role="group" aria-label="kind filter">
-            <button
-              type="button"
-              className={"kbc-comments-dash__chip" + (filters.kind === null ? " is-on" : "")}
-              onClick={() => setFilters((f) => ({ ...f, kind: null }))}
-              data-kbc-comments-dash-chip="kind-all"
-            >
-              All kinds
-            </button>
-            {kindChips.map(([kind, count]) => (
-              <button
-                key={kind}
-                type="button"
-                className={"kbc-comments-dash__chip" + (filters.kind === kind ? " is-on" : "")}
-                onClick={() => setFilters((f) => ({ ...f, kind: f.kind === kind ? null : kind }))}
-                data-kbc-comments-dash-chip={`kind-${kind}`}
-              >
-                {KIND_LABELS[kind] ?? kind}
-                <span className="kbc-comments-dash__chip-n">{count}</span>
-              </button>
-            ))}
-          </div>
-        </div>
-        {keywordChips.length > 0 && (
-          <div className="kbc-comments-dash__chipgroup">
-            <span className="kbc-comments-dash__chipgroup-label">Keyword</span>
-            <div className="kbc-comments-dash__chips" role="group" aria-label="keyword filter">
-              <button
-                type="button"
-                className={"kbc-comments-dash__chip" + (filters.keyword === null ? " is-on" : "")}
-                onClick={() => setFilters((f) => ({ ...f, keyword: null }))}
-                data-kbc-comments-dash-chip="keyword-all"
-              >
-                All keywords
-              </button>
-              {keywordChips.map(([kw, count]) => (
+          <div className="kbc-comments-dash__filters">
+            <div className="kbc-comments-dash__chipgroup">
+              <span className="kbc-comments-dash__chipgroup-label">Kind</span>
+              <div className="kbc-comments-dash__chips" role="group" aria-label="kind filter">
                 <button
-                  key={kw}
                   type="button"
-                  className={"kbc-comments-dash__chip" + (filters.keyword === kw ? " is-on" : "")}
-                  onClick={() => setFilters((f) => ({ ...f, keyword: f.keyword === kw ? null : kw }))}
-                  data-kbc-comments-dash-chip={`keyword-${kw}`}
+                  className={"kbc-comments-dash__chip" + (filters.kind === null ? " is-on" : "")}
+                  onClick={() => setFilters((f) => ({ ...f, kind: null }))}
+                  data-kbc-comments-dash-chip="kind-all"
                 >
-                  {kw}
-                  <span className="kbc-comments-dash__chip-n">{count}</span>
+                  All kinds
                 </button>
-              ))}
+                {kindChips.map(([kind, count]) => (
+                  <button
+                    key={kind}
+                    type="button"
+                    className={"kbc-comments-dash__chip" + (filters.kind === kind ? " is-on" : "")}
+                    onClick={() => setFilters((f) => ({ ...f, kind: f.kind === kind ? null : kind }))}
+                    data-kbc-comments-dash-chip={`kind-${kind}`}
+                  >
+                    {KIND_LABELS[kind] ?? kind}
+                    <span className="kbc-comments-dash__chip-n">{formatCount(count)}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+            {keywordChips.length > 0 && (
+              <div className="kbc-comments-dash__chipgroup">
+                <span className="kbc-comments-dash__chipgroup-label">Keyword</span>
+                <div className="kbc-comments-dash__chips" role="group" aria-label="keyword filter">
+                  <button
+                    type="button"
+                    className={"kbc-comments-dash__chip" + (filters.keyword === null ? " is-on" : "")}
+                    onClick={() => setFilters((f) => ({ ...f, keyword: null }))}
+                    data-kbc-comments-dash-chip="keyword-all"
+                  >
+                    All keywords
+                  </button>
+                  {keywordChips.map(([kw, count]) => (
+                    <button
+                      key={kw}
+                      type="button"
+                      className={"kbc-comments-dash__chip" + (filters.keyword === kw ? " is-on" : "")}
+                      onClick={() => setFilters((f) => ({ ...f, keyword: f.keyword === kw ? null : kw }))}
+                      data-kbc-comments-dash-chip={`keyword-${kw}`}
+                    >
+                      {kw}
+                      <span className="kbc-comments-dash__chip-n">{formatCount(count)}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+            <div className="kbc-comments-dash__row2">
+              <input
+                className="kbc-comments-dash__search"
+                type="search"
+                value={pathInput}
+                onChange={(e) => setPathInput(e.target.value)}
+                onBlur={applyPathPrefix}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") applyPathPrefix();
+                }}
+                placeholder="Only files under this path…"
+                aria-label="path prefix filter"
+                data-kbc-comments-dash-path
+              />
+              <label className="kbc-comments-dash__toggle">
+                <input
+                  type="checkbox"
+                  checked={showEverything}
+                  onChange={(e) => setShowEverything(e.target.checked)}
+                  data-kbc-comments-dash-show-everything
+                />
+                Show everything
+              </label>
+              {showEverything && (
+                <select
+                  className="kbc-comments-dash__state-select"
+                  value={filters.state ?? ""}
+                  onChange={(e) => setFilters((f) => ({ ...f, state: e.target.value || null }))}
+                  aria-label="state filter"
+                  data-kbc-comments-dash-state-select
+                >
+                  <option value="">Any state</option>
+                  {["drifted", "aged", "unreasoned", "unknown", "fresh", "none"].map((s) => (
+                    <option key={s} value={s}>
+                      {STATE_LABELS[s] ?? s}
+                    </option>
+                  ))}
+                </select>
+              )}
             </div>
           </div>
-        )}
-        <div className="kbc-comments-dash__row2">
-          <input
-            className="kbc-comments-dash__search"
-            type="search"
-            value={pathInput}
-            onChange={(e) => setPathInput(e.target.value)}
-            onBlur={applyPathPrefix}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") applyPathPrefix();
-            }}
-            placeholder="Path prefix…"
-            aria-label="path prefix filter"
-            data-kbc-comments-dash-path
-          />
-          <label className="kbc-comments-dash__toggle">
-            <input
-              type="checkbox"
-              checked={showEverything}
-              onChange={(e) => setShowEverything(e.target.checked)}
-              data-kbc-comments-dash-show-everything
-            />
-            Show everything
-          </label>
-          {showEverything && (
-            <select
-              className="kbc-comments-dash__state-select"
-              value={filters.state ?? ""}
-              onChange={(e) => setFilters((f) => ({ ...f, state: e.target.value || null }))}
-              aria-label="state filter"
-              data-kbc-comments-dash-state-select
-            >
-              <option value="">Any state</option>
-              {["drifted", "aged", "unreasoned", "unknown", "fresh", "none"].map((s) => (
-                <option key={s} value={s}>
-                  {STATE_LABELS[s] ?? s}
-                </option>
-              ))}
-            </select>
-          )}
-        </div>
-      </div>
 
-      {!showEverything && (
-        <div className="kbc-comments-dash__sections">
-          {ACTIONABLE_STATES.map((state) => (
-            <ActionableSection key={state} repo={repo} state={state} query={actionableQueries[state]} />
-          ))}
-          {actionableAllEmpty && (
-            <EmptyState
-              icon={<Icon.Comment />}
-              title="Nothing actionable"
-              hint="No drifted docs, aged annotations, or unreasoned suppressions match the current filters. Toggle “show everything” to browse the full index."
-            />
-          )}
-        </div>
-      )}
-
-      {showEverything && (
-        <div className="kbc-comments-dash__sections" data-kbc-comments-dash-everything>
-          {everythingQuery.isLoading && <StateCard size="inline" kind="loading" title="Loading…" />}
-          {everythingQuery.error && (
-            <div className="kbc-comments-dash__error">{(everythingQuery.error as Error).message}</div>
-          )}
-          {everythingQuery.data && everythingQuery.data.comments.length === 0 && (
-            <EmptyState icon={<Icon.Comment />} title="No comments" hint="Nothing matches the current filters." />
-          )}
-          {everythingQuery.data && everythingQuery.data.comments.length > 0 && (
-            <>
-              <p className="kbc-comments-dash__muted">
-                Showing {everythingQuery.data.comments.length} of {everythingQuery.data.total}
-                {everythingQuery.data.scan.truncated && " (state filter scanned a bounded window — see notes)"}
-              </p>
-              {(everythingQuery.data.notes ?? []).map((n) => (
-                <p key={n} className="kbc-comments-dash__note">
-                  {n}
-                </p>
+          {!showEverything && (
+            <div className="kbc-comments-dash__sections">
+              {ACTIONABLE_STATES.slice(0, lanesReady).map((state) => (
+                <ActionableSection key={state} repo={repo} state={state} query={actionableQueries[state]} />
               ))}
-              <ul className="kbc-comments-dash__list">
-                {everythingQuery.data.comments.map((c) => (
-                  <CommentRow key={`${c.path}:${c.line_start}:${c.kind}`} repo={repo} c={c} />
-                ))}
-              </ul>
-              {everythingQuery.data.truncated && (
-                <button
-                  type="button"
-                  className="kbc-comments-dash__more"
-                  disabled={limit >= MAX_LIMIT}
-                  onClick={() => setLimit((l) => Math.min(MAX_LIMIT, l + PAGE_LIMIT_STEP))}
-                  data-kbc-comments-dash-more
-                >
-                  Show more
-                </button>
+              {lanesReady < ACTIONABLE_STATES.length && (
+                <LoadingRows rows={6} rowHeight="38px" label="Loading comments" />
               )}
-            </>
+              {actionableAllEmpty && (
+                <EmptyState
+                  icon={<Icon.Comment />}
+                  title="Nothing needs a look"
+                  hint="No outdated docs, old notes or unexplained suppressions match these filters. “Show everything” lists all comments."
+                />
+              )}
+            </div>
           )}
-        </div>
+
+          {showEverything && (
+            <div className="kbc-comments-dash__sections" data-kbc-comments-dash-everything>
+              {everythingQuery.isLoading && <LoadingRows rows={12} rowHeight="38px" label="Loading comments" />}
+              {everythingQuery.error && (
+                <LoadFailed
+                  what="the comments"
+                  error={everythingQuery.error}
+                  onRetry={() => void everythingQuery.refetch()}
+                  stale={everythingQuery.data !== undefined}
+                />
+              )}
+              {everythingQuery.data && everythingQuery.data.comments.length === 0 && (
+                <EmptyState icon={<Icon.Comment />} title="No comments" hint="Nothing matches the current filters." />
+              )}
+              {everythingQuery.data && everythingQuery.data.comments.length > 0 && (
+                <>
+                  <p className="kbc-comments-dash__muted">
+                    Showing {formatCount(everythingQuery.data.comments.length)} of{" "}
+                    {formatCount(everythingQuery.data.total)}.
+                    {everythingQuery.data.scan.truncated && " Only part of the index was read for this state filter."}
+                  </p>
+                  {(everythingQuery.data.notes ?? []).map((n) => (
+                    <p key={n} className="kbc-comments-dash__note">
+                      {n}
+                    </p>
+                  ))}
+                  <CommentList repo={repo} rows={everythingQuery.data.comments} showState />
+                  {everythingQuery.data.truncated && (
+                    <button
+                      type="button"
+                      className="kbc-comments-dash__more"
+                      disabled={limit >= MAX_LIMIT}
+                      onClick={() => setLimit((l) => Math.min(MAX_LIMIT, l + PAGE_LIMIT_STEP))}
+                      data-kbc-comments-dash-more
+                    >
+                      Show more
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
+          )}
+        </>
       )}
-    </div>
+    </main>
   );
 }

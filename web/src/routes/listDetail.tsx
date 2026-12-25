@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useState, type FocusEvent, type KeyboardEvent, type ReactNode } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import {
   exportListShareBundle,
@@ -6,6 +6,7 @@ import {
   lookupArtifact,
   pruneList,
   type ListEntry,
+  type ListPatchBody,
   type LookupHit,
 } from "../api/client";
 import { useListDetail } from "../hooks/useLists";
@@ -18,7 +19,9 @@ import { saveBlob } from "../lib/download";
 import { toast } from "../lib/toast";
 import { IconBtn } from "@kb/ui/IconBtn";
 import { Icon } from "@kb/ui/icons";
+import { LoadingRows } from "@kb/ui/LoadingRows";
 import { MoreSheet, type MoreRow } from "@kb/ui/MoreSheet";
+import { rovingIndex, rovingStop } from "@kb/ui/rowKeys";
 import { StateCard } from "@kb/ui/StateCard";
 import { useIsMobile } from "../hooks/useIsMobile";
 
@@ -30,6 +33,10 @@ import { useIsMobile } from "../hooks/useIsMobile";
 
 const later = (fn: () => void) => {
   setTimeout(fn, 0);
+};
+
+const failed = (e: unknown) => {
+  toast.err(e instanceof Error ? e.message : String(e));
 };
 
 // ui/ imports no router: an internal href is a router Link, an export URL is a plain download anchor. Either closes the sheet.
@@ -100,7 +107,7 @@ function AddEntryRow({
         <input
           type="text"
           className="kb-listd__add-input"
-          placeholder="Add an artifact — path, filename, or 12-hex id…"
+          placeholder="Add a document: path, name or id"
           value={value}
           onChange={(e) => setValue(e.target.value)}
           onKeyDown={(e) => {
@@ -117,9 +124,13 @@ function AddEntryRow({
           Add
         </button>
       </div>
-      {error && <div className="kb-listd__add-err">{error}</div>}
+      {error && (
+        <div className="kb-listd__add-err" role="alert">
+          {error}
+        </div>
+      )}
       {candidates.length > 0 && (
-        <div className="kb-listd__add-picker" role="listbox">
+        <div className="kb-listd__add-picker" role="group" aria-label="which one do you mean?">
           {candidates.map((c) => (
             <button
               key={c.id}
@@ -165,6 +176,7 @@ export default function ListDetailRoute() {
   const [editingDesc, setEditingDesc] = useState(false);
   const [descDraft, setDescDraft] = useState("");
   const [, setDragging] = useState<string | null>(null);
+  const [focusId, setFocusId] = useState<string | null>(null);
   const [shareBusy, setShareBusy] = useState(false);
   // PH2-TRIAGE-A - phone: the rare verbs live in one More sheet (the footer and the row of text buttons are gone).
   const isMobile = useIsMobile();
@@ -180,22 +192,61 @@ export default function ListDetailRoute() {
     );
   }
   if (loading || !list)
-    return isMobile ? (
-      <StateCard kind="loading" title="loading…" />
-    ) : (
-      <div className="empty">loading…</div>
+    return (
+      <div className="kb-listd">
+        <LoadingRows rows={6} rowHeight="54px" label="Loading the list" />
+      </div>
     );
 
+  const patch = (body: ListPatchBody) => void patchHeader(body).catch(failed);
   const saveTitle = () => {
     setEditingTitle(false);
     const t = titleDraft.trim();
-    if (t && t !== list.title) void patchHeader({ title: t });
+    if (t && t !== list.title) patch({ title: t });
   };
   const saveDesc = () => {
     setEditingDesc(false);
     const d = descDraft.trim();
-    if (d !== (list.description ?? ""))
-      void patchHeader({ description: d === "" ? null : d });
+    if (d !== (list.description ?? "")) patch({ description: d === "" ? null : d });
+  };
+
+  // The entries are one tab stop: arrows move between the rows, Tab goes on
+  // through the controls of the row that has the focus.
+  const stopId = rovingStop(entries.map((e) => e.id), focusId, null);
+  const onEntriesFocus = (ev: FocusEvent<HTMLOListElement>) => {
+    const eid = (ev.target as HTMLElement).closest<HTMLElement>("[data-entry-id]")?.dataset.entryId;
+    if (eid) setFocusId(eid);
+  };
+  const onEntriesKeyDown = (ev: KeyboardEvent<HTMLOListElement>) => {
+    if (ev.altKey || ev.ctrlKey || ev.metaKey || ev.shiftKey) return;
+    const at = ev.target as HTMLElement;
+    if (!at.matches("[data-entry-id], a.kb-listd__title")) return;
+    const rows = Array.from(ev.currentTarget.querySelectorAll<HTMLElement>("[data-entry-id]"));
+    const next = rovingIndex(ev.key, rows.findIndex((r) => r.contains(at)), rows.length);
+    if (next === null) return;
+    ev.preventDefault();
+    rows[next]?.focus();
+  };
+
+  // Gone at once, and one tap brings it back where it was, note and read mark
+  // included. A document that left the kb cannot be added again: no Undo.
+  const onRemove = async (eid: string) => {
+    const gone = entries.find((e) => e.id === eid);
+    if (!gone || !(await removeEntry(eid))) return;
+    const name = gone.title ?? gone.source_relative ?? gone.artifact_id;
+    const undo = async () => {
+      const back = await addEntry({
+        artifact_id: gone.artifact_id,
+        anchor: gone.anchor ?? null,
+        note: gone.note ?? null,
+        position: gone.position,
+      });
+      if (gone.read_override) await setReadOverride(back.id, gone.read_override);
+    };
+    toast.ok(
+      `Removed \u201c${name}\u201d from the list`,
+      gone.tombstone ? undefined : { label: "Undo", onClick: () => void undo().catch(failed) },
+    );
   };
 
   const toggleRead = (e: ListEntry) =>
@@ -211,7 +262,7 @@ export default function ListDetailRoute() {
       confirmLabel: "Delete list",
     });
     if (!ok) return;
-    void removeList().then(() => navigate("/lists"));
+    void removeList().then(() => navigate("/lists")).catch(failed);
   };
 
   // v0.33 Y3 — prune tombstoned entries. SSE `list.updated` refreshes the
@@ -268,7 +319,7 @@ export default function ListDetailRoute() {
       label: list.archived ? "Unarchive" : "Archive",
       testId: "listd-archive",
       pressed: list.archived,
-      onSelect: () => void patchHeader({ archived: !list.archived }),
+      onSelect: () => patch({ archived: !list.archived }),
     },
     ...(tombstoneCount > 0
       ? [
@@ -315,6 +366,37 @@ export default function ListDetailRoute() {
     },
   ];
 
+  const titleField = editingTitle ? (
+    <input
+      type="text"
+      className="kb-listd__title-edit"
+      value={titleDraft}
+      autoFocus
+      onChange={(e) => setTitleDraft(e.target.value)}
+      onBlur={saveTitle}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") saveTitle();
+        if (e.key === "Escape") setEditingTitle(false);
+      }}
+      aria-label="list title"
+    />
+  ) : (
+    <h1 className="kb-listd__title-h">
+      <button
+        type="button"
+        className="kb-listd__title-btn"
+        title="rename"
+        onClick={() => {
+          setTitleDraft(list.title);
+          setEditingTitle(true);
+        }}
+      >
+        <span className="kb-listd__title">{list.title}</span>
+        <Icon.Pen className="kb-listd__pen" aria-hidden="true" />
+      </button>
+    </h1>
+  );
+
   return (
     <div className="kb-listd" data-testid="list-detail">
       <header className="kb-listd__head">
@@ -323,43 +405,14 @@ export default function ListDetailRoute() {
             <Link className="kb-listd__back kb-triage-ibtn" to="/lists" aria-label="All lists" title="All lists">
               <Icon.ArrowLeft aria-hidden="true" />
             </Link>
-            {editingTitle ? (
-              <input
-                type="text"
-                className="kb-listd__title-edit"
-                value={titleDraft}
-                autoFocus
-                onChange={(e) => setTitleDraft(e.target.value)}
-                onBlur={saveTitle}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") saveTitle();
-                  if (e.key === "Escape") setEditingTitle(false);
-                }}
-                aria-label="list title"
-              />
-            ) : (
-              <h1 className="kb-listd__title-h">
-                <button
-                  type="button"
-                  className="kb-listd__title-btn"
-                  title="rename"
-                  onClick={() => {
-                    setTitleDraft(list.title);
-                    setEditingTitle(true);
-                  }}
-                >
-                  <span className="kb-listd__title">{list.title}</span>
-                  <Icon.Pen className="kb-listd__pen" aria-hidden="true" />
-                </button>
-              </h1>
-            )}
+            {titleField}
             <IconBtn
               label={list.pinned ? "unpin" : "pin"}
               icon={<Icon.Pin aria-hidden="true" />}
               testId="listd-pin"
               className={`kb-triage-ibtn ${list.pinned ? "is-on" : ""}`}
               aria-pressed={list.pinned}
-              onClick={() => void patchHeader({ pinned: !list.pinned })}
+              onClick={() => patch({ pinned: !list.pinned })}
             />
             <IconBtn
               label="more actions"
@@ -384,38 +437,13 @@ export default function ListDetailRoute() {
             ← All lists
           </Link>
           <div className="kb-listd__titlerow">
-            {editingTitle ? (
-              <input
-                type="text"
-                className="kb-listd__title-edit"
-                value={titleDraft}
-                autoFocus
-                onChange={(e) => setTitleDraft(e.target.value)}
-                onBlur={saveTitle}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") saveTitle();
-                  if (e.key === "Escape") setEditingTitle(false);
-                }}
-                aria-label="list title"
-              />
-            ) : (
-              <h1
-                className="kb-listd__title"
-                title="click to rename"
-                onClick={() => {
-                  setTitleDraft(list.title);
-                  setEditingTitle(true);
-                }}
-              >
-                {list.title}
-              </h1>
-            )}
+            {titleField}
             <span className="kb-list-card__kb">{list.kb}</span>
             <span className="kb-list-card__spacer" />
             <button
               type="button"
               className={`kb-list-card__act ${list.pinned ? "is-on" : ""}`}
-              onClick={() => void patchHeader({ pinned: !list.pinned })}
+              onClick={() => patch({ pinned: !list.pinned })}
               aria-pressed={list.pinned}
             >
               {list.pinned ? "unpin" : "pin"}
@@ -423,7 +451,7 @@ export default function ListDetailRoute() {
             <button
               type="button"
               className={`kb-list-card__act ${list.archived ? "is-on" : ""}`}
-              onClick={() => void patchHeader({ archived: !list.archived })}
+              onClick={() => patch({ archived: !list.archived })}
               aria-pressed={list.archived}
             >
               {list.archived ? "unarchive" : "archive"}
@@ -480,7 +508,7 @@ export default function ListDetailRoute() {
           </button>
         )}
         <div className="kb-listd__progressrow">
-          <ListProgressBar list={list} />
+          {entries.length > 0 && <ListProgressBar list={list} />}
           {isMobile && <span className="kb-list-card__kb">{list.kb}</span>}
           <span className="kb-list-card__stats">{listStatsLine(list)}</span>
           {contHref && (
@@ -506,21 +534,15 @@ export default function ListDetailRoute() {
       />
 
       {entries.length === 0 ? (
-        isMobile ? (
-          <StateCard
-            kind="empty"
-            title="No entries yet"
-            reason="Add one above, or from the CLI."
-            cli={`kb list add "${list.title}" <path>`}
-          />
-        ) : (
-          <div className="empty">
-            No entries yet — add one above, or from the CLI:
-            <code> kb list add "{list.title}" &lt;path&gt;</code>
-          </div>
-        )
+        <StateCard
+          kind="empty"
+          icon={<Icon.Tasks />}
+          title="No documents yet"
+          reason="Add one above, from the menu of an open document, or from the CLI."
+          cli={`kb list add "${list.title}" <path>`}
+        />
       ) : (
-        <ol className="kb-listd__entries">
+        <ol className="kb-listd__entries" onFocus={onEntriesFocus} onKeyDown={onEntriesKeyDown}>
           {entries.map((e) => (
             <EntryRow
               key={e.id}
@@ -528,12 +550,18 @@ export default function ListDetailRoute() {
               kb={kb}
               listId={id}
               onToggleRead={toggleRead}
-              onNote={(eid, note) => void updateNote(eid, note)}
+              isStop={e.id === stopId}
+              onNote={(eid, note) =>
+                updateNote(eid, note).catch((err: unknown) => {
+                  failed(err);
+                  throw err;
+                })
+              }
               onMoveBy={(eid, d) => void moveBy(eid, d)}
               onDropBefore={(dragged, target) =>
                 void moveBefore(dragged, target)
               }
-              onRemove={(eid) => void removeEntry(eid)}
+              onRemove={(eid) => void onRemove(eid)}
               onDragState={setDragging}
             />
           ))}

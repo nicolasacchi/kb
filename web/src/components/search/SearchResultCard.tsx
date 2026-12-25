@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import type { SearchHit, SearchMode } from "../../api/client";
 import { artifactHref } from "../../lib/artifactHref";
 import { recordSearch } from "../../api/history";
+import { dekOf } from "../../lib/dek";
 import { pathToTags, relativeAge, tagColor } from "../../lib/derive";
 import { Icon } from "@kb/ui/icons";
 import TagPill from "../TagPill";
@@ -22,22 +23,32 @@ type HitScoreExt = {
   vec_rank?: number | null;
 };
 
-type Glyph = { I: (p: { className?: string }) => JSX.Element; n: number | null };
+type Glyph = { I: (p: { className?: string }) => JSX.Element; n: number | null; what: string };
 
-// Capability glyphs against the wire Hit. Mirrors CapabilityGlyphs.glyphsFor
+const count = (n: number, one: string): string => `${n} ${one}${n === 1 ? "" : "s"}`;
+
+// What the document holds, against the wire Hit. Mirrors CapabilityGlyphs.glyphsFor
 // (which is typed against the wider DocSummary); kept local so we read Hit
-// fields directly rather than casting a Hit through DocSummary.
+// fields directly rather than casting a Hit through DocSummary. `what` names the
+// picture: on its own nobody can tell what it counts.
 function glyphsForHit(h: SearchHit): Glyph[] {
   const items: Glyph[] = [];
-  if (h.svg_count && h.svg_count > 0) items.push({ I: Icon.Spark, n: h.svg_count });
+  if (h.svg_count && h.svg_count > 0)
+    items.push({ I: Icon.Spark, n: h.svg_count, what: count(h.svg_count, "drawing") });
   if (h.code_block_count && h.code_block_count > 0)
-    items.push({ I: Icon.Code, n: h.code_block_count });
+    items.push({ I: Icon.Code, n: h.code_block_count, what: count(h.code_block_count, "code block") });
   if (h.table_count && h.table_count > 0)
-    items.push({ I: Icon.Table, n: h.table_count });
+    items.push({ I: Icon.Table, n: h.table_count, what: count(h.table_count, "table") });
   if (h.has_canvas || h.has_form || h.has_animation || h.has_details || h.has_drag)
-    items.push({ I: Icon.Spark, n: null });
-  if (h.longread) items.push({ I: Icon.BookOpen, n: null });
+    items.push({ I: Icon.Spark, n: null, what: "interactive" });
+  if (h.longread) items.push({ I: Icon.BookOpen, n: null, what: "long read" });
   return items.slice(0, 4);
+}
+
+/** "3d ago" for an age that says so; "just now" is already a sentence. */
+function ago(unix: number | null | undefined): string {
+  const age = relativeAge(unix);
+  return age === "" ? "" : age === "now" ? "just now" : `${age} ago`;
 }
 
 // Wrap query terms (≥2 chars) in <mark> for a lightweight client-side
@@ -86,12 +97,14 @@ export type SearchResultCardProps = {
   mode?: SearchMode;
   rank?: number;
   total?: number;
+  // false: reached with the arrow keys, not with Tab (the list is one tab stop).
+  tabStop?: boolean;
 };
 
 // Track F — a rich search result. Reuses the gallery card's visual
 // vocabulary (accent spine, tag pills, capability glyphs, reading chip,
 // relative age) over the wire Hit, plus search-only chrome: a relevance
-// score bar and a query-term-highlighted snippet. A real anchor, so
+// score bar and a query-term-highlighted snippet. The title is a real anchor, so
 // cmd/ctrl/middle-click opens the artifact in a new tab natively;
 // recordSearch fires the same H4 intent the popup does.
 function SearchResultCard({
@@ -104,17 +117,16 @@ function SearchResultCard({
   mode,
   rank,
   total,
+  tabStop = true,
 }: SearchResultCardProps) {
   const tags =
     hit.tags && hit.tags.length > 0 ? hit.tags : pathToTags(hit.path);
   const accentTag = tags[0];
   const accent = accentTag ? tagColor(accentTag) : "var(--accent)";
-  const age = relativeAge(hit.indexed_at_unix ?? hit.mtime_unix);
   // FS9 — last-opened recency from the server reading rollup (works in
   // federated scope, where `progress` is absent). Distinct from `age`
-  // (indexed/modified); backs the "opened …" chip + the sort=opened axis.
-  const openedAge =
-    hit.last_opened_unix != null ? relativeAge(hit.last_opened_unix) : null;
+  // (modified); backs the "opened …" chip + the sort=opened axis.
+  const openedAge = ago(hit.last_opened_unix);
   const glyphs = glyphsForHit(hit);
   const words = hit.word_count ?? 0;
   const folder = folderOf(hit.source_relative);
@@ -126,44 +138,64 @@ function SearchResultCard({
   // score decomposition (item 3). See HitScoreExt above.
   const ext = hit as SearchHit & HitScoreExt;
   const isMatchSnippet = !!ext.snippet;
-  const snippetText = ext.snippet ?? hit.summary;
+  const snippetText = ext.snippet || dekOf(hit.title, hit.summary);
   const scoreTerms: ScoreTerm[] = [];
   // 0-based on the wire; display 1-based, matching the human-readable
   // "rank #N of M" footnote below.
   if (ext.bm25_rank != null) {
-    scoreTerms.push({ label: "bm25", value: `#${ext.bm25_rank + 1}` });
+    scoreTerms.push({ label: "by keyword", value: `#${ext.bm25_rank + 1}` });
   }
   if (ext.vec_rank != null) {
-    scoreTerms.push({ label: "vector", value: `#${ext.vec_rank + 1}` });
+    scoreTerms.push({ label: "by meaning", value: `#${ext.vec_rank + 1}` });
   }
   const footnoteParts: string[] = [];
   if (mode) footnoteParts.push(mode);
   if (rank != null && total != null) footnoteParts.push(`rank #${rank} of ${total}`);
   const scoreFootnote = footnoteParts.length ? footnoteParts.join(" · ") : undefined;
 
-  return (
-    <Link
-      to={artifactHref(kb, hit.source_relative)}
-      className="kb-search-card"
-      style={{ "--card-accent": accent } as CSSProperties}
-      aria-label={`Open ${hit.title || hit.id}`}
-      onClick={() => void recordSearch(kb, query)}
-    >
-      {(folder || (showCorpus && hit.kb)) && (
-        <div className="kb-search-card__head">
-          {folder && (
-            <span className="kb-search-card__folder" title={folder}>
-              {folder}
-            </span>
-          )}
-          {showCorpus && hit.kb && (
-            <span className="kb-search-card__corpus">{hit.kb}</span>
-          )}
-        </div>
-      )}
+  const changed = hit.mtime_unix ?? hit.indexed_at_unix;
+  const age = ago(changed);
+  const tab = tabStop ? undefined : -1;
+  // The link covers the card, so its tooltip says what the card can only cut or draw.
+  const details = [hit.source_relative];
+  if (changed != null) details.push(`changed ${new Date(changed * 1000).toLocaleString()}`);
+  if (glyphs.length > 0) details.push(glyphs.map((g) => g.what).join(", "));
 
+  return (
+    <article className="kb-search-card" style={{ "--card-accent": accent } as CSSProperties}>
+      <div className="kb-search-card__head">
+        {hit.kb_category && (
+          <span className="kb-search-card__badge kb-search-card__cat">{hit.kb_category}</span>
+        )}
+        {hit.kb_status && (
+          <span className="kb-search-card__badge kb-search-card__status">{hit.kb_status}</span>
+        )}
+        {hit.kb_severity && (
+          <span
+            className="kb-search-card__badge kb-search-card__sev"
+            data-sev={hit.kb_severity.toLowerCase()}
+          >
+            {hit.kb_severity}
+          </span>
+        )}
+        {showCorpus && hit.kb && <span className="kb-search-card__corpus">{hit.kb}</span>}
+        <span className="kb-search-card__folder">{folder}</span>
+        {age && <span className="kb-search-card__age">{age}</span>}
+      </div>
+
+      {/* The link is the title, and its hit area is the whole card (its ::after): so the relevance chip below is a
+          control of its own beside the link, not inside it. */}
       <h3 className="kb-search-card__title">
-        {highlight(hit.title || "(untitled)", query)}
+        <Link
+          to={artifactHref(kb, hit.source_relative)}
+          className="kb-search-card__link"
+          aria-label={`Open ${hit.title || "(untitled)"}`}
+          title={details.join("\n")}
+          tabIndex={tab}
+          onClick={() => void recordSearch(kb, query)}
+        >
+          {highlight(hit.title || "(untitled)", query)}
+        </Link>
       </h3>
 
       {snippetText && (
@@ -173,78 +205,33 @@ function SearchResultCard({
               ? "kb-search-card__snippet kb-search-card__snippet--match"
               : "kb-search-card__snippet"
           }
-          title={
-            isMatchSnippet
-              ? "Matched passage from the document text"
-              : undefined
-          }
         >
           {highlight(snippetText, query)}
         </p>
       )}
 
-      {(hit.kb_category || hit.kb_status || hit.kb_severity) && (
-        <div className="kb-search-card__badges">
-          {hit.kb_category && (
-            <span className="kb-search-card__badge kb-search-card__cat">
-              {hit.kb_category}
-            </span>
-          )}
-          {hit.kb_status && (
-            <span className="kb-search-card__badge kb-search-card__status">
-              {hit.kb_status}
-            </span>
-          )}
-          {hit.kb_severity && (
-            <span
-              className="kb-search-card__badge kb-search-card__sev"
-              data-sev={hit.kb_severity.toLowerCase()}
-            >
-              {hit.kb_severity}
-            </span>
-          )}
-        </div>
-      )}
-
-      {tags.length > 0 && (
-        <div className="kb-search-card__tags">
-          {tags.slice(0, 3).map((t) => (
-            <TagPill key={t} tag={t} accent={t === accentTag} />
-          ))}
-        </div>
-      )}
-
       <div className="kb-search-card__foot">
-        {glyphs.length > 0 ? (
-          <span className="kb-search-card__glyphs">
-            {glyphs.map((g, i) => (
-              <span key={i} className="kb-search-card__glyph">
-                <g.I />
-                {g.n && g.n > 1 && (
-                  <span className="kb-search-card__glyph-n">{g.n}</span>
-                )}
-              </span>
-            ))}
-          </span>
-        ) : (
-          <span />
-        )}
+        {tags.slice(0, 3).map((t) => (
+          <TagPill key={t} tag={t} accent={t === accentTag} />
+        ))}
         {words > 0 && (
-          <span className="kb-search-card__words">{words.toLocaleString()}w</span>
+          <span className="kb-search-card__words">{words.toLocaleString()} words</span>
         )}
+        {glyphs.map((g) => (
+          <span key={g.what} className="kb-search-card__glyph" role="img" aria-label={g.what}>
+            <g.I />
+            {g.n && g.n > 1 && <span className="kb-search-card__glyph-n">{g.n}</span>}
+          </span>
+        ))}
         {scorePct > 0 && (
           <ScoreExplain
             label="relevance"
             total={hit.score ?? Number.NaN}
             terms={scoreTerms}
             footnote={scoreFootnote}
-            inline
+            tabIndex={tab}
           >
-            <span
-              className="kb-search-card__score"
-              title={`relevance ${hit.score?.toFixed(3)} — click to explain`}
-              aria-label={`relevance score ${hit.score?.toFixed(3)}`}
-            >
+            <span className="kb-search-card__score" title="How well it matches. Click to see why.">
               <i style={{ width: `${Math.round(scorePct * 100)}%` }} />
             </span>
           </ScoreExplain>
@@ -259,13 +246,10 @@ function SearchResultCard({
           <ReadingChip pct={progress.pct} isDone={progress.isDone} compact />
         ) : null}
         {openedAge && (
-          <span className="kb-search-card__opened" title="last opened">
-            opened {openedAge}
-          </span>
+          <span className="kb-search-card__opened">opened {openedAge}</span>
         )}
-        {age && <span className="kb-search-card__age">{age}</span>}
       </div>
-    </Link>
+    </article>
   );
 }
 
@@ -282,7 +266,8 @@ function propsEqual(
     a.showCorpus === b.showCorpus &&
     a.mode === b.mode &&
     a.rank === b.rank &&
-    a.total === b.total
+    a.total === b.total &&
+    a.tabStop === b.tabStop
   );
 }
 

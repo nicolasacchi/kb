@@ -29,6 +29,8 @@ export interface FileThreadRollup {
 export interface IndexedThreads {
   byLine: Map<string, ReviewComment[]>;
   orphansByPath: Map<string, ReviewComment[]>;
+  /// Threads about a file as a whole: resolved, but on no line.
+  wholeFileByPath: Map<string, ReviewComment[]>;
   rollup: {
     perFile: Map<string, FileThreadRollup>;
     open: number;
@@ -38,6 +40,7 @@ export interface IndexedThreads {
 export const EMPTY_INDEX: IndexedThreads = {
   byLine: new Map(),
   orphansByPath: new Map(),
+  wholeFileByPath: new Map(),
   rollup: { perFile: new Map(), open: 0 },
 };
 
@@ -53,6 +56,7 @@ function pushMap<K, V>(map: Map<K, V[]>, key: K, value: V): void {
 export function indexThreads(response: ReviewCommentsOut): IndexedThreads {
   const byLine = new Map<string, ReviewComment[]>();
   const orphansByPath = new Map<string, ReviewComment[]>();
+  const wholeFileByPath = new Map<string, ReviewComment[]>();
   const perFile = new Map<string, FileThreadRollup>();
   let open = 0;
 
@@ -69,13 +73,16 @@ export function indexThreads(response: ReviewCommentsOut): IndexedThreads {
         continue;
       }
       const line = comment.resolution.line;
-      if (line == null || line < 1) continue;
+      if (line == null || line < 1) {
+        pushMap(wholeFileByPath, group.path, comment);
+        continue;
+      }
       pushMap(byLine, threadLineKey(group.path, commentSide(comment), line), comment);
     }
     if (roll.total > 0) perFile.set(group.path, roll);
   }
 
-  return { byLine, orphansByPath, rollup: { perFile, open } };
+  return { byLine, orphansByPath, wholeFileByPath, rollup: { perFile, open } };
 }
 
 export function findThread(response: ReviewCommentsOut, id: string): ReviewComment | null {
@@ -120,6 +127,7 @@ export interface DiffCommentsApi {
   ps: string | number;
   byLine: Map<string, ReviewComment[]>;
   orphansByPath: Map<string, ReviewComment[]>;
+  wholeFileByPath: Map<string, ReviewComment[]>;
   onCreate: (
     side: DiffSide,
     line: number,
@@ -173,6 +181,26 @@ export function threadsAt(
 
 export function orphansAt(comments: DiffCommentsApi, path: string): ReviewComment[] {
   return comments.orphansByPath.get(path) ?? [];
+}
+
+/// The threads of one file that no diff row can carry: those about the whole file, and those on a line the
+/// shown hunks leave out. `lines` is every row the file's diff holds, folded hunks included. Without this
+/// they are counted on the page and never shown.
+export function threadsOffRows(
+  comments: Pick<DiffCommentsApi, "byLine" | "wholeFileByPath">,
+  path: string,
+  lines: readonly { oldLine: number | null; newLine: number | null }[],
+): ReviewComment[] {
+  const out = [...(comments.wholeFileByPath.get(path) ?? [])];
+  const mine = [...comments.byLine].filter(([key]) => key.startsWith(`${path}|`));
+  if (mine.length === 0) return out;
+  const shown = new Set<string>();
+  for (const l of lines) {
+    if (l.oldLine != null) shown.add(threadLineKey(path, "old", l.oldLine));
+    if (l.newLine != null) shown.add(threadLineKey(path, "new", l.newLine));
+  }
+  for (const [key, list] of mine) if (!shown.has(key)) out.push(...list);
+  return out;
 }
 
 // ── PRR-U4 (§4 — the question/answer loop) ──────────────────────────────

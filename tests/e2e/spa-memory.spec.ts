@@ -50,10 +50,11 @@ test.describe("memory view", () => {
     const before = await items.count();
     expect(before).toBeGreaterThanOrEqual(2);
 
-    // Forget the first memory; the daemon emits memory.forgotten, the
-    // useMemories hook refetches recall, and the row drops without a
-    // manual reload.
+    // Forget the first memory (it asks first); the daemon emits
+    // memory.forgotten, the useMemories hook refetches recall, and the row
+    // drops without a manual reload.
     await items.first().getByTestId("memory-forget").click();
+    await page.locator("dialog.confirm .confirm__go").click();
     await expect(items).toHaveCount(before - 1, { timeout: 10_000 });
   });
 });

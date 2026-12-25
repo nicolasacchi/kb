@@ -123,10 +123,11 @@
     min-width: var(--touch-min);
     min-height: var(--touch-min);
   }
+  /* Beside the 20px glyph, never on it. */
   :root:root .kb-tabbar__badge {
     position: absolute;
     top: 0;
-    left: calc(50% + var(--pad-1));
+    left: calc(50% + 12px);
     display: inline-flex;
     align-items: center;
     gap: 0;
@@ -142,6 +143,7 @@
     font-variant-numeric: tabular-nums;
   }
   :root:root .kb-tabbar__badge--dot {
+    top: 2px;
     min-width: 0;
     padding: 0;
     background: transparent;

@@ -60,10 +60,20 @@ export function flattenOutline(nodes: OutlineNode[], depth = 0): { symbol: Symbo
   return out;
 }
 
-/// Given the current scroll-derived line (or a click target), find the
-/// symbol whose `[line_start, line_end]` range contains it, preferring the
-/// SMALLEST (most specific) enclosing range — used to highlight the
-/// active outline entry as the reader scrolls.
+/// The word each kind gets in the outline, by the server's own kind name.
+/// Empty when every symbol of the file is of one kind (the headings of a
+/// Markdown file, the keys of a config): the same word on every row says
+/// nothing and takes the room the names need.
+export function outlineKinds(symbols: readonly Symbol[]): Map<string, string> {
+  const words = new Map<string, string>();
+  for (const s of symbols) words.set(s.kind, s.kind.toLowerCase().replace(/_/g, " "));
+  if (words.size <= 1) words.clear();
+  return words;
+}
+
+/// Given the caret's line (or a click target), find the symbol whose
+/// `[line_start, line_end]` range contains it, preferring the SMALLEST (most
+/// specific) enclosing range — `OutlineRail` marks it as where you are.
 export function symbolAtLine(symbols: Symbol[], line: number): Symbol | null {
   let best: Symbol | null = null;
   for (const s of symbols) {

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useNote } from "../hooks/useNotes";
 import MarkdownEditor from "./LazyMarkdownEditor";
 import NoteMarkdown from "./NoteMarkdown";
@@ -6,8 +6,10 @@ import BacklinksSection from "./BacklinksSection";
 import { useConfirm } from "./ConfirmProvider";
 import { Icon } from "@kb/ui/icons";
 import { IconBtn } from "@kb/ui/IconBtn";
+import { LoadingRows } from "@kb/ui/LoadingRows";
 import { MoreSheet } from "@kb/ui/MoreSheet";
 import { useIsMobile } from "../hooks/useIsMobile";
+import { clearDraft, readDraft, writeDraft } from "../lib/drafts";
 import type { CodeDoor } from "../lib/codeDoors";
 
 // N-track — full interactive view + inline editor for one note. Renders the
@@ -25,13 +27,32 @@ type Props = {
   /// preview, not the /notes rail): matched inline `code` becomes a link into
   /// kb-code. Absent everywhere but the Detail view's native note path.
   codeDoors?: readonly CodeDoor[];
+  /// The note was just made: open it in the editor, the title selected.
+  startEditing?: boolean;
 };
+
+const DRAFT_SLOT = "note-edit";
+const DRAFT_EVERY_MS = 400;
+
+/// What was typed and not saved, kept in the browser until it is saved or
+/// discarded. `base` is the body the edit began from.
+type NoteDraft = { title: string; body: string; base: string };
+
+function readNoteDraft(kb: string, id: string): NoteDraft | null {
+  try {
+    const d = JSON.parse(readDraft(kb, id, DRAFT_SLOT) || "null") as Partial<NoteDraft> | null;
+    if (typeof d?.title !== "string" || typeof d.body !== "string") return null;
+    return { title: d.title, body: d.body, base: d.base ?? "" };
+  } catch {
+    return null;
+  }
+}
 
 function progressText(done: number, total: number): string {
   return total > 0 ? `${done}/${total}` : "";
 }
 
-export default function NoteEditor({ kb, id, onDeleted, codeDoors }: Props) {
+export default function NoteEditor({ kb, id, onDeleted, codeDoors, startEditing = false }: Props) {
   const { note, loading, error, setDirty, save, toggleTask, appendTask, remove } =
     useNote(kb, id);
   const [editing, setEditing] = useState(false);
@@ -44,27 +65,94 @@ export default function NoteEditor({ kb, id, onDeleted, codeDoors }: Props) {
   // PH2-TRIAGE-A - phone: Edit / Save / Cancel are Pen, Check and X; Delete moves into a More sheet.
   const isMobile = useIsMobile();
   const [moreOpen, setMoreOpen] = useState(false);
+  // Set when the editor opened with text kept from an earlier visit.
+  const [restored, setRestored] = useState<"same" | "changed" | null>(null);
+
+  const baseRef = useRef("");
+  const pendingRef = useRef<NoteDraft | null>(null);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const flushDraft = useCallback(() => {
+    clearTimeout(timerRef.current);
+    timerRef.current = undefined;
+    if (pendingRef.current) writeDraft(kb, id, DRAFT_SLOT, JSON.stringify(pendingRef.current));
+    pendingRef.current = null;
+  }, [kb, id]);
+  const dropDraft = () => {
+    pendingRef.current = null;
+    flushDraft();
+    clearDraft(kb, id, DRAFT_SLOT);
+    setRestored(null);
+  };
+  // Another note, another page, a reload: the last keys are written first.
+  useEffect(() => {
+    window.addEventListener("pagehide", flushDraft);
+    return () => {
+      window.removeEventListener("pagehide", flushDraft);
+      flushDraft();
+    };
+  }, [flushDraft]);
 
   // Leaving edit mode (or switching notes) clears the dirty guard.
   useEffect(() => {
     setEditing(false);
     setDirty(false);
+    setRestored(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [kb, id]);
 
-  if (loading) return <div className="kb-note__empty">loading note…</div>;
+  // Once per note, when it is there: text that was never saved comes back in
+  // the editor, and a note just made opens in it.
+  const loaded = note !== null;
+  useEffect(() => {
+    if (!note) return;
+    const kept = readNoteDraft(kb, id);
+    const unsaved = kept && (kept.title !== note.title || kept.body !== note.body_md) ? kept : null;
+    if (kept && !unsaved) clearDraft(kb, id, DRAFT_SLOT);
+    if (!unsaved && !startEditing) return;
+    setDraftTitle(unsaved ? unsaved.title : note.title);
+    setDraftBody(unsaved ? unsaved.body : note.body_md);
+    baseRef.current = unsaved ? unsaved.base : note.body_md;
+    setRestored(unsaved ? (unsaved.base === note.body_md ? "same" : "changed") : null);
+    setEditing(true);
+    setDirty(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [kb, id, loaded]);
+
+  if (loading)
+    return (
+      <div className="kb-note">
+        <LoadingRows rows={6} rowHeight="26px" label="Loading the note" />
+      </div>
+    );
   if (error) return <div className="kb-note__empty">note failed: {error}</div>;
   if (!note) return <div className="kb-note__empty">note not found</div>;
 
   const startEdit = () => {
     setDraftTitle(note.title);
     setDraftBody(note.body_md);
+    baseRef.current = note.body_md;
     setEditing(true);
     setDirty(true);
     setActionErr(null);
   };
 
-  const cancelEdit = () => {
+  const onType = (title: string, body: string) => {
+    setDraftTitle(title);
+    setDraftBody(body);
+    pendingRef.current = { title, body, base: baseRef.current };
+    timerRef.current ??= setTimeout(flushDraft, DRAFT_EVERY_MS);
+  };
+
+  const cancelEdit = async () => {
+    if (draftTitle !== note.title || draftBody !== note.body_md) {
+      const ok = await confirm({
+        title: "Discard your changes?",
+        body: "What you typed since the last save is lost.",
+        confirmLabel: "Discard",
+      });
+      if (!ok) return;
+    }
+    dropDraft();
     setEditing(false);
     setDirty(false);
   };
@@ -74,6 +162,7 @@ export default function NoteEditor({ kb, id, onDeleted, codeDoors }: Props) {
     setActionErr(null);
     try {
       await save({ title: draftTitle, body_md: draftBody });
+      dropDraft();
       setEditing(false);
       setDirty(false);
     } catch (e) {
@@ -111,6 +200,7 @@ export default function NoteEditor({ kb, id, onDeleted, codeDoors }: Props) {
     setBusy(true);
     try {
       await remove();
+      dropDraft();
       onDeleted?.();
     } catch (e) {
       setActionErr(String(e));
@@ -127,7 +217,11 @@ export default function NoteEditor({ kb, id, onDeleted, codeDoors }: Props) {
           <input
             className="kb-note__title-input"
             value={draftTitle}
-            onChange={(e) => setDraftTitle(e.target.value)}
+            autoFocus={startEditing && !restored}
+            onFocus={(e) => {
+              if (startEditing && draftTitle === note.title) e.currentTarget.select();
+            }}
+            onChange={(e) => onType(e.target.value, draftBody)}
             aria-label="note title"
             placeholder="Untitled note"
           />
@@ -261,12 +355,23 @@ export default function NoteEditor({ kb, id, onDeleted, codeDoors }: Props) {
         )}
       </header>
 
-      {actionErr && <div className="kb-note__err">{actionErr}</div>}
+      {actionErr && (
+        <div className="kb-note__err" role="alert">
+          {actionErr}
+        </div>
+      )}
+      {editing && restored && (
+        <p className="kb-note__restored" role="status">
+          This text was never saved: Save keeps it, Cancel discards it.
+          {restored === "changed" && " The note has changed since you typed it, and saving replaces it."}
+        </p>
+      )}
 
       {editing ? (
         <MarkdownEditor
           value={draftBody}
-          onChange={setDraftBody}
+          onChange={(v) => onType(draftTitle, v)}
+          autoFocus={!startEditing || !!restored}
           ariaLabel="note body"
           placeholder={
             "Write the note in Markdown.\nTodo items: - [ ] do a thing\nLink anything: [[title]]"

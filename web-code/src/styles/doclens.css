@@ -110,7 +110,7 @@ a.kbc-lens__doc-title:hover {
 .kbc-lens__repo.is-selected {
   border-color: var(--accent);
   background: var(--accent-bg);
-  color: var(--accent-fg);
+  color: var(--accent-soft);
 }
 .kbc-lens__repo-name {
   font-weight: 500;
@@ -122,7 +122,6 @@ a.kbc-lens__doc-title:hover {
 }
 .kbc-lens__repo.is-selected .kbc-lens__repo-sha {
   color: inherit;
-  opacity: 0.8;
 }
 .kbc-lens__repo-dirty {
   color: var(--warn);
@@ -133,7 +132,6 @@ a.kbc-lens__doc-title:hover {
 }
 .kbc-lens__repo.is-selected .kbc-lens__repo-state {
   color: inherit;
-  opacity: 0.85;
 }
 .kbc-lens__repo-reason {
   color: var(--red);
@@ -238,7 +236,7 @@ a.kbc-lens__doc-title:hover {
 }
 .kbc-lens__rail-row.is-selected {
   background: var(--accent-bg);
-  color: var(--accent-fg);
+  color: var(--accent-soft);
   border: 1px solid var(--accent-bor);
 }
 .kbc-lens__rail-label {
@@ -249,7 +247,6 @@ a.kbc-lens__doc-title:hover {
 .kbc-lens__rail-count {
   font-size: var(--fs-xs);
   color: inherit;
-  opacity: 0.7;
   flex: 0 0 auto;
 }
 .kbc-lens__rail-row--ungrouped {

@@ -69,6 +69,16 @@ describe("ListCard on a phone", () => {
   });
 });
 
+describe("ListCard of an empty list", () => {
+  it.each([true, false])("offers to add documents instead of a dead Continue (phone: %s)", (onPhone) => {
+    phone.on = onPhone;
+    const { container } = card({ entry_count: 0, read_count: 0, remaining_minutes: 0 });
+    expect(screen.queryByRole("button", { name: "Continue reading" })).toBeNull();
+    expect(screen.getByRole("link", { name: "Add documents" }).getAttribute("href")).toBe("/lists/canon/l1");
+    expect(container.querySelector(".kb-list-progress")).toBeNull();
+  });
+});
+
 describe("ListCard on a desktop", () => {
   it("keeps the text pin / archive / Continue buttons", () => {
     phone.on = false;

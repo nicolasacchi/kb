@@ -16,6 +16,15 @@ export interface OutsideDiffFile {
   count: number;
 }
 
+/// What each part of "the review itself" is called, and what the row says while it does not exist. The
+/// server's own reason is a paragraph; it stays in the tooltip.
+const PSEUDO_WORDS: Record<string, { name: string; absent: string }> = {
+  "pr-body.md": { name: "Pull request text", absent: "none" },
+  "review.md": { name: "Review document", absent: "not written yet" },
+  "findings.json": { name: "Findings", absent: "none" },
+  "commits.md": { name: "Commits", absent: "none" },
+};
+
 /// V80-F1 — the "Changed (N) | All files" toggle, factored out of this
 /// file so the full-page diff's mobile Files drawer (`routes/reviewDiff/
 /// ReviewDiffRail.tsx`) can render it without a second copy of the
@@ -46,7 +55,7 @@ export function FilesModeToggle({
         className={"kbc-rmap__files-mode-btn" + (filesMode === "changed" ? " is-active" : "")}
         aria-pressed={filesMode === "changed"}
         onClick={() => onSetFilesMode("changed")}
-        title="List only files_changed"
+        title="Only the files this patchset changes"
         data-kbc-rdiff-files-mode="changed"
       >
         Changed ({fileCount})
@@ -56,7 +65,7 @@ export function FilesModeToggle({
         className={"kbc-rmap__files-mode-btn" + (filesMode === "all" ? " is-active" : "")}
         aria-pressed={filesMode === "all"}
         onClick={() => onSetFilesMode("all")}
-        title="List the tip sha's whole tree — unchanged files render plain"
+        title="Every file in the repository, with the changed ones marked"
         data-kbc-rdiff-files-mode="all"
       >
         All files
@@ -92,7 +101,7 @@ export function OutsideDiffChapter({
             <button
               type="button"
               className={"kbc-rmap__row" + (currentPath === f.path ? " is-current" : "")}
-              title={`${f.path} — not in this patchset's diff, ${f.count} thread(s) anchored here`}
+              title={`${f.path}\nNot changed by this patchset. Threads here: ${f.count}`}
               onClick={() => onPick(f.path)}
               data-kbc-rdiff-map-outside={f.path}
             >
@@ -200,7 +209,7 @@ export default function ReviewMapColumn({
 
   return (
     <nav className="kbc-rmap" aria-label="Review file map" data-kbc-rdiff-map>
-      <header className="kbc-rmap__head">
+      <div className="kbc-rmap__head">
         <span className="kbc-rmap__title">Files</span>
         <span className="kbc-rmap__census" data-kbc-rdiff-map-census>
           {mapCensusText(fileCount, viewedCount, sections.length, "section")}
@@ -215,7 +224,7 @@ export default function ReviewMapColumn({
         >
           <Icon.X />
         </button>
-      </header>
+      </div>
       {/* V80-R4 (carry-over from M1) — `walkAllFiles` caps at
           `ALL_FILES_CAP` leaves and says so on the wire (`capped`); this
           was fetched but never SHOWN, which would have made a very large
@@ -223,7 +232,7 @@ export default function ReviewMapColumn({
           wasn't. An honest caption, never a silent truncation. */}
       {filesMode === "all" && allFilesQ.data?.capped && (
         <p className="kbc-rmap__note" data-kbc-rdiff-map-capped>
-          first {ALL_FILES_CAP.toLocaleString()} files shown — narrow with the jump palette
+          Only the first {ALL_FILES_CAP.toLocaleString()} files are listed.
         </p>
       )}
       <OutsideDiffChapter files={outsideDiffFiles ?? []} currentPath={currentPath} onPick={onPick} />
@@ -234,7 +243,9 @@ export default function ReviewMapColumn({
             <span className="kbc-rmap__chapter-n">{pseudoFiles.length}</span>
           </h2>
           <ul className="kbc-rmap__list">
-            {pseudoFiles.map((f) => (
+            {pseudoFiles.map((f) => {
+              const words = PSEUDO_WORDS[f.name] ?? { name: f.name, absent: "none" };
+              return (
               <li key={f.name}>
                 <button
                   type="button"
@@ -243,19 +254,20 @@ export default function ReviewMapColumn({
                     (currentPath === `~review/${f.name}` ? " is-current" : "")
                   }
                   disabled={!f.present}
-                  title={f.present ? f.source : (f.reason ?? "not present")}
+                  title={`${f.path}\n${f.present ? f.source : (f.reason ?? "not present")}`}
                   onClick={() => onPickPseudo(f.name)}
                   data-kbc-rdiff-map-pseudo={f.name}
                 >
-                  <span className="kbc-rmap__path">{f.path}</span>
+                  <span className="kbc-rmap__pseudo-name">{words.name}</span>
                   {!f.present && (
-                    <span className="kbc-rmap__chips" data-kbc-rdiff-map-pseudo-absent={f.name}>
-                      {f.reason ?? "not present"}
+                    <span className="kbc-rmap__absent" data-kbc-rdiff-map-pseudo-absent={f.name}>
+                      {words.absent}
                     </span>
                   )}
                 </button>
               </li>
-            ))}
+              );
+            })}
           </ul>
         </section>
       )}

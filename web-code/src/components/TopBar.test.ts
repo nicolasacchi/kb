@@ -284,7 +284,7 @@ describe("TopBar desktop right cluster and doors (DK-CODE-A)", () => {
     const el = mount("/r/x/y.rs");
     const search = el.querySelector<HTMLButtonElement>(".kbc-topbar__launcher");
     expect(search?.className).toContain("kb-searchlauncher");
-    expect(search?.getAttribute("aria-label")).toBe("open search (cmd-k)");
+    expect(search?.textContent).toContain("Search…, open search (cmd-k)");
   });
 
   it("the phone keeps its own search button, has no doors strip and no right cluster", () => {

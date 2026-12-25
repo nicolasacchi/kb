@@ -65,9 +65,10 @@ export function orderCards(cards: readonly SlateBoardCard[]): SlateBoardCard[] {
   });
 }
 
-/// The five columns, each ordered. Missing sections degrade to empty — a
-/// board with no takes still renders the TAKES region (an empty region is
-/// an honest "nothing here", a missing one is a layout that moves).
+/// The five columns, each ordered. Missing sections degrade to empty. All five
+/// are always returned; the board draws the ones that hold posts and names the
+/// empty ones in a line below (a lane of the swimlane grid keeps all five, so
+/// the lanes line up).
 export function columnsOf(
   sections: SlateBoardSections | undefined,
 ): SlateColumn[] {

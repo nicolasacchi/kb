@@ -58,7 +58,7 @@ test.describe("comment attachments", () => {
     await expect(panel.locator(".cp__attach-chip.is-staged")).toBeVisible();
 
     // Post the comment (the daemon adopts the staged blob).
-    await panel.getByRole("button", { name: "add file-scope" }).click();
+    await panel.getByRole("button", { name: "add comment" }).click();
 
     // The inline embed + the strip thumbnail both render…
     const embed = panel.locator("img.cp__att-embed").first();

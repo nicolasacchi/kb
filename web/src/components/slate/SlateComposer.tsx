@@ -1,7 +1,14 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import LazyMarkdownEditor from "../LazyMarkdownEditor";
 import { Icon } from "@kb/ui/icons";
 import { Sheet, type Detent } from "@kb/ui/Sheet";
+import { useReturnFocus } from "./useReturnFocus";
+import {
+  clearSlateDraft,
+  readSlateDraft,
+  writeSlateDraft,
+  type SlateDraftFields,
+} from "../../lib/slateDraft";
 import { glyphForKind } from "../../lib/slateGlyphs";
 import type { SlateKind, SlatePostBody } from "../../api/slateTypes";
 import { SPA_PROV } from "../../hooks/useSlates";
@@ -15,6 +22,9 @@ import { SPA_PROV } from "../../hooks/useSlates";
 // ≤ 8 (§9 / the rules matrix "Hand packet"). We show the counter rather
 // than silently truncating — a truncated coordination line is worse than a
 // refused one.
+//
+// Text not posted yet is kept (`lib/slateDraft.ts`): a close, a reload and a
+// refusal by the daemon all leave it for the next time the same form opens.
 //
 // MOBILE (rules matrix "Mobile"): kind, line, topic and an ask's `to`
 // (D35) ONLY. No body editor, no refs, no subject — the phone is a reader
@@ -75,16 +85,20 @@ export type ComposerSeed = {
 };
 
 type Props = {
+  /// The slate the text is kept for. Absent: nothing is kept.
+  slug?: string;
   open: boolean;
   seed?: ComposerSeed;
   topics: readonly string[];
   mobile?: boolean;
   closed?: boolean;
   onClose: () => void;
+  /// `null` means refused (the caller has said why): the form stays.
   onSubmit: (body: SlatePostBody) => Promise<unknown>;
 };
 
 export default function SlateComposer({
+  slug,
   open,
   seed,
   topics,
@@ -107,25 +121,68 @@ export default function SlateComposer({
   const [busy, setBusy] = useState(false);
   const lineRef = useRef<HTMLInputElement>(null);
   const [detent, setDetent] = useState<Detent>("peek");
+  /// The form shows text kept from an earlier time.
+  const [restored, setRestored] = useState(false);
+  /// Someone typed since the form opened. Only then is anything written: the
+  /// seed alone is no draft.
+  const typed = useRef(false);
+
+  useReturnFocus(open && !mobile);
 
   // Re-seed on every OPEN (an edit of a different card must not inherit the
   // last one's text). Keyed on the seed identity, not its fields, so typing
   // never gets clobbered mid-compose.
+  const fill = useCallback(
+    (kept: SlateDraftFields | null) => {
+      typed.current = false;
+      setRestored(kept !== null);
+      // The phone's kind select has no `found` (it needs a ref), so its
+      // default is `idea` here as in the initial state. A rewrite must carry
+      // its target's kind, whatever the kept text says.
+      const asked = seed?.supersedes !== undefined ? undefined : kept?.kind;
+      const usable = asked === "found" && mobile ? undefined : asked;
+      setKind(usable ?? seed?.kind ?? (mobile ? "idea" : "found"));
+      setLine(kept?.line ?? seed?.line ?? "");
+      setBody(kept?.body ?? seed?.body ?? "");
+      setTopic(kept?.topic ?? seed?.topic ?? "");
+      setSubject(kept?.subject ?? seed?.subject ?? "");
+      setFailed(kept?.failed ?? seed?.failed ?? "");
+      setTo(kept?.to ?? seed?.to ?? "any");
+      setRefsText(kept?.refs ?? (seed?.refs ?? []).join(" "));
+    },
+    [seed, mobile],
+  );
   useEffect(() => {
     if (!open) return;
-    // The phone's kind select has no `found` (it needs a ref), so its
-    // default is `idea` here as in the initial state.
-    setKind(seed?.kind ?? (mobile ? "idea" : "found"));
-    setLine(seed?.line ?? "");
-    setBody(seed?.body ?? "");
-    setTopic(seed?.topic ?? "");
-    setSubject(seed?.subject ?? "");
-    setFailed(seed?.failed ?? "");
-    setTo(seed?.to ?? "any");
-    setRefsText((seed?.refs ?? []).join(" "));
+    fill(slug ? readSlateDraft(slug, seed) : null);
     const t = setTimeout(() => lineRef.current?.focus(), 0);
     return () => clearTimeout(t);
-  }, [open, seed, mobile]);
+  }, [open, seed, slug, fill]);
+
+  useEffect(() => {
+    if (!open || !slug || !typed.current) return;
+    writeSlateDraft(slug, seed, { kind, line, body, topic, subject, failed, refs: refsText, to });
+  }, [open, slug, seed, kind, line, body, topic, subject, failed, refsText, to]);
+
+  /// Stable, because the editor takes it as a prop and re-renders on a new one.
+  const editBody = useCallback((v: string) => {
+    typed.current = true;
+    setBody(v);
+  }, []);
+
+  /// A setter for the form's own controls: what they change is worth keeping.
+  function byHand<T>(set: (v: T) => void): (v: T) => void {
+    return (v) => {
+      typed.current = true;
+      set(v);
+    };
+  }
+
+  function startOver() {
+    if (slug) clearSlateDraft(slug, seed);
+    fill(null);
+    lineRef.current?.focus();
+  }
 
   // Phone: the Sheet owns Esc, Back and CloseWatcher (one close request).
   useEffect(() => {
@@ -194,7 +251,9 @@ export default function SlateComposer({
       // `re` belongs to the kind it was seeded for (answer on an ask, take
       // on a hand): switching the kind away must not carry it onto an ask.
       if (seed?.re !== undefined && (kind === "answer" || kind === "take")) post.re = seed.re;
-      await onSubmit(post);
+      if ((await onSubmit(post)) === null) return;
+      typed.current = false;
+      if (slug) clearSlateDraft(slug, seed);
       onClose();
     } finally {
       setBusy(false);
@@ -241,7 +300,16 @@ export default function SlateComposer({
 
         {closed && (
           <p className="slate-composer__note" role="alert">
-            This slate is closed — reopen it before posting.
+            This slate is closed. Reopen it before posting.
+          </p>
+        )}
+
+        {restored && (
+          <p className="slate-composer__kept" data-testid="slate-composer-kept">
+            Your text from last time.{" "}
+            <button type="button" className="slate-composer__over" onClick={startOver}>
+              Start over
+            </button>
           </p>
         )}
 
@@ -270,7 +338,7 @@ export default function SlateComposer({
                   className={`slate-composer__kindchip${kind === k ? " is-on" : ""}`}
                   data-kind={k}
                   disabled={editing}
-                  onClick={() => setKind(k)}
+                  onClick={() => byHand(setKind)(k)}
                 >
                   {glyphForKind(k).word.toLowerCase()}
                 </button>
@@ -283,16 +351,13 @@ export default function SlateComposer({
             value={kind}
             // An edit must carry the target's kind (400 `kind-mismatch`).
             disabled={editing}
-            onChange={(e) => setKind(e.target.value as SlateKind)}
+            onChange={(e) => byHand(setKind)(e.target.value as SlateKind)}
           >
-            {kindOptions.map((k) => {
-              const g = glyphForKind(k);
-              return (
-                <option key={k} value={k}>
-                  {g.glyph} {g.word.toLowerCase()}
-                </option>
-              );
-            })}
+            {kindOptions.map((k) => (
+              <option key={k} value={k}>
+                {glyphForKind(k).word.toLowerCase()}
+              </option>
+            ))}
           </select>
           )}
         </div>
@@ -310,7 +375,7 @@ export default function SlateComposer({
             placeholder={
               kind === "ask" ? "what you need to know?" : "one line, 200 characters"
             }
-            onChange={(e) => setLine(e.target.value)}
+            onChange={(e) => byHand(setLine)(e.target.value)}
           />
           <span
             className={`slate-composer__count${overLine ? " is-over" : ""}`}
@@ -326,7 +391,7 @@ export default function SlateComposer({
         )}
         {askNoQuestion && (
           <p className="slate-composer__hint" role="alert">
-            An ask has to be a question — end it with a “?”.
+            An ask has to be a question. End it with a “?”.
           </p>
         )}
 
@@ -340,7 +405,7 @@ export default function SlateComposer({
             value={topic}
             list={`${uid}-topics`}
             placeholder="optional — one per post"
-            onChange={(e) => setTopic(e.target.value)}
+            onChange={(e) => byHand(setTopic)(e.target.value)}
           />
           <datalist id={`${uid}-topics`}>
             {topics.map((t) => (
@@ -358,7 +423,7 @@ export default function SlateComposer({
               id={`${uid}-to`}
               className="slate-composer__to"
               value={to}
-              onChange={(e) => setTo(e.target.value)}
+              onChange={(e) => byHand(setTo)(e.target.value)}
             >
               {(ASK_TO_OPTIONS.includes(to) ? ASK_TO_OPTIONS : [...ASK_TO_OPTIONS, to]).map((t) => (
                 <option key={t} value={t}>
@@ -380,7 +445,7 @@ export default function SlateComposer({
               className="slate-composer__subject"
               value={subject}
               placeholder="the path or area you are claiming"
-              onChange={(e) => setSubject(e.target.value)}
+              onChange={(e) => byHand(setSubject)(e.target.value)}
             />
           </div>
         )}
@@ -395,7 +460,7 @@ export default function SlateComposer({
               className="slate-composer__failed"
               value={failed}
               placeholder="what went wrong — the do-not-retry cue"
-              onChange={(e) => setFailed(e.target.value)}
+              onChange={(e) => byHand(setFailed)(e.target.value)}
             />
           </div>
         )}
@@ -410,7 +475,7 @@ export default function SlateComposer({
               className="slate-composer__refs"
               value={refsText}
               placeholder="path:… kb:<kb>/<id> post:#12 session:… (space separated, max 8)"
-              onChange={(e) => setRefsText(e.target.value)}
+              onChange={(e) => byHand(setRefsText)(e.target.value)}
             />
             <span className={`slate-composer__count${overRefs ? " is-over" : ""}`}>
               {refs.length}/{REFS_MAX}
@@ -434,7 +499,7 @@ export default function SlateComposer({
                 spec drives the composer through it. */}
             <LazyMarkdownEditor
               value={body}
-              onChange={setBody}
+              onChange={editBody}
               ariaLabel="slate post body"
               textareaClassName="slate-composer__mirror"
               placeholder="optional — 2,000 characters. A ```mermaid fence draws."

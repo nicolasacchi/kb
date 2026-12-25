@@ -49,7 +49,7 @@ test.describe("portable comment export / import (v0.19)", () => {
     const panel = page.getByRole("complementary", { name: "comments" });
     await expect(panel).toBeVisible();
     await panel.getByRole("textbox", { name: "file-scope comment" }).fill(alpha);
-    await panel.getByRole("button", { name: "add file-scope" }).click();
+    await panel.getByRole("button", { name: "add comment" }).click();
     await expect(panel.getByText(alpha)).toBeVisible({ timeout: 5_000 });
 
     // Open the export modal → download the Portable HTML copy.
@@ -74,7 +74,7 @@ test.describe("portable comment export / import (v0.19)", () => {
     await dialog.getByRole("button", { name: "close" }).click();
     await expect(dialog).toBeHidden();
     await panel.getByRole("textbox", { name: "file-scope comment" }).fill(beta);
-    await panel.getByRole("button", { name: "add file-scope" }).click();
+    await panel.getByRole("button", { name: "add comment" }).click();
     await expect(panel.getByText(beta)).toBeVisible({ timeout: 5_000 });
 
     // Import the ALPHA-only file. The artifact already has comments, so the

@@ -26,7 +26,15 @@ export function kbHasNoEmbeddingModel(
   return !!kb && kb.embedding_model === null;
 }
 
-export const NO_MODEL_REASON = "needs an embedding model; this kb has none configured";
+export const NO_MODEL_REASON = "Only keyword search: this kb has no embedding model.";
+
+/// The mode a search runs in. An address that names one gets it; without one it
+/// is hybrid, unless the kb is known to have no model: there hybrid can only be
+/// refused, so keyword is the default.
+export function searchMode(asked: string | null, noModel: boolean): SearchMode {
+  if (asked === "hybrid" || asked === "keyword" || asked === "semantic") return asked;
+  return noModel ? "keyword" : "hybrid";
+}
 
 export type SearchControlsArgs = {
   mode: SearchMode;

@@ -15,11 +15,13 @@ beforeEach(() => localStorage.clear());
 afterEach(cleanup);
 
 describe("TopicsSection", () => {
-  it("renders nothing without headings", () => {
-    const { container } = render(
-      <TopicsSection items={[]} activeId={null} onJump={() => {}} />,
-    );
-    expect(container.innerHTML).toBe("");
+  it("renders nothing without headings, or with the title alone", () => {
+    for (const list of [[], items.slice(0, 1)]) {
+      const { container } = render(
+        <TopicsSection items={list} activeId={null} onJump={() => {}} />,
+      );
+      expect(container.innerHTML).toBe("");
+    }
   });
 
   it("is collapsed by default with a counted header", () => {

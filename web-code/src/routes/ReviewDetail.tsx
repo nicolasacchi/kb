@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useState } from "react";
-import { useNavigate, useParams, useSearchParams } from "react-router";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { Group, Panel, Separator, usePanelRef, type Layout } from "react-resizable-panels";
 import type { FindingSeverity, ReviewDetailPr, ReviewPatchset } from "../api/types";
 import { Icon } from "../components/iconSet";
@@ -35,7 +35,13 @@ import {
   useReviewTimeline,
 } from "../hooks/useReviews";
 import { readerUrl } from "../lib/breadcrumbs";
-import { mergeCurrentSearch, parseDocCardsMode, parseReviewPs, parseReviewTab } from "../lib/codeUrl";
+import {
+  mergeCurrentSearch,
+  parseDocCardsMode,
+  parseReviewPs,
+  parseReviewTab,
+  reviewsUrl,
+} from "../lib/codeUrl";
 import { setCurrentReview } from "../lib/currentReview";
 import { cardList } from "../lib/reviewDoc";
 import { sinceApplies, sinceLabel } from "../lib/reviewSince";
@@ -64,6 +70,7 @@ import {
 import { loadDensity, setThemePrefs } from "../lib/prefs";
 import { RESIZE_SUBMODE_HINT } from "../desk/resizeSubmode";
 import { toast } from "../lib/toast";
+import { LoadingRows } from "@kb/ui/LoadingRows";
 import { StateCard } from "@kb/ui/StateCard";
 import { useCloseRequest } from "@kb/ui/useCloseRequest";
 import "../styles/reviews.css";
@@ -627,16 +634,47 @@ export default function ReviewDetail() {
   }
 
   if (!idOk) {
-    return <div className="kbc-reader__hint kbc-reader__hint--error">Invalid review id.</div>;
+    return (
+      <main className="kbc-review" id="main">
+        <StateCard
+          kind="empty"
+          title="No such review"
+          reason="The number in this link is not a review number."
+          actions={[{ label: "All reviews", href: reviewsUrl(repo), key: "reviews" }]}
+          renderLink={(href, children) => <Link to={href}>{children}</Link>}
+        />
+      </main>
+    );
   }
   if (reviewQ.isLoading) {
-    return <StateCard kind="loading" title="Loading review…" />;
+    return (
+      <main className="kbc-review" id="main">
+        <div className="kbc-review__head">
+          <div className="kbc-review__head-row">
+            <Link to={reviewsUrl(repo)} className="kbc-review__back" aria-label="Reviews" title="Reviews">
+              <Icon.ArrowLeft />
+            </Link>
+            <h1 className="kbc-review__title">Review {id}</h1>
+          </div>
+        </div>
+        <LoadingRows rows={10} rowHeight="44px" label="Loading the review" />
+      </main>
+    );
   }
   if (reviewQ.error || !review) {
     return (
-      <div className="kbc-reader__hint kbc-reader__hint--error">
-        {(reviewQ.error as Error | undefined)?.message ?? "Review not found"}
-      </div>
+      <main className="kbc-review" id="main">
+        <StateCard
+          kind="degraded"
+          title="This review did not load"
+          reason={(reviewQ.error as Error | undefined)?.message ?? "Review not found"}
+          actions={[
+            { label: "Try again", key: "retry-review", onClick: () => void reviewQ.refetch() },
+            { label: "All reviews", href: reviewsUrl(repo), key: "reviews" },
+          ]}
+          renderLink={(href, children) => <Link to={href}>{children}</Link>}
+        />
+      </main>
     );
   }
 
@@ -796,7 +834,7 @@ export default function ReviewDetail() {
   );
 
   return (
-    <div
+    <main
       className={
         "kbc-review" +
         (isMobile && sheetOpen ? " kbc-review--sheet-open" : "") +
@@ -929,8 +967,8 @@ export default function ReviewDetail() {
               type="button"
               className="kbc-room__rail-strip"
               onClick={() => setRail((cur) => toggleRail(cur))}
-              aria-label="show findings rail"
-              title="show findings rail (Space i)"
+              aria-label="show the review panel"
+              title="Show the review panel (Space i)"
               data-kbc-room-rail-expand
             >
               <Icon.Panel />
@@ -957,6 +995,6 @@ export default function ReviewDetail() {
           onClose={closePublishPreview}
         />
       )}
-    </div>
+    </main>
   );
 }

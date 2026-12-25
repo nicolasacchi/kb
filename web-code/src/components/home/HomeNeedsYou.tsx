@@ -3,12 +3,13 @@
 // `useUnifiedInbox` (same query as `~inbox`, so clicking through is a cache
 // hit). Counts and links only; the real rows live in `routes/Inbox.tsx`.
 
-import { StateCard } from "@kb/ui/StateCard";
+import { LoadingRows } from "@kb/ui/LoadingRows";
 import { Link } from "react-router";
 import type { KbBlockedOut } from "../../api/types";
 import { useKbBlocked } from "../../hooks/useKbBlocked";
 import { useUnifiedInbox } from "../../hooks/useUnifiedInbox";
 import { computeInboxBadge } from "../../lib/unifiedInbox";
+import LoadFailed from "../LoadFailed";
 
 export interface InboxLaneRow {
   lane: string;
@@ -92,9 +93,6 @@ export default function HomeNeedsYou() {
       ? [blocked]
       : [];
   const badgeN = needsYouBadge(badge, blocked?.count ?? 0);
-  // While the inbox is loading or failed, only the kb-blocked line (which
-  // does not depend on it) may stand above the status card.
-  const listRows = inbox.isLoading || inbox.error ? (blocked ? [blocked] : []) : rows;
 
   return (
     <section className="kbc-home__section" aria-label="Inbox summary" data-kbc-home-inbox-summary>
@@ -106,49 +104,54 @@ export default function HomeNeedsYou() {
           </span>
         )}
       </h2>
-      {listRows.length > 0 && (
-        <ul className="kbc-home__needs" data-kbc-home-inbox-lanes>
-          {listRows.map((r) => (
-            <li key={r.lane}>
-              {r.lane === "kb-blocked" ? (
-                r.href ? (
-                  <a
-                    href={r.href}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="kbc-home__inbox-lane-link"
-                    data-kbc-home-inbox-lane="kb-blocked"
-                  >
-                    {r.label}
-                  </a>
+      {/* `rows` is only the kb-blocked line (which does not depend on the
+          inbox) while the inbox loads or after it failed. */}
+      <div className="kbc-home__needsbody">
+        {rows.length > 0 && (
+          <ul className="kbc-home__needs" data-kbc-home-inbox-lanes>
+            {rows.map((r) => (
+              <li key={r.lane}>
+                {r.lane === "kb-blocked" ? (
+                  r.href ? (
+                    <a
+                      href={r.href}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="kbc-home__inbox-lane-link"
+                      data-kbc-home-inbox-lane="kb-blocked"
+                    >
+                      {r.label}
+                    </a>
+                  ) : (
+                    <span className="kbc-home__inbox-lane-link" data-kbc-home-inbox-lane="kb-blocked">
+                      {r.label}
+                    </span>
+                  )
                 ) : (
-                  <span className="kbc-home__inbox-lane-link" data-kbc-home-inbox-lane="kb-blocked">
+                  <Link to="/~inbox" className="kbc-home__inbox-lane-link" data-kbc-home-inbox-lane={r.lane}>
                     {r.label}
-                  </span>
-                )
-              ) : (
-                <Link to="/~inbox" className="kbc-home__inbox-lane-link" data-kbc-home-inbox-lane={r.lane}>
-                  {r.label}
-                </Link>
-              )}
-            </li>
-          ))}
-        </ul>
-      )}
-      {inbox.isLoading ? (
-        <StateCard kind="loading" title="Loading inbox…" />
-      ) : inbox.error ? (
-        <StateCard
-          kind="degraded"
-          title="Couldn't load the inbox."
-          reason={(inbox.error as Error).message}
-          headingLevel={3}
-        />
-      ) : data && rows.length === 0 ? (
-        <p className="kbc-home__quiet" data-kbc-home-inbox-empty>
-          Nothing needs you
-        </p>
-      ) : null}
+                  </Link>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+        {inbox.isLoading ? (
+          <LoadingRows rows={1} rowHeight="22px" label="Loading the inbox" />
+        ) : inbox.error ? (
+          <LoadFailed
+            what="the inbox"
+            error={inbox.error}
+            onRetry={() => void inbox.refetch()}
+            stale={data !== undefined}
+            headingLevel={3}
+          />
+        ) : data && rows.length === 0 ? (
+          <p className="kbc-home__quiet" data-kbc-home-inbox-empty>
+            Nothing needs you
+          </p>
+        ) : null}
+      </div>
     </section>
   );
 }

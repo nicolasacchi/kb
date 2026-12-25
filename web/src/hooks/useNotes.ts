@@ -11,6 +11,7 @@ import {
   toggleNoteTask,
   type BacklinkRef,
   type CreateNoteBody,
+  type CreateNoteResponse,
   type NoteDetail,
   type NoteSummary,
   type PatchNoteBody,
@@ -36,7 +37,11 @@ export type UseNotesResult = {
   byScope: Map<string, Map<string, NoteSummary[]>>;
   statuses: string[];
   refresh: () => void;
-  create: (kb: string, body: CreateNoteBody) => Promise<void>;
+  create: (kb: string, body: CreateNoteBody) => Promise<CreateNoteResponse>;
+  /// Resolves once a note just created can be read. The daemon answers the
+  /// create before the note is in its index, so opening it at once would
+  /// show "not found".
+  whenReadable: (kb: string, id: string) => Promise<void>;
 };
 
 export function useNotes(): UseNotesResult {
@@ -84,10 +89,23 @@ export function useNotes(): UseNotesResult {
   );
   const create = useCallback(
     async (kb: string, body: CreateNoteBody) => {
-      await createNote(kb, body);
+      const made = await createNote(kb, body);
       // The daemon's note.created event reconciles through the bridge;
       // invalidate immediately anyway so the new note appears without
       // waiting for the watcher's debounce.
+      void queryClient.invalidateQueries({ queryKey: NOTES_KEY });
+      return made;
+    },
+    [queryClient],
+  );
+  const whenReadable = useCallback(
+    async (kb: string, id: string) => {
+      await queryClient.fetchQuery({
+        queryKey: ["note", kb, id],
+        queryFn: ({ signal }) => fetchNote(kb, id, signal),
+        retry: 20,
+        retryDelay: 250,
+      });
       void queryClient.invalidateQueries({ queryKey: NOTES_KEY });
     },
     [queryClient],
@@ -101,6 +119,7 @@ export function useNotes(): UseNotesResult {
     statuses,
     refresh,
     create,
+    whenReadable,
   };
 }
 

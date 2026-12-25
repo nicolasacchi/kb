@@ -43,10 +43,10 @@ export function SinceYouLeft({ since, nowMs, kb }: Props) {
   const strip = composeSinceStrip(data);
   return (
     <section className="kb-fp__since" data-testid="since-you-left" aria-label="since you left">
-      <h3 className="kb-fp__section-h">
+      <h2 className="kb-fp__section-h">
         {sinceHeading(data.since_unix, nowMs, data.window_clamped)}
         <span className="kb-fp__since-scope"> · across projects</span>
-      </h3>
+      </h2>
       <ul className="kb-fp__since-list">
         {strip.rows.map((row) => (
           <li key={row.key} className="kb-fp__since-row">

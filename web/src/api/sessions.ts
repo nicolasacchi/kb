@@ -1,9 +1,11 @@
 // v0.14 S5 — client for /api/sessions/*. The /sessions SPA route and
 // the atlas-overlay (S7) both consume these. All calls are
 // best-effort: a daemon hiccup logs + returns an empty payload so a
-// transient miss doesn't surface as a hard UI failure.
+// transient miss doesn't surface as a hard UI failure. The list itself is the
+// exception (`fetchSessionsPage`).
 
 import { currentDaemonBase } from "./base";
+import { ApiError } from "./client";
 // Wire types are the generated ts-rs bindings (routes/sessions.rs is
 // the source of truth; `just types` regenerates).
 import type { SessionRow } from "./generated/SessionRow";
@@ -163,7 +165,8 @@ export async function fetchSessions(
 /// T5 — paginated variant. Used by the /sessions view when the user
 /// scrolls to the bottom of the list; the daemon returns at most
 /// `limit` rows + a `next_cursor` (`started_at` of the last row)
-/// for the follow-up call.
+/// for the follow-up call. An answer that is neither rows nor a 404 throws: an
+/// empty list would read as "no sessions yet".
 export async function fetchSessionsPage(
   opts: {
     cursor?: number;
@@ -200,6 +203,7 @@ export async function fetchSessionsPage(
     `${currentDaemonBase()}/api/sessions${qs ? `?${qs}` : ""}`,
     { headers: { Accept: "application/json" }, signal },
   );
+  if (!r.ok && r.status !== 404) throw new ApiError(`${r.status} ${r.statusText}`.trim(), r.status);
   return jsonOrEmpty<SessionsListResponse>(r, { sessions: [] });
 }
 // A4 — `kb-session-card/1` (`GET /api/sessions/{sid}/card`) + paged

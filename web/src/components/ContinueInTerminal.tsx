@@ -23,6 +23,7 @@ export function ContinueInTerminal({
   cwd,
   hasLiveTerminal = false,
   className,
+  tabIndex,
   onClick,
 }: {
   sessionId: string;
@@ -31,6 +32,8 @@ export function ContinueInTerminal({
   /// A live bound terminal already exists for this session.
   hasLiveTerminal?: boolean;
   className?: string;
+  /// -1 inside a list row that is not the list's Tab stop.
+  tabIndex?: number;
   onClick?: (e: MouseEvent<HTMLAnchorElement>) => void;
 }) {
   const ok = useContinueEligible({ session_id: sessionId, harness, cwd: cwd ?? undefined }, hasLiveTerminal);
@@ -39,6 +42,7 @@ export function ContinueInTerminal({
     <Link
       to={buildHubUrl({ launch: true, resume: sessionId })}
       className={className}
+      tabIndex={tabIndex}
       data-testid="continue-in-terminal"
       title={`Opens the launcher to resume this ${harness} session in a kb terminal; nothing starts until you confirm`}
       onClick={onClick}

@@ -3,9 +3,11 @@ import { WorklogTabs } from "../components/nav/SectionTabs";
 import { useSlates } from "../hooks/useSlates";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
 import { useIsMobile } from "../hooks/useIsMobile";
+import { LoadingRows } from "@kb/ui/LoadingRows";
 import { StateCard } from "@kb/ui/StateCard";
 import { attentionCount, orderSlates } from "../lib/slateLanes";
 import { glyphForKind } from "../lib/slateGlyphs";
+import SlateIcon from "../components/slate/SlateIcon";
 import EmptyState from "../components/EmptyState";
 import { Icon } from "@kb/ui/icons";
 import { relativeAge } from "../lib/time";
@@ -35,7 +37,7 @@ const SECTION_CHIPS = [
 
 export default function SlatesRoute() {
   useDocumentTitle("Slates");
-  const { slates, loading, error } = useSlates();
+  const { slates, loading, error, retry } = useSlates();
   const isMobile = useIsMobile();
   const rows = orderSlates(slates);
 
@@ -45,20 +47,23 @@ export default function SlatesRoute() {
       <header className="slates-view__head">
         <h1 className="slates-view__title">Slates</h1>
         <p className="slates-view__sub">
-          One board per project — what is in flight, who holds what, what has
+          One board per project: what is in flight, who holds what, what has
           already been tried. The same ledger every agent reads as a digest.
         </p>
       </header>
 
       {error && (
         <div className="slates-view__error" role="alert">
-          Couldn’t load the slates: {error}
+          {rows.length > 0
+            ? "The slates could not be read again, so this list may be old."
+            : `Couldn’t load the slates: ${error}`}{" "}
+          <button type="button" className="slate-board__retry" onClick={retry}>
+            Try again
+          </button>
         </div>
       )}
 
-      {!error && loading && isMobile && (
-        <StateCard kind="loading" size="inline" title="loading…" />
-      )}
+      {loading && <LoadingRows rows={4} rowHeight="98px" label="Loading slates" />}
 
       {!error && !loading && rows.length === 0 && isMobile && (
         <StateCard
@@ -73,7 +78,7 @@ export default function SlatesRoute() {
         <EmptyState
           icon={<Icon.Tasks />}
           title="No slates yet"
-          hint="A slate is created by the first post to it — from an agent, or from this page once one exists."
+          hint="A slate is created by the first post to it, from an agent or from this page once one exists."
           cli="kb slate post found &quot;…&quot;"
         />
       )}
@@ -88,6 +93,7 @@ export default function SlatesRoute() {
             // than rendered as a confident 0. It is NOT a rank term:
             // `orderSlates` never sees it.
             const served = s.sessions_served ?? 0;
+            const forYou = s.closed ? 0 : (s.ask_for_you ?? 0);
             return (
               <li key={s.slug} className="slates-row">
                 <Link
@@ -96,35 +102,45 @@ export default function SlatesRoute() {
                   data-testid={`slate-row-${s.slug}`}
                 >
                   <span className="slates-row__slug">{s.slug}</span>
-                  {attention > 0 && (
+                  {/* When all that waits are questions for the operator, the
+                      line below says it in words; the bare number would only
+                      say it twice. */}
+                  {attention > 0 && attention !== forYou && (
                     <span
                       className="slates-row__attention"
                       title="unacknowledged hands + open asks + contested takes + stale takes"
                     >
-                      {attention}
+                      {attention} waiting
                     </span>
                   )}
                   {s.closed && <span className="slates-row__closed">closed</span>}
                   {served > 0 && (
                     <span
                       className="slates-row__served"
-                      title={`${served} session${served === 1 ? " has" : "s have"} been served this slate — a reported cursor (D27), never a read receipt`}
+                      title={`${served} session${served === 1 ? " has" : "s have"} been served this slate. It says who got it, never who read it.`}
                     >
                       served {served}
                     </span>
                   )}
-                  <span className="slates-row__seq">#{s.head_seq}</span>
-                  <span className="slates-row__age">
+                  <span className="slates-row__seq" title="number of the newest post">
+                    #{s.head_seq}
+                  </span>
+                  <span
+                    className="slates-row__age"
+                    title={`last post ${new Date(s.updated_unix * 1000).toLocaleString()}`}
+                  >
                     {relativeAge(s.updated_unix)}
                   </span>
                 </Link>
-                {!s.closed && (s.ask_for_you ?? 0) > 0 && (
+                {forYou > 0 && (
                   <Link
-                    className="slates-row__foryou"
+                    className="slates-row__foryoulink"
                     to={`/slates/${encodeURIComponent(s.slug)}`}
                     data-testid={`slate-foryou-${s.slug}`}
                   >
-                    {s.ask_for_you} question{s.ask_for_you === 1 ? "" : "s"} for you
+                    <span className="slates-row__foryou">
+                      {forYou} question{forYou === 1 ? "" : "s"} for you
+                    </span>
                   </Link>
                 )}
                 <div className="slates-row__counts">
@@ -138,7 +154,7 @@ export default function SlatesRoute() {
                           title={c.label}
                           style={{ ["--slate-kind" as string]: `var(${g.token})` }}
                         >
-                          {!isMobile && <span aria-hidden="true">{g.glyph}</span>}
+                          {!isMobile && <SlateIcon name={g.icon} />}
                           <span className="slates-row__chip-n">
                             {s.counts[c.key]}
                           </span>

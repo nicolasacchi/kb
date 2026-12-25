@@ -24,7 +24,7 @@ export default function BranchesHero({ repo, defaultBranch, defaultRow }: Branch
     return (
       <section className="kbc-landing-hero kbc-landing-hero--detached" data-kbc-branches-hero>
         <p className="kbc-landing-hero__hint" data-kbc-branches-hero-detached>
-          Detached HEAD — no default branch to pin this page to.
+          This repository has no default branch, so there is nothing to measure the others against.
         </p>
       </section>
     );

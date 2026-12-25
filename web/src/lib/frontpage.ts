@@ -101,11 +101,6 @@ export function parseVisit(raw: string | null): VisitState {
   }
 }
 
-/// Storage keys are per scope: one kb, or `*` for the fleet band.
-export const visitKey = (scope: string | null) => `kb:frontpage:visit:${scope ?? "*"}`;
-export const collapsedKey = (scope: string | null) =>
-  `kb:frontpage:collapsed:${scope ?? "*"}`;
-
 export function countNewSince(
   groups: ReadonlyArray<{ rows: ReadonlyArray<DocSummary>; hasMore: boolean }>,
   since: number | null,
@@ -174,6 +169,13 @@ export function editionLine(e: EditionInput): string {
     );
   }
   return parts.join(" · ");
+}
+
+/// The folder over a feature: its last two levels, enough to place it on one
+/// line. The full path is the line's title.
+export function folderKicker(folder: string | null | undefined): string {
+  const parts = (folder ?? "").split("/").filter(Boolean);
+  return parts.length > 2 ? `… / ${parts.slice(-2).join(" / ")}` : parts.join(" / ");
 }
 
 // ── 5. the page ───────────────────────────────────────────────────────────

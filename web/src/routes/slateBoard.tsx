@@ -13,10 +13,12 @@ import { useActiveKb } from "../hooks/useActiveKb";
 import { useCodeUrlForKb } from "../hooks/useCodeUrlForKb";
 import { useScrollRestoration } from "../hooks/useScrollRestoration";
 import { useNowTick } from "../hooks/useNowTick";
+import { isOverlayOpen } from "../hooks/useRovingCursor";
 import { useConfirm } from "../components/ConfirmProvider";
 import { toast } from "../lib/toast";
 import { fetchIdentity } from "../api/client";
 import { isEditableTarget } from "../lib/keymap";
+import { clearSlateDraft } from "../lib/slateDraft";
 import {
   COLUMN_IDS,
   columnsOf,
@@ -27,17 +29,17 @@ import {
   moveCursor,
 } from "../lib/slateLanes";
 import NowBand from "../components/slate/NowBand";
-import SlateColumn from "../components/slate/SlateColumn";
+import SlateColumn, { EmptyColumns } from "../components/slate/SlateColumn";
 import SlateComposer, { type ComposerSeed } from "../components/slate/SlateComposer";
 import HistoryDrawer from "../components/slate/HistoryDrawer";
 import { liveCoordinationHolder, type SlateCardActions } from "../components/slate/SlateCard";
-import { StateCard } from "@kb/ui/StateCard";
+import { LoadingRows } from "@kb/ui/LoadingRows";
 import type { SlateBoardCard } from "../api/slateTypes";
 
 // SL4 — the board. A SECOND PRESENTER over the same pure projection the CLI
 // digest renders (D25 / invariant #11's engine-plus-presenters rule): it
-// adds every visual device the injected digest refuses (emoji, colour, two
-// card sizes, age fade, columns, swimlanes, drawings) and NOT ONE FACT the
+// adds every visual device the injected digest refuses (icons, colour, two
+// card sizes, age steps, columns, swimlanes, drawings) and NOT ONE FACT the
 // CLI cannot print.
 //
 // URL is the state, always (#23's "no second home" reflex):
@@ -84,7 +86,7 @@ export default function SlateBoardRoute() {
   // boundary, matching every other age surface in the SPA.
   useNowTick(30_000);
 
-  const { board, loading, error } = useSlateBoard(
+  const { board, loading, error, retry } = useSlateBoard(
     slug,
     topic ?? undefined,
     older,
@@ -129,6 +131,10 @@ export default function SlateBoardRoute() {
     toastErr: toast.err,
     toastInfo: toast.info,
     onOpenHistory: openHistory,
+    onForced: (b) => {
+      clearSlateDraft(slug, b);
+      setComposerOpen(false);
+    },
   });
 
   const sections = board?.sections;
@@ -264,7 +270,7 @@ export default function SlateBoardRoute() {
     function onKey(e: KeyboardEvent) {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (isEditableTarget(e.target)) return;
-      if (composerOpen || historyOpen) return;
+      if (composerOpen || historyOpen || isOverlayOpen()) return;
       const cur = cardAt(cursor);
       switch (e.key) {
         case "j":
@@ -272,14 +278,16 @@ export default function SlateBoardRoute() {
           const next = moveCursor(order, cursor, e.key === "j" ? 1 : -1);
           setCursor(next);
           if (next !== null) {
-            document
-              .getElementById(`slate-post-${next}`)
-              ?.scrollIntoView({ block: "nearest" });
+            const el = document.getElementById(`slate-post-${next}`);
+            el?.focus({ preventScroll: true });
+            el?.scrollIntoView({ block: "nearest" });
           }
           e.preventDefault();
           return;
         }
         case "Enter":
+          // On a button or a link Enter is that control's own key.
+          if (e.target instanceof Element && e.target.closest("button, a[href], select, summary")) return;
           if (cur) {
             document
               .querySelector<HTMLButtonElement>(
@@ -360,11 +368,16 @@ export default function SlateBoardRoute() {
     actions,
   };
 
+  const empty = cols.filter((c) => c.cards.length === 0);
+
   return (
     <div className={`slate-board${isMobile ? " slate-board--mobile" : ""}`}>
       <NowBand
+        slug={slug}
         rows={rows}
         warns={warns}
+        ready={board !== undefined}
+        focusedSeq={cursor}
         topics={topics}
         activeTopic={topic}
         onPickTopic={(t) => setParam("topic", t)}
@@ -377,19 +390,19 @@ export default function SlateBoardRoute() {
 
       {error && (
         <div className="slate-board__error" role="alert">
-          Couldn’t load {slug}: {error}
+          {board
+            ? "The board could not be read again, so what is shown may be old."
+            : `Couldn’t load ${slug}: ${error}`}{" "}
+          <button type="button" className="slate-board__retry" onClick={retry}>
+            Try again
+          </button>
         </div>
       )}
-      {!error && loading &&
-        (isMobile ? (
-          <StateCard kind="loading" size="inline" title="loading…" />
-        ) : (
-          <p className="slate-board__loading">loading…</p>
-        ))}
+      {loading && <LoadingRows rows={4} rowHeight="96px" label="Loading the board" />}
 
-      {!error && !loading && !swimlanes && (
+      {board && !swimlanes && (
         <div className="slate-board__cols">
-          {cols.map((c) => (
+          {cols.filter((c) => c.cards.length > 0).map((c) => (
             <SlateColumn
               key={c.id}
               id={c.id}
@@ -405,12 +418,19 @@ export default function SlateBoardRoute() {
         </div>
       )}
 
-      {!error && !loading && ((board?.folded_found_idea ?? 0) > 0 || older) && (
+      {board && !swimlanes && (
+        <EmptyColumns
+          names={empty.map((c) => c.name.toLowerCase())}
+          all={empty.length === cols.length}
+        />
+      )}
+
+      {board && ((board.folded_found_idea ?? 0) > 0 || older) && (
         <p className="slate-board__folded">
           {older
             ? "Showing older found posts. "
-            : `${board?.folded_found_idea} older found ${
-                board?.folded_found_idea === 1 ? "post" : "posts"
+            : `${board.folded_found_idea} older found ${
+                board.folded_found_idea === 1 ? "post" : "posts"
               } folded. `}
           <button
             type="button"
@@ -422,7 +442,7 @@ export default function SlateBoardRoute() {
         </p>
       )}
 
-      {!error && !loading && swimlanes && (
+      {board && swimlanes && (
         <div className="slate-board__lanes">
           {lanes.map((lane) => (
             <section
@@ -451,6 +471,7 @@ export default function SlateBoardRoute() {
       )}
 
       <SlateComposer
+        slug={slug}
         open={composerOpen}
         seed={seed}
         topics={topics}

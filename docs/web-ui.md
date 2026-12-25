@@ -31,7 +31,7 @@ For the component/hook reference, see
 | `/board/<kb>/<listId>` | A reading list laid out as a board. |
 | `/notes` | Notes (Markdown artifacts). Sits under the Lists door. An agent's answer becomes one with **Save to kb** in the Conversation view (see [kb-term.md](kb-term.md#the-conversation-view)). |
 | `/review-notes` | Your private review notes (operator-only comments). |
-| `/inbox` | The attention inbox: what needs you across comments, lists and sessions. |
+| `/inbox` | The attention inbox: open comments across every kb, newest first. **Reply** opens the thread in place and sends an answer (or answers and resolves); an unsent answer is kept and is the same draft the reader shows. **Resolve** offers an undo. Comments that came since your last visit are marked "new". It lists the newest 50 and says so. |
 | `/anchors` | Two tabs: **All** (pinned artifacts, the default) and **Stale** (`?filter=stale`, comments whose anchors broke on reindex). |
 | `/stale-anchors` | Redirects to `/anchors?filter=stale`. |
 | `/ambient` | The desk radiator: a glanceable, low-chrome daycard for a spare monitor. |
@@ -87,8 +87,10 @@ with kb-code), plus a per-view control row. It replaced the old 52px header,
   replaced the footer status bar. On desktop this is the one status home: the
   popover also carries the per-daemon rows (phase, open errors, in-flight work,
   open comments) and the fleet metrics (requests per second, total, storage
-  queue depth, per-route p50/p95), and the word reads "warn" while the fleet
-  has open errors. On a phone the status row in the menu sheet opens the same detail.
+  queue depth, per-route p50/p95). When something is wrong the word says what:
+  "2 errors", "1 warning", "limited search", or "3 problems" when there are
+  several causes, which the tooltip and the popover list. Open errors link to
+  Settings, Errors. On a phone the status row in the menu sheet opens the same detail.
 - **Five doors, six for a terminal-admitted caller.** The nav is five labelled
   doors with `aria-current="page"`:
   **Library** (`/`, and the reader), **Search**, **Memory**, **Worklog**
@@ -152,11 +154,17 @@ with kb-code), plus a per-view control row. It replaced the old 52px header,
   active, add to list, share, **More**). More holds Reading mode (`r`), Anchor
   (`a`), Copy link, Open beside or Close this pane (`w v` / `w q`), Folio
   reading, Full screen (`o`), Open bare (`b`), Download and Exclude from index. The
-  rail's About tab reads top-down: Explore from here, a two-line Passport (folder
+  rail's About tab reads top-down: a two-line Passport (folder
   · category · mtime, then the id; a Details disclosure holds the rest), one
   Reading line with the read state and **Mark as read / unread** (`x`) under it,
-  and a collapsed "Topics (N)". The rail's count badges sit on
-  the tab icon, not on the stretched tab button. Block highlights are clipped to
+  then tags (with how many documents share each), category and folder. The rail's
+  counts sit on the tab icon, not on the stretched tab button. Drag the dock's
+  left edge, or use the arrow keys on it, to change its width; double click for
+  the usual one. In a window up to 1100 px wide the dock starts as its icon rail.
+- **Topics index.** With room beside the page it stands in its own gutter (`g t`
+  shrinks it to a thin rail). Without room it is the thin rail; opened there it
+  lies over the page until you jump, press Escape or press outside. A page with
+  fewer than two headings has none. Block highlights are clipped to
   their scroll container: a table taller than its `overflow: auto` wrapper no
   longer paints a band over the next heading.
 - **Memory, Worklog, Search, Settings.** Memory rows lead with the memory (a
@@ -460,35 +468,39 @@ A **slate** is one project's coordination surface: an append-only ledger of
 short posts that every agent reads as a text digest (`kb slate open`) and
 that this view renders as a board. The board is a *second presenter over the
 same projection* — it adds every visual device the injected digest refuses
-(emoji, colour, two card sizes, an age fade, columns, swimlanes, drawings)
+(icons, colour, two card sizes, a quieter ink with age, columns, swimlanes, drawings)
 and **not one fact the CLI cannot print**.
 
 `/slates` lists every slate ranked by **attention** — unacknowledged hands +
 open asks + contested takes + stale takes — then by recency, with closed
 slates last. That same sum is the badge on the Slates nav row (hidden at
-zero). `g b` opens the list. Each row also carries a quiet **`served N`**
+zero). A row says it as "3 waiting", or as "2 questions for you" when
+questions to you are all that waits. `g b` opens the list. Each row also carries a quiet **`served N`**
 count (v0.42, D27): how many sessions have reported a cursor on that slate.
 It is attribution, never a read receipt, and it is never a rank term.
 
 `/slates/<slug>` is the board:
 
-- A full-width **NOW band** (`role="status"`) on top: one row per topic with
-  its now line, then the WARN rows. A warn never ages out; it only fades.
+- A full-width **NOW band** (`role="status"`) on top: the slate's name and a
+  link back to all slates, one row per topic with its now line, then the WARN
+  rows. A warn never ages out. The band stays in view while you scroll, unless
+  it has more than four rows: then it scrolls away with the rest.
 - Five columns below it — **HANDS · ASKS · TAKES · FOUND + IDEA · TRIED** —
-  each a `role="region"` with its name. A **swimlane** toggle turns them into
-  a grid with one row per topic plus a general lane (`—`).
+  each a `role="region"` with its name. An empty column takes no room; one line
+  names the empty ones. A **swimlane** toggle turns them into
+  a grid with one row per topic plus a general lane (`—`), and keeps all five.
 - Inside a column: **pinned first, then marks descending, then newest** — the
   same order the digest uses, so the two never disagree.
-- **Cards** carry the kind emoji *and* the kind word (nothing is conveyed by
-  glyph or colour alone), the line, the author chip (`[you]` · `codex/8f2a` ·
+- **Cards** carry the kind's icon *and* its word (nothing is conveyed by
+  icon or colour alone), the line, the author chip (`[you]` · `codex/8f2a` ·
   `job:01M11…`), age, a liveness badge on takes (live · stale? · expired), a
   `contested` badge, a mark ring with its count (who marked, on hover),
   `(was #n)` linking to the superseded ancestor in the history drawer, refs as
   chips (`path:` → kb-code when the kb has a `code_url`, `kb:` → the artifact,
   `post:#n` scrolls and flashes, `session:` → `/sessions`), and a body toggle.
   Card size comes from the projection's `tier` (whole → large, folded →
-  compact); opacity fades by age (under 1 h full, under 8 h .85, under 2 d .7,
-  older .55, with a floor that keeps AA contrast).
+  compact). Age is a step in ink (under 8 h, under 2 d, older), never opacity,
+  so an old post keeps readable contrast.
 - **`seen by N`** (v0.42, D27) rides whole-tier **NOW · HAND · ASK**
   cards (WARN is left out on purpose) — in the NOW band and in the columns, from one helper, so the two can
   never disagree — and hovers as *served to codex/8f2a, claude/4b7e*. The
@@ -524,7 +536,10 @@ It is attribution, never a read receipt, and it is never a rank term.
   There is no in-place rewrite anywhere — every one of these is an append.
 - The **composer** (`post` on the NOW band, or `c`) takes a kind (default
   `found`), a 200-character line with a counter, a topic, refs, a subject for
-  take/hand, a failed reason for tried, and a Markdown body. A
+  take/hand, a failed reason for tried, and a Markdown body. Text that was not
+  posted is kept in this browser, one draft per slate and per post it answers
+  or rewrites: closing the form, a reload or a refusal does not lose it, and
+  **Start over** drops it. A
   ` ```mermaid ` fence in a body renders as a **drawing** inside
   `<iframe sandbox="allow-scripts">` — no `allow-same-origin`, so the frame has
   an opaque origin (no cookies, no storage, no parent DOM) and the SPA
@@ -532,11 +547,11 @@ It is attribution, never a read receipt, and it is never a rank term.
 - The **history drawer** (`h`, or `?history=1`) is the one place a wiped post
   still exists: dropped and superseded posts, struck through, with who hid
   them and why.
-- **Keyboard**: `j`/`k` move across cards in reading order, `Enter` unfolds,
+- **Keyboard**: `j`/`k` move the focus across NOW rows and cards in reading order, `Enter` unfolds,
   `m` mark, `x` drop, `e` edit, `p` pin, `c` compose, `t` topic filter,
   `h` history.
 - **Mobile (≤860 px)** is a reader with a capture slot: one column of
-  accordions with counts, the NOW band sticky, the composer and the history
+  accordions with counts, the same NOW band, the composer and the history
   drawer as bottom sheets (✕ / scrim tap / Esc). The mobile composer posts
   kind, line and topic only, and the card actions are mark, drop and done —
   edit and pin are desktop-only.

@@ -202,6 +202,20 @@
     align-items: center;
     gap: var(--pad-2);
   }
+  /* The row has no second line for the last answer, so what tells it apart gets more of the first. */
+  :root:root .kb-ses__row--phone .kb-ses__row-hint {
+    max-width: 60%;
+  }
+  :root:root .kb-ses__whole a {
+    display: inline-flex;
+    align-items: center;
+    min-height: var(--touch-min);
+  }
+  :root:root .kb-ses__project-ledger-toggle {
+    min-height: var(--touch-min);
+    padding-right: var(--pad-3);
+    font-size: var(--fs-xs);
+  }
   :root:root .kb-ses__row-presence-mark {
     display: inline-flex;
     flex: none;
@@ -422,13 +436,18 @@
     gap: var(--pad-1);
     min-height: var(--touch-min);
   }
+  /* Two lines fit in the 44 px bar, and a session name rarely needs more. */
   :root:root .kb-sp__bar-title {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
     flex: 1 1 auto;
     min-width: 0;
     margin: 0;
     overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    line-height: 1.25;
+    overflow-wrap: anywhere;
   }
   :root:root .kb-sp__bar-btn {
     flex: none;
@@ -448,9 +467,7 @@
   :root:root .kb-sp__sub,
   :root:root .kb-sp__chips {
     margin: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
     color: var(--ink-mute);
     font-family: var(--font-mono);
     font-size: var(--fs-xs);
@@ -497,6 +514,12 @@
   }
   :root:root .kb-sp__more {
     min-height: var(--touch-min);
+  }
+  :root:root .kb-sp__files-fold > summary {
+    display: list-item;
+    box-sizing: border-box;
+    min-height: var(--touch-min);
+    padding-block: var(--pad-2h);
   }
 
   /* ── Remaining sub-12 px text on the list and the sections ───────────────────────────────────────── */
@@ -675,8 +698,9 @@
   :root:root .kb-nowf__row:last-child {
     border-bottom: 0;
   }
-  :root:root .kb-nowf__row.is-presumed {
-    opacity: 0.7;
+  :root:root .kb-nowf__row.is-presumed .kb-nowf__name {
+    color: var(--ink-mute);
+    font-weight: 400;
   }
   :root:root .kb-nowf__line1,
   :root:root .kb-nowf__line2,
@@ -700,6 +724,9 @@
     color: var(--ink-mute);
     font-weight: 400;
     font-style: italic;
+  }
+  :root:root .kb-nowf__chip--state {
+    gap: var(--pad-1);
   }
   :root:root .kb-nowf__chip {
     display: inline-flex;

@@ -42,13 +42,17 @@
 //   transcript happened to carry a line range we scroll to the heading that
 //   range fell under. Nothing more is claimed.
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
+import { Icon } from "@kb/ui/icons";
+import { LoadingRows } from "@kb/ui/LoadingRows";
+import { StateCard } from "@kb/ui/StateCard";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
 import { useSessionReplay } from "../hooks/useSessionReplay";
 import { useArtifactHostSuffix } from "../hooks/useArtifactHost";
 import { artifactOrigin, isOriginOfArtifact } from "../lib/artifactHost";
 import { isEditableTarget } from "../lib/keymap";
+import { plainMarkdown } from "../lib/plainMarkdown";
 import {
   beatPathLabel,
   formatElapsed,
@@ -62,6 +66,7 @@ import {
   stepSegment,
   type PlayheadTarget,
 } from "../lib/replay";
+import { sessionTurnUrl } from "../lib/sessionsUrl";
 import type { ReplayBeatOut } from "../api/client";
 import "../styles/replay.css";
 
@@ -80,12 +85,15 @@ const PARAM = "b";
 export default function ReplayRoute() {
   const { kb, sid } = useParams<{ kb: string; sid: string }>();
   const [params, setParams] = useSearchParams();
-  const { data, loading, error } = useSessionReplay(sid ?? null);
+  const { data, loading, error, retry } = useSessionReplay(sid ?? null);
   const hostSuffix = useArtifactHostSuffix();
   useDocumentTitle(sid ? `Replay · ${sid}` : "Replay");
 
   const beats: ReplayBeatOut[] = useMemo(() => data?.beats ?? [], [data]);
   const segments = useMemo(() => groupSegments(beats), [beats]);
+  // Decided once for the whole session, so the panes keep their sizes while the playhead moves: a session that
+  // touched no indexed document never needs room for one.
+  const hasDocuments = useMemo(() => beats.some((b) => b.artifact_id), [beats]);
 
   const raw = Number.parseInt(params.get(PARAM) ?? "0", 10);
   const index = beats.length === 0
@@ -125,6 +133,7 @@ export default function ReplayRoute() {
   // registered as `scope: "global"` because `useRovingCursor` runs its own
   // independent window listener and would double-handle j/k.
   const scrubRef = useRef<HTMLInputElement | null>(null);
+  const railRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     if (beats.length === 0) return;
     const onKey = (e: KeyboardEvent) => {
@@ -146,6 +155,15 @@ export default function ReplayRoute() {
           break;
         case "ArrowLeft":
           if (onScrubber) return; // native range step
+          next = Math.max(cur - 1, 0);
+          break;
+        // Up and Down belong to the list of beats; elsewhere they scroll.
+        case "ArrowDown":
+          if (!railRef.current?.contains(t)) return;
+          next = Math.min(cur + 1, last);
+          break;
+        case "ArrowUp":
+          if (!railRef.current?.contains(t)) return;
           next = Math.max(cur - 1, 0);
           break;
         case "j":
@@ -193,39 +211,79 @@ export default function ReplayRoute() {
     current && data?.started_at != null ? current.beat.ts_unix - data.started_at : 0;
 
   // Keep the focused rail row in view as the playhead moves. Pure DOM, no
-  // timer — `block: "nearest"` so a row already visible never jitters.
-  const railRef = useRef<HTMLDivElement | null>(null);
+  // timer — `block: "nearest"` so a row already visible never jitters. The
+  // current beat is the rail's one Tab stop, so focus inside it follows.
   useEffect(() => {
-    const el = railRef.current?.querySelector<HTMLElement>(
-      `[data-beat-index="${index}"]`,
-    );
-    el?.scrollIntoView({ block: "nearest" });
+    const rail = railRef.current;
+    const el = rail?.querySelector<HTMLElement>(`[data-beat-index="${index}"]`);
+    if (!rail || !el) return;
+    if (rail.contains(document.activeElement)) el.focus({ preventScroll: true });
+    el.scrollIntoView({ block: "nearest" });
   }, [index]);
 
-  if (!kb || !sid) return <div className="empty">missing replay address</div>;
-  if (error) {
+  // The rows are memoised, so they get one handler that never changes.
+  const setIndexNow = useRef(setIndex);
+  setIndexNow.current = setIndex;
+  const pick = useCallback((i: number) => setIndexNow.current(i), []);
+
+  if (!kb || !sid)
     return (
-      <div className="kb-replay__error" role="alert">
-        {error} — <Link to="/sessions">back to sessions</Link>
+      <StateCard
+        kind="empty"
+        title="No session named"
+        reason="A replay address names a corpus and a session."
+        actions={[{ label: "All sessions", href: "/sessions" }]}
+        renderLink={(href, children) => <Link to={href}>{children}</Link>}
+      />
+    );
+  if (error && !data) {
+    return (
+      <StateCard
+        kind="degraded"
+        title="Could not load the replay"
+        reason={error}
+        actions={[
+          { label: "Try again", onClick: retry, key: "replay-retry" },
+          { label: "Open the session", href: `/sessions/${encodeURIComponent(sid)}` },
+        ]}
+        renderLink={(href, children) => <Link to={href}>{children}</Link>}
+      />
+    );
+  }
+  if (loading || !data) {
+    return (
+      <div className="kb-replay">
+        <LoadingRows rows={12} rowHeight="var(--row-h, 44px)" label="Loading the replay" />
       </div>
     );
   }
-  if (loading || !data) return <div className="empty">loading replay…</div>;
 
   const windowed = data.matched !== data.beats.length;
+  const opening = segments.find((s) => s.prompt)?.title;
 
   return (
-    <div className="kb-replay" data-testid="replay-view">
+    <div className="kb-replay" data-testid="replay-view" data-stage={hasDocuments ? "document" : "text"}>
       <header className="kb-replay__head">
         <Link
           className="kb-replay__back"
           to={`/sessions?focus=${encodeURIComponent(sid)}`}
         >
-          ← sessions
+          <Icon.ArrowLeft aria-hidden="true" /> sessions
         </Link>
         <h1 className="kb-replay__title">Replay</h1>
-        <code className="kb-replay__sid">{data.session_id}</code>
-        <span className="kb-replay__kb">{data.kb}</span>
+        {opening && (
+          <span className="kb-replay__name" title={opening}>
+            {opening}
+          </span>
+        )}
+        <Link
+          className="kb-replay__back"
+          to={`/sessions/${encodeURIComponent(sid)}`}
+          title={`${data.session_id} in ${data.kb}`}
+          data-testid="replay-session-link"
+        >
+          session page
+        </Link>
         <span className="kb-replay__counts">
           {data.beats.length} beat{data.beats.length === 1 ? "" : "s"}
           {" · "}
@@ -268,7 +326,7 @@ export default function ReplayRoute() {
 
       {beats.length === 0 ? (
         <div className="empty">
-          no beats — this capture's transcript held nothing replayable
+          No beats. This capture's transcript held nothing that can be replayed.
         </div>
       ) : (
         <>
@@ -312,65 +370,8 @@ export default function ReplayRoute() {
                   <ol className="kb-replay__beats">
                     {seg.beats.map((b, i) => {
                       const flat = seg.startIndex + i;
-                      const path = beatPathLabel(b);
-                      const range = lineRangeLabel(b);
                       return (
-                        <li key={b.beat.seq}>
-                          <button
-                            type="button"
-                            className={`kb-replay__beat${
-                              flat === index ? " kb-replay__beat--now" : ""
-                            }${b.artifact_id ? " kb-replay__beat--resolved" : ""}`}
-                            data-beat-index={flat}
-                            data-beat-kind={b.beat.kind}
-                            aria-current={flat === index ? "true" : undefined}
-                            onClick={() => setIndex(flat)}
-                          >
-                            <span
-                              className="kb-replay__glyph"
-                              aria-hidden="true"
-                            >
-                              {kindGlyph(b.beat.kind)}
-                            </span>
-                            <span className="kb-replay__kind">
-                              {kindLabel(b.beat.kind)}
-                            </span>
-                            <span className="kb-replay__detail">
-                              {b.beat.detail}
-                            </span>
-                            {b.beat.count > 1 && (
-                              <span
-                                className="kb-replay__count"
-                                title="consecutive identical beats folded into one"
-                              >
-                                ×{b.beat.count}
-                              </span>
-                            )}
-                            <span className="kb-replay__dt">
-                              {formatGap(b.beat.delta_secs)}
-                            </span>
-                            {path && (
-                              <span
-                                className={`kb-replay__path${
-                                  b.artifact_id ? "" : " kb-replay__path--raw"
-                                }`}
-                                title={
-                                  b.artifact_id
-                                    ? `${b.kb} · ${path}`
-                                    : `${path} — not in any corpus`
-                                }
-                              >
-                                {path}
-                                {range && (
-                                  <span className="kb-replay__range-lbl">
-                                    {" "}
-                                    {range}
-                                  </span>
-                                )}
-                              </span>
-                            )}
-                          </button>
-                        </li>
+                        <BeatRow key={b.beat.seq} beat={b} flat={flat} isNow={flat === index} onPick={pick} />
                       );
                     })}
                   </ol>
@@ -379,13 +380,100 @@ export default function ReplayRoute() {
             </div>
 
             <ReplayStage
+              beat={current}
               target={target}
               index={index}
               hostSuffix={hostSuffix}
               kbHint={kb}
+              sid={sid}
             />
           </div>
         </>
+      )}
+    </div>
+  );
+}
+
+// ── one beat of the rail ───────────────────────────────────────────────────
+
+/// What a beat says, for one line: the agent's own prose is Markdown.
+function beatText(b: ReplayBeatOut): string {
+  return b.beat.kind === "assistant" || b.beat.kind === "outcome" ? plainMarkdown(b.beat.detail) : b.beat.detail;
+}
+
+/// Memoised: a session can have two thousand beats, and a step of the playhead changes two of them.
+const BeatRow = memo(function BeatRow({
+  beat: b,
+  flat,
+  isNow,
+  onPick,
+}: {
+  beat: ReplayBeatOut;
+  flat: number;
+  isNow: boolean;
+  onPick: (index: number) => void;
+}) {
+  const path = beatPathLabel(b);
+  const range = lineRangeLabel(b);
+  const text = beatText(b);
+  return (
+    <li>
+      <button
+        type="button"
+        className={`kb-replay__beat${isNow ? " kb-replay__beat--now" : ""}${
+          b.artifact_id ? " kb-replay__beat--resolved" : ""
+        }`}
+        data-beat-index={flat}
+        data-beat-kind={b.beat.kind}
+        aria-current={isNow ? "true" : undefined}
+        tabIndex={isNow ? 0 : -1}
+        onClick={() => onPick(flat)}
+      >
+        <span className="kb-replay__glyph" aria-hidden="true">
+          {kindGlyph(b.beat.kind)}
+        </span>
+        <span className="kb-replay__kind">{kindLabel(b.beat.kind)}</span>
+        <span className="kb-replay__detail" title={text}>
+          {text}
+        </span>
+        {b.beat.count > 1 && (
+          <span className="kb-replay__count" title="consecutive identical beats folded into one">
+            ×{b.beat.count}
+          </span>
+        )}
+        <span className="kb-replay__dt">{formatGap(b.beat.delta_secs)}</span>
+        {path && (
+          <span
+            className={`kb-replay__path${b.artifact_id ? "" : " kb-replay__path--raw"}`}
+            title={b.artifact_id ? `${b.kb} · ${path}` : `${path}, not in any corpus`}
+          >
+            {path}
+            {range && <span className="kb-replay__range-lbl"> {range}</span>}
+          </span>
+        )}
+      </button>
+    </li>
+  );
+});
+
+/// The beat under the playhead, with all the text the timeline carries: the rail cuts it to one line, and most
+/// beats touch no document, so this is what the stage has to show. The transcript has the rest of a long one.
+function CurrentBeat({ beat: b, sid }: { beat: ReplayBeatOut; sid: string }) {
+  const range = lineRangeLabel(b);
+  return (
+    <div className="kb-replay__current" data-testid="replay-current-beat">
+      <p className="kb-replay__current-kind">
+        <span aria-hidden="true">{kindGlyph(b.beat.kind)}</span> {kindLabel(b.beat.kind)}
+        {range ? ` · ${range}` : ""}
+      </p>
+      <p className={`kb-replay__current-text${b.beat.kind === "bash" ? " kb-replay__current-text--code" : ""}`}>
+        {beatText(b)}
+      </p>
+      {b.beat.snippet && <pre className="kb-replay__current-snippet">{b.beat.snippet}</pre>}
+      {b.beat.turn && (
+        <Link className="kb-replay__current-turn" to={sessionTurnUrl(sid, b.beat.turn)} data-testid="replay-turn-link">
+          Read it in the transcript
+        </Link>
       )}
     </div>
   );
@@ -402,15 +490,19 @@ export default function ReplayRoute() {
 /// `kb-h-<slug>` ids to h1/h2/h3 and handles `kb:scroll-to-id` with
 /// `flash: true` (scroll + a ~1.8 s amber wash). Zero new iframe code.
 function ReplayStage({
+  beat,
   target,
   index,
   hostSuffix,
   kbHint,
+  sid,
 }: {
+  beat: ReplayBeatOut | undefined;
   target: PlayheadTarget | null;
   index: number;
   hostSuffix: string;
   kbHint: string;
+  sid: string;
 }) {
   const frameRef = useRef<HTMLIFrameElement | null>(null);
   const artifactId = target?.kind === "artifact" ? target.artifactId : null;
@@ -459,8 +551,9 @@ function ReplayStage({
   if (!target) {
     return (
       <div className="kb-replay__stage" data-testid="replay-stage">
+        {beat && <CurrentBeat beat={beat} sid={sid} />}
         <p className="kb-replay__stage-empty">
-          Nothing in play yet — no file had been touched by this point in the
+          Nothing in play yet: no file had been touched by this point in the
           session.
         </p>
       </div>
@@ -475,11 +568,13 @@ function ReplayStage({
         data-kb-path={target.path}
         data-beat-index={target.fromIndex}
       >
+        {beat && <CurrentBeat beat={beat} sid={sid} />}
         <p className="kb-replay__stage-path">
+          {target.fromIndex === index ? "File: " : `Last file, from beat ${target.fromIndex + 1}: `}
           <code>{target.path}</code>
         </p>
         <p className="kb-replay__stage-note">
-          Not in any corpus — a source file, a config, something outside the
+          Not in any corpus: a source file, a config, something outside the
           mounted kbs. Shown as the transcript recorded it.
         </p>
       </div>
@@ -505,7 +600,7 @@ function ReplayStage({
             .join("/")}${target.slug ? `?sec=${encodeURIComponent(target.slug)}` : ""}`}
           title={`${target.kb} · open in the reader`}
         >
-          {target.sourceRelative ?? target.artifactId} →
+          {target.sourceRelative ?? target.artifactId} <Icon.Arrow aria-hidden="true" />
         </Link>
         {target.kb !== kbHint && (
           <span className="kb-replay__stage-kb">{target.kb}</span>

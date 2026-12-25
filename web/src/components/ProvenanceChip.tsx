@@ -21,7 +21,7 @@ import { artifactHref } from "../lib/artifactHref";
 /// is used ONLY to read a `section` anchor's `id` for the existing `?sec=`
 /// deep-link param — any other anchor shape (or none at all) links the
 /// artifact plainly.
-export default function ProvenanceChip({ h }: { h: RecallHit }) {
+export default function ProvenanceChip({ h, tabIndex }: { h: RecallHit; tabIndex?: number }) {
   const sourceKb = h.source_kb;
   const sourceArtifact = h.source_artifact;
   const enabled = !!sourceKb && !!sourceArtifact;
@@ -46,7 +46,7 @@ export default function ProvenanceChip({ h }: { h: RecallHit }) {
   const label = origin.data.title || (sourceArtifact as string);
 
   return (
-    <Link className="kb-mem__provchip" to={href} title={`lifted from ${label}`}>
+    <Link className="kb-mem__provchip" to={href} title={`lifted from ${label}`} tabIndex={tabIndex}>
       Lifted from <code>{label}</code>
       {sec && <> §{sec}</>}
     </Link>

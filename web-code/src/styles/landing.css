@@ -188,7 +188,7 @@
 }
 .kbc-reason-chip[data-kbc-reason="has_open_review"],
 .kbc-reason-chip--pr {
-  background: color-mix(in srgb, var(--accent) 20%, transparent);
+  background: var(--accent-bg);
   color: var(--accent-soft);
   border-color: var(--accent-bor);
 }

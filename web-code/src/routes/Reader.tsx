@@ -24,6 +24,7 @@ import { ScopePortal } from "../components/ScopeSlot";
 import CodeView, { type CodeViewHandle, type GotoSel } from "../components/CodeView";
 import DiffView from "../components/DiffView";
 import EmptyState from "../components/EmptyState";
+import FileState from "../components/FileState";
 import FileTree, { type FileTreeHandle } from "../components/FileTree";
 import { Icon } from "../components/iconSet";
 import InspectorRail, { type InspectorRailHandle } from "../components/InspectorRail";
@@ -80,7 +81,7 @@ import WorkingSetStrip, { type ActiveWorkspaceChip } from "../components/Working
 import SaveWorkspaceDialog from "../components/workspaces/SaveWorkspaceDialog";
 import WorkspaceNotesPanel from "../components/workspaces/WorkspaceNotesPanel";
 import Desk, { type DeskRailSlotCtx } from "../desk/Desk";
-import { effectiveCollapsed, useDesk } from "../desk/useDesk";
+import { useDesk } from "../desk/useDesk";
 import { placementFor } from "../desk/placement";
 import {
   cycleMemberSort,
@@ -221,6 +222,7 @@ import {
   type EgoLaidOutNode,
   type EgoLayoutResult,
 } from "../lib/egoGraph";
+import { fileName } from "../lib/fileState";
 import { getRecentFiles, goBack, goForward, recordJump } from "../lib/navHistory";
 import PaneHistoryNav from "../components/nav/PaneHistoryNav";
 import { useRamp, type RampRung, type RampTarget } from "../nav/ramp";
@@ -334,8 +336,16 @@ function isInsideBuffer(target: EventTarget | null): boolean {
 /// `getRecentFiles()` is the same `lib/navHistory.ts` ring the `g.`
 /// `RecentLocations` popup reads, just filtered to this repo; the keyboard
 /// card is purely static (a condensed pointer into the full `?` cheatsheet,
-/// not a duplicate of it).
-function ReaderStartCards({ repo, onOpen }: { repo: string; onOpen: (path: string) => void }) {
+/// not a duplicate of it) and is left out where there is no keyboard.
+function ReaderStartCards({
+  repo,
+  onOpen,
+  keys,
+}: {
+  repo: string;
+  onOpen: (path: string) => void;
+  keys: boolean;
+}) {
   const recent = useMemo(
     () => getRecentFiles().filter((f) => f.repo === repo).slice(0, 6),
     [repo],
@@ -352,15 +362,20 @@ function ReaderStartCards({ repo, onOpen }: { repo: string; onOpen: (path: strin
                   type="button"
                   className="kbc-reader-start__row"
                   onClick={() => onOpen(f.path)}
+                  title={f.path}
                   data-kbc-start-recent={f.path}
                 >
-                  {f.path}
+                  <span className="kbc-reader-start__name">{fileName(f.path)}</span>
+                  <span className="kbc-reader-start__dir">
+                    {f.path.slice(0, -fileName(f.path).length - 1)}
+                  </span>
                 </button>
               </li>
             ))}
           </ul>
         </section>
       )}
+      {keys && (
       <section className="kbc-reader-start__card" aria-label="Keyboard essentials">
         <h2>Keyboard essentials</h2>
         <dl>
@@ -390,6 +405,7 @@ function ReaderStartCards({ repo, onOpen }: { repo: string; onOpen: (path: strin
           </div>
         </dl>
       </section>
+      )}
     </div>
   );
 }
@@ -435,7 +451,10 @@ function PaneChrome({
   const mods = paneModifiers(provisional ? ["provisional"] : []);
   const items = phone?.plan.items;
   const showForward = !items || items.includes("history-forward");
-  const basename = file ? file.slice(file.lastIndexOf("/") + 1) : "";
+  const basename = file ? fileName(file) : "";
+  // The first pane's file is what the page is about, so its name is the page's
+  // heading. A second pane's name is not a second heading.
+  const FileTag = pane === 1 ? "h1" : "span";
   return (
     <div
       className={"kbc-panechrome" + (provisional ? " kbc-panechrome--provisional" : "") + (phone ? " kbc-panechrome--phone" : "")}
@@ -445,23 +464,25 @@ function PaneChrome({
       <PaneHistoryNav pane={pane} onBack={onBack} onForward={onForward} showForward={showForward} />
       {file ? (
         phone?.onOpenPath ? (
-          <button
-            type="button"
-            className="kbc-panechrome__file kbc-panechrome__file--btn"
-            data-kbc-panechrome-file
-            data-kbc-pathsheet-open
-            title={file}
-            aria-label={`path of ${basename}`}
-            aria-haspopup="dialog"
-            aria-controls="kbc-pathsheet"
-            onClick={phone.onOpenPath}
-          >
-            {basename}
-          </button>
+          <h1 className="kbc-panechrome__title">
+            <button
+              type="button"
+              className="kbc-panechrome__file kbc-panechrome__file--btn"
+              data-kbc-panechrome-file
+              data-kbc-pathsheet-open
+              title={file}
+              aria-label={`path of ${basename}`}
+              aria-haspopup="dialog"
+              aria-controls="kbc-pathsheet"
+              onClick={phone.onOpenPath}
+            >
+              {basename}
+            </button>
+          </h1>
         ) : (
-          <span className="kbc-panechrome__file" data-kbc-panechrome-file title={file}>
+          <FileTag className="kbc-panechrome__file" data-kbc-panechrome-file title={file}>
             {basename}
-          </span>
+          </FileTag>
         )
       ) : null}
       <span className="kbc-panechrome__mods">
@@ -764,7 +785,7 @@ export default function Reader() {
     repo,
     activeFile,
     file.data?.blob_hash,
-    codeLensesEnabled && !!activeFile,
+    codeLensesEnabled && file.data?.encoding === "utf8",
   );
   const repos = useRepos();
   const repoRoot = repos.data?.repos.find((r) => r.name === repo)?.path;
@@ -788,7 +809,7 @@ export default function Reader() {
     repo,
     pane2Loc?.path,
     pane2File.data?.blob_hash,
-    codeLensesEnabled && !!pane2Loc?.path,
+    codeLensesEnabled && pane2File.data?.encoding === "utf8",
   );
 
   const [focusedPane, setFocusedPane] = useState<1 | 2>(1);
@@ -3947,11 +3968,11 @@ export default function Reader() {
   /// have to branch at their call sites.
   function showDock() {
     if (isMobile) setTreeVisible(true);
-    else desk.dispatch({ type: "expand", region: "dock", user: true });
+    else if (desk.isCollapsed("dock")) desk.showRegion("dock");
   }
   function toggleDock() {
     if (isMobile) setTreeVisible((v) => !v);
-    else desk.toggleRegion("dock");
+    else desk.toggleRegion("dock", { railAvailable: railUnavailable === undefined });
   }
 
   /// V71-K3 — the same "only if collapsed" gate every mouse door onto the
@@ -3961,9 +3982,7 @@ export default function Reader() {
   /// (`deskState.ts`'s `withDirty`), so dispatching it unconditionally
   /// would spuriously flip "· edited" on a desk nothing actually changed.
   function expandDrawerIfCollapsed() {
-    if (effectiveCollapsed(desk.state, "drawer", desk.chrome, desk.zoom)) {
-      desk.dispatch({ type: "expand", region: "drawer", user: true });
-    }
+    if (desk.isCollapsed("drawer")) desk.showRegion("drawer");
   }
 
   /// V71-K3 — `Space {1-9}`'s handler: the SAME gesture a drawer-tab click
@@ -4012,9 +4031,7 @@ export default function Reader() {
   function selectRailTab(tab: RailTab) {
     desk.setRailTab(tab);
     if (isMobile) setInspectorOpen(true);
-    else if (!hasInspector || effectiveCollapsed(desk.state, "rail", desk.chrome, desk.zoom)) {
-      desk.dispatch({ type: "expand", region: "rail", user: true });
-    }
+    else if (!hasInspector || desk.isCollapsed("rail")) desk.showRegion("rail");
   }
 
   /// The rail's pin (`data-cmd="rail.pin"`). Transient by design: a
@@ -4103,6 +4120,24 @@ export default function Reader() {
   // a plain boolean so both the header's entry button and the aside's render
   // condition read the identical gate.
   const hasInspector = !diffMode && !storyMode && !!file.data && file.data.encoding === "utf8";
+  // Both panes keep or drop the lane together, so the code of the two lines up.
+  const gutterLane = provenanceOn || coverageBandOn;
+  // Why the inspector has nothing to be about. Undefined while a file loads:
+  // the panel keeps its place, so the code does not jump when the file arrives.
+  const notText = file.data !== undefined && file.data.encoding !== "utf8";
+  const railUnavailable = hasInspector
+    ? undefined
+    : diffMode || storyMode
+      ? "not available in this view"
+      : !isFile
+        ? "open a file first"
+        : file.error
+          ? "there is no file to look into"
+          : notText
+            ? "not a text file"
+            : undefined;
+  // No code anywhere on the page: the verbs for reading it have nothing to act on.
+  const noCode = isFile && !pane2Loc && (!!file.error || notText);
   // F5 — CSS-only sheet promotion (mirrors kb's own `.detail--inspector-open`
   // / `.kb-pinsp`, root CLAUDE.md invariant #30): gated on `isMobile` so a
   // stray `inspectorOpen=true` left over from a mobile session never adds
@@ -4186,7 +4221,7 @@ export default function Reader() {
   );
   const readerToolbar = (
     <div className="kbc-reader-toolbar" data-kbc-reader-toolbar>
-      {isFile && !diffMode && !storyMode && phoneFold && (
+      {isFile && !noCode && !diffMode && !storyMode && phoneFold && (
         <ViewBar
           ariaLabel="Reader view"
           maxVisible={2}
@@ -4219,7 +4254,7 @@ export default function Reader() {
           ]}
         />
       )}
-      {isFile && !diffMode && !storyMode && !phoneFold && (
+      {isFile && !noCode && !diffMode && !storyMode && !phoneFold && (
         <ViewBar
           ariaLabel="Reader view"
           maxVisible={3}
@@ -4354,7 +4389,7 @@ export default function Reader() {
                     disabled={codeFontSize <= CODE_FONT_SIZE_MIN}
                     onClick={() => setCodeFontSize((cur) => saveCodeFontSize(cur - 1))}
                   >
-                    A−
+                    <span aria-hidden>A−</span>
                   </button>
                   <button
                     type="button"
@@ -4365,7 +4400,7 @@ export default function Reader() {
                     disabled={codeFontSize >= CODE_FONT_SIZE_MAX}
                     onClick={() => setCodeFontSize((cur) => saveCodeFontSize(cur + 1))}
                   >
-                    A+
+                    <span aria-hidden>A+</span>
                   </button>
                 </div>
               );
@@ -4379,7 +4414,7 @@ export default function Reader() {
         <RefPicker repo={repo} path={path} activeRef={gitRef} pane2={pane2Loc ?? undefined} />
         {/* Phase E4 — capture the FOCUSED pane's open file (or its
             current selection, when one exists) into a reading set. */}
-        {focusedPath !== undefined && !diffMode && !storyMode && (
+        {focusedPath !== undefined && !noCode && !diffMode && !storyMode && (
           <AddToSetMenu repo={repo} path={focusedPath} getSelection={currentPaneSelection} />
         )}
       </div>
@@ -4573,7 +4608,7 @@ export default function Reader() {
               >
                 <PaneChrome
                   pane={1}
-                  file={path || undefined}
+                  file={isFile ? path : undefined}
                   provisional={isProvisional(provisional, 1)}
                   onBack={() => handleJumpBack(1)}
                   onForward={() => handleJumpForward(1)}
@@ -4604,10 +4639,16 @@ export default function Reader() {
                 {file.isLoading ? (
                   <StateCard size="inline" kind="loading" title="Loading…" />
                 ) : file.error ? (
-                  <div className="kbc-reader__hint kbc-reader__hint--error">{(file.error as Error).message}</div>
+                  <FileState
+                    repo={repo}
+                    path={path}
+                    gitRef={gitRef}
+                    error={file.error}
+                    onRetry={() => void file.refetch()}
+                  />
                 ) : file.data ? (
                   file.data.encoding === "base64" ? (
-                    <div className="kbc-reader__hint">Binary file — preview not supported</div>
+                    <FileState repo={repo} path={path} gitRef={gitRef} onRetry={() => void file.refetch()} />
                   ) : (
                     <CodeView
                       ref={codeViewRef1}
@@ -4659,6 +4700,7 @@ export default function Reader() {
                       schemaFold={focusedPane === 1 ? schemaFoldSpec : null}
                       fontSize={codeFontSize}
                       inlinePeek={inlinePeekHandlers}
+                      blameLane={gutterLane}
                       hoverRepo={repo}
                       hoverPath={activeFile ?? null}
                       hoverRef={gitRef}
@@ -4667,16 +4709,29 @@ export default function Reader() {
                   )
                 ) : (
                   <div className="kbc-reader-start">
-                    <EmptyState
-                      icon={<Icon.List />}
-                      title="Select a file from the tree"
-                      hint="Or press / to filter it."
-                      action={{
-                        label: "Search everywhere (⌘K)",
-                        onClick: () => window.dispatchEvent(new CustomEvent("kbc:omnibox.open")),
-                      }}
+                    <h1 className="kbc-reader-start__h1">Files in {repo}</h1>
+                    {isMobile ? (
+                      <EmptyState
+                        icon={<Icon.List />}
+                        title="Pick a file to read"
+                        action={{ label: "Show files", onClick: showDock }}
+                      />
+                    ) : (
+                      <EmptyState
+                        icon={<Icon.List />}
+                        title="Select a file from the tree"
+                        hint="Or press / to filter it."
+                        action={{
+                          label: "Search everywhere (⌘K)",
+                          onClick: () => window.dispatchEvent(new CustomEvent("kbc:omnibox.open")),
+                        }}
+                      />
+                    )}
+                    <ReaderStartCards
+                      repo={repo}
+                      onOpen={(p) => openPath(p, "focused")}
+                      keys={!isMobile}
                     />
-                    <ReaderStartCards repo={repo} onOpen={(p) => openPath(p, "focused")} />
                   </div>
                 )}
               </div>
@@ -4719,12 +4774,21 @@ export default function Reader() {
                     {pane2File.isLoading ? (
                       <StateCard size="inline" kind="loading" title="Loading…" />
                     ) : pane2File.error ? (
-                      <div className="kbc-reader__hint kbc-reader__hint--error">
-                        {(pane2File.error as Error).message}
-                      </div>
+                      <FileState
+                        repo={repo}
+                        path={pane2Loc.path}
+                        gitRef={pane2Loc.ref}
+                        error={pane2File.error}
+                        onRetry={() => void pane2File.refetch()}
+                      />
                     ) : pane2File.data ? (
                       pane2File.data.encoding === "base64" ? (
-                        <div className="kbc-reader__hint">Binary file — preview not supported</div>
+                        <FileState
+                          repo={repo}
+                          path={pane2Loc.path}
+                          gitRef={pane2Loc.ref}
+                          onRetry={() => void pane2File.refetch()}
+                        />
                       ) : (
                         <CodeView
                           ref={codeViewRef2}
@@ -4776,6 +4840,7 @@ export default function Reader() {
                           schemaFold={focusedPane === 2 ? schemaFoldSpec : null}
                           fontSize={codeFontSize}
                           inlinePeek={inlinePeekHandlers}
+                          blameLane={gutterLane}
                           hoverRepo={repo}
                           hoverPath={pane2Loc?.path ?? null}
                           hoverRef={pane2Loc?.ref}
@@ -5011,6 +5076,7 @@ export default function Reader() {
               hasReviewContext={!!currentReview}
               reviewPanel={reviewPanel}
               symbols={focusedSymbols}
+              outlineLine={cursorLineUi}
               onJumpOutline={(line) => jumpToLine(focusedPane, line)}
               whyPanel={whyPanel}
               historyPanel={historyPanel}
@@ -5094,6 +5160,8 @@ export default function Reader() {
                     path={focusedPath}
                     cursorLine={cursorLineUi}
                     symbols={focusedSymbols}
+                    lang={focusedFileData?.lang}
+                    content={focusedContent}
                     lenses={
                       (focusedPane === 1 ? lenses1.data?.declarations : lenses2.data?.declarations) ??
                       null
@@ -5159,6 +5227,7 @@ export default function Reader() {
         header={readerHeader}
         rail={railSlot}
         railAvailable={hasInspector}
+        railUnavailable={railUnavailable}
         hasReviewContext={!!currentReview}
         railBadges={{
           notes: unresolvedAnnotationsCount + bookmarkCount,

@@ -35,6 +35,7 @@ import type {
   TranscriptHit,
 } from "../api/types";
 import { parseRefinement, matchesRefinement, type Refinement } from "./refine";
+import { HEADER_ROW, type PaletteCursor, type PaletteSection } from "./paletteReducer";
 import { LANE_LABELS, laneRowCount, orderSections } from "./searchLanes";
 
 /// One rendered section of the results page.
@@ -152,6 +153,17 @@ export function buildPageView(sections: LaneSection[], refineText: string): Page
   }
   const shown = view.reduce((n, v) => n + laneRowCount(v.section), 0);
   return { view, total, shown, refined: !r.empty };
+}
+
+/// The row Enter opens. A cursor on a lane's HEADER (where every search
+/// starts) means that lane's first result; while the first lane is empty, the
+/// first result of the page. `null` = there is nothing to open.
+export function enterCursor(cursor: PaletteCursor, sections: readonly PaletteSection[]): PaletteCursor | null {
+  if (cursor.row !== HEADER_ROW) return cursor;
+  if ((sections[cursor.section]?.rowCount ?? 0) > 0) return { section: cursor.section, row: 0 };
+  if (cursor.section !== 0) return null;
+  const first = sections.findIndex((s) => s.rowCount > 0);
+  return first === -1 ? null : { section: first, row: 0 };
 }
 
 /// Per-lane row counts of the page the daemon returned, in canonical lane

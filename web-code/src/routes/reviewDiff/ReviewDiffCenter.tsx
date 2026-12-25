@@ -19,10 +19,11 @@ import { fileCollapse } from "../../lib/collapseOnTick";
 import { type DiffKeysState } from "../../lib/diffKeys";
 import type { MapChapter, MapRowState } from "../../lib/reviewMapColumn";
 import type { OverlayMode } from "../../lib/diffFindings";
+import { StateCard } from "@kb/ui/StateCard";
 import { pseudoNameFromPath } from "../../lib/pseudoFiles";
 import type { DiffSide } from "../../lib/reviewComments";
 import type { DiffMode } from "../../lib/prefs";
-import { FileDiffBody, LazyDiffSection, type DiffV2Api } from "./DiffSections";
+import { FileDiffBody, LazyDiffSection, roomRows, type DiffV2Api } from "./DiffSections";
 import { useIsMobile } from "../../hooks/useIsMobile";
 import { PhoneHeadMore, PhonePath } from "./phoneHead";
 import { cssAttr } from "./helpers";
@@ -180,7 +181,11 @@ export default function ReviewDiffCenter({
           // V80-M1 — an EMPTY patchset (zero changed files) still must not
           // block a single-file deep link to a path outside the diff: that
           // link depends on `single`/`focusPath`, never on `ordered`.
-          <div className="kbc-reader__hint">No files in this patchset.</div>
+          <StateCard
+            kind="empty"
+            title="No files changed"
+            reason="This patchset changes nothing. Pick another patchset in the toolbar."
+          />
         ) : single ? (
           <>
             {(() => {
@@ -258,6 +263,8 @@ export default function ReviewDiffCenter({
                     v2={v2For(file.path)}
                     fileStatus={knownRow?.status ?? null}
                     psNumber={psNumber}
+                    // A file outside the diff has no counts to go by: about a screen of it.
+                    room={knownRow ? roomRows(knownRow, v2For(file.path).ctx, isMobile) : 30}
                   />
                 </section>
               );

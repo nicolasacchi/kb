@@ -103,9 +103,11 @@ export function KeyboardHelp({
     );
   }
 
+  // Plain boxes, not `<header>` / `<footer>`: outside an article those are the page's own banner and footer
+  // landmarks, and the Spine is the banner.
   const panel = (
     <>
-      <header className="kbc-kbdhelp__head">
+      <div className="kbc-kbdhelp__head">
         <h2>
           {title}
           {scopeName !== undefined && (
@@ -135,7 +137,7 @@ export function KeyboardHelp({
         <button type="button" className="kbc-kbdhelp__close" onClick={onClose} aria-label="close">
           {closeIcon ?? <Icon.X />}
         </button>
-      </header>
+      </div>
       <div className="kbc-kbdhelp__cols">{primary.map((g) => renderGroup(g, global.length > 0))}</div>
       {global.length > 0 && (
         <>
@@ -147,7 +149,7 @@ export function KeyboardHelp({
           </div>
         </>
       )}
-      {footer !== undefined && <footer className="kbc-kbdhelp__foot">{footer}</footer>}
+      {footer !== undefined && <div className="kbc-kbdhelp__foot">{footer}</div>}
     </>
   );
 

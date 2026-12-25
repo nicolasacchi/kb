@@ -14,6 +14,7 @@ import {
   STORE_UNKNOWN_LABEL,
   baseChipLabel,
   baseChipSpec,
+  baseExplained,
   baseMergeBaseSuffix,
   baseNeedsRetrack,
   basePinNote,
@@ -23,6 +24,7 @@ import {
   patchsetKindLabel,
   patchsetKindSpec,
   retrackCommandLine,
+  retrackResultText,
   storeUnknownTitle,
   warningChipSpec,
   warningShortLabel,
@@ -71,10 +73,10 @@ describe("baseChipSpec / baseChipLabel", () => {
     }
   });
 
-  it("a row with no resolved policy (mode absent) reads 'legacy', same amber tone as pin", () => {
+  it("a row with no resolved policy (mode absent) reads 'fixed base' and is no warning", () => {
     expect(baseChipSpec(base({ mode: null }))).toEqual(BASE_LEGACY_CHIP);
-    expect(baseChipSpec(base({ mode: null })).token).toBe("--warn");
-    expect(baseChipLabel(base({ mode: null }))).toBe("legacy");
+    expect(baseChipSpec(base({ mode: null })).token).toBe("--ink-mute");
+    expect(baseChipLabel(base({ mode: null }))).toBe("fixed base");
   });
 
   it("an unknown future mode degrades to the legacy tone rather than crashing", () => {
@@ -153,6 +155,29 @@ describe("baseNeedsRetrack", () => {
     expect(baseNeedsRetrack(base({ mode: null }))).toBe(true);
     expect(baseNeedsRetrack(base({ mode: "track" }))).toBe(false);
     expect(baseNeedsRetrack(base({ mode: "local" }))).toBe(false);
+  });
+});
+
+describe("baseExplained", () => {
+  it("explains exactly the bases that offer an update", () => {
+    for (const mode of ["pin", null, "track", "local"]) {
+      expect(baseExplained(base({ mode })) !== null).toBe(baseNeedsRetrack(base({ mode })));
+    }
+  });
+});
+
+describe("retrackResultText", () => {
+  const out = { dry_run: true, minted: false, ps_number: null, class: "equivalent" };
+
+  it("a check never claims a change", () => {
+    expect(retrackResultText(out)).toContain("would change nothing");
+    expect(retrackResultText({ ...out, class: "stale-pin" })).toContain("would capture");
+    expect(retrackResultText({ ...out, class: "custom" })).toContain("before you update");
+  });
+
+  it("an update names the patchset it captured, or says that nothing changed", () => {
+    expect(retrackResultText({ ...out, dry_run: false, minted: true, ps_number: 3 })).toContain("patchset 3");
+    expect(retrackResultText({ ...out, dry_run: false })).toContain("Nothing changed");
   });
 });
 

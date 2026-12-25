@@ -170,6 +170,25 @@
     padding-top: var(--pad-1);
   }
 
+  /* ── Front Page: the masthead's tools start at the text's edge, with no empty band above them ── */
+  :root:root .kb-fp__mast {
+    gap: 0;
+    padding-bottom: var(--pad-1);
+  }
+  :root:root .kb-fp__tools {
+    margin-left: -14px;
+  }
+
+  /* ── Atlas: its toolbar is touch sized ─────────────────────────────── */
+  :root:root .atlas__density,
+  :root:root .atlas-map-search__input,
+  :root:root .atlas-map-search__btn {
+    min-height: var(--touch-min);
+  }
+  :root:root .atlas-map-search__input {
+    font-size: var(--fs-input);
+  }
+
   /* ── Load more: full width, 44 px ──────────────────────────────────── */
   :root:root .gallery-load-more {
     align-self: stretch;
@@ -266,6 +285,39 @@
   :root:root .kb-search-rail__input {
     font-size: var(--fs-input);
     min-height: var(--touch-min);
+  }
+  :root:root .kb-search-rail__grouph,
+  :root:root .kb-search-rail__seg button,
+  :root:root .kb-search-rail__tag,
+  :root:root .kb-search-rail__more,
+  :root:root .kb-search-rail__select {
+    min-height: var(--touch-min);
+  }
+  :root:root .kb-search-rail__group {
+    margin-top: 0;
+  }
+
+  /* ── Search without a match: every way out is a 44 px target ───────── */
+  :root:root .kb-zero__probe,
+  :root:root .kb-zero__example,
+  :root:root .kb-zero-memory__chip {
+    min-height: var(--touch-min);
+    padding-inline: var(--pad-2h);
+  }
+  :root:root .kb-zero__deck {
+    flex-direction: column;
+  }
+  :root:root .kb-zero__deck-card {
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    max-width: none;
+    min-height: var(--touch-min);
+  }
+  /* The relevance bar is 4 px tall; the finger gets the row around it. */
+  :root:root .kb-search-card__foot .kb-scx__chip {
+    min-height: var(--touch-min);
+    margin-block: calc((14px - var(--touch-min)) / 2);
   }
 
   /* ── Search: tighter column, ViewBar is one row with the count at its left ─── */

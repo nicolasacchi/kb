@@ -8,11 +8,13 @@ const EMPTY: TagSummary[] = [];
 // bridge (queryClient.ts docsGate) invalidates it on (re)index churn.
 // staleTime is the global Infinity — tags only change when artifacts are
 // indexed, which the bridge already covers.
-export function useTags(kb: string | undefined): TagSummary[] {
+// `loading` is also true while the kb itself is not known yet: "no tags" is
+// only said once the daemon said it.
+export function useTagsState(kb: string | undefined): { tags: TagSummary[]; loading: boolean } {
   const q = useQuery({
     queryKey: ["tags", kb] as const,
     enabled: !!kb,
     queryFn: ({ signal }) => fetchTags(kb as string, signal),
   });
-  return q.data ?? EMPTY;
+  return { tags: q.data ?? EMPTY, loading: q.isPending };
 }

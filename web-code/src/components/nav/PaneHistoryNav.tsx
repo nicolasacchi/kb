@@ -80,7 +80,7 @@ export default function PaneHistoryNav({ pane, onBack, onForward, showForward = 
         onClick={onBack}
       >
         <Icon.ArrowLeft width={13} height={13} aria-hidden />
-        {back > 0 && <span className="kbc-panehist__count">{back}</span>}
+        {back > 0 && <span className="kbc-panehist__count" aria-hidden>{back}</span>}
       </button>
       {showForward && (
       <button
@@ -94,7 +94,7 @@ export default function PaneHistoryNav({ pane, onBack, onForward, showForward = 
         onClick={onForward}
       >
         <Icon.ArrowLeft width={13} height={13} aria-hidden />
-        {fwd > 0 && <span className="kbc-panehist__count">{fwd}</span>}
+        {fwd > 0 && <span className="kbc-panehist__count" aria-hidden>{fwd}</span>}
       </button>
       )}
     </span>

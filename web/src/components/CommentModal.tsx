@@ -34,7 +34,8 @@ export default function CommentModal({
   onClose: () => void;
   /// Persist an edit to this comment's body (own comments only).
   onEditBody: (body: string) => void;
-  onReply: (author: "you" | "claude", body: string) => void;
+  /// May resolve to whether the reply was added; `false` puts the text back.
+  onReply: (author: "you" | "claude", body: string) => void | Promise<boolean>;
   /// R3 — a quick-response button click: post `body` as a "you" reply,
   /// resolving the comment when `resolve` is set.
   onChoose: (body: string, resolve: boolean) => void;
@@ -150,8 +151,11 @@ export default function CommentModal({
   function sendReply() {
     const t = replyBody.trim();
     if (!t) return;
-    onReply(replyAuthor, t);
+    const sent = onReply(replyAuthor, t);
     replyDraft.clear();
+    void Promise.resolve(sent).then((ok) => {
+      if (ok === false) replyDraft.restore(t);
+    });
   }
 
   return (

@@ -3,9 +3,11 @@
 // PURE — no React, no DOM, no fetch. Two rules the vitest suite pins:
 //
 //   1. every kind AND every state has a glyph AND a WORD. Nothing on the
-//      board is ever conveyed by emoji or colour alone; the card renders
+//      board is ever conveyed by shape or colour alone; the card renders
 //      the word beside the glyph, and the glyph itself is always
 //      `aria-hidden` with the word as its text alternative.
+//      The glyph is a NAME in the shared drawn set (`@kb/ui/icons`), not an
+//      emoji: a machine without an emoji font paints an empty box for one.
 //   2. colour is a `tokens.css` custom property NAME, never a literal —
 //      families per the design: status `--accent`, work `--blue`,
 //      questions `--warn`, knowledge `--ok`, tried `--danger`,
@@ -22,6 +24,7 @@ import type {
   SlateLiveness,
   SlateOrigin,
 } from "../api/slateTypes";
+import type { IconName } from "@kb/ui/iconVerbs";
 
 /// A tokens.css custom-property NAME (used as `var(--blue)`).
 export type SlateColorToken =
@@ -33,8 +36,8 @@ export type SlateColorToken =
   | "--ink-mute";
 
 export type SlateGlyph = {
-  /// The emoji. Always rendered `aria-hidden`.
-  glyph: string;
+  /// The drawn icon. Always rendered `aria-hidden` (`SlateIcon`).
+  icon: IconName;
   /// The text alternative — ALWAYS rendered beside the glyph.
   word: string;
   /// tokens.css custom-property name; `var(<token>)` at the call site.
@@ -46,23 +49,23 @@ export type SlateGlyph = {
 /// same thing.
 export const KIND_GLYPHS: Readonly<Record<SlateKind, SlateGlyph>> = {
   // status — --accent
-  now: { glyph: "\u{1F9ED}", word: "NOW", token: "--accent" },
-  warn: { glyph: "⚠️", word: "WARN", token: "--accent" },
+  now: { icon: "Clock", word: "NOW", token: "--accent" },
+  warn: { icon: "Warn", word: "WARN", token: "--accent" },
   // work — --blue
-  take: { glyph: "✋", word: "TAKE", token: "--blue" },
-  done: { glyph: "✅", word: "DONE", token: "--blue" },
-  hand: { glyph: "\u{1F91D}", word: "HAND", token: "--blue" },
+  take: { icon: "Wrench", word: "TAKE", token: "--blue" },
+  done: { icon: "Check", word: "DONE", token: "--blue" },
+  hand: { icon: "Swap", word: "HAND", token: "--blue" },
   // questions — --warn
-  ask: { glyph: "❓", word: "ASK", token: "--warn" },
-  answer: { glyph: "\u{1F4AC}", word: "ANSWER", token: "--warn" },
+  ask: { icon: "Question", word: "ASK", token: "--warn" },
+  answer: { icon: "Comment", word: "ANSWER", token: "--warn" },
   // knowledge — --ok
-  found: { glyph: "\u{1F50D}", word: "FOUND", token: "--ok" },
-  idea: { glyph: "\u{1F4A1}", word: "IDEA", token: "--ok" },
+  found: { icon: "Search", word: "FOUND", token: "--ok" },
+  idea: { icon: "Spark", word: "IDEA", token: "--ok" },
   // tried — --danger
-  tried: { glyph: "⛔", word: "TRIED", token: "--danger" },
+  tried: { icon: "Stop", word: "TRIED", token: "--danger" },
   // housekeeping — --ink-mute
-  drop: { glyph: "\u{1F5D1}️", word: "DROP", token: "--ink-mute" },
-  mark: { glyph: "⭕", word: "MARK", token: "--ink-mute" },
+  drop: { icon: "Trash", word: "DROP", token: "--ink-mute" },
+  mark: { icon: "Flag", word: "MARK", token: "--ink-mute" },
 };
 
 /// The STATE glyphs — the badges a card wears beside its kind. Same
@@ -77,13 +80,14 @@ export type SlateStateId =
   | "human";
 
 export const STATE_GLYPHS: Readonly<Record<SlateStateId, SlateGlyph>> = {
-  pin: { glyph: "\u{1F4CC}", word: "pinned", token: "--accent" },
-  mark: { glyph: "⭕", word: "marks", token: "--ink-mute" },
-  contested: { glyph: "⚡", word: "contested", token: "--danger" },
-  live: { glyph: "\u{1F7E2}", word: "live", token: "--ok" },
-  stale: { glyph: "\u{1F7E1}", word: "stale?", token: "--warn" },
-  expired: { glyph: "⚫", word: "expired", token: "--ink-mute" },
-  human: { glyph: "\u{1F464}", word: "you", token: "--accent" },
+  pin: { icon: "Pin", word: "pinned", token: "--accent" },
+  mark: { icon: "Flag", word: "marks", token: "--ink-mute" },
+  contested: { icon: "Fork", word: "contested", token: "--danger" },
+  // Full disc, half disc, dash: the three read apart without their colour.
+  live: { icon: "Record", word: "live", token: "--ok" },
+  stale: { icon: "Contrast", word: "stale?", token: "--warn" },
+  expired: { icon: "Minus", word: "expired", token: "--ink-mute" },
+  human: { icon: "User", word: "you", token: "--accent" },
 };
 
 /// Kind lookup. Total by construction (`SlateKind` is a closed union), but
@@ -92,7 +96,7 @@ export const STATE_GLYPHS: Readonly<Record<SlateStateId, SlateGlyph>> = {
 export function glyphForKind(kind: SlateKind): SlateGlyph {
   return (
     KIND_GLYPHS[kind] ?? {
-      glyph: "•",
+      icon: "Note" as const,
       word: String(kind).toUpperCase(),
       token: "--ink-mute" as const,
     }
@@ -110,16 +114,15 @@ export function colorForKind(kind: SlateKind): string {
   return `var(${glyphForKind(kind).token})`;
 }
 
-/// Age → opacity bucket (§10 "Size and fade"): under 1h full, under 8h
-/// .85, under 2d .7, older .55. The floor is .55 and never lower — that is
-/// the AA-contrast floor the design pins, so this function is the only
-/// place a card's opacity is decided.
-export const AGE_OPACITY_FLOOR = 0.55;
-export function opacityForAge(ageSecs: number): number {
-  if (!Number.isFinite(ageSecs) || ageSecs < 3600) return 1;
-  if (ageSecs < 8 * 3600) return 0.85;
-  if (ageSecs < 2 * 86400) return 0.7;
-  return AGE_OPACITY_FLOOR;
+/// Age → step (§10 "Size and fade"): under 8 h, under 2 d, older. The
+/// stylesheet gives each step its own ink (`data-age` in slates.css). It is
+/// never an opacity: that dims every colour on the card at once, and most
+/// posts of a real board are days old, so most of it was below the contrast
+/// a text needs.
+export type SlateAgeStep = "fresh" | "aged" | "old";
+export function ageStep(ageSecs: number): SlateAgeStep {
+  if (!Number.isFinite(ageSecs) || ageSecs < 8 * 3600) return "fresh";
+  return ageSecs < 2 * 86400 ? "aged" : "old";
 }
 
 /// The author chip's own text. `[you]` for a human post, `job:<ulid>` for

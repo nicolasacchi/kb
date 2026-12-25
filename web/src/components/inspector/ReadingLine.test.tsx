@@ -33,6 +33,25 @@ describe("ReadingLine", () => {
     expect(container.textContent).not.toContain("Read by you");
   });
 
+  it("never begins a part with the separator, so a wrapped line does not either", () => {
+    const { container } = render(<ReadingLine readMin={21} summary={summary} />);
+    const parts = [...container.querySelectorAll(".kb-pinsp__reading-part")].map((p) => p.textContent!);
+    expect(parts.length).toBeGreaterThan(2);
+    for (const p of parts) expect(p.trimStart().startsWith("·")).toBe(false);
+    expect(parts[parts.length - 1]!.trimEnd().endsWith("·")).toBe(false);
+  });
+
+  it("names no stop point at the very start, nor once the page is read", () => {
+    const at = (pct: number) =>
+      ({ ...summary, stopped_at: { text: "Part two", pct } }) as unknown as ReadingSummary;
+    const start = render(<ReadingLine readMin={3} summary={at(0)} />);
+    expect(start.container.querySelector(".kb-pinsp__readby--stop")).toBeNull();
+    const read = render(
+      <ReadingLine readMin={3} summary={at(40)} readMark={{ state: "read", mark: null, toggle: () => undefined }} />,
+    );
+    expect(read.container.querySelector(".kb-pinsp__readby--stop")).toBeNull();
+  });
+
   it("falls back to the live progress when nothing is persisted", () => {
     const { container } = render(
       <ReadingLine readMin={3} progress={{ pct: 12, isDone: false }} summary={null} />,

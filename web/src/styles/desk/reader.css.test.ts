@@ -46,13 +46,17 @@ describe("desk/reader.css", () => {
   });
 
   it("reserves a gutter beside the Topics index so it never paints over the artifact frame", () => {
-    expect(css).toMatch(/\.detail__main:has\(> \.kb-toc-spy--shrunk\)\s*\{[^}]*padding-right:\s*38px/);
-    const wide = css.match(/@media \(min-width: 1101px\)\s*\{([\s\S]*?)\}\s*\}/)?.[1] ?? "";
-    expect(wide).toContain(".detail__main:has(> .kb-toc-spy:not(.kb-toc-spy--shrunk))");
     // 168px index + 14px right offset + a 12px gap: the gutter must not be smaller than the index it holds.
+    const wide = css.match(/\.detail__main:has\(> \.kb-toc-spy\)\s*\{([^}]*)\}/)?.[1] ?? "";
     expect(wide).toMatch(/padding-right:\s*194px/);
     expect(wide).toContain("box-sizing: border-box");
-    // The split compare keeps the overlay.
-    expect(css).toContain(":not(:has(.detail__panes))");
+    // The rail's gutter stays when the index is opened over the page, so the page does not move.
+    expect(css).toMatch(
+      /\.detail__main:has\(> \.kb-toc-spy--shrunk\),\s*:root:root \.detail__main:has\(> \.kb-toc-spy--over\)\s*\{[^}]*padding-right:\s*38px/,
+    );
+  });
+
+  it("takes the dock's width from the reader's choice, never over half the window", () => {
+    expect(css).toMatch(/grid-template-columns:\s*minmax\(0, 1fr\) min\(var\(--kb-dock-w, 360px\), 50vw\)/);
   });
 });

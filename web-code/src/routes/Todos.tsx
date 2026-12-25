@@ -3,15 +3,18 @@ import { Link, useParams } from "react-router";
 import type { TodoItem } from "../api/types";
 import EmptyState from "../components/EmptyState";
 import { Icon } from "../components/iconSet";
+import LoadFailed from "../components/LoadFailed";
 import PageHeader from "../components/PageHeader";
+import { useRowKeys } from "../hooks/useRowKeys";
 import { useScopes } from "../hooks/useScopes";
 import { useTodos } from "../hooks/useTodos";
 import { readerUrl } from "../lib/breadcrumbs";
 import { commentsUrl } from "../lib/codeUrl";
+import { formatCount } from "../lib/format";
 import { speedFilterItems } from "../lib/speedSearch";
 import "../styles/todos.css";
 import { useListScrollRestoration } from "../hooks/useScrollRestoration";
-import { StateCard } from "@kb/ui/StateCard";
+import { LoadingRows } from "@kb/ui/LoadingRows";
 
 /// Group items by path, preserving first-seen path order.
 function groupByPath(items: TodoItem[]): { path: string; items: TodoItem[] }[] {
@@ -25,6 +28,10 @@ function groupByPath(items: TodoItem[]): { path: string; items: TodoItem[] }[] {
     map.get(it.path)!.push(it);
   }
   return order.map((path) => ({ path, items: map.get(path)! }));
+}
+
+function itemId(it: TodoItem): string {
+  return `${it.path}:${it.line}:${it.marker}:${it.text.slice(0, 24)}`;
 }
 
 /// Phase N — `/r/:repo/~todos`: TODO/FIXME/… index with marker chips,
@@ -83,34 +90,27 @@ export default function Todos() {
 
   const groups = useMemo(() => groupByPath(filtered), [filtered]);
 
+  // One tab stop for the whole list: file heads and rows, as drawn.
+  const { listProps, rowProps } = useRowKeys(
+    groups.flatMap((g) => [`file:${g.path}`, ...(collapsed[g.path] ? [] : g.items.map(itemId))]),
+  );
+
   function toggleGroup(path: string) {
     setCollapsed((c) => ({ ...c, [path]: !c[path] }));
   }
 
   return (
-    <div className="kbc-todos" id="main" data-kbc-todos>
-      <PageHeader
-        title={`TODOs — ${repo}`}
-        lede="Comment markers from the live index (TODO / FIXME / …)."
-      />
-      {/* V72-J2 (D8) — this page is UNCHANGED (its own URL, wire and specs
-          keep working byte-for-byte), but comments/1's `~comments`
+    <main className="kbc-todos" id="main" data-kbc-todos>
+      <PageHeader title={`TODOs — ${repo}`} lede="Every TODO, FIXME and similar mark in the code, by file." />
+      {/* V72-J2 (D8) — this page keeps its own URL and wire, but comments/1's `~comments`
           dashboard is now the richer, kind-aware surface: it covers the
           same TODO-family rows PLUS docs/directives/sections/… with a
           per-row drift/aged/unreasoned state and the claim → annotation
           bridge. A link, not a redirect — an existing bookmark to this
           page never breaks. */}
       <p className="kbc-todos__hint" data-kbc-todos-comments-link>
-        See also <Link to={commentsUrl(repo)}>Comments</Link> — the full comments/1 index
-        (docs, directives, sections, …) with drift/aged/unreasoned state and the claim → annotation
-        bridge.
+        <Link to={commentsUrl(repo)}>Comments</Link> shows every kind of comment, and which ones are old or outdated.
       </p>
-
-      {todos.data?.truncated && (
-        <div className="kbc-todos__trunc" data-kbc-todos-truncated role="status">
-          Showing {todos.data.items.length} of {todos.data.total} — results truncated.
-        </div>
-      )}
 
       <div className="kbc-todos__filters">
         <div className="kbc-todos__chipgroup">
@@ -124,7 +124,7 @@ export default function Todos() {
             >
               All
               {allTodos.data && (
-                <span className="kbc-todos__chip-n">{allTodos.data.total}</span>
+                <span className="kbc-todos__chip-n">{formatCount(allTodos.data.total)}</span>
               )}
             </button>
             {markerChips.map(({ marker: m, count }) => (
@@ -136,7 +136,7 @@ export default function Todos() {
                 data-kbc-todos-chip={m}
               >
                 {m}
-                <span className="kbc-todos__chip-n">{count}</span>
+                <span className="kbc-todos__chip-n">{formatCount(count)}</span>
               </button>
             ))}
           </div>
@@ -151,13 +151,15 @@ export default function Todos() {
             aria-label="filter todos"
             data-kbc-todos-filter
           />
-          {scopeNames.length > 0 && (
+          {/* Drawn at once, so the filter beside it keeps its width. */}
+          {(scopeNames.length > 0 || scopesQ.isLoading) && (
             <select
               className="kbc-todos__scope"
               value={scope}
               onChange={(e) => setScope(e.target.value)}
               aria-label="scope filter"
-              data-kbc-todos-scope
+              disabled={scopeNames.length === 0}
+              data-kbc-todos-scope={scopeNames.length > 0 ? "" : undefined}
             >
               <option value="">All scopes</option>
               {scopeNames.map((name) => (
@@ -175,9 +177,20 @@ export default function Todos() {
         </div>
       </div>
 
-      {todos.isLoading && <StateCard size="inline" kind="loading" title="Loading…" />}
+      {todos.data?.truncated && (
+        <p className="kbc-todos__caption" data-kbc-todos-truncated role="status">
+          Showing {formatCount(todos.data.items.length)} of {formatCount(todos.data.total)}. A marker or a scope
+          narrows the list.
+        </p>
+      )}
+      {todos.isLoading && <LoadingRows rows={12} rowHeight="38px" label="Loading TODOs" />}
       {todos.error && (
-        <div className="kbc-todos__error">{(todos.error as Error).message}</div>
+        <LoadFailed
+          what="the TODOs"
+          error={todos.error}
+          onRetry={() => void todos.refetch()}
+          stale={todos.data !== undefined}
+        />
       )}
       {!todos.isLoading && !todos.error && groups.length === 0 && (
         <EmptyState
@@ -186,12 +199,12 @@ export default function Todos() {
           hint={
             filter || marker || scope
               ? "Nothing matches the current filters."
-              : "No TODO/FIXME/… markers indexed in this repo."
+              : "This repo has no TODO, FIXME or similar mark."
           }
         />
       )}
 
-      <div className="kbc-todos__groups">
+      <div className="kbc-todos__groups" {...listProps}>
         {groups.map((g) => {
           const isCollapsed = !!collapsed[g.path];
           return (
@@ -201,7 +214,9 @@ export default function Todos() {
                 className="kbc-todos__group-head"
                 onClick={() => toggleGroup(g.path)}
                 aria-expanded={!isCollapsed}
+                title={g.path}
                 data-kbc-todos-group-toggle
+                {...rowProps(`file:${g.path}`)}
               >
                 <span className="kbc-todos__chev" aria-hidden>
                   <Icon.Chevron className={isCollapsed ? "kbc-twisty" : "kbc-twisty is-open"} />
@@ -212,12 +227,14 @@ export default function Todos() {
               {!isCollapsed && (
                 <ul className="kbc-todos__items">
                   {g.items.map((it) => (
-                    <li key={`${it.path}:${it.line}:${it.marker}:${it.text.slice(0, 24)}`}>
+                    <li key={itemId(it)}>
                       <Link
                         to={readerUrl(repo, it.path, undefined, it.line)}
                         className="kbc-todos__item"
                         data-kbc-todos-row
                         data-kbc-todos-line={it.line}
+                        title={it.text}
+                        {...rowProps(itemId(it))}
                       >
                         <span className="kbc-todos__marker" data-kbc-todos-marker={it.marker}>
                           {it.marker}
@@ -233,6 +250,6 @@ export default function Todos() {
           );
         })}
       </div>
-    </div>
+    </main>
   );
 }

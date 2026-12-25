@@ -88,6 +88,8 @@ for (const theme of ["dark", "light"] as const) {
       await page.goto(`${BASE}/?kb=canon`);
       await expect(page.locator('[data-testid="frontpage"]')).toBeVisible();
       await expect(page.locator(".kb-card").first()).toBeVisible();
+      // The side column is there only when earlier specs left something to cover.
+      await page.addStyleTag({ content: ".kb-fp__coverage { display: none !important; }" });
       await settle(page);
       await expect(page).toHaveScreenshot(`frontpage-${theme}.png`, {
         maxDiffPixelRatio: MAX_DIFF,
@@ -96,7 +98,6 @@ for (const theme of ["dark", "light"] as const) {
           ...textMasks(page),
           page.locator(".kb-fp__dateline"),
           page.locator(".kb-fp__main"),
-          page.locator(".kb-fp__coverage"),
           page.locator(".kb-card"),
         ],
       });

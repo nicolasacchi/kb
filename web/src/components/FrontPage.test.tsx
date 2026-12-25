@@ -113,6 +113,25 @@ describe("FrontPage", () => {
     expect(censusRead()["frontpage.view"]).toBeGreaterThanOrEqual(1);
   });
 
+  it("draws no story until every answer it is chosen from is in, so its lead never changes under the reader", async () => {
+    let land: (v: never) => void = () => {};
+    vi.mocked(fetchResurface).mockReturnValue(new Promise((res) => (land = res)) as never);
+    mount();
+    await waitFor(() => expect(vi.mocked(fetchInbox)).toHaveBeenCalled());
+    await new Promise((r) => setTimeout(r, 0));
+    expect(screen.queryByTestId("frontpage-lead")).toBeNull();
+    expect(screen.getByRole("status", { name: "Loading the front page" })).toBeTruthy();
+    land({ items: [], now_unix: NOW_S } as never);
+    expect(await screen.findByTestId("frontpage-lead")).toBeTruthy();
+    expect(screen.queryByRole("status", { name: "Loading the front page" })).toBeNull();
+  });
+
+  it("a source that fails does not hold the story back", async () => {
+    vi.mocked(fetchEchoes).mockRejectedValue(new Error("down"));
+    mount();
+    expect(await screen.findByTestId("frontpage-lead")).toBeTruthy();
+  });
+
   it("collapses to the masthead line, remembers it per kb, and counts it", async () => {
     const first = mount();
     await screen.findByTestId("frontpage-lead");

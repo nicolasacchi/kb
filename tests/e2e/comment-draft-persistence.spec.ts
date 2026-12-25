@@ -81,7 +81,7 @@ test.describe("comment draft persistence (A-SPA)", () => {
     // Submit — a successful add clears the slot outright (drafts.ts's
     // `useDraft().clear`), not merely lets it expire on the 7-day TTL.
     await panelAfterReload
-      .getByRole("button", { name: "add file-scope" })
+      .getByRole("button", { name: "add comment" })
       .click();
     await expect(panelAfterReload.getByText(body)).toBeVisible({
       timeout: 5_000,

@@ -53,8 +53,8 @@ else comes from the daemon over HTTP + SSE.
 | `TagPill` | Monospace tag pill; `accent` uses the tag color. | `tag`, `accent?` |
 | `ReadingChip` | Progress bar + % (or green ✓ when done). | `pct`, `isDone`, `compact?` |
 | `chrome/ContextBar` | Detail-view chrome row: back chip · breadcrumb · four visible actions (annotate while reviewing, add to list, share, More); the More menu (`data-kb-act="more"`) holds anchor, copy-link, split, folio, fullscreen, bare and exclude. Retired the v0.6 `FloatingPill` at v0.12 X1 finish. | `kb`, `id`, `title`, `folder`, `filename`, `isIndex`, `sourceRelative`, `position`, `total`, `onPrev`, `onNext`, `reviewActive`, `annotateMode`, `onToggleAnnotate`, `commentCount`, `inspectorOpen`, `onToggleInspector`, `onFullscreen`, `onOpenComments`, `bareUrl`, `folio`, `onToggleFolio`, `reading`, `splitMode`, `onSplit`, `flow` |
-| `PreviewInspector` | 320px right-rail on Detail: reading-progress card · identifier kv · metrics · tags · capabilities · neighbors · backlinks. One rail: comments and versions are panels inside it. | `kb`, `doc`, `progress?` |
-| `TocSpy` | Right-edge TOC mini-spy over the iframe; subscribes to `kb:toc` + `kb:section` postMessages from the runtime and posts `kb:scroll-to-id` back on click. Active row gets the 2px accent border-left. | `iframeRef`, `hostSuffix` |
+| `PreviewInspector` | The reader's right dock (360px, `reader/DockGrip` changes it): passport · reading line · tags · category · capabilities · neighbors · folder · backlinks. One rail: comments and versions are panels inside it. | `kb`, `doc`, `progress?` |
+| `TocSpy` | Right-edge TOC mini-spy beside the iframe (a thin rail when the page's box is under 860px); subscribes to `kb:toc` + `kb:section` postMessages from the runtime and posts `kb:scroll-to-id` back on click. Active row gets the 2px accent border-left. | `iframeRef`, `hostSuffix` |
 | `AtlasInspector` | 320px right-rail on Atlas (view=atlas): selected-node card · stat list · tag chips · preview / open / ⚓ action row. | `kb`, `doc?`, `onClear` |
 | `CommentsPanel` | 360px review panel: file/chapter/section/selection comments, replies, open/resolved filter. | see below |
 | `AnnotatorBridge` | Parent↔iframe postMessage relay for the in-page annotator (origin-validated). `forwardRef`. | see below |
@@ -85,14 +85,14 @@ else comes from the daemon over HTTP + SSE.
 | `useReadingProgress` | `(kb?) → Map<id, {pct, isDone}>` — the furthest point and the state as the daemon answers them (`read_pct`, `read_state` on the caller's own open rows), never computed from the newest visit's scroll | `fetchHistory({kind:"open"})` + `history.recorded` SSE |
 | `useReadMark` | `(kb, id, live) → {state, mark, toggle} \| null` — the read state of the open document and the one action on it; also binds `x`. Key `["readingProgress", kb, "doc", id]`. A mark is undone from its toast | `GET …/artifacts/{id}/reading?lite=true`, `PUT …/artifacts/{id}/mark` |
 | `useLiveReading` | the percentage and summary of this session, from `kb:reading`; `furthestPct` in `lib/reading.ts` follows the daemon's `place_after_visit`, so the number on screen is the one the next answer gives | the frame's messages |
-| `useStaleAnchors` | `() → StaleAnchor[]` (oldest-first) | `GET /api/anchors/stale` + anchor SSE |
+| `useStaleAnchors` | `() → {stale, loading, error, reload}` (oldest-first) | `GET /api/anchors/stale` + anchor SSE |
 | `useMetrics` | `(enabled = false) → {requestsLastSec, requestsTotal, storageDepth, storageCapacity, routes[], lastTickAt}` | `metrics.tick` SSE |
 | `useDaemonStatus` | `() → {phase, inFlight, openErrors, openComments, authSuspect, daemons[]}` | `sse.subscribe` (aggregated) |
 | `useArtifactHost` | `useArtifactHostSuffix() → string`; `useIdentity() → Identity\|null` | `GET /api/identity` (cached) |
 | `useUrl` | `() → {params: URLSearchParams, set(key, value\|null), navigate}` | React Router (URL state) |
 | `useDocumentTitle` | `(title, opts?: {bare?: boolean}) → void` — the only writer of `document.title` (the Terminals hub and the terminal page route through it too). Sets `<title> · kb` (`kb` alone for an empty title); `{bare: true}` uses the title verbatim with no ` · kb` suffix (the terminal page's `<name> · <harness> — terminal` when the terminal has an automatic name, else `<harness> · <dir> — terminal`). Prefixed `(n) ` when the attention count is above zero. The count is `setAttentionCount` (sessions blocked on the operator, from live-status) plus `setExtraAttention` (terminals that finished a turn and were not opened since, from the terminal notify host); the same total drives the installed-app badge where the Badging API exists. Restores `kb` on unmount. | — |
 | `usePillState` | `() → {side, collapsed, toggleSide, toggleCollapsed}` — no caller now | localStorage `kb:pill` |
-| `useSlates` | `() → {slates, attention, loading, error}` — the list + the nav chip share ONE `["slates"]` entry (the `useInbox` shape). `useSlatesAttention()` is the chip's single number. | `GET /api/slates` + `slate.updated`/`slate.deleted` via the bridge |
+| `useSlates` | `() → {slates, attention, loading, error, retry}` — the list + the nav chip share ONE `["slates"]` entry (the `useInbox` shape). `useSlatesAttention()` is the chip's single number. | `GET /api/slates` + `slate.updated`/`slate.deleted` via the bridge |
 | `useSlateBoard` | `(slug, topic?) → {board, loading, error}` — key `["slate", slug]` (`["slate", slug, topic]` when filtered), `staleTime: Infinity`. | `GET /api/slates/{slug}?view=board` |
 | `useSlateHistory` | `(slug, enabled) → {rows, loading, error}` — key `["slate", slug, "history"]`; `enabled` only while the drawer is open. | `GET /api/slates/{slug}/history` |
 | `useSlatePost` | `(slug, {confirm, toastErr, toastInfo, onOpenHistory}) → (body, ctx?) => Promise<AppendResponse\|null>` — the ONE write, with the 409 friction (`slate-taken` → "post anyway" toast; `slate-live-author` → confirm + resend with `anyway`, except a supersede on a live take, which has no escape) and the `displaced`/`nudge` toasts. | `POST /api/slates/{slug}/posts` |
@@ -180,7 +180,7 @@ core; the worker advances cursors, tabs mirror `kb:lid:<url>`.
 | `artifactHost.ts` | `deriveArtifactHostSuffix`, `artifactOrigin(id, suffix?)`, `isOriginOfArtifact(origin, id, kb, suffix?)` (the per-iframe postMessage check), `isArtifactOrigin(origin, suffix?)` (suffix-only: passes for every artifact iframe), `verifyAgainstIdentity`. |
 | `artifactHref.ts` | `artifactHref(kb, rel, page?) → /a/<kb>/<rel>[?p=N]` — path permalink builder (per-segment encoded). |
 | `time.ts` | `formatHistoryTime(unix, mode?)` — shared by `HistoryTimeline` (FloatingPill consumer retired in v0.12 X1 finish). |
-| `slateGlyphs.ts` | PURE glyph/colour map for the slate board: `KIND_GLYPHS`, `STATE_GLYPHS`, `glyphForKind`, `glyphForLiveness`, `colorForKind`, `opacityForAge`, `authorChip`. Every kind and state has a glyph **and** a word (nothing is conveyed by emoji or colour alone) and every colour is a `tokens.css` custom-property NAME, never a literal. |
+| `slateGlyphs.ts` | PURE icon/colour map for the slate board: `KIND_GLYPHS`, `STATE_GLYPHS`, `glyphForKind`, `glyphForLiveness`, `colorForKind`, `ageStep`, `authorChip`. Every kind and state has an icon name (drawn by `SlateIcon`) **and** a word (nothing is conveyed by icon or colour alone) and every colour is a `tokens.css` custom-property NAME, never a literal. |
 | `slateLanes.ts` | PURE layout engine for the board: `orderCards` (pinned → marks desc → newest, the digest's own order, implemented once), `columnsOf`, `lanesOf`, `nowRows`, `warnRows`, `readingOrder`, `moveCursor`, and `attentionCount`/`totalAttention`/`orderSlates`. The five columns are a VIEW over the projection's seven sections — section membership is never re-derived from `kind`. |
 
 ## Routes (`web/src/routes/`)
@@ -254,6 +254,9 @@ request fails.
 stored in this browser, unencrypted: phone composer drafts
 (`kb.term.draft.<id>`, dropped after 24 h), and conversation notes and
 bookmarks (`kb-term-conv-notes:<sid>`, `kb-term-conv-bookmarks:<sid>`).
+The same holds for unsent comments and answers and for the slate composer's text
+(`kb-draft/1:…`, dropped after seven days). `kb:inbox:seen` is the time of the
+newest comment the inbox has shown.
 Comments and history live on the daemon. The key list here is not complete.
 
 ## Where things connect
@@ -392,6 +395,40 @@ hint 50, modal 100, top 1000.
 kb was re-based onto this ramp by `ui/scripts/codemod-type.mjs` (OL F3); the
 rewrite list is in `ui/scripts/codemod-type.report.md`. A deliberate literal is
 written `/* kb-literal: <reason> */` on the same line.
+
+### Text colours: 4.5:1 everywhere
+
+Every token that paints text is at least 4.5:1 on every ground text stands on:
+the five surfaces, the diff tints and `--accent-bg` (a selected row), in every
+theme. The three inks also keep an order you can see:
+
+| Token | Floor | For |
+|---|---|---|
+| `--ink` | 5.8:1 | what is read |
+| `--ink-mute` | 5.1:1 | secondary text |
+| `--ink-dim` | 4.5:1 | small counts, paths, captions |
+| `--ink-faint` | none | rules and disabled glyphs, never text |
+
+- `ui/src/themes/derive.ts` moves an ink that falls short, in lightness only.
+  `node ui/scripts/theme-lint.mjs` fails below the floors, and
+  `ui/src/themes/ink.contrast.test.ts` measures every theme and holds kb-code's
+  own `tokens.css` to the registry's `kbc-*` values.
+- On `--accent-bg` write `--accent-soft` or an ink. `--accent-fg` is only for a
+  solid `--accent`.
+- `opacity` on text takes contrast away again. Use a quieter ink.
+- A colour that belongs to a tag or a session is too pale to be text. Draw dots
+  and stripes with it, and write text with `hueInk(color)` (`@kb/ui/hueInk`):
+  the same hue, at a lightness that reads in the current theme.
+
+### Pieces for lists
+
+- `@kb/ui/LoadingRows`: empty rows of the final height, so nothing jumps when
+  the list arrives. Bars and words come after 150 ms; nothing moves.
+- `@kb/ui/rowKeys`: `rovingStop` and `rovingIndex` make a long list one tab stop
+  with the arrow keys, Home and End inside. The caller moves the focus.
+- `@kb/ui/tellApart`: for names that start alike, the first hint (folder,
+  branch, time) that no other row with the same start has; null where the name
+  is enough.
 
 ### Frontend gates (OL F10)
 

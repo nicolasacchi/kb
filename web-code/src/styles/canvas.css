@@ -282,7 +282,6 @@
 
 .kbc-canvas__card--stale {
   border-color: var(--warn);
-  opacity: 0.92;
 }
 
 .kbc-canvas__card-head {
@@ -369,10 +368,4 @@
 .kbc-canvas__muted {
   color: var(--ink-mute);
   font-size: var(--fs-sm);
-}
-
-.kbc-canvas__error {
-  color: var(--red);
-  font-size: var(--fs-sm);
-  padding: 8px 12px;
 }

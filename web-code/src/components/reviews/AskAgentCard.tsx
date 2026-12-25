@@ -4,9 +4,10 @@
 // `lib/reviewComments.ts`'s `buildAskAgentPayload`). Posting one shows up
 // in `ReviewThreadsCard`'s "General" section with the ❓ awaiting-agent
 // chip, same as any other question thread.
-import { useState, useSyncExternalStore } from "react";
+import { useSyncExternalStore } from "react";
 import { ApiError } from "../../api/client";
 import { useAskAgentMutation } from "../../hooks/useReviewComments";
+import { useKeptText } from "../../lib/keptText";
 import { toast } from "../../lib/toast";
 import { Icon } from "../iconSet";
 
@@ -57,7 +58,8 @@ export interface AskAgentCardProps {
 export default function AskAgentCard({ repo, reviewId }: AskAgentCardProps) {
   const loopback = useAskAgentLoopbackLatched();
   const ask = useAskAgentMutation(repo, reviewId);
-  const [body, setBody] = useState("");
+  // Kept: on a phone this card lives in a sheet, and closing the sheet unmounts it.
+  const [body, setBody] = useKeptText(`ask:${repo}:${reviewId}`);
 
   async function onAsk() {
     const trimmed = body.trim();
@@ -97,7 +99,7 @@ export default function AskAgentCard({ repo, reviewId }: AskAgentCardProps) {
         <>
           <textarea
             className="kbc-ask-agent__body"
-            placeholder="Ask a review-level question…"
+            placeholder="Ask about the review as a whole"
             value={body}
             onChange={(e) => setBody(e.target.value)}
             rows={3}
@@ -122,7 +124,7 @@ export default function AskAgentCard({ repo, reviewId }: AskAgentCardProps) {
           never a spinner). */}
       <div className="kbc-ask-agent__watch" data-kbc-ask-agent-watch>
         <Icon.Eye />
-        <span className="kbc-ask-agent__watch-label">not watching — run:</span>
+        <span className="kbc-ask-agent__watch-label">To let an agent answer, run:</span>
         <code className="kbc-ask-agent__watch-cmd" data-kbc-ask-agent-watch-cmd>
           {watchCmd}
         </code>

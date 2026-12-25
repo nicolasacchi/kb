@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Symbol } from "../api/types";
-import { buildOutline, flattenOutline, symbolAtLine } from "./outline";
+import { buildOutline, flattenOutline, outlineKinds, symbolAtLine } from "./outline";
 
 function sym(overrides: Partial<Symbol> & { ordinal: number; name: string }): Symbol {
   return {
@@ -77,6 +77,25 @@ describe("flattenOutline", () => {
 
   it("is empty for an empty tree", () => {
     expect(flattenOutline([])).toEqual([]);
+  });
+});
+
+describe("outlineKinds", () => {
+  it("gives each kind a plain word when a file mixes them", () => {
+    const kinds = outlineKinds([
+      sym({ ordinal: 0, name: "Widget", kind: "STRUCT" }),
+      sym({ ordinal: 1, name: "MAX", kind: "enum_member" }),
+    ]);
+    expect(kinds.get("STRUCT")).toBe("struct");
+    expect(kinds.get("enum_member")).toBe("enum member");
+  });
+
+  it("says nothing when every row would say the same", () => {
+    const kinds = outlineKinds([
+      sym({ ordinal: 0, name: "Install", kind: "heading" }),
+      sym({ ordinal: 1, name: "Use", kind: "heading" }),
+    ]);
+    expect(kinds.size).toBe(0);
   });
 });
 

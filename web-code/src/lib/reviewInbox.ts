@@ -57,7 +57,7 @@ export function inboxReasonChips(row: ReviewInboxRow): InboxReasonChip[] {
   if (row.unanswered_questions > 0) {
     chips.push({
       key: "awaiting",
-      label: `❓ ${row.unanswered_questions} awaiting you`,
+      label: `${row.unanswered_questions} waiting for you`,
     });
   }
   if (row.unresolved_findings > 0) {
@@ -75,7 +75,7 @@ export function inboxReasonChips(row: ReviewInboxRow): InboxReasonChip[] {
   if (row.human_open > 0) {
     chips.push({
       key: "human_open",
-      label: `🙋 ${row.human_open} from you`,
+      label: `${row.human_open} open from you`,
     });
   }
   return chips;

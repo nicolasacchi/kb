@@ -14,14 +14,15 @@
 // via `resolveDocByPath` has no CORS concern.
 
 import { useEffect, useState } from "react";
-import { Navigate, useLocation, useParams } from "react-router";
+import { Link, Navigate, useLocation, useParams } from "react-router";
+import { StateCard } from "@kb/ui/StateCard";
 import { ApiError, resolveDocByPath } from "../api/client";
 import { lensEntryUrl } from "../lib/docLensUrl";
 
 type RampState =
   | { status: "loading" }
   | { status: "ok"; docId: string }
-  | { status: "error"; message: string };
+  | { status: "error"; title: string; reason: string };
 
 export default function LensEntryByPath() {
   // React Router v6 splat: the trailing path segment lives under the `"*"`
@@ -42,13 +43,19 @@ export default function LensEntryByPath() {
         // A 404 renders the same "not linked to a code repo" / "doc
         // unknown" degrade prose the rest of the lens page already uses
         // for a vanished doc, rather than a raw fetch error.
-        const message =
-          err instanceof ApiError && err.status === 404
-            ? "Not linked to a code repo — this path is unknown to kb-code."
-            : err instanceof Error
-              ? err.message
-              : "Failed to resolve this path.";
-        setState({ status: "error", message });
+        if (err instanceof ApiError && err.status === 404) {
+          setState({
+            status: "error",
+            title: "Not linked to a code repo",
+            reason: `No document at ${path} cites code here.`,
+          });
+        } else {
+          setState({
+            status: "error",
+            title: "The document did not open",
+            reason: err instanceof Error ? err.message : "The path could not be looked up.",
+          });
+        }
       });
     return () => {
       cancelled = true;
@@ -56,10 +63,18 @@ export default function LensEntryByPath() {
   }, [kb, path]);
 
   if (state.status === "loading") {
-    return <div className="kbc-reader__hint">Resolving…</div>;
+    return <StateCard kind="loading" title="Loading…" />;
   }
   if (state.status === "error") {
-    return <div className="kbc-reader__hint kbc-reader__hint--error">{state.message}</div>;
+    return (
+      <StateCard
+        kind="empty"
+        title={state.title}
+        reason={state.reason}
+        actions={[{ key: "home", label: "All repos", href: "/" }]}
+        renderLink={(href, children) => <Link to={href}>{children}</Link>}
+      />
+    );
   }
   // One extra hop through the id-addressed ramp above — never a second
   // copy of the repo-selection logic.

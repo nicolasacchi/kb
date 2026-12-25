@@ -91,7 +91,7 @@
 .kbc-dossier__toggle.is-on {
   border-color: var(--accent-bor);
   background: var(--accent-bg);
-  color: var(--accent-fg);
+  color: var(--accent-soft);
 }
 
 /* --- honesty ------------------------------------------------------------- */
@@ -267,7 +267,7 @@
   min-width: 3.5ch;
   padding-left: 8px;
   text-align: right;
-  color: var(--ink-faint);
+  color: var(--ink-dim);
   user-select: none;
 }
 
@@ -405,7 +405,7 @@
   background: var(--accent-bg);
   padding: 0 4px 0 8px;
   font-size: var(--fs-sm);
-  color: var(--accent-fg);
+  color: var(--accent-soft);
   max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;

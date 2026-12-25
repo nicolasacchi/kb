@@ -18,6 +18,12 @@ export function shortSha(sha: string, len = 7): string {
   return sha.slice(0, len);
 }
 
+/// "70,258": a count a reader can take in. A fixed locale, so the server
+/// render, the tests and every browser agree.
+export function formatCount(n: number): string {
+  return n.toLocaleString("en-US");
+}
+
 /// RS-U11 — a coarse, dependency-free byte count for the review store's
 /// disk facts (`packs`/`total_bytes`, `GET /api/repos/{name}/store`).
 /// Binary units (1024), one decimal place above the first, `0 B` for a

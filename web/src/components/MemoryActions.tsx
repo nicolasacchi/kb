@@ -3,9 +3,9 @@ import { forgetMemory } from "../api/client";
 import { useConfirm } from "./ConfirmProvider";
 import { toast } from "../lib/toast";
 
-// PH2-TRIAGE-A - the phone path of Forget. The desktop strip renders `MemoryActions` below; on a phone the strip is
-// not rendered (the verb lives in the row's More sheet), so the sheet calls this instead. It asks first (invariant
-// #32: `useConfirm` is the one destructive prompt) and reports a failure as a toast, never silently.
+// Forget, wherever it is offered: the desktop strip (`MemoryActions` below), the phone's More sheet and the hygiene
+// queue. It asks first (invariant #32: `useConfirm` is the one destructive prompt) and reports a failure as a toast,
+// never silently.
 export function useForgetMemory(
   kb: string,
   id: string,
@@ -38,38 +38,36 @@ export function useForgetMemory(
 export default function MemoryActions({
   kb,
   id,
+  title,
   onForgotten,
+  tabIndex,
 }: {
   kb: string;
   id: string;
+  title: string;
   onForgotten: () => void;
+  tabIndex: number;
 }) {
   const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
+  const forget = useForgetMemory(kb, id, title, onForgotten);
 
   return (
     <div className="memory-actions">
       <button
         type="button"
-        className="btn-ghost memory-forget"
+        className="kb-mem__act"
         data-testid="memory-forget"
         disabled={busy}
-        title="Forget this memory (deletes the artifact)"
+        title="Forget this memory: agents no longer get it"
+        tabIndex={tabIndex}
         onClick={async () => {
           setBusy(true);
-          setErr(null);
-          try {
-            await forgetMemory(kb, id);
-            onForgotten();
-          } catch (e) {
-            setErr(String(e));
-            setBusy(false);
-          }
+          await forget();
+          setBusy(false);
         }}
       >
-        {busy ? "Forgetting…" : "Forget"}
+        Forget
       </button>
-      {err && <span className="memory-actions__err">{err}</span>}
     </div>
   );
 }

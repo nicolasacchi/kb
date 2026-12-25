@@ -35,14 +35,16 @@ export default function DaemonDetail() {
           </span>
           <span className="pill-panel__phase">{PHASE_LABEL[d.phase]}</span>
           {d.openErrors > 0 && (
-            <span className="pill-panel__errs">{d.openErrors}e</span>
+            <span className="pill-panel__errs">
+              {d.openErrors} error{d.openErrors === 1 ? "" : "s"}
+            </span>
           )}
           {d.inFlight > 0 && (
-            <span className="pill-panel__flight">{d.inFlight}↻</span>
+            <span className="pill-panel__flight">{d.inFlight} running</span>
           )}
           {d.openComments > 0 && (
             <span className="pill-panel__comments">
-              {d.openComments}✎
+              {d.openComments} comment{d.openComments === 1 ? "" : "s"}
             </span>
           )}
         </div>

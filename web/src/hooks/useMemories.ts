@@ -1,5 +1,5 @@
 import { useCallback } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   fetchMemoryCommittedIn,
   fetchMemoryLineage,
@@ -11,6 +11,7 @@ import {
   type RecallHit,
 } from "../api/client";
 import { fetchSessionMemories } from "../api/sessions";
+import { RECALL_CAP } from "../lib/memoryCount";
 
 // TQ3: recall results live under ["memories", params]; the SSE bridge
 // (api/queryClient.ts) invalidates the ["memories"] prefix on every
@@ -20,7 +21,10 @@ import { fetchSessionMemories } from "../api/sessions";
 
 export type UseMemories = {
   hits: RecallHit[];
+  /** Nothing to show yet: the first answer is still on its way. */
   loading: boolean;
+  /** `hits` belong to the filter before this one; the new answer is on its way. */
+  refreshing: boolean;
   error: string | null;
   refresh: () => void;
 };
@@ -89,7 +93,7 @@ export function useMemories(
         {
           q: q || undefined,
           scope,
-          limit: 100,
+          limit: RECALL_CAP,
           forKb: forKb ?? undefined,
           // MI-W4.2a — the /memory view is the ONE caller that wants the
           // per-week injection histogram (the row sparkline); every other
@@ -101,6 +105,9 @@ export function useMemories(
       );
       return r.hits;
     },
+    // A filter change keeps the old rows until the new ones are here, so
+    // typing never empties the page and moves everything under the list.
+    placeholderData: keepPreviousData,
   });
 
   const refresh = useCallback(
@@ -111,6 +118,7 @@ export function useMemories(
   return {
     hits: query.data ?? EMPTY,
     loading: query.isPending,
+    refreshing: query.isPlaceholderData,
     error: query.error ? String(query.error) : null,
     refresh,
   };

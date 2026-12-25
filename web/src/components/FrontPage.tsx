@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { useQuery, useQueries } from "@tanstack/react-query";
+import { useIsFetching, useQuery, useQueries } from "@tanstack/react-query";
 import {
   fetchDocsPage,
   fetchEchoes,
@@ -14,30 +14,32 @@ import { useDesk } from "../hooks/useDesk";
 import { useSlateBoard, useSlates } from "../hooks/useSlates";
 import { artifactHref } from "../lib/artifactHref";
 import { dedupeDocRows } from "../lib/dedupeDocs";
+import { dekOf } from "../lib/dek";
 import { censusBump } from "../lib/census";
 import { relativeAge } from "../lib/time";
 import { composeDraftExclusion } from "../lib/draft";
 import { mastheadVolume } from "../lib/broadsheet";
 import { sumWords } from "../lib/lobby";
 import {
-  collapsedKey,
   composeFrontPage,
   countNewSince,
   echoAge,
   echoTarget,
   editionLine,
   fleetKbs,
+  folderKicker,
   FLEET_KB_CAP,
   mastheadDate,
   parseVisit,
   pickIndexHero,
   rotateVisit,
   rowKey,
-  visitKey,
   type FrontRow,
 } from "../lib/frontpage";
+import { collapsedKey, visitKey } from "../lib/frontpageKeys";
 import { ResurfaceReview } from "./ResurfaceReview";
 import { SinceYouLeft } from "./SinceYouLeft";
+import { StoryPlaceholder } from "./LibraryPlaceholders";
 import { Icon } from "@kb/ui/icons";
 
 // OL L3 — the Front Page: ONE band at the top of the unfiltered Library that
@@ -164,6 +166,20 @@ export default function FrontPage({ kb, kbs, rows, total, hasMore, loading, sess
   });
   const desk = useDesk(kb ?? undefined);
   const { slates } = useSlates();
+  const sinceBusy = useIsFetching({ queryKey: ["changes", since] }) > 0;
+
+  // The story is chosen from several answers. Drawn from the first of them it
+  // would change its lead, and push the shelf down, with each one that follows:
+  // so it waits for all, once. One that fails its first try is not waited for.
+  const waits = (q: { isPending: boolean; failureCount: number }) => q.isPending && q.failureCount === 0;
+  const gathering =
+    (kb ? loading && rows.length === 0 : fleetDocs.some(waits)) ||
+    resurfaceQs.some(waits) ||
+    echoQs.some(waits) ||
+    waits(inboxQ) ||
+    sinceBusy;
+  const [ready, setReady] = useState(!gathering);
+  if (!ready && !gathering) setReady(true);
 
   // Cheap (<= 8 pages of <= 60 rows) and derived from query results whose
   // array lengths vary with the kb list, so these are plain per-render
@@ -211,6 +227,7 @@ export default function FrontPage({ kb, kbs, rows, total, hasMore, loading, sess
   const name = kb ?? "All corpora";
   const multi = !kb;
   const { lead, features } = page;
+  const leadDek = lead ? dekOf(lead.title, lead.row?.summary) : null;
   const hasEchoes = echoes.length > 0;
 
   const toggle = () => {
@@ -230,7 +247,7 @@ export default function FrontPage({ kb, kbs, rows, total, hasMore, loading, sess
     >
       <header className="kb-fp__mast">
         <div className="kb-fp__nameplate">
-          <h2 className="kb-fp__title">{name}</h2>
+          <h1 className="kb-fp__title">{name}</h1>
           <div className="kb-fp__dateline">
             <time className="kb-fp__date" dateTime={localIsoDate(nowMs)}>
               {mastheadDate(nowMs)}
@@ -270,8 +287,11 @@ export default function FrontPage({ kb, kbs, rows, total, hasMore, loading, sess
       {!collapsed && (
         <div className="kb-fp__page">
           <div className="kb-fp__main">
-            <SinceYouLeft since={since} nowMs={nowMs} kb={kb} />
-            {lead && (
+            <div className="kb-fp__slot" hidden={!ready}>
+              <SinceYouLeft since={since} nowMs={nowMs} kb={kb} />
+            </div>
+            {!ready && <StoryPlaceholder />}
+            {ready && lead && (
               <article className="kb-fp__lead" data-testid="frontpage-lead">
                 <Link
                   to={artifactHref(lead.kb, lead.source_relative)}
@@ -279,8 +299,8 @@ export default function FrontPage({ kb, kbs, rows, total, hasMore, loading, sess
                   onClick={() => censusBump("frontpage.lead.open")}
                 >
                   <div className="kb-fp__kicker">{lead.dateline}</div>
-                  <h3 className="kb-fp__lead-title">{lead.title || "(untitled)"}</h3>
-                  {lead.row?.summary && <p className="kb-fp__lead-dek">{lead.row.summary}</p>}
+                  <h2 className="kb-fp__lead-title">{lead.title || "(untitled)"}</h2>
+                  {leadDek && <p className="kb-fp__lead-dek">{leadDek}</p>}
                 </Link>
                 <div className="kb-fp__meta mono">
                   {multi && <span>{lead.kb}</span>}
@@ -294,37 +314,40 @@ export default function FrontPage({ kb, kbs, rows, total, hasMore, loading, sess
               </article>
             )}
 
-            {features.length > 0 && (
+            {ready && features.length > 0 && (
               <section className="kb-fp__features" aria-label="features">
                 {page.featuresKind === "new" && (
-                  <h3 className="kb-fp__section-h">New since your last visit</h3>
+                  <h2 className="kb-fp__section-h">New since your last visit</h2>
                 )}
                 <div className="kb-fp__feature-grid">
-                  {features.map(({ kb: fkb, doc }) => (
+                  {features.map(({ kb: fkb, doc }) => {
+                    const dek = dekOf(doc.title, doc.summary);
+                    return (
                     <Link
                       key={rowKey(fkb, doc.id)}
                       to={artifactHref(fkb, doc.source_relative)}
                       className="kb-fp__feature"
                     >
                       {(doc.folder || multi) && (
-                        <div className="kb-fp__feature-kicker">
-                          {[multi ? fkb : "", doc.folder].filter(Boolean).join(" · ")}
+                        <div className="kb-fp__feature-kicker" title={doc.folder || undefined}>
+                          {[multi ? fkb : "", folderKicker(doc.folder)].filter(Boolean).join(" · ")}
                         </div>
                       )}
-                      <h4 className="kb-fp__feature-title">{doc.title || "(untitled)"}</h4>
-                      {doc.summary && <p className="kb-fp__feature-dek">{doc.summary}</p>}
+                      <h3 className="kb-fp__feature-title">{doc.title || "(untitled)"}</h3>
+                      {dek && <p className="kb-fp__feature-dek">{dek}</p>}
                       <div className="kb-fp__meta mono">
                         <span>{relativeAge(doc.mtime_unix, nowMs)}</span>
                       </div>
                     </Link>
-                  ))}
+                    );
+                  })}
                 </div>
               </section>
             )}
 
-            {hasEchoes && (
+            {ready && hasEchoes && (
               <section className="kb-fp__briefs" aria-label="on this day">
-                <h3 className="kb-fp__section-h">On this day</h3>
+                <h2 className="kb-fp__section-h">On this day</h2>
                 <ul className="kb-fp__brief-list">
                   {echoes.map(({ kb: ekb, item }, i) => {
                     const to = echoTarget(ekb, item, artifactHref);
@@ -402,7 +425,7 @@ function CoverageRail({ kb, comments, desk, slates, sessions, reviewCount, onRev
 
   return (
     <aside className="kb-fp__coverage" aria-label="continuing coverage">
-      <h3 className="kb-fp__section-h">Continuing coverage</h3>
+      <h2 className="kb-fp__section-h">Continuing coverage</h2>
 
       {totalOpen > 0 && (
         <div className="kb-fp__cov-block">

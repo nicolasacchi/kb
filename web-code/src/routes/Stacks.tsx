@@ -4,6 +4,7 @@ import type { StackLayer } from "../api/types";
 import EmptyState from "../components/EmptyState";
 import FileChangeRow from "../components/history/FileChangeRow";
 import { Icon } from "../components/iconSet";
+import LoadFailed from "../components/LoadFailed";
 import PageHeader from "../components/PageHeader";
 import { useStacks, useStacksLayerDiff } from "../hooks/useStacks";
 import { shortSha } from "../lib/format";
@@ -15,7 +16,7 @@ import {
 import "../styles/stacks.css";
 import "../styles/history.css";
 import { useListScrollRestoration } from "../hooks/useScrollRestoration";
-import { StateCard } from "@kb/ui/StateCard";
+import { LoadingRows } from "@kb/ui/LoadingRows";
 
 /// V3.3-U1 — `/r/:repo/~stacks`: dependent-branch stacks + layer-diff.
 export default function Stacks() {
@@ -71,13 +72,12 @@ export default function Stacks() {
   const empty = stacksQ.isSuccess && stacks.length === 0;
 
   return (
-    <div className="kbc-stacks" id="main" data-kbc-stacks>
+    <main className="kbc-stacks" id="main" data-kbc-stacks>
       <PageHeader
         title={`Stacks — ${repo}`}
         lede={
           <span data-kbc-stacks-hint>
-            Dependent-branch stacks detected from local refs. Each layer shows its
-            incremental diff against its own base — not the whole chain vs main.
+            Branches built on each other. Each layer shows only its own changes, not the whole chain.
           </span>
         }
       />
@@ -94,30 +94,35 @@ export default function Stacks() {
         </label>
         {stacksQ.data?.default_branch && (
           <span className="kbc-stacks__default" data-kbc-stacks-default>
-            default: {stacksQ.data.default_branch}
+            default branch: {stacksQ.data.default_branch}
           </span>
         )}
       </div>
 
       {stacksQ.data?.truncated && (
         <div className="kbc-stacks__banner" role="status" data-kbc-stacks-trunc>
-          showing the capped set — branch enumeration hit the cap
+          This repo has more branches than this page reads, so a stack may be missing.
         </div>
       )}
 
-      {stacksQ.isLoading && <StateCard size="inline" kind="loading" title="Loading…" />}
+      {stacksQ.isLoading && <LoadingRows rows={6} rowHeight="64px" label="Loading the stacks" />}
       {stacksQ.error && (
-        <div className="kbc-stacks__error">{(stacksQ.error as Error).message}</div>
+        <LoadFailed
+          what="the stacks"
+          error={stacksQ.error}
+          onRetry={() => void stacksQ.refetch()}
+          stale={stacksQ.data !== undefined}
+        />
       )}
 
       {empty && (
         <EmptyState
           icon={<Icon.List />}
-          title="no dependent-branch stacks detected"
+          title="No dependent-branch stacks detected"
           hint={
             all
-              ? "No local branches to stack (or none beyond the default)."
-              : "hint: enable “Show single-layer branches” to include branches based on the default"
+              ? "This repo has no local branch besides the default one."
+              : "“Show single-layer branches” also lists branches that sit right on the default branch."
           }
         />
       )}
@@ -146,13 +151,18 @@ export default function Stacks() {
                           "kbc-stacks__layer" + (active ? " kbc-stacks__layer--active" : "")
                         }
                         onClick={() => selectLayer(layer)}
+                        aria-pressed={active}
                         data-kbc-stacks-layer={layer.branch}
                       >
                         <span className="kbc-stacks__layer-branch">{layer.branch}</span>
                         <span className="kbc-stacks__layer-base">
-                          {layer.unresolved ? "base ?" : `← ${layer.base || "?"}`}
+                          {layer.unresolved ? "base unknown" : `← ${layer.base || "?"}`}
                         </span>
-                        <span className="kbc-stacks__layer-ab" data-kbc-stacks-ahead>
+                        <span
+                          className="kbc-stacks__layer-ab"
+                          title={`${layer.ahead} commits ahead of its base, ${layer.behind} behind`}
+                          data-kbc-stacks-ahead
+                        >
                           +{layer.ahead}/−{layer.behind}
                         </span>
                         {tags.map((t) => (
@@ -176,11 +186,19 @@ export default function Stacks() {
           ))}
         </div>
 
+        {!selectedBranch && stacks.length > 0 && (
+          <p className="kbc-stacks__muted">Pick a layer to see its own diff.</p>
+        )}
         {selectedBranch && (
           <div className="kbc-stacks__diff" data-kbc-stacks-diff>
-            {layerDiffQ.isLoading && <StateCard size="inline" kind="loading" title="Loading layer diff…" />}
+            {layerDiffQ.isLoading && <LoadingRows rows={6} rowHeight="32px" label="Loading the layer's diff" />}
             {layerDiffQ.error && (
-              <div className="kbc-stacks__error">{(layerDiffQ.error as Error).message}</div>
+              <LoadFailed
+                what="this layer's diff"
+                error={layerDiffQ.error}
+                onRetry={() => void layerDiffQ.refetch()}
+                stale={layerDiffQ.data !== undefined}
+              />
             )}
             {layerDiffQ.data && (
               <>
@@ -195,23 +213,23 @@ export default function Stacks() {
                   </p>
                   {layerDiffQ.data.stale && (
                     <div className="kbc-stacks__banner" role="status" data-kbc-stacks-stale>
-                      base moved since cut
+                      The base branch moved on since this layer was made.
                     </div>
                   )}
                   {layerDiffQ.data.truncated && (
                     <div className="kbc-stacks__banner" role="status">
-                      showing the capped set
+                      Not every file is shown.
                     </div>
                   )}
                   {layerDiffQ.data.commits_truncated && (
                     <div className="kbc-stacks__banner" role="status">
-                      commit list truncated
+                      Not every commit was read.
                     </div>
                   )}
                 </header>
                 <div className="kbc-stacks__files" data-kbc-stacks-files>
                   {layerDiffQ.data.files.length === 0 ? (
-                    <p className="kbc-stacks__muted">No files in this layer&apos;s incremental range.</p>
+                    <p className="kbc-stacks__muted">This layer changes no files.</p>
                   ) : (
                     layerDiffQ.data.files.map((f) => (
                       <FileChangeRow
@@ -230,6 +248,6 @@ export default function Stacks() {
           </div>
         )}
       </div>
-    </div>
+    </main>
   );
 }

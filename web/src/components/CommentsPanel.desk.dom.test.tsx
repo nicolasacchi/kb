@@ -280,7 +280,7 @@ describe("CommentsPanel on desktop - header", () => {
 describe("CommentsPanel on desktop - composer and glyphs", () => {
   it("keeps the file-scope composer's buttons in the DOM, enabled by the draft", () => {
     render(<CommentsPanel {...props()} />);
-    const add = screen.getByRole("button", { name: "add file-scope" }) as HTMLButtonElement;
+    const add = screen.getByRole("button", { name: "add comment" }) as HTMLButtonElement;
     expect(add.disabled).toBe(true);
     fireEvent.change(screen.getByLabelText("file-scope comment"), { target: { value: "hello" } });
     expect(add.disabled).toBe(false);

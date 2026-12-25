@@ -173,7 +173,30 @@
   overflow: hidden;
   white-space: nowrap;
 }
+/* When the row is short of room the folders give way first, then the symbols,
+ * and the file name last. */
+.kbc-breadcrumbs__segment {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 100 auto;
+  min-width: 0;
+}
+.kbc-breadcrumbs__segment:has(> .kbc-breadcrumbs__current) {
+  flex-shrink: 1;
+}
+.kbc-breadcrumbs__segment > a,
+.kbc-breadcrumbs__current {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.kbc-breadcrumbs a:focus-visible,
+.kbc-breadcrumbs__symbol:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
 .kbc-breadcrumbs__sep {
+  flex: 0 0 auto;
   color: var(--ink-dim);
   margin: 0 4px;
 }
@@ -192,6 +215,7 @@
 .kbc-breadcrumbs__symbols {
   display: inline-flex;
   align-items: center;
+  flex: 0 10 auto;
   min-width: 0;
   overflow: hidden;
 }
@@ -349,7 +373,7 @@
  * DEFAULT repo, not a hard pick — dim it + dotted underline, mirroring kb's
  * own `.kb-ws--unscoped` (root CLAUDE.md invariant #33). */
 .kbc-repopill--unscoped {
-  opacity: 0.72;
+  color: var(--ink-mute);
 }
 .kbc-repopill--unscoped .kbc-repopill-name {
   font-weight: 400;
@@ -512,6 +536,16 @@
   flex-direction: column;
   align-items: center;
 }
+/* Names the page for a screen reader; the card below says it to the eye. */
+.kbc-reader-start__h1 {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
 .kbc-reader-start__cards {
   display: flex;
   flex-wrap: wrap;
@@ -547,7 +581,9 @@
   gap: 2px;
 }
 .kbc-reader-start__row {
-  display: block;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
   width: 100%;
   text-align: left;
   background: none;
@@ -559,13 +595,29 @@
   font-size: var(--fs-sm);
   padding: 4px 6px;
   cursor: pointer;
-  overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
 }
 .kbc-reader-start__row:hover {
   background: var(--bg-card-hi);
   color: var(--ink);
+}
+.kbc-reader-start__row:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+/* The name is what you look for; the folder gives way first. */
+.kbc-reader-start__name {
+  color: var(--ink);
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.kbc-reader-start__dir {
+  flex: 0 100 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .kbc-reader-start__card dl {
   margin: 0;
@@ -706,6 +758,16 @@
   overflow: auto;
   min-height: 0;
 }
+.kbc-tree__scroll:focus-visible {
+  /* the row the cursor is on carries the ring */
+  outline: none;
+}
+.kbc-tree__name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .kbc-tree__row {
   display: flex;
   align-items: center;
@@ -727,21 +789,16 @@
   background: var(--accent-bg);
   color: var(--accent-soft);
 }
-/* SH.C3 (WO6 root cause): `--focused` is FileTree's roving-cursor class,
- * applied to `rows[focusedIndex]` (React state, default 0 — see
- * `FileTree.tsx`) whether or not the tree actually holds DOM focus. With
- * no autofocus-on-mount, a cold page load already has `focusedIndex === 0`,
- * so the first row (alphabetically `.agents` et al.) painted an orphaned
- * ring nobody asked for. `focusedIndex`'s default isn't ours to change
- * (FileTree.tsx, out of scope), but the ring only needs to be VISIBLE
- * while that roving cursor is actually live — i.e. while something inside
- * `.kbc-tree` has real focus (in practice the filter input; rows carry no
- * `tabIndex` of their own). Scoping to `:focus-within` fixes it in CSS
- * alone: identical class list, identical default state, just conditionally
- * painted. */
+/* `--focused` is the row the cursor is on, whether or not the tree holds
+ * focus. The ring is only painted while it does (the list itself, or the
+ * filter box above it): otherwise it is a ring nobody asked for. */
 .kbc-tree:focus-within .kbc-tree__row--focused {
   outline: 1px solid var(--accent-bor);
   outline-offset: -1px;
+}
+.kbc-tree__scroll:focus-visible .kbc-tree__row--focused {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 /* V4.U4 — fixed-width twisty slot so folders (icon) and files (empty)
  * share one indent column. Row height stays ROW_HEIGHT (24px). */
@@ -760,9 +817,10 @@
  * value the daemon computed; none of them is a place to invent one. */
 
 .kbc-tree__views {
-  display: inline-flex;
+  display: flex;
+  flex-wrap: wrap;
   gap: 2px;
-  margin-right: auto;
+  min-width: 0;
 }
 .kbc-tree__view {
   background: none;
@@ -781,8 +839,9 @@
 }
 .kbc-tree__filter-meta {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 4px 6px;
   padding: 0 8px 6px;
   font-size: var(--fs-xs);
   color: var(--ink-mute);
@@ -816,6 +875,11 @@
 }
 .kbc-tree__note--muted {
   color: var(--ink-dim);
+}
+.kbc-tree__note--line {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* --- OL PRES3: presence rail ------------------------------------------
@@ -867,7 +931,6 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  margin-left: auto;
   padding: 0 6px;
   font-size: var(--fs-sm);
   color: var(--ink-mute);
@@ -903,8 +966,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   cursor: default;
-  color: var(--ink-mute);
-  opacity: 0.85;
+  color: var(--ink-dim);
 }
 .kbc-tree__row--picked {
   background: var(--accent-bg);
@@ -920,7 +982,7 @@
   padding: 0 3px;
 }
 .kbc-tree__trust--candidate {
-  opacity: 0.7;
+  color: var(--ink-dim);
   border-style: dashed;
 }
 .kbc-tree__matchcount {
@@ -1040,6 +1102,34 @@
 }
 .kbc-outline__item:hover {
   background: var(--bg-card-hi);
+}
+.kbc-outline__item:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+/* The symbol around the caret: a bar and weight, not colour alone. */
+.kbc-outline__item--current {
+  background: var(--bg-card-hi);
+  box-shadow: inset 3px 0 0 var(--accent);
+  font-weight: 600;
+}
+/* The list scrolls in its own window, so a long file does not push the rest of
+ * the inspector out of sight. On a phone the sheet itself scrolls. */
+@media (min-width: 861px) {
+  .kbc-outline-wrap .kbc-outline {
+    max-height: 45vh;
+    overflow-y: auto;
+    scrollbar-width: thin;
+  }
+  [data-kbc-rail-body="understand"] .kbc-outline {
+    max-height: 60vh;
+  }
+}
+.kbc-outline .kbc-outline__kind {
+  margin-left: auto;
+  font-family: inherit;
+  font-weight: 400;
+  text-transform: none;
 }
 .kbc-outline__kind {
   color: var(--ink-dim);
@@ -1205,9 +1295,24 @@
 .kbc-codeview .cm-content {
   color: var(--ink);
 }
-.kbc-codeview .cm-activeLine,
-.kbc-codeview .cm-activeLineGutter {
-  background: var(--bg-card-hi);
+/* The line the cursor is on. An image and not a background colour, so the age
+ * or story tint of the same line stays; see-through, so a selection does too. */
+.kbc-codeview .kbc-active-line {
+  --active-line: color-mix(in srgb, var(--accent) 7%, transparent);
+  background-image: linear-gradient(var(--active-line), var(--active-line));
+}
+.kbc-codeview .cm-editor .cm-gutters .cm-activeLineGutter {
+  background: transparent;
+}
+.kbc-codeview .cm-editor .cm-lineNumbers .cm-activeLineGutter {
+  color: var(--ink);
+  font-weight: 600;
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+/* No provenance and no coverage on: their lane is empty for the whole file, so
+ * its room goes to the code. CodeMirror's own `display` is important too. */
+.kbc-codeview-wrap--no-blame .cm-editor .cm-gutter.kbc-blame-gutter {
+  display: none !important;
 }
 
 /* Highlight classes — one per `HighlightClass` bucket
@@ -1339,6 +1444,11 @@
   flex: 0 0 14px;
   color: var(--ink-dim);
   user-select: none;
+}
+/* On an added or removed line the number and the sign stand on the tint, where the quiet inks fall below 4.5:1. */
+:is(.kbc-diff__line--add, .kbc-diff__line--remove)
+  :is(.kbc-diff__gutter-old, .kbc-diff__gutter-new, .kbc-diff__marker):not(:hover) {
+  color: color-mix(in oklab, var(--ink) 40%, var(--ink-mute));
 }
 .kbc-diff__text {
   white-space: pre-wrap;
@@ -2165,7 +2275,7 @@
 
 /* V3.1-H3a — hierarchy class badge middle tier + tree chrome */
 .kbc-peek__badge--likely {
-  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  background: var(--accent-bg);
   color: var(--accent-soft);
 }
 .kbc-hier {
@@ -2192,7 +2302,6 @@
   font-family: var(--font-mono);
   font-size: 0.85em;
   color: var(--ink-dim);
-  opacity: 0.75;
   margin-right: 2px;
   pointer-events: none;
   user-select: none;
@@ -2285,7 +2394,6 @@
 }
 .kbc-ws-chip.is-active .kbc-ws-chip__dir {
   color: var(--accent-soft);
-  opacity: 0.7;
 }
 .kbc-ws-chip__base {
   color: inherit;
@@ -2607,12 +2715,20 @@
   color: var(--ink-dim);
   line-height: 1.35;
 }
+/* One line per signal: its name in a column of its own, its value beside it. */
 .kbc-entity__hist-block {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
+  display: grid;
+  grid-template-columns: 12ch minmax(0, 1fr);
+  align-items: baseline;
+  column-gap: 8px;
   font-size: var(--fs-sm);
   color: var(--ink-mute);
+}
+.kbc-entity__hist-block > .kbc-entity__lab {
+  margin-right: 0;
+}
+.kbc-entity__hist-block > .kbc-entity__age-bar {
+  align-self: center;
 }
 .kbc-entity__score-details summary {
   cursor: pointer;
@@ -2755,7 +2871,7 @@
 }
 .kbc-claims__scope {
   flex: 1;
-  color: var(--ink-faint);
+  color: var(--ink-mute);
   font-size: var(--fs-xs);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2822,8 +2938,8 @@
   color: var(--warn);
 }
 .kbc-claim__ladder--unanchored {
-  border: 1px dashed var(--ink-faint);
-  color: var(--ink-faint);
+  border: 1px dashed var(--ink-dim);
+  color: var(--ink-mute);
 }
 .kbc-claim__detail {
   padding: 4px 0 4px 4px;
@@ -2837,7 +2953,7 @@
 .kbc-claim__drift,
 .kbc-claim__unanchored {
   font-size: var(--fs-xs);
-  color: var(--ink-faint);
+  color: var(--ink-mute);
   margin: 4px 0;
 }
 .kbc-claim__drift {
@@ -2870,7 +2986,7 @@
 }
 .kbc-claim__meta {
   font-size: var(--fs-xs);
-  color: var(--ink-faint);
+  color: var(--ink-mute);
   margin-top: 4px;
 }
 

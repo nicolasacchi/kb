@@ -5,9 +5,12 @@ import { formatAttentionScore } from "../../lib/attentionRamp";
 export default function RiskBadge({
   file,
   riskRow,
+  tabIndex,
 }: {
   file: ReviewFileRow;
   riskRow: ReviewRiskFile | undefined;
+  /// The file tree is one tab stop: only the current row's controls are in the tab order.
+  tabIndex?: number;
 }) {
   const risk = riskRow?.risk ?? null;
   const missing = riskRow?.inputs_missing ?? [];
@@ -16,7 +19,7 @@ export default function RiskBadge({
     return (
       <span
         className="kbc-review__risk kbc-review__risk--null"
-        title="no computable signals for this file"
+        title="Not enough is known about this file to say how much attention it needs"
         data-kbc-review-risk={file.path}
         data-kbc-review-risk-null
         onClick={(e) => e.stopPropagation()}
@@ -61,7 +64,11 @@ export default function RiskBadge({
       data-kbc-review-risk-score={String(risk.score)}
       onClick={(e) => e.stopPropagation()}
     >
-      <summary className="kbc-review__risk-sum" title="attention score — expand for terms">
+      <summary
+        className="kbc-review__risk-sum"
+        title="How much attention this file needs, from 0 to 1. Open for the reasons"
+        tabIndex={tabIndex}
+      >
         {formatAttentionScore(risk.score)}
       </summary>
       <dl className="kbc-review__risk-terms" data-kbc-review-risk-terms>

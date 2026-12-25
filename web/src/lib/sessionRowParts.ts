@@ -27,10 +27,11 @@ export function sessionRowTitle(row: SessionRow): SessionRowTitle {
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
-/** The single facts line: project · harness · duration · N memories (+ commits/errors when present). */
-export function sessionMetaParts(row: SessionRow): string[] {
+/** The single facts line: project · harness · duration · N memories (+ commits/errors when present).
+ *  `said` is what the title line already says to tell the row apart; it is not said twice. */
+export function sessionMetaParts(row: SessionRow, said: string | null = null): string[] {
   const parts: string[] = [];
-  if (row.folder) parts.push(row.folder);
+  if (row.folder && row.folder !== said) parts.push(row.folder);
   if (row.harness) parts.push(row.harness);
   if (row.duration_ms > 0) {
     const d = humanizeDuration(row.duration_ms);

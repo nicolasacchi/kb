@@ -1,9 +1,12 @@
-import { useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { CSSProperties, TouchEvent as RTouchEvent } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link } from "react-router-dom";
 import type { InboxItem } from "../api/inbox";
 import { artifactHref } from "../lib/artifactHref";
-import { isReaderUser } from "../lib/canEditComment";
+import { readDraft } from "../lib/drafts";
+import { anchorWords, authorWord, plainExcerpt } from "../lib/inboxText";
+import { relativeAge } from "../lib/time";
+import InboxAnswer from "./InboxAnswer";
 import { useConfirm } from "./ConfirmProvider";
 import { toast } from "../lib/toast";
 import { Icon } from "@kb/ui/icons";
@@ -15,7 +18,7 @@ import {
 } from "./inboxSwipe";
 
 // W1.mobile — inbox triage: per-item actions on every comment row (resolve /
-// reply), a per-artifact archive (the existing exclusion, one per card
+// reply / open), a per-artifact archive (the existing exclusion, one per card
 // header, not per comment), and two mobile-only affordances layered on top
 // of the SAME three actions: a thumb-zone action rail (large touch targets,
 // appears while a row is "active") and swipe-to-reveal on the row itself.
@@ -27,6 +30,8 @@ import {
 // Swipe and the rail call the exact same handlers as the buttons.
 // The rail's own buttons carry `-rail` suffixed data-kb-act names so a
 // selector never has to disambiguate two live matches for the same target.
+//
+// Reply answers in place (InboxAnswer.tsx) on both; the reader is one link away.
 
 /// A comment the agent wrote that nobody has answered yet: the one row kind
 /// that is waiting on the operator. Pure, so the phone mark is testable.
@@ -74,6 +79,43 @@ export type InboxTarget = {
   title: string;
 };
 
+/// Resolve one comment and offer the way back: a swipe or a slip of the pointer
+/// must not take a thread away for good.
+export function resolveWithUndo(
+  kb: string,
+  artifactId: string,
+  commentId: string,
+  onResolve: (kb: string, artifactId: string, commentId: string) => Promise<void>,
+  onReopen: (kb: string, artifactId: string, commentId: string) => Promise<void>,
+): void {
+  void onResolve(kb, artifactId, commentId).then(
+    () => {
+      toast.ok("Comment resolved", {
+        label: "Undo",
+        onClick: () => {
+          onReopen(kb, artifactId, commentId).catch(() =>
+            toast.err("Couldn't reopen comment"),
+          );
+        },
+      });
+    },
+    () => {
+      toast.err("Couldn't resolve comment");
+    },
+  );
+}
+
+/// The focused Resolve button goes away with its row: hand the keyboard to the
+/// next row's button (the one before, at the end of the list).
+function focusNeighbour(from: HTMLElement): void {
+  const all = Array.from(
+    document.querySelectorAll<HTMLElement>('[data-kb-act="inbox-resolve"]'),
+  );
+  const at = all.indexOf(from);
+  if (at < 0) return;
+  (all[at + 1] ?? all[at - 1])?.focus();
+}
+
 /// Build the reply deep-link: the reader with the comments panel pre-opened
 /// AND the specific comment named. `artifactHref`'s `panel` option is owned
 /// by `lib/artifactHref.ts` (out of this phase's file ownership); the
@@ -87,29 +129,6 @@ export function inboxReplyHref(
   const base = artifactHref(kb, sourceRelative, { panel: "comments" });
   const sep = base.includes("?") ? "&" : "?";
   return `${base}${sep}comment=${encodeURIComponent(commentId)}`;
-}
-
-// eye-off — the same "hide this from the index" glyph Card.tsx's exclude
-// action uses, reused verbatim so archive reads as the same verb everywhere.
-function ArchiveGlyph() {
-  return (
-    <svg
-      width="13"
-      height="13"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden
-    >
-      <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94" />
-      <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19" />
-      <path d="M14.12 14.12a3 3 0 1 1-4.24-4.24" />
-      <line x1="1" y1="1" x2="23" y2="23" />
-    </svg>
-  );
 }
 
 function archiveConfirmCopy(title: string) {
@@ -167,7 +186,7 @@ export function ArchiveArtifactButton({
         })();
       }}
     >
-      <ArchiveGlyph />
+      <Icon.EyeOff aria-hidden="true" /> Archive
     </button>
   );
 }
@@ -178,37 +197,74 @@ export function InboxCommentRow({
   sourceRelative,
   item,
   active,
+  isNew = false,
+  showAge = false,
+  answering,
   swipeEnabled,
   onActivate,
+  onAnswering,
+  onAnswer,
   onResolve,
+  onReopen,
 }: {
   kb: string;
   artifactId: string;
   sourceRelative: string | null;
   item: InboxItem;
   active: boolean;
+  /// There was activity on it since this browser last showed the inbox.
+  isNew?: boolean;
+  /// The card head carries the time of its newest comment; with several
+  /// comments in one card each says its own.
+  showAge?: boolean;
+  /// The answer field is open under this row.
+  answering: boolean;
   /// Gates BOTH tap-to-activate and the swipe gesture — mobile-only
   /// (`useIsMobile()` at the route), so desktop keeps today's exact DOM
   /// (buttons render there too, just never gain the touch/click wiring).
   swipeEnabled: boolean;
   onActivate: (commentId: string | null) => void;
+  /// Open the answer field of a row (null closes it). One at a time.
+  onAnswering: (commentId: string | null) => void;
+  onAnswer: (
+    kb: string,
+    artifactId: string,
+    commentId: string,
+    body: string,
+  ) => Promise<void>;
   onResolve: (kb: string, artifactId: string, commentId: string) => Promise<void>;
+  onReopen: (kb: string, artifactId: string, commentId: string) => Promise<void>;
 }) {
-  const navigate = useNavigate();
   const [dragX, setDragX] = useState(0);
   const [dragging, setDragging] = useState(false);
   const touchRef = useRef<{ x: number; y: number; locked: boolean } | null>(null);
+  const replyRef = useRef<HTMLButtonElement>(null);
+  const answerId = useId();
+  // A row whose thread is open is being read and written in: no swipe, no tap.
+  const gestures = swipeEnabled && !answering;
+
+  // Text begun and not sent. Read again when the field closes, which is when it
+  // was written; the field's own cleanup runs before this effect.
+  const [unsent, setUnsent] = useState(false);
+  useEffect(() => {
+    setUnsent(
+      !answering && readDraft(kb, artifactId, `reply:${item.comment_id}`).trim() !== "",
+    );
+  }, [answering, kb, artifactId, item.comment_id]);
 
   function doResolve() {
-    void onResolve(kb, artifactId, item.comment_id).catch(() =>
-      toast.err("Couldn't resolve comment"),
-    );
+    resolveWithUndo(kb, artifactId, item.comment_id, onResolve, onReopen);
   }
 
   function doReply() {
     if (!sourceRelative) return;
     onActivate(null);
-    navigate(inboxReplyHref(kb, sourceRelative, item.comment_id));
+    onAnswering(item.comment_id);
+  }
+
+  function closeAnswer() {
+    onAnswering(null);
+    replyRef.current?.focus();
   }
 
   function resetDrag() {
@@ -251,7 +307,10 @@ export function InboxCommentRow({
 
   const resolveStrength = dragX > 0 ? swipeHintStrength(dragX) : 0;
   const replyStrength = dragX < 0 ? swipeHintStrength(dragX) : 0;
-  const bodyStyle: CSSProperties | undefined = swipeEnabled
+  const openHref = sourceRelative
+    ? inboxReplyHref(kb, sourceRelative, item.comment_id)
+    : null;
+  const bodyStyle: CSSProperties | undefined = gestures
     ? {
         transform: dragX ? `translateX(${dragX}px)` : undefined,
         transition: dragging ? "none" : undefined,
@@ -261,13 +320,13 @@ export function InboxCommentRow({
   return (
     <li
       className={`inbox-comment${active ? " inbox-comment--active" : ""}`}
-      onClick={swipeEnabled ? () => onActivate(active ? null : item.comment_id) : undefined}
-      onTouchStart={swipeEnabled ? onTouchStart : undefined}
-      onTouchMove={swipeEnabled ? onTouchMove : undefined}
-      onTouchEnd={swipeEnabled ? onTouchEnd : undefined}
-      onTouchCancel={swipeEnabled ? resetDrag : undefined}
+      onClick={gestures ? () => onActivate(active ? null : item.comment_id) : undefined}
+      onTouchStart={gestures ? onTouchStart : undefined}
+      onTouchMove={gestures ? onTouchMove : undefined}
+      onTouchEnd={gestures ? onTouchEnd : undefined}
+      onTouchCancel={gestures ? resetDrag : undefined}
     >
-      {swipeEnabled && (
+      {gestures && (
         <>
           <span
             className="inbox-comment__hint inbox-comment__hint--resolve"
@@ -281,29 +340,62 @@ export function InboxCommentRow({
             aria-hidden="true"
             style={{ opacity: replyStrength }}
           >
-            reply <Icon.Comment />
+            reply <Icon.Reply />
           </span>
         </>
       )}
       <div className="inbox-comment__body" style={bodyStyle}>
-        <span className={`inbox-comment__author inbox-comment__author--${item.author}`}>
-          {item.user && isReaderUser(item.user) ? "reader link" : item.author}
-        </span>
-        {swipeEnabled && awaitingReply(item) && <AttentionMark kind="asks" />}
-        <span className="inbox-comment__excerpt">{item.excerpt}</span>
-        <span className="inbox-comment__meta">
-          {item.stale && (
-            <span className="inbox-comment__stale" title="anchor is stale">
-              ⚠
+        <div className="inbox-comment__main">
+          <p className="inbox-comment__by">
+            <span className={`inbox-comment__author inbox-comment__author--${item.author}`}>
+              {authorWord(item)}
             </span>
+            {awaitingReply(item) && (
+              <span className="inbox-comment__needs">
+                <AttentionMark kind="asks" />
+                <span aria-hidden="true">needs you</span>
+              </span>
+            )}
+            {isNew && (
+              <span
+                className="inbox-comment__new"
+                title="Something happened here since you last opened the inbox"
+              >
+                new
+              </span>
+            )}
+            {unsent && (
+              <span className="inbox-comment__unsent">
+                <Icon.Pen aria-hidden="true" /> answer not sent
+              </span>
+            )}
+            <span className="inbox-comment__anchor">{anchorWords(item.anchor)}</span>
+            {item.stale && (
+              <span
+                className="inbox-comment__stale"
+                title="The document changed and the place of this comment was not found again"
+              >
+                <Icon.Warn aria-hidden="true" /> place changed
+              </span>
+            )}
+            {item.reply_count > 0 && (
+              <span className="inbox-comment__replies">
+                {item.reply_count} repl{item.reply_count === 1 ? "y" : "ies"}
+              </span>
+            )}
+            {showAge && (
+              <span
+                className="inbox-comment__age"
+                title={new Date(item.updated_at * 1000).toLocaleString()}
+              >
+                {relativeAge(item.updated_at)}
+              </span>
+            )}
+          </p>
+          {!answering && (
+            <p className="inbox-comment__excerpt">{plainExcerpt(item.excerpt)}</p>
           )}
-          {item.reply_count > 0 && (
-            <span className="inbox-comment__replies">
-              {item.reply_count} repl{item.reply_count === 1 ? "y" : "ies"}
-            </span>
-          )}
-          <span className="inbox-comment__anchor">{item.anchor}</span>
-        </span>
+        </div>
         {!swipeEnabled && (
           <span className="inbox-comment__actions">
             <button
@@ -314,28 +406,55 @@ export function InboxCommentRow({
               title="resolve"
               onClick={(e) => {
                 e.stopPropagation();
+                focusNeighbour(e.currentTarget);
                 doResolve();
               }}
             >
-              <Icon.Check />
+              <Icon.Check aria-hidden="true" /> Resolve
             </button>
             <button
+              ref={replyRef}
               type="button"
               className="inbox-comment__act inbox-comment__act--reply"
               data-kb-act="inbox-reply"
               aria-label="reply to comment"
-              title={sourceRelative ? "reply" : "artifact no longer indexed"}
+              aria-expanded={answering}
+              aria-controls={answering ? answerId : undefined}
+              title={sourceRelative ? "reply here" : "artifact no longer indexed"}
               disabled={!sourceRelative}
               onClick={(e) => {
                 e.stopPropagation();
-                doReply();
+                if (answering) closeAnswer();
+                else doReply();
               }}
             >
-              <Icon.Comment />
+              <Icon.Reply aria-hidden="true" /> Reply
             </button>
+            {openHref && (
+              <Link
+                className="inbox-comment__act"
+                data-kb-act="inbox-open"
+                to={openHref}
+                title="open the document at this comment"
+              >
+                <Icon.OpenInReader aria-hidden="true" /> Open
+              </Link>
+            )}
           </span>
         )}
       </div>
+      {answering && (
+        <InboxAnswer
+          id={answerId}
+          kb={kb}
+          artifactId={artifactId}
+          item={item}
+          href={openHref}
+          onAnswer={(body) => onAnswer(kb, artifactId, item.comment_id, body)}
+          onResolve={doResolve}
+          onClose={closeAnswer}
+        />
+      )}
     </li>
   );
 }
@@ -347,11 +466,16 @@ export function InboxCommentRow({
 export function InboxActionRail({
   target,
   onResolve,
+  onReopen,
+  onReply,
   onArchive,
   onDismiss,
 }: {
   target: InboxTarget | null;
   onResolve: (kb: string, artifactId: string, commentId: string) => Promise<void>;
+  onReopen: (kb: string, artifactId: string, commentId: string) => Promise<void>;
+  /// Open the answer field under the row.
+  onReply: (commentId: string) => void;
   onArchive: (
     kb: string,
     artifactId: string,
@@ -359,7 +483,6 @@ export function InboxActionRail({
   ) => Promise<void>;
   onDismiss: () => void;
 }) {
-  const navigate = useNavigate();
   const confirm = useConfirm();
   if (!target) return null;
   const { kb, artifactId, commentId, sourceRelative, title } = target;
@@ -373,9 +496,7 @@ export function InboxActionRail({
         aria-label="resolve comment"
         onClick={() => {
           onDismiss();
-          void onResolve(kb, artifactId, commentId).catch(() =>
-            toast.err("Couldn't resolve comment"),
-          );
+          resolveWithUndo(kb, artifactId, commentId, onResolve, onReopen);
         }}
       >
         <Icon.Check />
@@ -390,10 +511,10 @@ export function InboxActionRail({
         onClick={() => {
           if (!sourceRelative) return;
           onDismiss();
-          navigate(inboxReplyHref(kb, sourceRelative, commentId));
+          onReply(commentId);
         }}
       >
-        <Icon.Comment />
+        <Icon.Reply />
         <span>reply</span>
       </button>
       <button
@@ -419,7 +540,7 @@ export function InboxActionRail({
           })();
         }}
       >
-        <ArchiveGlyph />
+        <Icon.EyeOff />
         <span>archive</span>
       </button>
     </div>

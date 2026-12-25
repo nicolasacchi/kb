@@ -1,4 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from "react";
+import { Link } from "react-router-dom";
 import { fetchCrossStats, type CrossStats } from "../../api/client";
 import { useIdentity } from "../../hooks/useArtifactHost";
 import { sse } from "../../api/sse";
@@ -35,6 +36,10 @@ export function useStatusExtra(node: ReactNode) {
     setExtra(node);
     return () => setExtra(null);
   }, [node, setExtra]);
+}
+
+function plural(n: number, noun: string): string {
+  return `${n} ${noun}${n === 1 ? "" : "s"}`;
 }
 
 /// A rate older than this no longer counts as activity.
@@ -127,8 +132,29 @@ export default function DaemonStatus({ warnings }: { warnings: string[] }) {
   // Short, fixed-width-ish word for the button itself: the right slot is
   // right-aligned, so a label whose width tracks the request rate would shift
   // every neighbour once a second.
-  const hasWarn = warnings.length > 0 || embedderDegraded || fleet.openErrors > 0;
-  const short = !reachable ? "offline" : hasWarn ? "warn" : active ? "active" : "idle";
+  // A problem says what it is: `word` on the button, `detail` in its name and
+  // tooltip. It does not flicker with the rate, so its word may be wider.
+  const problems: { word: string; detail: string }[] = [];
+  if (fleet.openErrors > 0) {
+    const n = plural(fleet.openErrors, "error");
+    problems.push({ word: n, detail: `${n} while indexing` });
+  }
+  if (warnings.length > 0) {
+    problems.push({
+      word: plural(warnings.length, "warning"),
+      detail: plural(warnings.length, "environment warning"),
+    });
+  }
+  if (embedderDegraded) {
+    problems.push({ word: "limited search", detail: "search by meaning is down" });
+  }
+  const hasWarn = problems.length > 0;
+  const details = problems.map((p) => p.detail).join(", ");
+  const short = !reachable
+    ? "offline"
+    : problems.length > 1
+      ? plural(problems.length, "problem")
+      : (problems[0]?.word ?? (active ? "active" : "idle"));
   const dotClass = !reachable || hasWarn ? "is-warn" : active ? "is-active" : "";
 
   const [open, setOpen] = useState(false);
@@ -160,12 +186,8 @@ export default function DaemonStatus({ warnings }: { warnings: string[] }) {
       <IconBtn
         ref={btnRef}
         className="kb-ibtn kb-statusind__btn"
-        label={`daemon status ${short}${
-          warnings.length > 0
-            ? `; ${warnings.length} environment warning${warnings.length === 1 ? "" : "s"}`
-            : ""
-        }; click for detail`}
-        titleText={`${daemonName}: ${statusLabel}`}
+        label={`daemon status ${short}${hasWarn ? `; ${details}` : ""}; click for detail`}
+        titleText={`${daemonName}: ${reachable && hasWarn ? details : statusLabel}`}
         attrs={{ "data-kb-act": "daemon-status" }}
         aria-haspopup="dialog"
         aria-expanded={open}
@@ -173,7 +195,7 @@ export default function DaemonStatus({ warnings }: { warnings: string[] }) {
         icon={
           <>
             <span className={`kb-status-pulse ${dotClass}`} aria-hidden="true" />
-            <span className="kb-statusind__label">{short}</span>
+            <span className={`kb-statusind__label${hasWarn ? " is-problem" : ""}`}>{short}</span>
           </>
         }
       />
@@ -188,9 +210,17 @@ export default function DaemonStatus({ warnings }: { warnings: string[] }) {
             {totalDocs.toLocaleString()} artifacts · {kbCount} kb
             {kbCount === 1 ? "" : "s"}
           </div>
+          {fleet.openErrors > 0 && (
+            <div className="kb-status-warn" role="status">
+              <Icon.Warn /> {plural(fleet.openErrors, "error")} while indexing.{" "}
+              <Link to="/settings#errors" onClick={() => setOpen(false)}>
+                See {fleet.openErrors === 1 ? "it" : "them"}
+              </Link>
+            </div>
+          )}
           {warnings.length > 0 && (
             <div className="kb-status-warn" role="status">
-              <Icon.Warn /> {warnings.length} warning{warnings.length === 1 ? "" : "s"}
+              <Icon.Warn /> {plural(warnings.length, "warning")}
               <ul className="kb-statusind__warnlist">
                 {warnings.map((w, i) => (
                   <li key={i}>{w}</li>
@@ -202,8 +232,8 @@ export default function DaemonStatus({ warnings }: { warnings: string[] }) {
             <div className="kb-status-warn" role="status">
               <Icon.Warn />{" "}
               {embedderRespawns > 0
-                ? `embedder degraded: unrecoverable after ${embedderRespawns} respawns — semantic search is keyword-only`
-                : "embedder degraded: subprocess down — semantic search is keyword-only"}
+                ? `embedder degraded: it did not come back after ${plural(embedderRespawns, "restart")}. Search finds by keyword only.`
+                : "embedder degraded: its process is down. Search finds by keyword only."}
             </div>
           )}
           {/* What the bottom-right StatusPill showed on desktop: per-daemon

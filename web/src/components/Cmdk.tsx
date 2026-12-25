@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -10,12 +11,15 @@ import {
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import { Icon } from "@kb/ui/icons";
 import { IconBtn } from "@kb/ui/IconBtn";
+import { platformKeyText } from "@kb/ui/Keycap";
 import { useCloseRequest } from "@kb/ui/useCloseRequest";
 import { useIsMobile } from "../hooks/useIsMobile";
+import { useModalLayer } from "../hooks/useModalLayer";
 import { useSearch } from "../hooks/useSearch";
 import { useExplicitKb } from "../hooks/useActiveKb";
 import { useCodeUrlForKb } from "../hooks/useCodeUrlForKb";
 import { codeSearchHref } from "../lib/codeSearchHref";
+import { isNoEmbeddingModelError } from "../lib/searchControls";
 import CmdkCodeRow from "./CmdkCodeRow";
 import {
   fetchKbs,
@@ -135,6 +139,8 @@ type Command = {
   // in lock-step by hand, since Cmdk's COMMANDS list is its own array, not a
   // NAV_ITEMS map), other actions fall back to the generic Icon.Cmd.
   glyph: ComponentType<SVGProps<SVGSVGElement>>;
+  /// Acts on the artifact in the reader; does nothing on any other page.
+  needsArtifact?: boolean;
   run: (deps: CommandDeps) => void;
 };
 // `kb` is the EXPLICIT active kb (path/query, no first-kb fallback) so the
@@ -208,11 +214,11 @@ const COMMANDS: Command[] = [
   {
     id: "add-to-list",
     label: "Add this artifact to a reading list…",
-    hint: "detail view",
+    hint: "the artifact open in the reader",
     glyph: Icon.Cmd,
+    needsArtifact: true,
     run: ({ onClose }) => {
-      // Only the detail route's ContextBar AddToListButton listens; on
-      // other routes this fizzles (the g t / toc-spy.advance precedent).
+      // Only the detail route's ContextBar AddToListButton listens.
       window.dispatchEvent(new CustomEvent("kb:add-to-list.open"));
       onClose();
     },
@@ -328,9 +334,12 @@ export default function Cmdk({
   // PH2SHELLB: on a phone the palette is a full-height page that Back closes.
   const mobile = useIsMobile();
   useCloseRequest(mobile, onClose);
-  // No useFocusTrap here on purpose: Cmdk's onKey already `preventDefault()`s
-  // Tab (it cycles the search mode), so the browser never moves focus out of
-  // the dialog — a trap would only double-act at the list boundary.
+  // The keyboard stays in the input: Tab cycles the search mode (`onKey` takes
+  // it), the arrows move the row the input points at (`aria-activedescendant`),
+  // and the page behind is inert.
+  const layerRef = useRef<HTMLDivElement | null>(null);
+  useModalLayer(layerRef);
+  const listId = useId();
   const navigate = useNavigate();
   const kb = kbProp ?? fallbackKb;
   // Explicit active kb (no first-kb fallback) for the go-to commands, so a
@@ -490,15 +499,19 @@ export default function Cmdk({
   // query → show all.
   const visibleCommands = useMemo(() => {
     const needle = q.trim().toLowerCase();
-    // Door rows (badge/visible-aware) append AFTER the static rows.
-    const all: Command[] = [...COMMANDS, ...navCommands(navItems)];
+    // Door rows (badge/visible-aware) append AFTER the static rows. A command
+    // that needs an open artifact is only offered over one.
+    const all: Command[] = [
+      ...COMMANDS.filter((c) => !c.needsArtifact || currentRel),
+      ...navCommands(navItems),
+    ];
     if (!needle) return all;
     return all.filter(
       (c) =>
         c.label.toLowerCase().includes(needle) ||
         c.hint.toLowerCase().includes(needle),
     );
-  }, [q, navItems]);
+  }, [q, navItems, currentRel]);
 
   // G8 — Recent shows only when the user has typed nothing. Excludes
   // the currently-open artifact (same kb + source_relative). The list
@@ -566,6 +579,28 @@ export default function Cmdk({
     ],
   );
   const totalRows = cmdkTotalRows(counts);
+  const rowId = (i: number) => `${listId}-${i}`;
+  const rowProps = (i: number) => ({
+    role: "option" as const,
+    id: rowId(i),
+    "aria-selected": i === cursor,
+    "data-cmdk-row": i,
+    tabIndex: -1,
+  });
+  // The arrows can walk past what the list shows: bring the row along.
+  useEffect(() => {
+    const row = document.getElementById(`${listId}-${cursor}`);
+    row?.scrollIntoView?.({ block: "nearest" });
+    // The first row brings its heading back too.
+    if (cursor === 0 && row?.parentElement) row.parentElement.scrollTop = 0;
+  }, [cursor, listId]);
+  // The pointer picks a row only when it moves: a list that scrolls under a
+  // resting pointer must not take the cursor back from the arrows.
+  const onPoint = (e: React.MouseEvent) => {
+    if (e.movementX === 0 && e.movementY === 0) return;
+    const row = (e.target as Element).closest<HTMLElement>("[data-cmdk-row]");
+    if (row) setCursor(Number(row.dataset.cmdkRow));
+  };
 
   const onKey = useCallback(
     (e: React.KeyboardEvent) => {
@@ -588,7 +623,7 @@ export default function Cmdk({
       }
       if (e.key === "ArrowDown") {
         e.preventDefault();
-        setCursor((c) => Math.min(c + 1, totalRows - 1));
+        setCursor((c) => Math.max(0, Math.min(c + 1, totalRows - 1)));
         return;
       }
       if (e.key === "ArrowUp") {
@@ -686,6 +721,7 @@ export default function Cmdk({
 
   return (
     <div
+      ref={layerRef}
       className="cmdk-backdrop"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
@@ -716,6 +752,9 @@ export default function Cmdk({
             placeholder={mobile ? "Search" : "Search artifacts (Tab to cycle modes, Esc to close)"}
             className="cmdk__input"
             aria-label="search query"
+            aria-autocomplete="list"
+            aria-controls={listId}
+            aria-activedescendant={cursor < totalRows ? rowId(cursor) : undefined}
           />
           <button
             className="cmdk__mode"
@@ -741,7 +780,24 @@ export default function Cmdk({
               `${result.hits.length} result${result.hits.length === 1 ? "" : "s"} · ${result.ms}ms${result.cacheHit ? " · cached" : ""}`}
           </div>
         )}
-        <div className="cmdk__body" role="listbox" aria-label="search results">
+        {result.error && (
+          <div className="cmdk__error" role="alert">
+            <span>{result.error}</span>
+            {isNoEmbeddingModelError(result.error) && (
+              <button
+                type="button"
+                className="cmdk__seeall"
+                onClick={() => {
+                  setMode("keyword");
+                  inputRef.current?.focus();
+                }}
+              >
+                Use keyword search
+              </button>
+            )}
+          </div>
+        )}
+        <div id={listId} className="cmdk__body" role="listbox" aria-label="search results" onMouseMove={onPoint}>
           {visibleRecents.length > 0 && (
             <>
               <div className="cmdk__section cmdk__section--recent">Recent</div>
@@ -754,10 +810,8 @@ export default function Cmdk({
                   <Link
                     key={`recent-${r.id}`}
                     to={artifactHref(kb, rel)}
-                    role="option"
-                    aria-selected={rowIdx === cursor}
+                    {...rowProps(rowIdx)}
                     className={`cmdk__hit cmdk__hit--recent ${rowIdx === cursor ? "is-active" : ""}`}
-                    onMouseEnter={() => setCursor(rowIdx)}
                     onClick={(e) => {
                       if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0)
                         return;
@@ -791,10 +845,8 @@ export default function Cmdk({
                   <button
                     key={c.id}
                     type="button"
-                    role="option"
-                    aria-selected={rowIdx === cursor}
+                    {...rowProps(rowIdx)}
                     className={`cmdk__hit cmdk__hit--cmd ${rowIdx === cursor ? "is-active" : ""}`}
-                    onMouseEnter={() => setCursor(rowIdx)}
                     onClick={() => c.run({ navigate, onClose, kb: explicitKb })}
                   >
                     <span className="cmdk__hit-title">
@@ -813,11 +865,6 @@ export default function Cmdk({
               )}
             </>
           )}
-          {result.error && (
-            <div className="cmdk__error" role="alert">
-              {result.error}
-            </div>
-          )}
           {result.loading && <div className="cmdk__hint">searching…</div>}
           {!result.loading &&
             !result.error &&
@@ -835,18 +882,12 @@ export default function Cmdk({
               <Link
                 key={`exact-${exact.id}`}
                 to={artifactHref(kb, exact.source_relative)}
-                role="option"
-                aria-selected={
-                  visibleRecents.length + visibleCommands.length === cursor
-                }
+                {...rowProps(visibleRecents.length + visibleCommands.length)}
                 className={`cmdk__hit ${
                   visibleRecents.length + visibleCommands.length === cursor
                     ? "is-active"
                     : ""
                 }`}
-                onMouseEnter={() =>
-                  setCursor(visibleRecents.length + visibleCommands.length)
-                }
                 onClick={(e) => {
                   void recordSearch(kb, q);
                   if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0)
@@ -877,10 +918,8 @@ export default function Cmdk({
               <Link
                 key={h.id}
                 to={artifactHref(kb, h.source_relative)}
-                role="option"
-                aria-selected={rowIdx === cursor}
+                {...rowProps(rowIdx)}
                 className={`cmdk__hit ${rowIdx === cursor ? "is-active" : ""}`}
-                onMouseEnter={() => setCursor(rowIdx)}
                 onClick={(e) => {
                   void recordSearch(kb, q);
                   if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0)
@@ -902,10 +941,8 @@ export default function Cmdk({
             ) : (
               <button
                 key={h.id}
-                role="option"
-                aria-selected={rowIdx === cursor}
+                {...rowProps(rowIdx)}
                 className={`cmdk__hit ${rowIdx === cursor ? "is-active" : ""}`}
-                onMouseEnter={() => setCursor(rowIdx)}
                 disabled
               >
                 <span className="cmdk__hit-title">
@@ -930,10 +967,8 @@ export default function Cmdk({
                   <Link
                     key={`note-${n.kb}-${n.id}`}
                     to={artifactHref(n.kb, n.source_relative)}
-                    role="option"
-                    aria-selected={rowIdx === cursor}
+                    {...rowProps(rowIdx)}
                     className={`cmdk__hit cmdk__hit--note ${rowIdx === cursor ? "is-active" : ""}`}
-                    onMouseEnter={() => setCursor(rowIdx)}
                     onClick={(e) => {
                       if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0)
                         return;
@@ -960,10 +995,8 @@ export default function Cmdk({
                   <Link
                     key={`mem-${m.kb}-${m.id}`}
                     to={artifactHref(m.kb, m.source_relative)}
-                    role="option"
-                    aria-selected={rowIdx === cursor}
+                    {...rowProps(rowIdx)}
                     className={`cmdk__hit cmdk__hit--memory ${rowIdx === cursor ? "is-active" : ""}`}
-                    onMouseEnter={() => setCursor(rowIdx)}
                     onClick={(e) => {
                       if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0)
                         return;
@@ -994,10 +1027,8 @@ export default function Cmdk({
                   <Link
                     key={`sess-${s.session_id}`}
                     to={`/memory?session=${encodeURIComponent(s.session_id)}`}
-                    role="option"
-                    aria-selected={rowIdx === cursor}
+                    {...rowProps(rowIdx)}
                     className={`cmdk__hit cmdk__hit--session ${rowIdx === cursor ? "is-active" : ""}`}
-                    onMouseEnter={() => setCursor(rowIdx)}
                     onClick={(e) => {
                       if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0)
                         return;
@@ -1022,8 +1053,7 @@ export default function Cmdk({
               <CmdkCodeRow
                 href={codeHref}
                 query={q}
-                active={cmdkRowBase("code", counts) === cursor}
-                onHover={() => setCursor(cmdkRowBase("code", counts))}
+                row={rowProps(cmdkRowBase("code", counts))}
                 onOpen={onClose}
               />
             </>
@@ -1047,13 +1077,13 @@ export default function Cmdk({
               type="button"
               className="cmdk__seeall"
               onClick={goToFullSearch}
-              title="Open the full search page with this query (⌘↵)"
+              title="Open the full search page with this query"
             >
               See all in Search →
             </button>
             <span className="cmdk__keys">
               <kbd>↑</kbd>
-              <kbd>↓</kbd> nav · <kbd>↵</kbd> open · <kbd>⌘↵</kbd> all ·{" "}
+              <kbd>↓</kbd> nav · <kbd>↵</kbd> open · <kbd>{platformKeyText("Ctrl ↵", navigator.platform ?? "")}</kbd> all ·{" "}
               <kbd>Tab</kbd> mode · <kbd>Esc</kbd> close
             </span>
           </div>

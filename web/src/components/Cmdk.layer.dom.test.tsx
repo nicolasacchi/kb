@@ -1,0 +1,122 @@
+// @vitest-environment jsdom
+// The palette as a layer: the page behind it is out of reach, the row the arrows walk to is brought into sight and
+// named to assistive tech, and closing gives the keyboard back to what opened it.
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, createEvent } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { useState } from "react";
+import Cmdk from "./Cmdk";
+
+const search = vi.hoisted(() => ({
+  state: { hits: [] as unknown[], ms: 0, embedMs: 0, cacheHit: false, loading: false, error: null as string | null },
+}));
+vi.mock("../hooks/useSearch", () => ({ useSearch: () => search.state }));
+vi.mock("../hooks/useActiveKb", () => ({ useExplicitKb: () => "docs" }));
+vi.mock("../hooks/useCodeUrlForKb", () => ({ useCodeUrlForKb: () => null }));
+vi.mock("../hooks/useNavState", () => ({ useNavItems: () => [] }));
+vi.mock("../hooks/useArtifactHost", () => ({ useIdentity: () => null }));
+vi.mock("../hooks/useIsMobile", () => ({ useIsMobile: () => false }));
+vi.mock("../api/client", () => ({
+  fetchKbs: vi.fn(async () => []),
+  fetchRecall: vi.fn(async () => ({ hits: [] })),
+  lookupArtifact: vi.fn(async () => ({})),
+}));
+vi.mock("../api/notes", () => ({ fetchNotesAll: vi.fn(async () => ({ notes: [] })) }));
+vi.mock("../api/sessions", () => ({ fetchSessions: vi.fn(async () => []) }));
+vi.mock("../api/history", () => ({ fetchHistory: vi.fn(async () => []), recordSearch: vi.fn() }));
+
+function App({ at = "/" }: { at?: string }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <MemoryRouter initialEntries={[at]}>
+      <div className="app">
+        <header>
+          <button onClick={() => setOpen(true)}>open search</button>
+        </header>
+        <main data-testid="page" />
+        {open && <Cmdk kb="docs" onClose={() => setOpen(false)} />}
+        <div className="kb-toasts" data-testid="toasts" />
+      </div>
+    </MemoryRouter>
+  );
+}
+const input = () => screen.getByRole("textbox", { name: "search query" });
+const openIt = () => {
+  const opener = screen.getByText("open search");
+  opener.focus();
+  fireEvent.click(opener);
+  return opener;
+};
+const pointed = () => document.getElementById(input().getAttribute("aria-activedescendant")!)!;
+
+const seen: Element[] = [];
+beforeEach(() => {
+  seen.length = 0;
+  search.state = { ...search.state, hits: [], error: null };
+  Element.prototype.scrollIntoView = function (this: Element) {
+    seen.push(this);
+  };
+});
+afterEach(() => {
+  cleanup();
+  delete (Element.prototype as Partial<Element>).scrollIntoView;
+});
+
+describe("the command palette as a layer", () => {
+  it("makes the page behind it inert, not the toasts, and undoes it on Escape with the focus back on the opener", () => {
+    render(<App />);
+    const opener = openIt();
+    expect(document.activeElement).toBe(input());
+    expect(screen.getByTestId("page").hasAttribute("inert")).toBe(true);
+    expect(opener.closest("header")!.hasAttribute("inert")).toBe(true);
+    expect(screen.getByTestId("toasts").hasAttribute("inert")).toBe(false);
+    fireEvent.keyDown(input(), { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.querySelector("[inert]")).toBeNull();
+    expect(document.activeElement).toBe(opener);
+  });
+
+  it("points the input at the row the arrows are on, and brings it into sight", () => {
+    render(<App />);
+    openIt();
+    const rows = screen.getAllByRole("option");
+    expect(pointed()).toBe(rows[0]);
+    fireEvent.keyDown(input(), { key: "ArrowDown" });
+    fireEvent.keyDown(input(), { key: "ArrowDown" });
+    expect(pointed()).toBe(rows[2]);
+    expect(rows[2].getAttribute("aria-selected")).toBe("true");
+    expect(seen.at(-1)).toBe(rows[2]);
+  });
+
+  it("the pointer takes the row it moves over", () => {
+    render(<App />);
+    openIt();
+    const rows = screen.getAllByRole("option");
+    // A list that scrolls under a pointer at rest sends a move without a distance.
+    fireEvent.mouseMove(rows[3]);
+    expect(pointed()).not.toBe(rows[3]);
+    const move = createEvent.mouseMove(rows[3]);
+    Object.defineProperty(move, "movementY", { value: 4 });
+    fireEvent(rows[3], move);
+    expect(pointed()).toBe(rows[3]);
+  });
+
+  it("offers 'add to a reading list' only over an open artifact", () => {
+    const r = render(<App />);
+    openIt();
+    expect(screen.queryByRole("option", { name: /reading list…/ })).toBeNull();
+    r.unmount();
+    render(<App at="/a/docs/plan.html" />);
+    openIt();
+    expect(screen.getByRole("option", { name: /reading list…/ })).toBeTruthy();
+  });
+
+  it("a search the kb cannot run offers the one it can", () => {
+    search.state = { ...search.state, error: "kb 'docs' has no embedding_model configured" };
+    render(<App />);
+    openIt();
+    fireEvent.click(screen.getByRole("button", { name: "Use keyword search" }));
+    expect(screen.getByRole("button", { name: /mode: keyword/ })).toBeTruthy();
+    expect(document.activeElement).toBe(input());
+  });
+});

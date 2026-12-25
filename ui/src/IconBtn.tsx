@@ -18,7 +18,8 @@ export interface IconBtnProps extends Omit<ButtonHTMLAttributes<HTMLButtonElemen
   /** Called once per browser, the first time a long press shows a label (`takeLongPressHint`). `ui/` has no toast:
    *  the app that wants the hint wires its own surface here. */
   onHint?: () => void;
-  /** DK-U0a: a count or word drawn on the button. `aria-hidden`, so it adds nothing to the accessible name. */
+  /** DK-U0a: a count or word drawn on the button. The mark itself is `aria-hidden`; the name says it after the
+   *  label ("add to list, 3"), unless the label already does ("comments, 3 open"). */
   badge?: number | string;
   /** DK-U0a: `accent` or `warn` colours the glyph; `default` (or absent) leaves the look as today. */
   tone?: IconBtnTone;
@@ -80,12 +81,14 @@ export const IconBtn = forwardRef<HTMLButtonElement, IconBtnProps>(function Icon
   const cls = iconBtnClass({ tone, size, word, badge, className: rest.className });
   const restored = cls === (rest.className ?? "") ? rest : { ...rest, className: cls };
   const base = titleText ?? label;
+  const hasBadge = badge !== undefined && badge !== null && badge !== "";
+  const spoken = hasBadge && !label.split(/[^\p{L}\p{N}]+/u).includes(String(badge)) ? `${label}, ${badge}` : label;
   return (
     <>
       <button
         ref={ref}
         type="button"
-        aria-label={label}
+        aria-label={spoken}
         title={keys ? `${base} (${keys})` : base}
         {...(testId ? { "data-testid": testId } : {})}
         {...attrs}
@@ -113,7 +116,7 @@ export const IconBtn = forwardRef<HTMLButtonElement, IconBtnProps>(function Icon
       >
         {icon}
         {word ? <span className="kb-ibtn__word">{word}</span> : null}
-        {badge !== undefined && badge !== null && badge !== "" ? (
+        {hasBadge ? (
           <span className="kb-ibtn__badge" aria-hidden="true">
             {badge}
           </span>

@@ -141,6 +141,8 @@ export interface InspectorRailHandle {
 
 export interface InspectorRailProps {
   symbols: Symbol[];
+  /// 1-based caret line: the outline marks the symbol around it.
+  outlineLine?: number | null;
   onJumpOutline: (line: number) => void;
   /// The provenance content, already built by `Reader.tsx` (it owns
   /// the region/attribution lookups `WhyPanel` needs) — `null` before any
@@ -260,6 +262,13 @@ export interface InspectorRailProps {
   factsPanel?: ReactNode | null;
 }
 
+/// The three grains a subject has, each a shape and a word.
+const SUBJECT_KIND: Record<RailSubject["kind"], { word: string; icon: ReactNode }> = {
+  symbol: { word: "Symbol", icon: <Icon.Entity aria-hidden /> },
+  line: { word: "Line", icon: <Icon.Code aria-hidden /> },
+  file: { word: "File", icon: <Icon.File aria-hidden /> },
+};
+
 function SubjectChip({
   subject,
   caretSubject,
@@ -272,88 +281,69 @@ function SubjectChip({
   pinned: boolean;
   onTogglePin?: () => void;
   /// PH2CREADA — the phone sheet's one-row chip (kind icon, name, pin). False
-  /// (default) on desktop, whose markup is unchanged.
+  /// (default) on desktop, where the name has a row of its own and wraps.
   compact?: boolean;
 }) {
-  if (compact && subject) {
-    const KindIcon = subject.kind === "symbol" ? Icon.Entity : subject.kind === "line" ? Icon.Code : Icon.File;
-    const name = pinned ? pinnedHeaderText(subject, caretSubject) : subjectLabel(subject);
+  if (!subject) {
+    return (
+      <div className="kbc-inspector__subject" data-kbc-rail-subject="none">
+        <span className="kbc-inspector__subject-kind">No file open</span>
+      </div>
+    );
+  }
+  const kind = SUBJECT_KIND[subject.kind];
+  const name = pinned ? pinnedHeaderText(subject, caretSubject) : subjectLabel(subject);
+  const pin = onTogglePin && (
+    <button
+      type="button"
+      className={"kbc-inspector__pin" + (pinned ? " is-on" : "")}
+      aria-pressed={pinned}
+      title={pinned ? "unpin: follow the caret again" : "pin the inspector to this subject"}
+      aria-label={pinned ? "unpin the rail" : "pin the rail"}
+      data-cmd="rail.pin"
+      data-kbc-rail-pin={pinned ? "1" : "0"}
+      onClick={onTogglePin}
+    >
+      <Icon.Pin />
+    </button>
+  );
+  if (compact) {
     return (
       <div
         className="kbc-inspector__subject kbc-inspector__subject--phone"
         data-kbc-rail-subject={subject.kind}
         title={subject.caption ?? undefined}
       >
-        <span className="kbc-inspector__subject-kind" data-kbc-rail-seg={subject.kind} title={subject.kind}>
-          <KindIcon aria-hidden />
+        <span className="kbc-inspector__subject-kind" data-kbc-rail-seg={subject.kind} title={kind.word}>
+          {kind.icon}
         </span>
-        <span className="kbc-inspector__subject-name" data-kbc-rail-subject-name>
+        <span className="kbc-inspector__subject-name" data-kbc-rail-subject-name title={name}>
           {name}
         </span>
-        {onTogglePin && (
-          <button
-            type="button"
-            className={"kbc-inspector__pin" + (pinned ? " is-on" : "")}
-            aria-pressed={pinned}
-            title={pinned ? "unpin — follow the caret again" : "pin the rail to this subject"}
-            aria-label={pinned ? "unpin the rail" : "pin the rail"}
-            data-cmd="rail.pin"
-            data-kbc-rail-pin={pinned ? "1" : "0"}
-            onClick={onTogglePin}
-          >
-            <Icon.Pin />
-          </button>
-        )}
-      </div>
-    );
-  }
-  if (!subject) {
-    return (
-      <div className="kbc-inspector__subject" data-kbc-rail-subject="none">
-        <span className="kbc-inspector__subject-seg is-on">no file open</span>
+        {pin}
       </div>
     );
   }
   return (
     <div className="kbc-inspector__subject" data-kbc-rail-subject={subject.kind}>
+      {/* The subject is ALWAYS named, and always says WHICH of the three
+          grains it is: a rail that shows content without saying what it is
+          about is the Xcode failure mode. */}
       <div className="kbc-inspector__subject-row">
-        {/* The subject is ALWAYS named, and always says WHICH of the
-            three grains it is — a rail that just shows content without
-            saying what it is about is the Xcode failure mode. */}
-        <span className="kbc-inspector__subject-segs" role="group" aria-label="rail subject">
-          {(["symbol", "line", "file"] as const).map((k) => (
-            <span
-              key={k}
-              className={"kbc-inspector__subject-seg" + (subject.kind === k ? " is-on" : "")}
-              data-kbc-rail-seg={k}
-            >
-              {k}
-            </span>
-          ))}
+        <span className="kbc-inspector__subject-kind" data-kbc-rail-seg={subject.kind}>
+          {kind.icon}
+          {kind.word}
         </span>
-        {onTogglePin && (
-          <button
-            type="button"
-            className={"kbc-inspector__pin" + (pinned ? " is-on" : "")}
-            aria-pressed={pinned}
-            title={pinned ? "unpin — follow the caret again" : "pin the rail to this subject"}
-            aria-label={pinned ? "unpin the rail" : "pin the rail"}
-            data-cmd="rail.pin"
-            data-kbc-rail-pin={pinned ? "1" : "0"}
-            onClick={onTogglePin}
-          >
-            <Icon.Pin />
-          </button>
+        {subject.caption && (
+          <span className="kbc-inspector__subject-caption" data-kbc-rail-subject-caption>
+            {subject.caption}
+          </span>
         )}
+        {pin}
       </div>
       <div className="kbc-inspector__subject-name" data-kbc-rail-subject-name>
-        {pinned ? pinnedHeaderText(subject, caretSubject) : subjectLabel(subject)}
+        {name}
       </div>
-      {subject.caption && (
-        <div className="kbc-inspector__subject-caption" data-kbc-rail-subject-caption>
-          {subject.caption}
-        </div>
-      )}
     </div>
   );
 }
@@ -378,6 +368,7 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
 const InspectorRail = forwardRef<InspectorRailHandle, InspectorRailProps>(function InspectorRail(
   {
     symbols,
+    outlineLine = null,
     onJumpOutline,
     whyPanel,
     historyPanel,
@@ -454,7 +445,7 @@ const InspectorRail = forwardRef<InspectorRailHandle, InspectorRailProps>(functi
     (t) => t !== "review" || hasReviewContext || tab === "review",
   );
 
-  const outlineBody = <OutlineRail symbols={symbols} onJump={onJumpOutline} />;
+  const outlineBody = <OutlineRail symbols={symbols} currentLine={outlineLine} onJump={onJumpOutline} />;
   const entityBody = entityPanel ?? (
     <div className="kbc-inspector__hint">Place the cursor on a symbol.</div>
   );
@@ -559,11 +550,11 @@ const InspectorRail = forwardRef<InspectorRailHandle, InspectorRailProps>(functi
               data-kbc-itab={t}
               data-tab={t}
               title={`${TAB_META[t].label} — ${TAB_META[t].hint}`}
-              aria-label={TAB_META[t].label}
+              aria-label={badge > 0 ? `${TAB_META[t].label} (${badge})` : TAB_META[t].label}
             >
               {TAB_META[t].icon}
               {badge > 0 && (
-                <span className="kbc-inspector__itab-badge" data-kbc-itab-badge={t}>
+                <span className="kbc-inspector__itab-badge" data-kbc-itab-badge={t} aria-hidden>
                   {badge > 99 ? "99+" : badge}
                 </span>
               )}

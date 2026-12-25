@@ -7,8 +7,7 @@ import {
   type FolderNode,
 } from "../api/client";
 
-// v0.22 — corpus-wide facet COUNTS for the reader's "Explore from here" chip
-// strip. One cached fetch each of /tags, /facets, /folders (the count-bearing
+// v0.22 — corpus-wide facet COUNTS for the reader's About tab. One cached fetch each of /tags, /facets, /folders (the count-bearing
 // facet endpoints), intersected CLIENT-SIDE with the open doc's own facets —
 // so a doc with N tags doesn't fire N count queries. All three ride the SSE
 // bridge (['tags'|'facets'|'folders', kb] invalidated on artifact.indexed —

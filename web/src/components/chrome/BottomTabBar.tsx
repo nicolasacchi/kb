@@ -2,7 +2,6 @@ import type { FunctionComponent, ReactNode, SVGProps } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { Icon } from "@kb/ui/icons";
 import { iconFor } from "@kb/ui/iconVerbs";
-import { AttentionMark } from "@kb/ui/AttentionMark";
 import { StateMark } from "@kb/ui/StateMark";
 import { useExplicitKb } from "../../hooks/useActiveKb";
 import { useDaemonStatus } from "../../hooks/useDaemonStatus";
@@ -65,8 +64,8 @@ export default function BottomTabBar({
       data-kb-tab={id}
     >
       <props.Glyph aria-hidden />
-      <span>{props.label}</span>
-      {props.badge}
+      {/* The space keeps the word and the count apart for a reader of the text ("Inbox 12", not "Inbox12"). */}
+      <span>{props.label}</span> {props.badge}
     </Link>
   );
 
@@ -121,9 +120,9 @@ export default function BottomTabBar({
               aria: totalOpen > 0 ? `Inbox, ${totalOpen} open` : "Inbox",
               badge:
                 totalOpen > 0 ? (
-                  <span className="kb-tabbar__badge kb-tabbar__badge--mark" data-testid="tabbar-badge-inbox" aria-hidden="true">
-                    <AttentionMark kind="asks" />
-                    <span>{totalOpen}</span>
+                  // The number alone, like the Terminals tab: a mark before it leaves no room for two digits.
+                  <span className="kb-tabbar__badge" data-testid="tabbar-badge-inbox" aria-hidden="true">
+                    {totalOpen > 99 ? "99+" : totalOpen}
                   </span>
                 ) : null,
             });

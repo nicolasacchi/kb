@@ -8,7 +8,7 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type Anchor,
@@ -33,6 +33,8 @@ import type {
   BridgeApi,
   SelectionAnchor,
 } from "../components/AnnotatorBridge";
+import DockGrip from "../components/reader/DockGrip";
+import CommentsPending from "../components/reader/CommentsPending";
 import ArtifactPane, {
   useArtifactVisit,
   type PaneSelection,
@@ -42,8 +44,11 @@ import VersionsPanel from "../components/VersionsPanel";
 import NoteEditor from "../components/NoteEditor";
 import { useCodeDoors } from "../hooks/useCodeDoors";
 import { useReview } from "../hooks/useReview";
+import { useInspectorCollapsed } from "../hooks/useInspectorCollapsed";
 import { useIsMobile } from "../hooks/useIsMobile";
 import { Icon } from "@kb/ui/icons";
+import { LoadingRows } from "@kb/ui/LoadingRows";
+import { StateCard } from "@kb/ui/StateCard";
 import { useBodyScrollLock } from "../hooks/useBodyScrollLock";
 import { useArtifactHostSuffix } from "../hooks/useArtifactHost";
 import { useReadingProgress } from "../hooks/useReadingProgress";
@@ -56,6 +61,7 @@ import { artifactOrigin } from "../lib/artifactHost";
 import { artifactHref } from "../lib/artifactHref";
 import { canonicalArtifactLocation, movedArtifactLocation } from "../lib/canonicalArtifactLocation";
 import { childFolders } from "../lib/folderTree";
+import { galleryUrl } from "../lib/galleryUrl";
 import { parseAtParam } from "../lib/memento";
 import {
   formatPane2,
@@ -188,6 +194,13 @@ export default function Detail() {
   // so the desktop reader DOM stays byte-identical (the rail is a plain docked
   // <aside> there; e2e drives it at 1280×720).
   const isMobile = useIsMobile();
+  // Whatever asks for a panel must also be seen: the phone's sheet comes up, and
+  // a dock that is only its icon rail (the start in a narrow window) opens.
+  const { setCollapsed: setDockCollapsed } = useInspectorCollapsed("detail");
+  const raisePanel = () => {
+    setInspectorOpen(true);
+    if (!isMobile) setDockCollapsed(false);
+  };
   // SH.B2 — lock body scroll while the mobile reader-tools sheet is up.
   // Gated on mobile (like MobileDrawer) since `.detail--inspector-open`'s
   // sheet CSS is mobile-only (#30) — on desktop the rail is the always-
@@ -205,7 +218,7 @@ export default function Detail() {
   // THE SCOPE RULING: only an ARTIFACT may occupy a pane — no search pane, no
   // gallery pane, no list pane. The general "any view in any pane" version
   // collides with four singletons (`useScrollRestoration` keys on
-  // pathname+search and assumes WINDOW scroll — #31; `useRovingCursor` owns
+  // pathname+search and assumes the page's one scroller — #31; `useRovingCursor` owns
   // ONE unscoped window keydown listener; `useDocumentTitle`/`lastGalleryUrl`
   // are app singletons; every route view sits behind a `React.lazy` boundary
   // that exists to keep CodeMirror/the atlas out of first paint).
@@ -367,6 +380,24 @@ export default function Detail() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [inspectorOpen]);
+  // The sheet is modal, so the keyboard goes into it and comes back to what
+  // opened it. A frame, so a composer that takes the focus itself keeps it.
+  useEffect(() => {
+    if (!isMobile || !inspectorOpen) return;
+    const opener = document.activeElement;
+    const sheet = () => document.getElementById("kb-reader-sheet");
+    const raf = requestAnimationFrame(() => {
+      if (!sheet()?.contains(document.activeElement)) sheet()?.focus({ preventScroll: true });
+    });
+    return () => {
+      cancelAnimationFrame(raf);
+      const cur = document.activeElement;
+      const inside = !cur || cur === document.body || !!sheet()?.contains(cur);
+      if (inside && opener instanceof HTMLElement && opener.tagName !== "IFRAME") {
+        opener.focus({ preventScroll: true });
+      }
+    };
+  }, [isMobile, inspectorOpen]);
   // Android Back / swipe-back closes the reader-tools sheet (no history entry;
   // a focused artifact iframe is blurred so the request reaches this document).
   useCloseRequest(isMobile && inspectorOpen, () => setInspectorOpen(false), {
@@ -520,7 +551,7 @@ export default function Detail() {
   //                  from" for the next navigation, with its resolved title.
   //
   // The stack is per-tab sessionStorage; nothing here touches the URL (#35)
-  // or the scroll-restoration slots (#31 — that hook owns WINDOW scroll on
+  // or the scroll-restoration slots (#31 — that hook owns the page's scroll on
   // the gallery/search; this is the artifact IFRAME's offset, a different
   // axis entirely).
   const flowEntries = useSyncExternalStore(
@@ -677,6 +708,7 @@ export default function Detail() {
     setPanelOpen(panel === "comments");
     setVersionsOpen(panel === "versions");
     if (isMobile) setInspectorOpen(true);
+    else setDockCollapsed(false);
     const commentId = searchParams.get("comment");
     if (panel === "comments" && commentId) {
       setActiveCommentId(commentId);
@@ -691,7 +723,7 @@ export default function Detail() {
       },
       { replace: true },
     );
-  }, [searchParams, isMobile, setSearchParams]);
+  }, [searchParams, isMobile, setSearchParams, setDockCollapsed]);
 
   // (The `?sec=` live jump + the whole `history.open` visit lifecycle —
   // visitRef, the scroll/reading flush guards, the final-flush cleanup — now
@@ -1217,22 +1249,36 @@ export default function Detail() {
       // bridge invalidates ["doc", kb] on artifact.indexed, so this query
       // refetches and the page swaps to the artifact on its own — say so
       // instead of presenting a dead end.
-      if (docQuery.error instanceof ApiError && docQuery.error.status === 404) {
-        return (
-          <div className="detail__error" role="alert">
-            Nothing indexed at <code>{relPath}</code> — if it was just
-            captured or moved here, it will appear automatically once the
-            indexer picks it up.
-          </div>
-        );
-      }
+      const missing = docQuery.error instanceof ApiError && docQuery.error.status === 404;
       return (
-        <div className="detail__error" role="alert">
-          {error}
+        <div className="detail__pending" role="alert">
+          <StateCard
+            kind={missing ? "empty" : "degraded"}
+            title={missing ? "Nothing indexed here" : "Couldn't open this page"}
+            reason={
+              missing ? (
+                <>
+                  Nothing indexed at <code>{relPath}</code>. If it was just captured
+                  or moved here, it appears by itself once the indexer picks it up.
+                </>
+              ) : (
+                error
+              )
+            }
+            actions={[
+              { label: "Try again", onClick: () => void docQuery.refetch(), key: "retry" },
+              { label: "Open the library", href: galleryUrl(kb), key: "library" },
+            ]}
+            renderLink={(href, children) => <Link to={href}>{children}</Link>}
+          />
         </div>
       );
     }
-    return <div className="empty">loading…</div>;
+    return (
+      <div className="detail__pending">
+        <LoadingRows rows={8} rowHeight="28px" label="Loading the page" />
+      </div>
+    );
   }
 
   // The BARE artifact URL (same protocol + port as the parent, on the
@@ -1260,6 +1306,7 @@ export default function Detail() {
     if (next) {
       setPanelOpen(true);
       setVersionsOpen(false);
+      if (!isMobile) setDockCollapsed(false);
     }
   };
   const handleTogglePanel = () => {
@@ -1304,7 +1351,7 @@ export default function Detail() {
     setVersionsOpen(true);
     setPanelOpen(false);
     setAnnotateMode(false);
-    setInspectorOpen(true); // raises the phone sheet (v0.23); inert on desktop
+    raisePanel();
   };
   const initialFromFor = (vkb: string, vid: string) =>
     versionsFrom && versionsFrom.kb === vkb && versionsFrom.id === vid
@@ -1361,7 +1408,7 @@ export default function Detail() {
     }
     setFocusedPane(pane);
     setPanelOpen(true);
-    setInspectorOpen(true);
+    raisePanel();
     setComposeAnchor(anchor);
     setSelection(null);
   };
@@ -1608,9 +1655,7 @@ export default function Detail() {
                       activeCommentId={null}
                     />
                   ) : (
-                    <aside className="comments-panel" aria-label="comments">
-                      <div className="cp__hint">loading…</div>
-                    </aside>
+                    <CommentsPending error={review.error} onRetry={review.refetch} />
                   )
                 ) : null
               }
@@ -1686,22 +1731,21 @@ export default function Detail() {
       onComposeAnchor={(anchor) => {
         // Clicking in the artifact opens the panel's inline composer
         // (compose needs the panel visible — annotateMode alone no
-        // longer renders it). v0.23 — also raise the reader-tools sheet
-        // so the composer is visible on a phone (inert on desktop).
+        // longer renders it), so the sheet or the dock comes up too.
         setFocusedPane(1);
         setAnnotateMode(true);
         setPanelOpen(true);
-        setInspectorOpen(true);
+        raisePanel();
         setComposeAnchor(anchor);
       }}
       onFocusComment={(commentId) => {
         // Clicking an in-page comment icon/marker opens the panel
         // (without forcing annotate mode — focusing is a read action),
         // activates the matching row, and flashes the in-page anchor.
-        // v0.23 — surface the sheet on a phone so the focused row shows.
+        // The sheet or the dock comes up so the focused row shows.
         setFocusedPane(1);
         setPanelOpen(true);
-        setInspectorOpen(true);
+        raisePanel();
         setActiveCommentId(commentId);
         bridgeRef.current?.flash(commentId);
       }}
@@ -1726,7 +1770,7 @@ export default function Detail() {
         // has no visible trigger to reopen it.
         setFocusedPane(1);
         setPanelOpen(true);
-        setInspectorOpen(true); // raises the phone sheet (v0.23); inert on desktop
+        raisePanel();
         setComposeAnchor(anchor);
         setSelection(null);
       }}
@@ -1819,13 +1863,13 @@ export default function Detail() {
             setFocusedPane(2);
             setAnnotateMode(true);
             setPanelOpen(true);
-            setInspectorOpen(true);
+            raisePanel();
             setComposeAnchor(anchor);
           }}
           onFocusComment={(commentId) => {
             setFocusedPane(2);
             setPanelOpen(true);
-            setInspectorOpen(true);
+            raisePanel();
             setActiveCommentId(commentId);
             bridge2Ref.current?.flash(commentId);
           }}
@@ -1841,7 +1885,7 @@ export default function Detail() {
             // Esc-chain ordering); this copy targets pane 2.
             setFocusedPane(2);
             setPanelOpen(true);
-            setInspectorOpen(true);
+            raisePanel();
             setComposeAnchor(anchor);
             setSelection(null);
           }}
@@ -1851,7 +1895,21 @@ export default function Detail() {
         // The by-path lookup hasn't landed (or 404'd). Keep the column
         // stable rather than collapsing the grid under the reader.
         <div className="detail__main">
-          <div className="empty">{pane2Error ?? "loading…"}</div>
+          {pane2Error ? (
+            <div className="detail__pending" role="alert">
+              <StateCard
+                kind="degraded"
+                title="Couldn't open the second page"
+                reason={pane2Error}
+                actions={[
+                  { label: "Try again", onClick: () => void pane2Query.refetch(), key: "retry" },
+                  { label: "Close this pane", onClick: closeSplit, key: "close" },
+                ]}
+              />
+            </div>
+          ) : (
+            <LoadingRows rows={8} rowHeight="28px" label="Loading the second page" />
+          )}
         </div>
       )
     ) : null;
@@ -2033,9 +2091,7 @@ export default function Detail() {
                 ) : (
                   // Keep the column stable during the brief window after a
                   // navigation where the new artifact's review file hasn't loaded.
-                  <aside className="comments-panel" aria-label="comments">
-                    <div className="cp__hint">loading…</div>
-                  </aside>
+                  <CommentsPending error={focusedReview.error} onRetry={focusedReview.refetch} />
                 )
               ) : null
             }
@@ -2066,6 +2122,8 @@ function ReaderDock({ children }: { children: ReactNode }) {
   return (
     <div className="kb-dock" role="region" aria-label="reader dock">
       {children}
+      {/* After the panel, so the edge is on top of it without a layer of its own. */}
+      <DockGrip />
     </div>
   );
 }

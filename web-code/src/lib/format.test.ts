@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { formatBytes, relativeTime, shortSha } from "./format";
+import { formatBytes, formatCount, relativeTime, shortSha } from "./format";
+
+describe("formatCount", () => {
+  it("groups thousands and leaves small counts alone", () => {
+    expect(formatCount(70258)).toBe("70,258");
+    expect(formatCount(9)).toBe("9");
+  });
+});
 
 const NOW = 1_700_100_000_000; // a fixed "now" in millis for deterministic tests
 

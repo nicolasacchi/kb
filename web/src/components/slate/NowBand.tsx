@@ -1,24 +1,37 @@
 import { useState } from "react";
+import { Link } from "react-router-dom";
 import { Icon } from "@kb/ui/icons";
 import { Sheet, type Detent } from "@kb/ui/Sheet";
-import { glyphForKind, authorChip, opacityForAge } from "../../lib/slateGlyphs";
+import SlateIcon from "./SlateIcon";
+import { glyphForKind, authorChip, ageStep } from "../../lib/slateGlyphs";
 import { ageLabel } from "./SlateCard";
-import { GENERAL_LANE, seenChipFor, type NowRow } from "../../lib/slateLanes";
+import { seenChipFor, type NowRow } from "../../lib/slateLanes";
 import type { SlateBoardCard } from "../../api/slateTypes";
 
 // The full-width NOW band: one row per topic with its now line, then the
 // WARN rows (§10 "Desktop"). `role="status"` — this is the one region whose
 // content is "what would change your next action", so a change here should
-// reach a screen-reader user without them going looking. It is sticky on
-// mobile for the same reason.
+// reach a screen-reader user without them going looking. It is sticky for the
+// same reason, but only while it is short: every row is always drawn, and a
+// band of a dozen rows that never scrolls away leaves no room for the board.
 //
 // A WARN never ages out (rules matrix "Warn lifetime": age is DISPLAYED and
 // the board may fade it, but it never expires), so warn rows carry the same
-// age fade as everything else and are never dropped from this band.
+// age step as everything else and are never dropped from this band.
+
+/// The most rows the band may hold and still stay on screen.
+const STICKY_ROWS = 4;
 
 type Props = {
+  /// The slate this board shows: the page's heading, and the way back to all.
+  slug: string;
   rows: NowRow[];
   warns: SlateBoardCard[];
+  /// The board was read. Until then an empty band says nothing: "no NOW line"
+  /// would be a guess.
+  ready?: boolean;
+  /// The `j`/`k` cursor is on this post.
+  focusedSeq?: number | null;
   /// The "post" button that opens the composer (§10 "Composer").
   onCompose?: () => void;
   onOpenHistory?: () => void;
@@ -49,8 +62,11 @@ function SeenChip({ card }: { card: SlateBoardCard }) {
 }
 
 export default function NowBand({
+  slug,
   rows,
   warns,
+  ready = true,
+  focusedSeq = null,
   onCompose,
   onOpenHistory,
   topics = [],
@@ -61,7 +77,6 @@ export default function NowBand({
   closed = false,
   mobile = false,
 }: Props) {
-  const now = glyphForKind("now");
   const [topicsOpen, setTopicsOpen] = useState(false);
   const [detent, setDetent] = useState<Detent>("peek");
 
@@ -95,11 +110,53 @@ export default function NowBand({
     </div>
   );
 
+  const heading = (
+    <>
+      <Link className="slate-now__all" to="/slates" aria-label="All slates" title="All slates">
+        <Icon.ArrowLeft aria-hidden="true" />
+      </Link>
+      <h1 className="slate-now__title" title={slug}>
+        {slug}
+      </h1>
+    </>
+  );
+
+  /// One row of the band. The post reads first; who wrote it, when and in which
+  /// topic follow it in words.
+  const row = (card: SlateBoardCard, topic: string | null) => {
+    const kind = glyphForKind(card.kind);
+    return (
+      <li
+        key={card.seq}
+        id={`slate-post-${card.seq}`}
+        tabIndex={-1}
+        className={`slate-now__row${card.kind === "warn" ? " slate-now__row--warn" : ""}${
+          focusedSeq === card.seq ? " is-focused" : ""
+        }`}
+        data-age={ageStep(card.age_secs)}
+      >
+        <span className="slate-now__kind">
+          {!mobile && <SlateIcon name={kind.icon} />}
+          {kind.word}
+        </span>
+        {topic !== null && <span className="slate-now__lane">{topic}</span>}
+        <span className="slate-now__seq">#{card.seq}</span>
+        <span className="slate-now__line">{card.line}</span>
+        <span className="slate-now__who">
+          {authorChip(card.who)} · {ageLabel(card.age_secs)}
+        </span>
+        {/* D27 — the same chip the columns render, from the same helper, so
+            the band and a HAND card can never disagree about who has been
+            served what. The helper gives a WARN none: the digest gates on
+            NOW/HAND/ASK, and the board follows it. */}
+        <SeenChip card={card} />
+      </li>
+    );
+  };
+
   const bar = mobile ? (
     <div className="slate-now__bar slate-now__bar--phone">
-      <h2 className="slate-now__title">
-        Now <span className="slate-now__n">{rows.length + warns.length}</span>
-      </h2>
+      {heading}
       {closed && <span className="slate-now__closed">closed</span>}
       <div className="slate-now__spacer" />
       {topics.length > 0 && onPickTopic && (
@@ -145,9 +202,7 @@ export default function NowBand({
     </div>
   ) : (
       <div className="slate-now__bar">
-        <h2 className="slate-now__title">
-          <span aria-hidden="true">{now.glyph}</span> Now
-        </h2>
+        {heading}
         {closed && <span className="slate-now__closed">closed</span>}
         <div className="slate-now__spacer" />
         {topics.length > 0 && onPickTopic && topicChips}
@@ -193,57 +248,23 @@ export default function NowBand({
   // context, so a fixed scrim inside it would sit under the board.
   return (
     <>
-    <section className="slate-now" role="status" aria-label="Now and warnings">
+    <section
+      className={`slate-now${rows.length + warns.length > STICKY_ROWS ? " slate-now--tall" : ""}`}
+      role="status"
+      aria-label="Now and warnings"
+    >
       {bar}
 
       {rows.length === 0 && warns.length === 0 ? (
-        <p className="slate-now__empty">
-          No NOW line yet — post one to say what is in flight.
-        </p>
+        ready && (
+          <p className="slate-now__empty">
+            No NOW line yet. Post one to say what is in flight.
+          </p>
+        )
       ) : (
         <ul className="slate-now__rows">
-          {rows.map((r) => (
-            <li
-              key={r.card.seq}
-              className="slate-now__row"
-              style={{ opacity: opacityForAge(r.card.age_secs) }}
-            >
-              <span className="slate-now__kind">
-                {!mobile && <span aria-hidden="true">{now.glyph}</span>}
-                {!mobile && " "}NOW
-              </span>
-              <span className="slate-now__lane">{r.label || GENERAL_LANE}</span>
-              <span className="slate-now__seq">#{r.card.seq}</span>
-              <span className="slate-now__line">{r.card.line}</span>
-              <span className="slate-now__who">
-                {authorChip(r.card.who)} · {ageLabel(r.card.age_secs)}
-              </span>
-              {/* D27 — the same chip the columns render, from the same
-                  helper, so the band and a HAND card can never disagree
-                  about who has been served what. A WARN row carries none:
-                  the digest gates on NOW/HAND/ASK, and the board follows it
-                  rather than inventing a fourth line that says more. */}
-              <SeenChip card={r.card} />
-            </li>
-          ))}
-          {warns.map((w) => (
-            <li
-              key={w.seq}
-              className="slate-now__row slate-now__row--warn"
-              style={{ opacity: opacityForAge(w.age_secs) }}
-            >
-              <span className="slate-now__kind">
-                {!mobile && <Icon.Warn aria-hidden="true" />}
-                {!mobile && " "}WARN
-              </span>
-              <span className="slate-now__lane">{w.topic ?? GENERAL_LANE}</span>
-              <span className="slate-now__seq">#{w.seq}</span>
-              <span className="slate-now__line">{w.line}</span>
-              <span className="slate-now__who">
-                {authorChip(w.who)} · {ageLabel(w.age_secs)}
-              </span>
-            </li>
-          ))}
+          {rows.map((r) => row(r.card, r.topic))}
+          {warns.map((w) => row(w, w.topic ?? null))}
         </ul>
       )}
     </section>

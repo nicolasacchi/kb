@@ -99,7 +99,7 @@ export const makeEditorTheme = (dark: boolean) =>
     },
     ".cm-tooltip-autocomplete ul li[aria-selected]": {
       backgroundColor: "var(--accent-bg)",
-      color: "var(--accent-fg)",
+      color: "var(--accent-soft)",
     },
     ".cm-completionLabel": { color: "inherit" },
     ".cm-completionDetail": {

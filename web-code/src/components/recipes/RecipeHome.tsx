@@ -5,6 +5,7 @@ import { recipeRunUrl } from "../../lib/recipeUrl";
 import RecipeTrustBadge from "./RecipeTrustBadge";
 import { Icon } from "../iconSet";
 import EmptyState from "../EmptyState";
+import InlineMarkdown from "../InlineMarkdown";
 
 export interface RecipeHomeProps {
   repo: string;
@@ -12,7 +13,7 @@ export interface RecipeHomeProps {
 }
 
 const HOME_LABEL: Record<string, string> = {
-  builtin: "builtin",
+  builtin: "built-in",
   repo: "repo",
   server: "server",
 };
@@ -27,7 +28,7 @@ export default function RecipeHome({ repo, recipes }: RecipeHomeProps) {
       <EmptyState
         icon={<Icon.List />}
         title="No recipes"
-        hint="This repo's catalog is empty — no builtins, server rows, or `.kbc/recipes/*.toml` files."
+        hint="A recipe is a small file in .kbc/recipes/ of this repo. None was found, and none is built in."
       />
     );
   }
@@ -61,21 +62,27 @@ export default function RecipeHome({ repo, recipes }: RecipeHomeProps) {
                     data-kbc-recipe-home-card={r.slug}
                   >
                     <span className="kbc-recipe-home__card-title">{r.title}</span>
-                    <span className="kbc-recipe-home__card-chips">
-                      <span
-                        className={`kbc-recipe-home__home-chip kbc-recipe-home__home-chip--${r.home}`}
-                        data-kbc-recipe-home-chip={r.home}
-                      >
-                        {HOME_LABEL[r.home] ?? r.home}
+                    {/* Built-in and trusted is what every card is until
+                        somebody adds one: only an exception gets a mark. */}
+                    {!(r.home === "builtin" && r.trust === "trusted") && (
+                      <span className="kbc-recipe-home__card-chips">
+                        <span
+                          className={`kbc-recipe-home__home-chip kbc-recipe-home__home-chip--${r.home}`}
+                          data-kbc-recipe-home-chip={r.home}
+                        >
+                          {HOME_LABEL[r.home] ?? r.home}
+                        </span>
+                        <RecipeTrustBadge state={r.trust} />
                       </span>
-                      <RecipeTrustBadge state={r.trust} />
-                    </span>
+                    )}
                     {r.description_md && (
-                      <span className="kbc-recipe-home__card-desc">{r.description_md}</span>
+                      <span className="kbc-recipe-home__card-desc">
+                        <InlineMarkdown text={r.description_md} />
+                      </span>
                     )}
                     {r.shadowed_by && (
                       <span className="kbc-recipe-home__card-shadow" data-kbc-recipe-shadowed-by={r.shadowed_by}>
-                        shadows a {HOME_LABEL[r.shadowed_by] ?? r.shadowed_by} recipe of the same slug
+                        used instead of the {HOME_LABEL[r.shadowed_by] ?? r.shadowed_by} recipe with this name
                       </span>
                     )}
                   </Link>

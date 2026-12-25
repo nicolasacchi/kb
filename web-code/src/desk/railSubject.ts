@@ -10,8 +10,8 @@
 //
 //  1. **The narrowest subject the file can support.** `symbol` if the
 //     caret sits inside one, else `line` if a line is known, else
-//     `file`. A degrade is CAPTIONED ("no symbol data — showing
-//     file-level"), never a silently narrower-looking header.
+//     `file`. A degrade is CAPTIONED ("no symbols in this file"), never a
+//     silently narrower-looking header.
 //
 //  2. **Pin freezes the subject, never the view.** A pinned rail keeps
 //     rendering its subject while the caret travels, and the header
@@ -71,6 +71,11 @@ export function symbolLabel(s: Pick<CodeSymbol, "name" | "container">): string {
   return s.container ? `${s.container}#${s.name}` : s.name;
 }
 
+/// The two reasons a subject is no narrower. Short: they stand beside the word
+/// that says what is shown instead ("Line", "File").
+const NO_SYMBOLS = "no symbols in this file";
+const NO_SYMBOL_HERE = "no symbol here";
+
 export interface RailSubjectInput {
   path: string | null;
   line: number | null;
@@ -90,7 +95,7 @@ export function subjectFor(input: RailSubjectInput): RailSubject | null {
   const base: RailSubject = { kind: "file", path: input.path, caption: null };
   if (input.line === null || input.line < 1) {
     return input.symbolsLoaded && input.symbols.length === 0
-      ? { ...base, caption: "no symbol data — showing file-level" }
+      ? { ...base, caption: NO_SYMBOLS }
       : base;
   }
   const sym = symbolAtLine(input.symbols, input.line);
@@ -110,8 +115,8 @@ export function subjectFor(input: RailSubjectInput): RailSubject | null {
     line: input.line,
     caption: input.symbolsLoaded
       ? input.symbols.length === 0
-        ? "no symbol data — showing line-level"
-        : "caret is outside every symbol — showing line-level"
+        ? NO_SYMBOLS
+        : NO_SYMBOL_HERE
       : null,
   };
 }

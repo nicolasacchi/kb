@@ -1,0 +1,42 @@
+/* Placeholder rows: one bar per row on the final row height. They never move: a page that waits should cost
+ * nothing, and a shimmer says no more than the bars do. */
+.kb-loadrows {
+  position: relative;
+  width: 100%;
+}
+.kb-loadrows__sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.kb-loadrows__row {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  padding: 0 var(--pad-2);
+}
+.kb-loadrows__bar {
+  width: 62%;
+  height: 0.75em;
+  border-radius: var(--radius-sm);
+  background: var(--rule);
+  opacity: 0;
+}
+/* Uneven, so the block reads as a list and not as a table. */
+.kb-loadrows__row:nth-child(3n) .kb-loadrows__bar {
+  width: 44%;
+}
+.kb-loadrows__row:nth-child(4n) .kb-loadrows__bar {
+  width: 76%;
+}
+.kb-loadrows[data-shown="true"] .kb-loadrows__bar {
+  opacity: 1;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .kb-loadrows__bar {
+    transition: opacity var(--dur-base) var(--ease);
+  }
+}

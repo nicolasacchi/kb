@@ -33,7 +33,8 @@ import {
   type StatusSection,
 } from "../../lib/reviewFileTree";
 import { mapRowTitle, type MapRowState } from "../../lib/reviewMapColumn";
-import { StateCard } from "@kb/ui/StateCard";
+import { LoadingRows } from "@kb/ui/LoadingRows";
+import { rovingStop } from "@kb/ui/rowKeys";
 
 const PATH_BUDGET = 28;
 
@@ -88,7 +89,7 @@ function Chip({
   attr,
 }: {
   cls: string;
-  label: string;
+  label: ReactNode;
   title: string;
   attr?: Record<string, string>;
 }) {
@@ -162,9 +163,22 @@ export default function ReviewFileTree({
     [mode, allTree, sections, collapsedFolders, collapsedSections],
   );
 
+  // The tree is ONE tab stop: the row the keyboard is on, else the current file, else the first row. A folder
+  // can stand in two status sections, so a row's id carries its section.
+  const ids = visible.map((r) => `${r.status}:${r.key}`);
+  const currentAt = visible.findIndex((r) => r.node.kind === "file" && r.node.path === currentPath);
+  const stop = rovingStop(ids, treeCursor, currentAt >= 0 ? ids[currentAt] : null);
+
+  function focusRow(id: string | null) {
+    if (id === null) return;
+    setTreeCursor(id);
+    rootRef.current?.querySelector<HTMLElement>(`[data-kbc-ftree-id="${CSS.escape(id)}"]`)?.focus();
+  }
+
   useEffect(() => {
+    setTreeCursor(null);
     currentRef.current?.scrollIntoView({ block: "nearest" });
-  }, [currentPath, treeCursor]);
+  }, [currentPath]);
 
   function toggleSection(s: FileStatusKind) {
     setCollapsedSections((prev) => {
@@ -188,15 +202,18 @@ export default function ReviewFileTree({
 
   function collapseAllFolders() {
     const keys = new Set<string>();
-    for (const row of flattenVisible(sections, new Set(), collapsedSections)) {
+    const rows =
+      mode === "all"
+        ? flattenTree(allTree ?? [], new Set())
+        : flattenVisible(sections, new Set(), collapsedSections);
+    for (const row of rows) {
       if (row.node.kind === "folder") keys.add(row.node.path);
     }
     setCollapsedFolders(keys);
   }
 
   function toggleFocusedFolder() {
-    const key = treeCursor ?? currentPath;
-    const row = visible.find((r) => r.key === key || (r.node.kind === "file" && r.node.path === key));
+    const row = visible[ids.indexOf(stop ?? "")];
     if (!row) return;
     if (row.node.kind === "folder") toggleFolder(row.status, row.node.path);
     else {
@@ -208,7 +225,7 @@ export default function ReviewFileTree({
   useEffect(() => {
     if (!treeRef) return;
     const handle: ReviewFileTreeHandle = {
-      focus: () => rootRef.current?.focus(),
+      focus: () => focusRow(stop),
       toggleFocusedFolder,
       collapseAllFolders,
     };
@@ -217,7 +234,7 @@ export default function ReviewFileTree({
       treeRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [treeRef, visible, treeCursor, currentPath, sections, collapsedSections]);
+  }, [treeRef, visible, stop, sections, collapsedSections]);
 
   function onTreeKey(e: KeyboardEvent<HTMLDivElement>) {
     // Tree navigation ONLY for keys that originate on the tree itself or
@@ -228,22 +245,19 @@ export default function ReviewFileTree({
     const target = e.target as HTMLElement | null;
     if (target && target !== e.currentTarget && !target.closest(".kbc-ftree__row")) return;
     if (target && (target.isContentEditable || target.tagName === "INPUT" || target.tagName === "TEXTAREA")) return;
+    // The attention badge opens and closes on its own keys.
+    if (target?.closest("details")) return;
     const keys = new Set(["j", "k", "ArrowDown", "ArrowUp", "h", "l", "Enter", "ArrowLeft", "ArrowRight"]);
     if (!keys.has(e.key)) return;
     e.preventDefault();
     e.stopPropagation();
-    const idx = Math.max(
-      0,
-      visible.findIndex((r) => r.key === (treeCursor ?? currentPath) || (r.node.kind === "file" && r.node.path === currentPath)),
-    );
+    const idx = Math.max(0, ids.indexOf(stop ?? ""));
     if (e.key === "j" || e.key === "ArrowDown") {
-      const next = visible[Math.min(visible.length - 1, idx + 1)];
-      if (next) setTreeCursor(next.node.kind === "file" ? next.node.path : next.key);
+      focusRow(ids[Math.min(ids.length - 1, idx + 1)] ?? null);
       return;
     }
     if (e.key === "k" || e.key === "ArrowUp") {
-      const prev = visible[Math.max(0, idx - 1)];
-      if (prev) setTreeCursor(prev.node.kind === "file" ? prev.node.path : prev.key);
+      focusRow(ids[Math.max(0, idx - 1)] ?? null);
       return;
     }
     const row = visible[idx];
@@ -283,16 +297,21 @@ export default function ReviewFileTree({
 
   function renderFolder(node: FileTreeFolderNode, depth: number, status: FileStatusKind) {
     const collapsed = folderCollapsed(status, node.path);
-    const cursor = treeCursor === `dir:${node.path}`;
+    const id = `${status}:dir:${node.path}`;
     return (
       <li key={`dir:${status}:${node.path}`}>
         <button
           type="button"
-          className={"kbc-ftree__row kbc-ftree__row--folder" + (cursor ? " is-cursor" : "")}
+          className={"kbc-ftree__row kbc-ftree__row--folder" + (treeCursor === id ? " is-cursor" : "")}
+          tabIndex={stop === id ? 0 : -1}
+          data-kbc-ftree-id={id}
           style={{ paddingInlineStart: 8 + depth * 12 }}
           aria-expanded={!collapsed}
           title={`${node.path || "/"} · ${countsText(node.counts)}`}
-          onClick={() => toggleFolder(status, node.path)}
+          onClick={() => {
+            setTreeCursor(id);
+            toggleFolder(status, node.path);
+          }}
           data-kbc-rdiff-map-folder={node.path}
         >
           <span className="kbc-ftree__twist" aria-hidden>
@@ -301,7 +320,9 @@ export default function ReviewFileTree({
           <span className="kbc-ftree__kind" data-kbc-file-kind="folder" title="folder">
             <Icon.Folder />
           </span>
-          <span className="kbc-ftree__name">{node.name}</span>
+          <span className="kbc-ftree__name kbc-ftree__name--folder">
+            <bdi>{node.name}</bdi>
+          </span>
           <span className="kbc-ftree__counts">{countsText(node.counts)}</span>
         </button>
         {!collapsed && <ul className="kbc-ftree__list">{node.children.map((c) => renderNode(c, depth + 1, status))}</ul>}
@@ -309,8 +330,16 @@ export default function ReviewFileTree({
     );
   }
 
-  function renderFile(file: ReviewFileRow, name: string, depth: number, changed = true) {
+  function renderFile(
+    file: ReviewFileRow,
+    name: string,
+    depth: number,
+    status: FileStatusKind,
+    changed = true,
+  ) {
     const st = stateByPath?.get(file.path);
+    const id = `${status}:${file.path}`;
+    const tabIndex = stop === id ? 0 : -1;
     const current = file.path === currentPath;
     const lang = langIdFromSyntax(file.path, syntaxRows);
     const shown = middleTruncate(name, PATH_BUDGET);
@@ -321,32 +350,35 @@ export default function ReviewFileTree({
           className={"kbc-review__file" + (rowAttr !== "map" ? "" : "")}
           data-kbc-review-file={rowAttr !== "map" ? file.path : undefined}
         >
+          {/* The row takes a click anywhere; what the keyboard and a screen reader use is the button in it.
+              The checkbox and the badge beside it could not be reached inside one big button. */}
           <div
             ref={current ? currentRef : undefined}
-            role="button"
-            tabIndex={0}
             className={
               "kbc-ftree__row kbc-ftree__row--file" +
               (current ? " is-current" : "") +
+              (treeCursor === id ? " is-cursor" : "") +
               (changed ? "" : " kbc-ftree__row--plain")
             }
             style={{ paddingInlineStart: 8 + depth * 12 }}
-            title={`${title} · ${file.path}`}
+            title={title}
             onClick={() => onPick(file.path)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" || e.key === " ") {
-                e.preventDefault();
-                onPick(file.path);
-              }
-            }}
             {...fileRowAttrs(file.path, current)}
             data-kbc-ftree-changed={changed ? "1" : "0"}
           >
-            <span className="kbc-ftree__twist" aria-hidden />
-            <FileKindIcon lang={lang} />
-            <span className="kbc-ftree__name kbc-ftree__path" data-kbc-ftree-path={file.path}>
-              {shown}
-            </span>
+            <button
+              type="button"
+              className="kbc-ftree__open"
+              tabIndex={tabIndex}
+              aria-current={current ? "true" : undefined}
+              data-kbc-ftree-id={id}
+            >
+              <span className="kbc-ftree__twist" aria-hidden />
+              <FileKindIcon lang={lang} />
+              <span className="kbc-ftree__name kbc-ftree__path" data-kbc-ftree-path={file.path}>
+                {shown}
+              </span>
+            </button>
             {/* V80-M1 — "changed files marked by their status chip and
                 unchanged ones plain": an unchanged row (mode="all" only,
                 `changed` false) shows neither the +/- stat span nor the
@@ -360,11 +392,14 @@ export default function ReviewFileTree({
                 <span className="kbc-review__file-del">−{file.deletions}</span>
               </span>
             )}
-            {riskAvailable && changed && <RiskBadge file={file} riskRow={riskByPath?.get(file.path)} />}
+            {riskAvailable && changed && (
+              <RiskBadge file={file} riskRow={riskByPath?.get(file.path)} tabIndex={tabIndex} />
+            )}
             {onToggleViewed && changed && (
               <label className="kbc-review__file-viewed" onClick={(e) => e.stopPropagation()}>
                 <input
                   type="checkbox"
+                  tabIndex={tabIndex}
                   checked={!!(file.viewed && !file.viewed_stale)}
                   onChange={() => onToggleViewed(file)}
                   aria-label={file.viewed && !file.viewed_stale ? "mark unviewed" : "mark viewed"}
@@ -388,16 +423,26 @@ export default function ReviewFileTree({
               {(st?.openComments ?? 0) > 0 && (
                 <Chip
                   cls="kbc-rmap__chip--comments"
-                  label={`${st?.openComments}`}
-                  title={`${st?.openComments} open comment thread(s)`}
+                  label={
+                    <>
+                      <Icon.Comment aria-hidden="true" />
+                      {st?.openComments}
+                    </>
+                  }
+                  title={`Open comment threads: ${st?.openComments}`}
                   attr={{ "data-kbc-rdiff-map-comments": String(st?.openComments) }}
                 />
               )}
               {(st?.findings ?? 0) > 0 && (
                 <Chip
                   cls="kbc-rmap__chip--findings"
-                  label={`f${st?.findings}`}
-                  title={`${st?.findings} finding(s) anchored in this file`}
+                  label={
+                    <>
+                      <Icon.Warn aria-hidden="true" />
+                      {st?.findings}
+                    </>
+                  }
+                  title={`Findings in this file: ${st?.findings}`}
                   attr={{ "data-kbc-rdiff-map-findings": String(st?.findings) }}
                 />
               )}
@@ -405,7 +450,7 @@ export default function ReviewFileTree({
                 <Chip
                   cls="kbc-rmap__chip--draft"
                   label={`${st?.drafts} draft`}
-                  title={`${st?.drafts} unpublished draft(s) on this file`}
+                  title={`Unpublished drafts on this file: ${st?.drafts}`}
                   attr={{ "data-kbc-rdiff-map-drafts": String(st?.drafts) }}
                 />
               )}
@@ -414,7 +459,7 @@ export default function ReviewFileTree({
                   key={n}
                   cls={`kbc-rmap__chip--noise kbc-noise--${n}`}
                   label={n}
-                  title={`noise label: ${n} — the rule is on the hunk chip`}
+                  title={`Probably noise: ${n}. The hunk says why`}
                   attr={{ "data-kbc-rdiff-map-noise": n }}
                 />
               ))}
@@ -428,7 +473,7 @@ export default function ReviewFileTree({
 
   function renderNode(node: StatusSection["tree"][number], depth: number, status: FileStatusKind) {
     if (node.kind === "folder") return renderFolder(node, depth, status);
-    return renderFile(node.file, node.name, depth);
+    return renderFile(node.file, node.name, depth, status);
   }
 
   // V80-M1 — the "All files" tree has no status sections at all: one flat
@@ -437,7 +482,7 @@ export default function ReviewFileTree({
   // argument telling it whether THIS path is a real `files_changed` row.
   function renderNodeAll(node: FileTreeNode, depth: number) {
     if (node.kind === "folder") return renderFolder(node, depth, "modified");
-    return renderFile(node.file, node.name, depth, changedPaths?.has(node.file.path) ?? true);
+    return renderFile(node.file, node.name, depth, "modified", changedPaths?.has(node.file.path) ?? true);
   }
 
   if (mode !== "all" && files.length === 0) {
@@ -448,18 +493,18 @@ export default function ReviewFileTree({
     <div
       ref={rootRef}
       className="kbc-ftree"
-      tabIndex={0}
+      role="group"
       onKeyDown={onTreeKey}
       data-kbc-ftree
       data-kbc-ftree-mode={mode}
-      aria-label={mode === "all" ? "Review files — all" : "Review files"}
+      aria-label={mode === "all" ? "All files" : "Review files"}
     >
       {mode === "all" ? (
         allTree && allTree.length > 0 ? (
           <ul className="kbc-ftree__list">{allTree.map((n) => renderNodeAll(n, 0))}</ul>
         ) : (
           <div data-kbc-ftree-all-loading>
-            <StateCard size="inline" kind="loading" title="Loading the full tree…" />
+            <LoadingRows rows={8} rowHeight="24px" label="Loading all files" />
           </div>
         )
       ) : (

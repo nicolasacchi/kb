@@ -87,10 +87,14 @@
 
 .kb-notes__body {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 360px;
+  grid-template-columns: minmax(0, 1fr);
   gap: 0;
   flex: 1;
   min-height: 0;
+}
+/* A note is open: it gets the wide column, the list steps aside. */
+.kb-notes__body--open {
+  grid-template-columns: minmax(240px, 3fr) minmax(0, 7fr);
 }
 
 .kb-notes__main {
@@ -104,11 +108,11 @@
   background: var(--bg-panel);
   min-height: 0;
 }
-
-.kb-notes__empty {
-  color: var(--ink-mute);
-  padding: var(--pad);
-  font-size: var(--fs-md);
+.kb-notes__rail:focus-visible {
+  outline-offset: -2px;
+}
+.kb-notes__rail .kb-note {
+  max-width: 80ch;
 }
 
 .kb-notes__kb-head {
@@ -150,14 +154,36 @@
   background: var(--bg-card-hi);
   border-color: var(--rule);
 }
+/* The open note: a tint and a bar at its start, never the colour alone. */
+.kb-note-row[aria-current="true"] {
+  background: var(--accent-bg);
+  border-color: var(--accent-bor);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
 .kb-note-row__title {
   flex: 1;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* On its own page a title may take a second line before it is cut. */
+.kb-notes__main .kb-note-row__title {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  white-space: normal;
+}
 .kb-note-row__pin {
   font-size: var(--fs-xs);
+}
+.kb-note-row__age {
+  flex: none;
+  min-width: 3ch;
+  text-align: right;
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-mute);
 }
 .kb-note-row__progress {
   font-family: var(--font-mono);
@@ -257,6 +283,14 @@
   color: var(--red);
   font-size: var(--fs-sm);
   margin: 4px 0;
+}
+.kb-note__restored {
+  margin: 0 0 8px;
+  padding: 6px 10px;
+  border-left: 3px solid var(--warn);
+  background: var(--bg-card);
+  color: var(--ink);
+  font-size: var(--fs-sm);
 }
 .kb-note__add {
   display: flex;
@@ -499,6 +533,18 @@
   margin-top: 4px;
   align-self: flex-start;
 }
+.kb-notes-panel--compact {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  margin-top: 12px;
+  padding: 12px 8px 0;
+  border-top: 1px solid var(--rule);
+}
+.kb-notes-panel--compact .kb-notes-panel__scope {
+  font-size: var(--fs-xs);
+  color: var(--ink-mute);
+}
 
 /* --- gallery contextual rail --- */
 .gallery-shell {
@@ -562,8 +608,9 @@
 }
 
 @media (max-width: 860px) {
-  .kb-notes__body {
-    grid-template-columns: 1fr;
+  .kb-notes__body,
+  .kb-notes__body--open {
+    grid-template-columns: minmax(0, 1fr);
   }
   .kb-notes__rail {
     border-left: none;

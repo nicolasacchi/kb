@@ -21,6 +21,7 @@ import { compareUrl, reviewUrl } from "../../lib/codeUrl";
 import type { BranchesHandlers } from "../../routes/branchesCommands";
 import BranchFactRow from "./BranchFactRow";
 import ConflictRadarPanel from "./ConflictRadarPanel";
+import { LoadingRows } from "@kb/ui/LoadingRows";
 import { StateCard } from "@kb/ui/StateCard";
 import { IconBtn } from "@kb/ui/IconBtn";
 import { MoreSheet, type MoreRow } from "@kb/ui/MoreSheet";
@@ -267,7 +268,7 @@ export default function BranchViews({ repo }: BranchViewsProps) {
             type="search"
             className="kbc-bviews__filter"
             value={draftQuery}
-            placeholder="Filter — or an atom: branch: touches: by: agent:"
+            placeholder="Filter by name, or branch: touches: by: agent:"
             aria-label="filter branches"
             data-kbc-bviews-filter
             onChange={(e) => setDraftQuery(e.target.value)}
@@ -387,11 +388,16 @@ export default function BranchViews({ repo }: BranchViewsProps) {
         />
       )}
 
-      {facts.isLoading && <StateCard size="inline" kind="loading" title="Loading branch facts…" />}
+      {facts.isLoading && <LoadingRows rows={8} rowHeight="64px" label="Loading branches" />}
       {facts.error && (
-        <p className="kbc-reader__hint kbc-reader__hint--error" data-kbc-bviews-error>
-          {(facts.error as Error).message}
-        </p>
+        <div data-kbc-bviews-error>
+          <StateCard
+            kind="degraded"
+            title="This view did not load"
+            reason={(facts.error as Error).message}
+            actions={[{ label: "Try again", key: "retry-facts", onClick: () => void facts.refetch() }]}
+          />
+        </div>
       )}
 
       {facts.data && (
@@ -422,8 +428,11 @@ export default function BranchViews({ repo }: BranchViewsProps) {
             </p>
           )}
 
+          {/* The rules stay on the page, folded: they answer "why is this branch here", which is asked
+              rarely, and unfolded they are the longest text on it. */}
           {rules && (
-            <footer className="kbc-bviews__rules" data-kbc-bviews-rules>
+            <details className="kbc-bviews__rules" data-kbc-bviews-rules>
+              <summary>How a branch gets into a view</summary>
               <p>
                 <strong>views</strong> {rules.views}
               </p>
@@ -451,7 +460,7 @@ export default function BranchViews({ repo }: BranchViewsProps) {
                 </p>
               )}
               <p data-kbc-bviews-counts-note>{rules.view_counts_note}</p>
-            </footer>
+            </details>
           )}
         </>
       )}

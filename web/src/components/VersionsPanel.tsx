@@ -3,7 +3,7 @@
 // mode) and diffs the selected older version against the working tree.
 // Text (rendered prose, markup-agnostic) by default, with a raw-bytes toggle.
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { useVersions } from "../hooks/useVersions";
 import { fetchDiff, type DiffHunk, type Version } from "../api/versions";
 import { fetchArtifactHtml, isAbortError } from "../api/client";
@@ -12,6 +12,7 @@ import { resolveMemento } from "../lib/memento";
 import { atFromLocalInput, localInputFromAt } from "../lib/asOf";
 import { Icon } from "@kb/ui/icons";
 import { IconBtn } from "@kb/ui/IconBtn";
+import { rovingIndex, rovingStop } from "@kb/ui/rowKeys";
 import { StateCard } from "@kb/ui/StateCard";
 import { useIsMobile } from "../hooks/useIsMobile";
 
@@ -34,8 +35,13 @@ function SourceDot({ source }: { source: Version["source"] }) {
   return <span className={`vp__dot vp__dot--${source}`} aria-hidden="true" />;
 }
 
+/// The file on disk is "now"; every other version has its own short id.
+function versionName(v: Version): string {
+  return v.source === "working" ? "now" : v.short;
+}
+
 function versionDesc(v: Version): string {
-  if (v.source === "working") return "working tree (uncommitted)";
+  if (v.source === "working") return "the file as it is";
   if (v.source === "index") return "indexed snapshot";
   const label = v.label || "(no message)";
   return v.author ? `${label} — ${v.author}` : label;
@@ -68,7 +74,7 @@ export default function VersionsPanel({
   // user changed since).
   initialFrom?: { ref: string; nonce: number } | null;
 }) {
-  const { versions, mode, loading, error } = useVersions(kb, id, true);
+  const { versions, mode, loading, error, refetch } = useVersions(kb, id, true);
   // PH2-TOOLS-B - phone only: no in-panel title, the diff mode is a 3-way icon segment, and
   // "Open as of" hides behind a clock button. Desktop renders the markup it always did.
   const isMobile = useIsMobile();
@@ -111,6 +117,7 @@ export default function VersionsPanel({
   const [hunks, setHunks] = useState<DiffHunk[]>([]);
   const [diffLoading, setDiffLoading] = useState(false);
   const [diffError, setDiffError] = useState<string | null>(null);
+  const [diffTry, setDiffTry] = useState(0);
   // Galley's section headings — the served artifact HTML's ordered
   // `h1..h6[id]` list (lib/galley.ts). Independent fetch from the diff
   // itself; only kicked off while `viewMode === "galley"`.
@@ -178,7 +185,7 @@ export default function VersionsPanel({
         setDiffLoading(false);
       });
     return () => ctl.abort();
-  }, [kb, id, from, wireMode]);
+  }, [kb, id, from, wireMode, diffTry]);
 
   // Galley's heading list — fetched only while the skin is active. No
   // AbortController here: `fetchArtifactHtml` doesn't take a signal (the
@@ -211,6 +218,25 @@ export default function VersionsPanel({
   );
 
   const fromShort = versions.find((v) => v.ref === from)?.short ?? from;
+
+  const noChanges = `No ${viewMode === "raw" ? "" : "text "}changes since ${fromShort}.`;
+
+  // The timeline is one Tab stop (the row with focus, else the one compared),
+  // the arrows move inside it. "now" is what they are compared with, not a choice.
+  const [focusRef, setFocusRef] = useState<string | null>(null);
+  const refs = useMemo(
+    () => versions.filter((v) => v.source !== "working").map((v) => v.ref),
+    [versions],
+  );
+  const stopRef = rovingStop(refs, focusRef, from);
+  const onTimelineKey = (e: ReactKeyboardEvent<HTMLOListElement>) => {
+    const rows = [...e.currentTarget.querySelectorAll<HTMLElement>(".vp__verbtn:not(:disabled)")];
+    const next = rovingIndex(e.key, rows.findIndex((el) => el === document.activeElement), rows.length);
+    if (next === null) return;
+    e.preventDefault();
+    e.stopPropagation();
+    rows[next]?.focus();
+  };
 
   const openAsOfForm = onOpenAsOf ? (
       <form
@@ -249,7 +275,7 @@ export default function VersionsPanel({
     <aside className="versions-panel" aria-label="versions">
       {isMobile ? (
         <header className="vp__head vp__head--phone">
-          {mode && <span className="vp__mode">{mode}</span>}
+          {mode && <span className="vp__mode" title={`versions come from: ${mode}`}>{mode}</span>}
           <div className="vp__toggle" role="group" aria-label="diff mode">
             <IconBtn
               className={viewMode === "text" ? "is-on" : ""}
@@ -294,7 +320,7 @@ export default function VersionsPanel({
       ) : (
       <header className="vp__head" ref={headRef}>
         <span className="vp__title">Versions</span>
-        {mode && <span className="vp__mode">{mode}</span>}
+        {mode && <span className="vp__mode" title={`versions come from: ${mode}`}>{mode}</span>}
         <div className="vp__toggle" role="group" aria-label="diff mode">
           <button
             type="button"
@@ -357,7 +383,7 @@ export default function VersionsPanel({
             isMobile
               ? `as it stood ${fmtTs(memento.atUnix)}${
                   memento.version
-                    ? ` -> ${memento.version.short} (${memento.exact ? "exact match" : "nearest prior version"}, ${fmtTs(memento.version.ts_unix)})`
+                    ? ` -> ${versionName(memento.version)} (${memento.exact ? "exact match" : "nearest prior version"}, ${fmtTs(memento.version.ts_unix)})`
                     : memento.oldestTsUnix === null
                       ? " - no recorded versions to resolve against"
                       : ` - no version is that old; the oldest is ${fmtTs(memento.oldestTsUnix)}`
@@ -374,7 +400,7 @@ export default function VersionsPanel({
               {" → "}
               <span className="vp__memento-hit">
                 {isMobile ? sourceGlyph(memento.version.source) : <SourceDot source={memento.version.source} />}{" "}
-                {memento.version.short}
+                {versionName(memento.version)}
               </span>{" "}
               <span className="vp__memento-rel">
                 ({memento.exact ? "exact match" : "nearest prior version"},{" "}
@@ -394,7 +420,13 @@ export default function VersionsPanel({
         </p>
       )}
 
-      <ol className="vp__timeline">
+      <ol
+        className="vp__timeline"
+        onKeyDown={onTimelineKey}
+        onBlur={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget)) setFocusRef(null);
+        }}
+      >
         {loading &&
           (isMobile ? (
             <li className="vp__hint">
@@ -403,7 +435,14 @@ export default function VersionsPanel({
           ) : (
             <li className="vp__hint">loading…</li>
           ))}
-        {error && <li className="vp__err">{error}</li>}
+        {error && (
+          <li className="vp__err" role="alert">
+            Couldn't load the versions: {error}
+            <button type="button" className="vp__retry" onClick={refetch}>
+              Try again
+            </button>
+          </li>
+        )}
         {!loading && !error && versions.length === 0 &&
           (isMobile ? (
             <li className="vp__hint">
@@ -430,19 +469,22 @@ export default function VersionsPanel({
                 type="button"
                 className="vp__verbtn"
                 disabled={working}
+                aria-pressed={working ? undefined : selected}
+                tabIndex={v.ref === stopRef ? 0 : -1}
+                onFocus={() => setFocusRef(v.ref)}
                 onClick={() => setFrom(v.ref)}
                 title={
                   mementoHit
                     ? `the version that stood at ${fmtTs(mementoHit.atUnix)}${mementoHit.exact ? "" : " (nearest prior)"}`
                     : working
-                      ? "working tree (current)"
-                      : `diff ${v.short} → working tree`
+                      ? "the file as it is now"
+                      : `compare ${v.short} with now`
                 }
               >
                 <span className="vp__glyph">
                   {isMobile ? sourceGlyph(v.source) : <SourceDot source={v.source} />}
                 </span>
-                <span className="vp__short">{v.short}</span>
+                <span className="vp__short">{versionName(v)}</span>
                 <span className="vp__when">{fmtTs(v.ts_unix)}</span>
                 <span className="vp__lbl">{versionDesc(v)}</span>
               </button>
@@ -454,7 +496,7 @@ export default function VersionsPanel({
       <div className="vp__diff">
         {from && (
           <div className="vp__diffhead">
-            {fromShort} → working tree
+            {fromShort} → now
           </div>
         )}
         {diffLoading &&
@@ -463,7 +505,17 @@ export default function VersionsPanel({
           ) : (
             <div className="vp__hint">diffing…</div>
           ))}
-        {diffError && <div className="vp__err">{diffError}</div>}
+        {diffError && (
+          <div className="vp__err" role="alert">
+            Couldn't compare: {diffError}
+            <button type="button" className="vp__retry" onClick={() => setDiffTry((n) => n + 1)}>
+              Try again
+            </button>
+          </div>
+        )}
+        {!loading && !error && versions.length > 0 && refs.length === 0 && (
+          <div className="vp__hint">No earlier version yet. The next change to the file makes one.</div>
+        )}
         {viewMode === "galley" ? (
           <>
             {headingsLoading && (
@@ -475,7 +527,7 @@ export default function VersionsPanel({
               !headingsLoading &&
               from &&
               gallerySections.length === 0 && (
-                <div className="vp__hint">no changes</div>
+                <div className="vp__hint">{noChanges}</div>
               )}
             {!headingsLoading &&
               gallerySections.map((sec, si) => (
@@ -516,7 +568,7 @@ export default function VersionsPanel({
         ) : (
           <>
         {!diffLoading && !diffError && from && hunks.length === 0 && (
-          <div className="vp__hint">no changes</div>
+          <div className="vp__hint">{noChanges}</div>
         )}
         {hunks.map((h, hi) => (
           <div className="vp__hunk" key={`${h.old_start}-${h.new_start}-${hi}`}>

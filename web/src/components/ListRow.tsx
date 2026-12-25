@@ -23,12 +23,15 @@ function ListRow({
   kb,
   columns = DEFAULT_COLUMNS,
   refs = 0,
+  tabStop = true,
 }: {
   doc: DocSummary;
   kb: string;
   columns?: readonly ListColumnId[];
   /// Code-ref count for the Refs column (0 renders as an empty cell).
   refs?: number;
+  /// false: this row's controls are reached with the arrow keys, not with Tab.
+  tabStop?: boolean;
 }) {
   const has = (id: ListColumnId) => columns.includes(id);
   // Prefer the server-supplied relative folder (v0.8 G1); fall back to
@@ -47,6 +50,7 @@ function ListRow({
       <Link
         to={artifactHref(kb, doc.source_relative)}
         className="list-row__link"
+        tabIndex={tabStop ? undefined : -1}
         aria-label={`Open ${doc.title || doc.id}`}
       />
       <span className="list-row__title">{doc.title || "(untitled)"}</span>
@@ -96,6 +100,7 @@ function ListRow({
       <button
         type="button"
         className="list-row__download"
+        tabIndex={tabStop ? undefined : -1}
         aria-label={`Download ${doc.title || doc.id}`}
         title="download (raw source)"
         onClick={(e) => {

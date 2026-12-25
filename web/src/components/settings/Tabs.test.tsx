@@ -51,6 +51,23 @@ describe("settings Tabs grouping", () => {
     expect(screen.getByRole("tab", { name: "Pipeline" }).getAttribute("aria-selected")).toBe("true");
   });
 
+  it("follows a link inside the app, which changes the hash without a hashchange", () => {
+    const view = render(<Tabs tabs={tabs} label="sections" navKey="a" />);
+    window.history.pushState(null, "", "/settings#errors");
+    view.rerender(<Tabs tabs={tabs} label="sections" navKey="b" />);
+    expect(screen.getByRole("tab", { name: "Errors" }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByText("er")).toBeTruthy();
+  });
+
+  it("names the open panel in a heading, unless the panel brings its own", () => {
+    const own: TabSpec = { id: "users", label: "Users", headed: true, body: () => <h2>People</h2> };
+    render(<Tabs tabs={[...tabs, own]} label="sections" />);
+    const heads = () => screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent);
+    expect(heads()).toEqual(["Overview"]);
+    fireEvent.click(screen.getByRole("tab", { name: "Users" }));
+    expect(heads()).toEqual(["People"]);
+  });
+
   it("ArrowDown moves to the next tab across a group boundary", () => {
     render(<Tabs tabs={tabs} label="sections" />);
     fireEvent.keyDown(screen.getByRole("tab", { name: "Errors" }), { key: "ArrowDown" });

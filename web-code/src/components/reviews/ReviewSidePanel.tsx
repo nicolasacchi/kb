@@ -103,7 +103,7 @@ export default function ReviewSidePanel({
         : {})}
     >
       {onMobileClose && (
-        <header className="kbc-review__sheet-head">
+        <div className="kbc-review__sheet-head">
           <span className="kbc-review__sheet-lab">Review panel</span>
           <button
             type="button"
@@ -114,14 +114,14 @@ export default function ReviewSidePanel({
           >
             <Icon.X />
           </button>
-        </header>
+        </div>
       )}
       {/* V76-R2a — the desktop rail dock's header strip: the mouse doors
           for `review.density-toggle` and `review.rail.toggle`. Not rendered
           on mobile, where the sheet head above owns the close affordance. */}
       {!asSheet && (onToggleDensity || onCollapseRail) && (
-        <header className="kbc-review__rail-head" data-kbc-review-rail-head>
-          <span className="kbc-review__rail-lab">Findings rail</span>
+        <div className="kbc-review__rail-head" data-kbc-review-rail-head>
+          <span className="kbc-review__rail-lab">Review panel</span>
           {onToggleDensity && (
             <button
               type="button"
@@ -139,14 +139,14 @@ export default function ReviewSidePanel({
               type="button"
               className="kbc-review__rail-btn"
               onClick={onCollapseRail}
-              aria-label="collapse findings rail"
-              title="collapse findings rail (Space i)"
+              aria-label="hide the review panel"
+              title="Hide the review panel (Space i)"
               data-kbc-review-rail-collapse
             >
               <Icon.Collapse />
             </button>
           )}
-        </header>
+        </div>
       )}
       {docCards && docCards.length > 0 && onFocusRef && (
         <RefCardsCard cards={docCards} focusedRef={focusedRef} onFocus={onFocusRef} />
@@ -163,7 +163,8 @@ export default function ReviewSidePanel({
         tipSha={tipSha}
       />
 
-      <AskAgentCard repo={repo} reviewId={id} />
+      {/* The key: the text typed for one review must not follow the reader to the next. */}
+      <AskAgentCard key={`${repo}:${id}`} repo={repo} reviewId={id} />
 
       {/* ── PRR-U56 — Suggestions batch apply + Publish preview cards ── */}
       <SuggestionsBatchCard repo={repo} reviewId={id} ps={ps} />
@@ -175,11 +176,11 @@ export default function ReviewSidePanel({
           <h2 className="kbc-review__card-title">Intent</h2>
           {sessionId == null ? (
             <p className="kbc-review__card-empty" data-kbc-review-intent-empty>
-              no session data
+              No agent session is known for this review.
             </p>
           ) : sessionDiff.isError ? (
             <p className="kbc-review__card-empty" data-kbc-review-intent-loopback>
-              session detail is loopback-only
+              The session can only be read on the machine that runs kb-code.
             </p>
           ) : sessionDiff.isLoading ? (
             <StateCard size="inline" kind="loading" title="Loading session…" />

@@ -49,7 +49,28 @@
   display: flex;
   gap: var(--pad-3);
   align-items: center;
-  margin: var(--pad-3) 0;
+  font-size: var(--fs-sm);
+}
+.kbc-tours__controls label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--pad-2);
+}
+.kbc-tours__controls select {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--pad-1);
+  background: var(--bg-card);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sm);
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--fs-sm);
+  padding: 5px 10px;
+  cursor: pointer;
+}
+.kbc-tours__controls select:hover {
+  border-color: var(--rule-hi);
 }
 
 .kbc-tours__list {
@@ -88,11 +109,17 @@
   border-color: var(--warn);
 }
 
-.kbc-tours__sibling,
-.kbc-tours__sibling p {
+.kbc-tours__sibling {
   color: var(--ink-mute);
   font-size: var(--fs-sm);
   margin-top: calc(var(--pad-4) + var(--pad-1));
+}
+.kbc-tours__sibling h2 {
+  font-size: var(--fs-sm);
+  margin: 0 0 var(--pad-1);
+}
+.kbc-tours__sibling p {
+  margin: 0;
 }
 
 /* --- one tour --------------------------------------------------------- */

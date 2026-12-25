@@ -101,6 +101,7 @@ function PseudoBuffer({
               <DiffLineComposerV2
                 side="new"
                 line={line}
+                keepKey={`${comments.reviewId}:${path}:new:${line}`}
                 onSubmit={(body, intent) => comments.onCreate("new", line, undefined, body, intent)}
                 onDone={() => setComposeLine(null)}
               />
@@ -145,7 +146,7 @@ export default function PseudoFileView({ repo, reviewId, name, ps }: PseudoFileV
           </span>
         )}
         <span className="kbc-pseudo__note" data-kbc-pseudo-note>
-          regenerated whole on every read — no revision history
+          always written fresh, no revision history
         </span>
       </header>
       {file.present && (

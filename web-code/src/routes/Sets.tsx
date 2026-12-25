@@ -3,6 +3,7 @@ import { Link, useParams } from "react-router";
 import type { SetSummary } from "../api/types";
 import EmptyState from "../components/EmptyState";
 import { Icon } from "../components/iconSet";
+import LoadFailed from "../components/LoadFailed";
 import PageHeader from "../components/PageHeader";
 import { useConfirm } from "../components/ConfirmProvider";
 import { useCreateSet, useDeleteSet, usePatchSet, useSets } from "../hooks/useSets";
@@ -11,7 +12,7 @@ import { setUrl } from "../lib/setsUrl";
 import { toast } from "../lib/toast";
 import "../styles/sets.css";
 import { useListScrollRestoration } from "../hooks/useScrollRestoration";
-import { StateCard } from "@kb/ui/StateCard";
+import { LoadingRows } from "@kb/ui/LoadingRows";
 
 /// Phase E4 ("kb-code v2 — The Operable Reader") — `/r/{repo}/~sets`: the
 /// reading-sets list. One row per set (name, description, span count,
@@ -52,7 +53,7 @@ export default function Sets() {
   async function remove(s: SetSummary) {
     const ok = await confirm({
       title: `Delete "${s.name}"?`,
-      body: `This removes all ${s.span_count} span${s.span_count === 1 ? "" : "s"} — this can't be undone.`,
+      body: `This removes all ${s.span_count} place${s.span_count === 1 ? "" : "s"} in it. You can't undo this.`,
       confirmLabel: "Delete",
     });
     if (!ok) return;
@@ -82,11 +83,11 @@ export default function Sets() {
   const list = sets.data?.sets ?? [];
 
   return (
-    <div className="kbc-sets kbc-page" id="main">
+    <main className="kbc-sets kbc-page" id="main">
       <PageHeader
         size="title"
         title={`Reading sets — ${repo}`}
-        lede={'Ordered file/span walkthroughs — build one from the reader\'s "+ Set" menu, or start here.'}
+        lede={'Files and passages to read in order. Use "+ Set" in the reader, or start one here.'}
       />
 
       <form className="kbc-sets__create" onSubmit={(e) => void create(e)} data-kbc-sets-create-form>
@@ -111,15 +112,21 @@ export default function Sets() {
         </button>
       </form>
 
+      {sets.error && (
+        <LoadFailed
+          what="the reading sets"
+          error={sets.error}
+          onRetry={() => void sets.refetch()}
+          stale={sets.data !== undefined}
+        />
+      )}
       {sets.isLoading ? (
-        <StateCard kind="loading" title="Loading sets…" />
-      ) : sets.error ? (
-        <div className="kbc-reader__hint kbc-reader__hint--error">{(sets.error as Error).message}</div>
-      ) : list.length === 0 ? (
+        <LoadingRows rows={5} rowHeight="56px" label="Loading the reading sets" />
+      ) : !sets.data ? null : list.length === 0 ? (
         <EmptyState
           icon={<Icon.List />}
           title="No reading sets yet"
-          hint="Create one above, or add a file to a new set from the reader's + Set menu."
+          hint="Name one above, or use + Set in the reader to begin with the file you are in."
         />
       ) : (
         <ul className="kbc-sets__list" data-kbc-sets-list>
@@ -155,7 +162,7 @@ export default function Sets() {
                   </Link>
                   {s.description && <span className="kbc-sets__row-desc">{s.description}</span>}
                   <span className="kbc-sets__row-meta">
-                    {s.span_count} span{s.span_count === 1 ? "" : "s"} · updated {relativeTime(s.updated_at)}
+                    {s.span_count} place{s.span_count === 1 ? "" : "s"} · updated {relativeTime(s.updated_at)}
                   </span>
                   <div className="kbc-sets__row-actions">
                     <button type="button" onClick={() => startRename(s)} data-kbc-sets-row-rename={s.id}>
@@ -171,6 +178,6 @@ export default function Sets() {
           ))}
         </ul>
       )}
-    </div>
+    </main>
   );
 }

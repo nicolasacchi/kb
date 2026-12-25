@@ -15,6 +15,7 @@ import { formatUnixSeconds, shortSha } from "../lib/format";
 import { prNumberFromRef } from "../lib/prRef";
 import { defaultGroupedView, groupCommitsBySession } from "../lib/reviewGroups";
 import { sessionUrl } from "../lib/searchLanes";
+import { LoadingRows } from "@kb/ui/LoadingRows";
 import { StateCard } from "@kb/ui/StateCard";
 import "../styles/history.css";
 
@@ -136,15 +137,15 @@ export default function Compare() {
     : undefined;
 
   return (
-    <div className="kbc-compare">
+    <main className="kbc-compare" id="main">
       <ReviewTabs />
-      <PageHeader title="Compare" lede="Commits and file changes between two refs." />
+      <PageHeader title="Compare" lede="Commits and file changes between two branches, tags or commits." />
       <form className="kbc-compare__head" onSubmit={onSubmit}>
         <RefTypeahead
           value={fromInput}
           onChange={setFromInput}
           items={refItems}
-          placeholder="base ref"
+          placeholder="from, e.g. main"
           aria-label="base ref"
           inputClassName="kbc-compare__ref-input"
           inputProps={{ "data-kbc-compare-from": "" }}
@@ -153,8 +154,8 @@ export default function Compare() {
           type="button"
           className="kbc-compare__swap"
           onClick={onSwap}
-          title="Swap base/compare"
-          aria-label="Swap base/compare"
+          title="Swap the two sides"
+          aria-label="Swap the two sides"
           data-kbc-compare-swap
         >
           <Icon.Swap />
@@ -163,7 +164,7 @@ export default function Compare() {
           value={toInput}
           onChange={setToInput}
           items={refItems}
-          placeholder="compare ref"
+          placeholder="to, e.g. my-branch"
           aria-label="compare ref"
           inputClassName="kbc-compare__ref-input"
           inputProps={{ "data-kbc-compare-to": "" }}
@@ -171,7 +172,10 @@ export default function Compare() {
         <button type="submit" className="kbc-compare__go">
           Compare
         </button>
-        <label className="kbc-compare__dots-toggle">
+        <label
+          className="kbc-compare__dots-toggle"
+          title="On: only what the second side changed since the two parted (from...to). Off: every difference between them (from..to)."
+        >
           <input
             type="checkbox"
             checked={threeDotOptimistic}
@@ -181,20 +185,29 @@ export default function Compare() {
             }}
             data-kbc-compare-threedot
           />
-          three-dot
+          only since they parted
         </label>
       </form>
 
       <Link to={rangeDiffUrl(repo)} className="kbc-compare__rangediff-link" data-kbc-compare-rangediff-link>
-        compare rebases →
+        Compare two versions of a rebased branch →
       </Link>
 
       {!fromParam || !toParam ? (
-        <div className="kbc-reader__hint">Enter both a base and a compare ref.</div>
+        <StateCard
+          kind="empty"
+          title="Choose two sides to compare"
+          reason="Type or pick a branch, a tag or a commit in each field, then press Compare."
+        />
       ) : compare.isLoading ? (
-        <StateCard kind="loading" title="Loading compare…" />
+        <LoadingRows rows={8} rowHeight="32px" label="Loading the comparison" />
       ) : compare.error ? (
-        <div className="kbc-reader__hint kbc-reader__hint--error">{(compare.error as Error).message}</div>
+        <StateCard
+          kind="degraded"
+          title="These two could not be compared"
+          reason={(compare.error as Error).message}
+          actions={[{ label: "Try again", key: "retry-compare", onClick: () => void compare.refetch() }]}
+        />
       ) : data ? (
         <div className={prNumber !== null ? "kbc-compare__layout" : undefined}>
           <div className="kbc-compare__main">
@@ -362,6 +375,6 @@ export default function Compare() {
           {prNumber !== null && <PrCommentsStrip repo={repo} number={prNumber} atRef={toParam} />}
         </div>
       ) : null}
-    </div>
+    </main>
   );
 }

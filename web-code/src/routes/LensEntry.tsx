@@ -25,7 +25,12 @@ export default function LensEntry() {
 
   if (repos.error) {
     return (
-      <div className="kbc-reader__hint kbc-reader__hint--error">{(repos.error as Error).message}</div>
+      <StateCard
+        kind="degraded"
+        title="The repos did not load"
+        reason={(repos.error as Error).message}
+        actions={[{ key: "retry", label: "Try again", onClick: () => void repos.refetch() }]}
+      />
     );
   }
   if (repos.isLoading || !activeRepo) {

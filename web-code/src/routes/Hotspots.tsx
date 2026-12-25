@@ -3,17 +3,20 @@ import { Link, useParams } from "react-router";
 import type { HotspotRow } from "../api/types";
 import EmptyState from "../components/EmptyState";
 import { Icon } from "../components/iconSet";
+import LoadFailed from "../components/LoadFailed";
 import PageHeader from "../components/PageHeader";
 import Sparkline from "../components/Sparkline";
 import { useHotspots, useTimeseries } from "../hooks/useBehavioral";
+import { useRowKeys } from "../hooks/useRowKeys";
 import { useScopes } from "../hooks/useScopes";
 import { readerUrl } from "../lib/breadcrumbs";
 import { formatAttentionScore } from "../lib/attentionRamp";
+import { formatCount } from "../lib/format";
 import { speedFilterItems } from "../lib/speedSearch";
 import "../styles/hotspots.css";
 import "../styles/browser.css"; // sparkline styles
 import { useListScrollRestoration } from "../hooks/useScrollRestoration";
-import { StateCard } from "@kb/ui/StateCard";
+import { LoadingRows } from "@kb/ui/LoadingRows";
 
 const LIMIT_OPTIONS = [25, 50, 100, 250, 500] as const;
 
@@ -54,7 +57,7 @@ function HotspotSpark({
   if (ts.error) {
     return (
       <span className="kbc-hotspots__spark-muted" title={(ts.error as Error).message}>
-        spark n/a
+        no chart
       </span>
     );
   }
@@ -70,7 +73,7 @@ function HotspotSpark({
       />
       {ts.data?.truncated && (
         <span className="kbc-hotspots__spark-trunc" title={ts.data.note}>
-          truncated
+          not every commit counted
         </span>
       )}
     </div>
@@ -107,25 +110,20 @@ export default function Hotspots() {
     if (filter.trim() === "") return items;
     return speedFilterItems(items, filter, (it) => it.path).map((h) => h.item);
   }, [hotspots.data, filter]);
+  // The table is one tab stop: the arrows walk the paths, Tab goes on to the
+  // score of the row in use.
+  const { listProps, rowProps, isStop } = useRowKeys(filtered.map((r) => r.path));
 
   return (
-    <div className="kbc-hotspots" id="main" data-kbc-hotspots>
+    <main className="kbc-hotspots" id="main" data-kbc-hotspots>
       <PageHeader
         title={`Hotspots — ${repo}`}
         lede={
           <span data-kbc-hotspots-hint>
-            Ranks where to look first from change history — attention signals, not code
-            quality.
+            Files that change often and are complex. A guide for your attention, not a grade.
           </span>
         }
       />
-
-      {hotspots.data?.truncated && (
-        <div className="kbc-hotspots__trunc" role="status">
-          Showing {hotspots.data.items.length} of {hotspots.data.total} — truncated
-          by limit.
-        </div>
-      )}
 
       <div className="kbc-hotspots__filters">
         <input
@@ -153,13 +151,15 @@ export default function Hotspots() {
             ))}
           </select>
         </label>
-        {scopeNames.length > 0 && (
+        {/* Drawn at once, so the filter beside it keeps its width. */}
+        {(scopeNames.length > 0 || scopesQ.isLoading) && (
           <select
             className="kbc-hotspots__scope"
             value={scope}
             onChange={(e) => setScope(e.target.value)}
             aria-label="scope filter"
-            data-kbc-hotspots-scope
+            disabled={scopeNames.length === 0}
+            data-kbc-hotspots-scope={scopeNames.length > 0 ? "" : undefined}
           >
             <option value="">All scopes</option>
             {scopeNames.map((name) => (
@@ -176,9 +176,19 @@ export default function Hotspots() {
         )}
       </div>
 
-      {hotspots.isLoading && <StateCard size="inline" kind="loading" title="Loading…" />}
+      {hotspots.data?.truncated && (
+        <p className="kbc-hotspots__caption" role="status">
+          Showing the top {formatCount(hotspots.data.items.length)} of {formatCount(hotspots.data.total)}.
+        </p>
+      )}
+      {hotspots.isLoading && <LoadingRows rows={12} rowHeight="38px" label="Loading hotspots" />}
       {hotspots.error && (
-        <div className="kbc-hotspots__error">{(hotspots.error as Error).message}</div>
+        <LoadFailed
+          what="the hotspots"
+          error={hotspots.error}
+          onRetry={() => void hotspots.refetch()}
+          stale={hotspots.data !== undefined}
+        />
       )}
       {!hotspots.isLoading && !hotspots.error && filtered.length === 0 && (
         <EmptyState
@@ -187,7 +197,7 @@ export default function Hotspots() {
           hint={
             filter || scope
               ? "Nothing matches the current filters."
-              : "No behavioral counters yet — run a backfill, or open after history is indexed."
+              : "The change history is not indexed yet. This page fills when it is."
           }
         />
       )}
@@ -202,10 +212,10 @@ export default function Hotspots() {
                 <th data-kbc-col-numeric>Churn</th>
                 <th data-kbc-col-numeric>Complexity</th>
                 <th data-kbc-col-numeric>Age</th>
-                <th>Score</th>
+                <th title="How strongly a file asks for attention. Press a score to see what it is made of.">Score</th>
               </tr>
             </thead>
-            <tbody>
+            <tbody {...listProps}>
               {filtered.map((row) => {
                 const open = expanded === row.path;
                 return (
@@ -219,20 +229,30 @@ export default function Hotspots() {
                         to={readerUrl(repo, row.path)}
                         className="kbc-hotspots__path"
                         data-kbc-hotspots-path
+                        {...rowProps(row.path)}
                       >
                         {row.path}
                       </Link>
                     </td>
-                    <td data-kbc-hotspots-revisions data-kbc-col-numeric>{row.revisions}</td>
-                    <td data-kbc-hotspots-churn data-kbc-col-numeric>{row.churn}</td>
-                    <td data-kbc-hotspots-complexity data-kbc-col-numeric title="loc + indent_sum">
-                      {row.complexity.loc}
+                    <td data-kbc-hotspots-revisions data-kbc-col-numeric data-label="Revisions">
+                      {formatCount(row.revisions)}
+                    </td>
+                    <td data-kbc-hotspots-churn data-kbc-col-numeric data-label="Churn">
+                      {formatCount(row.churn)}
+                    </td>
+                    <td
+                      data-kbc-hotspots-complexity
+                      data-kbc-col-numeric
+                      data-label="Complexity"
+                      title="Lines of code / total indentation"
+                    >
+                      {formatCount(row.complexity.loc)}
                       <span className="kbc-hotspots__dim">
                         {" "}
-                        / {row.complexity.indent_sum}
+                        / {formatCount(row.complexity.indent_sum)}
                       </span>
                     </td>
-                    <td data-kbc-hotspots-age data-kbc-col-numeric>
+                    <td data-kbc-hotspots-age data-kbc-col-numeric data-label="Age">
                       {row.age_days != null ? `${Math.round(row.age_days)}d` : "—"}
                     </td>
                     <td>
@@ -245,6 +265,7 @@ export default function Hotspots() {
                           setExpanded((cur) => (cur === row.path ? null : row.path))
                         }
                         title={termsTitle(row)}
+                        tabIndex={isStop(row.path) ? 0 : -1}
                         aria-expanded={open}
                         data-kbc-hotspots-score
                       >
@@ -283,6 +304,6 @@ export default function Hotspots() {
           </table>
         </div>
       )}
-    </div>
+    </main>
   );
 }

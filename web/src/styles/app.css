@@ -109,13 +109,13 @@ select:focus-visible,
   gap: 6px;
   transition: right 0.15s ease;
 }
-/* When the detail comments panel is open it occupies the rightmost
-   360px (.detail--with-panel grid). Shift the fixed StatusPill left of
+/* When the detail comments panel is open it occupies the dock's column
+   (.detail--with-panel grid). Shift the fixed StatusPill left of
    that panel so the Idle badge stops covering the panel's Export
    button (.cp__export-btn). */
 .app:has(.detail--with-panel) .pill-container,
 .app:has(.detail--with-versions) .pill-container {
-  right: calc(360px + var(--pad-3) * 2);
+  right: calc(min(var(--kb-dock-w, 360px), 50vw) + var(--pad-3) * 2);
 }
 .pill {
   display: inline-flex;
@@ -195,6 +195,7 @@ select:focus-visible,
 }
 .pill-panel__row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--pad-2);
   padding: 4px 8px;
@@ -216,7 +217,7 @@ select:focus-visible,
   background: var(--err);
 }
 .pill-panel__url {
-  flex: 1;
+  flex: 1 1 16ch;
   font-family: var(--font-mono);
   white-space: nowrap;
   overflow: hidden;
@@ -230,6 +231,7 @@ select:focus-visible,
 .pill-panel__errs,
 .pill-panel__flight,
 .pill-panel__comments {
+  white-space: nowrap;
   font-family: var(--font-mono);
   font-size: var(--fs-xs);
   color: var(--ink-mute);
@@ -595,16 +597,6 @@ select:focus-visible,
   color: var(--ink);
   border: 1px solid var(--rule);
   border-radius: var(--radius-sm);
-}
-.gallery__error {
-  padding: var(--pad-3);
-  border: 1px solid var(--err);
-  color: var(--err);
-  border-radius: var(--radius-sm);
-}
-.gallery__loading {
-  color: var(--ink-mute);
-  padding: var(--pad-3);
 }
 
 /* Card grid */
@@ -1092,6 +1084,13 @@ select:focus-visible,
   line-height: 1.75;
 }
 
+/* The page before its document is known: loading, not found, could not open. */
+.detail__pending {
+  box-sizing: border-box;
+  max-width: 100%;
+  padding: var(--pad-4) var(--pad-3);
+}
+
 .detail__error {
   position: absolute;
   top: var(--pad-3);
@@ -1382,7 +1381,7 @@ select:focus-visible,
   background: var(--bg-card-hi);
   text-decoration: none;
 }
-/* The Index header: sticky under the Spine, quiet labels, same tracks as the
+/* The Index header: sticky at the top of the page's scroller, quiet labels, same tracks as the
  * rows. `position: sticky` needs a non-scrolling `.virtual-list` ancestor, so
  * that container opts out of `.list`'s overflow:hidden below. */
 .virtual-list.list {
@@ -1390,7 +1389,7 @@ select:focus-visible,
 }
 .list-row--head {
   position: sticky;
-  top: var(--topbar-h);
+  top: 0;
   z-index: 3;
   background: var(--bg-panel);
   border-top-left-radius: var(--radius-md);
@@ -2228,7 +2227,12 @@ select:focus-visible,
   font-style: italic;
 }
 .cmdk__error {
-  padding: var(--pad-3);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--pad-2);
+  padding: var(--pad-2) var(--pad-3);
+  border-bottom: 1px solid var(--rule);
   color: var(--err);
 }
 .cmdk__foot {
@@ -2283,10 +2287,26 @@ select:focus-visible,
   /* Width, centring and top padding come from `.kb-page` (D2: the capped
    * column used to be flush-left inside `.view`). */
 }
+/* The view has no side padding, so the page brings its own; the cap grows by it. */
+.settings.kb-page,
+.kb-page--pad {
+  max-width: calc(1100px + 2 * var(--pad-3));
+  padding-inline: var(--pad-3);
+}
 @media (min-width: 1600px) {
   .settings.kb-page {
     max-width: 80rem;
   }
+}
+/* The name of the open panel, for the heading list of a screen reader. */
+.settings__panel-name {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 .settings__header {
   display: flex;
@@ -2347,8 +2367,31 @@ select:focus-visible,
   gap: var(--pad-3);
   align-items: start;
 }
-.settings__select {
+.settings__pick {
   display: none;
+  position: relative;
+}
+.settings__select {
+  display: block;
+  width: 100%;
+  padding: 0 36px 0 12px;
+  border: 1px solid var(--rule-hi);
+  border-radius: var(--radius-md);
+  background: var(--bg-card);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  appearance: none;
+}
+.settings__select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.settings__pick > svg {
+  position: absolute;
+  top: calc(50% - 6px);
+  right: 12px;
+  color: var(--ink-mute);
+  pointer-events: none;
 }
 .settings__tabs {
   display: flex;
@@ -2415,9 +2458,10 @@ select:focus-visible,
   .settings__tabs {
     display: none;
   }
-  .settings__select {
+  .settings__pick {
     display: block;
-    width: 100%;
+  }
+  .settings__select {
     font-size: 16px; /* kb-literal: 16px stops iOS zooming a focused select */
   }
 }
@@ -2670,8 +2714,13 @@ select:focus-visible,
 }
 .dash__kbcard-head {
   display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
   align-items: center;
   justify-content: space-between;
+}
+.dash__kbcard-head > * {
+  min-width: 0;
 }
 .dash__sub {
   border-top: 1px solid var(--rule);
@@ -3040,6 +3089,14 @@ select:focus-visible,
   align-items: center;
   gap: var(--pad-3);
 }
+/* The theme list goes under its label when the two do not fit side by side. */
+.settings__field:has(> .kbc-themepicker--inline) {
+  flex-wrap: wrap;
+}
+.settings__field > .kbc-themepicker--inline {
+  flex: 1 1 280px;
+  min-width: 0;
+}
 .settings__fieldset {
   border: 0;
   margin: 0;
@@ -3139,10 +3196,9 @@ select:focus-visible,
 }
 .kb-vitals__hint {
   color: var(--ink-mute);
-  opacity: 0.7;
 }
 
-/* W1.pulse — the "Feature census — local only" + zero-hit-queries tab. */
+/* W1.pulse — the feature census + zero-hit-queries tab. */
 .kb-census__empty {
   margin: 0;
   font-size: var(--fs-sm);
@@ -3467,7 +3523,48 @@ select:focus-visible,
   text-align: center;
   color: var(--ink-mute);
   padding: var(--pad-3);
-  font-style: italic;
+}
+.cp__empty p {
+  margin: 0;
+}
+.cp__empty .cp__empty-how {
+  margin-top: var(--pad-1);
+}
+.cp__empty-act,
+.cp__unsent {
+  margin-top: var(--pad-2);
+  min-height: var(--ctl-h);
+  padding: 0 var(--pad-2);
+  background: var(--bg);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sm);
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--fs-xs);
+  cursor: pointer;
+}
+.cp__empty-act:hover,
+.cp__unsent:hover {
+  border-color: var(--accent);
+}
+.cp__pending {
+  padding: var(--pad-3);
+}
+.cp__banner-retry {
+  padding: 0 var(--pad-1);
+  background: transparent;
+  border: 1px solid currentcolor;
+  border-radius: var(--radius-sm);
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+@media (pointer: coarse) {
+  .cp__empty-act,
+  .cp__unsent,
+  .cp__banner-retry {
+    min-height: var(--touch-min);
+  }
 }
 .cp__group {
   margin-bottom: var(--pad-3);
@@ -3667,7 +3764,7 @@ select:focus-visible,
   padding: 1px 5px;
   border-radius: 3px;
   background: var(--accent-bg);
-  color: var(--accent);
+  color: var(--accent-soft);
   font-weight: 700;
   letter-spacing: 0.02em;
 }
@@ -3681,7 +3778,7 @@ select:focus-visible,
 /* The row-action buttons carrying the tag editor / note toggle, pressed. */
 .cp__row-actions button.is-active {
   background: var(--accent-bg);
-  color: var(--accent);
+  color: var(--accent-soft);
   border-color: var(--accent);
 }
 .cp__tags-editor {

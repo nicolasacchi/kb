@@ -7,6 +7,8 @@ export interface KeycapProps {
   text: string;
   /** Opt-in: render `Ctrl` as the Command glyph on an Apple platform. Off by default (literal text). */
   platform?: boolean;
+  /** Hidden from assistive tech: the control already says its key in its name. */
+  decorative?: boolean;
   className?: string;
 }
 
@@ -20,8 +22,12 @@ export function platformKeyText(text: string, platform: string): string {
   return isApplePlatform(platform) ? text.replace(/\bCtrl\b/g, "⌘") : text;
 }
 
-export function Keycap({ text, platform, className }: KeycapProps) {
+export function Keycap({ text, platform, decorative, className }: KeycapProps) {
   const shown =
     platform && typeof navigator !== "undefined" ? platformKeyText(text, navigator.platform ?? "") : text;
-  return <kbd className={className ? `kb-keycap ${className}` : "kb-keycap"}>{shown}</kbd>;
+  return (
+    <kbd className={className ? `kb-keycap ${className}` : "kb-keycap"} aria-hidden={decorative ? true : undefined}>
+      {shown}
+    </kbd>
+  );
 }

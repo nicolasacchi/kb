@@ -21,7 +21,7 @@
 }
 .kbc-analytics__stat-caption {
   font-size: var(--fs-xs);
-  color: var(--ink-faint);
+  color: var(--ink-mute);
   margin-top: 3px;
 }
 
@@ -47,7 +47,7 @@
   min-width: 3.5em;
 }
 .kbc-analytics__acc-detail {
-  color: var(--ink-faint);
+  color: var(--ink-mute);
   font-size: var(--fs-sm);
 }
 
@@ -92,7 +92,7 @@
 }
 .kbc-analytics__matrix-total {
   font-variant-numeric: tabular-nums;
-  color: var(--ink-faint);
+  color: var(--ink-mute);
   font-size: var(--fs-sm);
   text-align: right;
 }
@@ -127,7 +127,7 @@
   font-size: 0.9em;
 }
 .kbc-analytics__recurrence-count {
-  color: var(--ink-faint);
+  color: var(--ink-mute);
 }
 .kbc-analytics__recurrence-reviews {
   display: flex;

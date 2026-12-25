@@ -14,6 +14,7 @@
 import { memo, useMemo, useRef, useState, type FocusEvent, type KeyboardEvent, type ReactElement } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { Icon } from "@kb/ui/icons";
+import { rovingIndex, rovingStop } from "@kb/ui/rowKeys";
 import { StateMark } from "@kb/ui/StateMark";
 import { prepareTerminal } from "../enginePool";
 import { focusOnOpen } from "../focusIntent";
@@ -21,7 +22,7 @@ import { needWord } from "../needs/needsYou";
 import { useTermAttention } from "../notify/attention";
 import { usePeekTrigger } from "../peek";
 import { useBesideId } from "../split/splitPage";
-import { opensHere, railMarkName, rovingIndex, rovingStop } from "./railModel";
+import { opensHere, railMarkName } from "./railModel";
 import type { RunState } from "./runState";
 import { buildHubUrl, switchNavOptions, type HubRow } from "./termHub";
 import { useFocusAfterSwitch } from "./useFocusAfterSwitch";

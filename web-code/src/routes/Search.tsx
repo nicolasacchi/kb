@@ -31,12 +31,14 @@ import { IconBtn } from "@kb/ui/IconBtn";
 import { MoreSheet, type MoreRow } from "@kb/ui/MoreSheet";
 import { StateCard } from "@kb/ui/StateCard";
 import { ViewBar, type Cluster } from "@kb/ui/ViewBar";
+import { LoadingRows } from "@kb/ui/LoadingRows";
 import EmptyState from "../components/EmptyState";
 import MetaLine from "../components/MetaLine";
 import { Icon } from "../components/iconSet";
 import SearchSection from "../components/search/SearchSection";
-import FacetRail from "../components/search/FacetRail";
+import FacetRail, { facetRailUseful } from "../components/search/FacetRail";
 import SearchPreview from "../components/search/SearchPreview";
+import { useFollowCursor } from "../hooks/useFollowCursor";
 import { useIsMobile } from "../hooks/useIsMobile";
 import { useOmniSearch } from "../hooks/useOmniSearch";
 import { useReviewFiles } from "../hooks/useReviews";
@@ -49,7 +51,8 @@ import { loadKeyPreset, loadSearchPreviewOpen, saveSearchPreviewOpen } from "../
 import { applyPrefixChip, PREFIX_CHIPS, stripLeadingPrefix } from "../lib/prefixChips";
 import { searchFilterCount } from "../lib/searchFilterCount";
 import { resolveSearchTarget } from "../lib/searchTargets";
-import { buildPageView, laneCounts } from "../lib/searchPage";
+import { formatCount } from "../lib/format";
+import { buildPageView, enterCursor, laneCounts } from "../lib/searchPage";
 import { displayKey, tokenOf, resolve as resolveCommand } from "../commands/dispatch";
 import { KBC_COMMANDS } from "../commands/registry.gen";
 import { useCommandScope } from "../commands/CommandRoot";
@@ -151,7 +154,7 @@ export default function Search() {
   const isMobile = useIsMobile();
   const [phoneSheet, setPhoneSheet] = useState<"filter" | "more" | null>(null);
 
-  const { sections, loading, error, response } = useOmniSearch(q, repo, LIMIT);
+  const { sections, queryEcho, loading, error, response } = useOmniSearch(q, repo, LIMIT);
   const scopes = useScopes();
 
   // V80-M3 — "in review diff" chip: ONE fetch of the current review's
@@ -174,6 +177,8 @@ export default function Search() {
     [reviewFilesQ.data],
   );
   const [state, dispatch] = useReducer(paletteReducer, initialPaletteState());
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const followCursor = useFollowCursor(bodyRef);
   const trimmedQ = q.trim();
 
   const page = useMemo(() => buildPageView(sections, refineText), [sections, refineText]);
@@ -267,16 +272,39 @@ export default function Search() {
 
   const group = parseKbcq(q).group;
 
+  /// Enter. On a row, that row. On a header (where every search starts) the
+  /// header's own target is THIS page, so Enter means the first result there,
+  /// and only once the results on screen answer the query in the box.
+  function openFocused() {
+    if (trimmedQ === "") return;
+    if (focusedTarget?.kind !== "full-search") {
+      activate(focusedTarget);
+      return;
+    }
+    if (loading || queryEcho !== q) return;
+    const at = enterCursor(state.cursor, state.sections);
+    if (at) activate(resolveSearchTarget(viewSections, at, repo, q));
+  }
+
   // Every id `searchCommands.ts` declares, or this does not compile.
   const handlers: SearchHandlers = {
-    "search.row.next": () => dispatch({ type: "MOVE_ROW", delta: 1 }),
-    "search.row.prev": () => dispatch({ type: "MOVE_ROW", delta: -1 }),
-    "search.group.next": () => dispatch({ type: "MOVE_SECTION", delta: 1 }),
-    "search.group.prev": () => dispatch({ type: "MOVE_SECTION", delta: -1 }),
-    "search.open": () => {
-      if (trimmedQ === "") return;
-      activate(focusedTarget);
+    "search.row.next": () => {
+      dispatch({ type: "MOVE_ROW", delta: 1 });
+      followCursor();
     },
+    "search.row.prev": () => {
+      dispatch({ type: "MOVE_ROW", delta: -1 });
+      followCursor();
+    },
+    "search.group.next": () => {
+      dispatch({ type: "MOVE_SECTION", delta: 1 });
+      followCursor();
+    },
+    "search.group.prev": () => {
+      dispatch({ type: "MOVE_SECTION", delta: -1 });
+      followCursor();
+    },
+    "search.open": openFocused,
     "search.refine": () => refineRef.current?.focus(),
     // Two rungs, innermost first — see the registry row's note. Escape
     // never re-queries and never navigates; clearing the refinement KEEPS
@@ -393,18 +421,21 @@ export default function Search() {
     },
   ];
 
+  // Before the first answer there is nothing to keep on screen: hold the
+  // results' place. A later query keeps the old rows until the new ones land.
+  const firstSearch = trimmedQ !== "" && !error && response === null;
   const counts = laneCounts(sections);
   const countLine: string | null =
     trimmedQ === "" || error
       ? null
-      : loading
+      : loading || firstSearch
         ? "Searching…"
         : page.total === 0
           ? "No results"
           : isMobile
-            ? `${page.total} ${page.total === 1 ? "result" : "results"}`
-            : `${page.total} ${page.total === 1 ? "result" : "results"} · lanes: ${counts
-                .map((c) => `${c.label} ${c.count}`)
+            ? `${formatCount(page.total)} ${page.total === 1 ? "result" : "results"}`
+            : `${formatCount(page.total)} ${page.total === 1 ? "result" : "results"}: ${counts
+                .map((c) => `${c.label} ${formatCount(c.count)}`)
                 .join(", ")}`;
 
   /// ONE keyboard door for the whole page: canonicalise the event to a
@@ -438,11 +469,20 @@ export default function Search() {
   const tabs = drawerTabOrder(stack);
   // V80-R1 — the preview column adds nothing before a search has even
   // started (there is no row to focus yet), so it stays OFF the grid
-  // entirely rather than rendering `SearchPreview`'s own "nothing focused"
-  // `EmptyState` right beside this page's OWN "Search everywhere"
-  // `EmptyState` — one empty-state per view, never two competing for the
-  // same explanation.
-  const previewPaneVisible = previewOn && !isMobile && trimmedQ !== "";
+  // entirely: its waiting line would stand beside this page's OWN "Search
+  // everywhere" `EmptyState`. The same for a search that found nothing: one
+  // empty state per view, never two competing for the same explanation.
+  // Read off the rows on screen, so the columns hold still while a query runs.
+  const previewPaneVisible =
+    previewOn && !isMobile && trimmedQ !== "" && !error && (firstSearch || page.shown > 0);
+  const previewHint =
+    loading || firstSearch
+      ? "The result you choose appears here."
+      : focusedTarget?.kind === "reader"
+        ? "Loading the preview."
+        : focusedTarget?.kind === "full-search"
+          ? "Press ↓ or point at a result to read it here. Enter opens the first one."
+          : "Only a file can be read here. Enter opens this result.";
 
   // --- phone sheets (PH2-CFIND) -------------------------------------------
   // Filter: facets switch + the facet rail when facets are on, refine, and the
@@ -450,6 +490,17 @@ export default function Search() {
   // carry. Both are `MoreSheet`s over the SAME handlers; `initialFocus="none"`
   // so a caret already in the query box keeps the soft keyboard.
   const facetsOn = parseKbcq(q).facets;
+  const railVisible = !isMobile && facetRailUseful(facetsOn, scopes.data);
+  const facetRail = (
+    <FacetRail
+      query={q}
+      facets={response?.facets}
+      facetsOn={facetsOn}
+      searching={loading || firstSearch}
+      scopes={scopes.data}
+      onQuery={setQ}
+    />
+  );
   const filterRows: MoreRow[] = [
     {
       kind: "switch",
@@ -464,7 +515,7 @@ export default function Search() {
           {
             kind: "custom" as const,
             id: "facets",
-            node: <FacetRail query={q} facets={response?.facets} scopes={scopes.data} onQuery={setQ} />,
+            node: facetRail,
           },
         ]
       : []),
@@ -528,7 +579,7 @@ export default function Search() {
   const filterCount = searchFilterCount(q);
 
   return (
-    <div className="kbc-searchpage" id="main" onKeyDown={onKeyDown}>
+    <main className="kbc-searchpage" id="main" onKeyDown={onKeyDown}>
       {isMobile ? (
         <header className="kbc-searchpage__head kbc-searchpage__head--phone" data-kbc-search-phone>
           {/* The h1 stays in the DOM (the ARIA goldens and the heading outline name the page) but is visually hidden on phone. */}
@@ -582,11 +633,6 @@ export default function Search() {
               ))}
             </select>
           </label>
-          {loading && (
-            <span className="kbc-searchpage__status" aria-live="polite">
-              searching…
-            </span>
-          )}
         </header>
       ) : (
         <header className="kbc-searchpage__head">
@@ -641,30 +687,27 @@ export default function Search() {
             aria-label="refine within results"
           />
           {repo && <span className="kbc-searchpage__scope">scoped to {repo}</span>}
-          {loading && (
-            <span className="kbc-searchpage__status" aria-live="polite">
-              searching…
-            </span>
-          )}
         </header>
       )}
 
-      {/* V80-R1 — "index generation N" moved here, right under the header,
-          as a MetaLine (was a standalone `<p>` further down the page, past
-          the toolbar/history/stack sections). */}
+      {/* The ONE place that says a search is running, in the line the count
+          then takes: nothing below it moves. The index generation is a fact
+          for comparing two answers, so it is the count's tooltip. */}
       <MetaLine
         className="kbc-searchpage__meta"
         items={[
-          countLine && <span data-kbc-role="result-count">{countLine}</span>,
+          <span
+            data-kbc-role="result-count"
+            role="status"
+            title={
+              response?.stale
+                ? `Index generation ${response.stale.generation}: two answers with the same number saw the same files.`
+                : undefined
+            }
+          >
+            {countLine ?? "\u00a0"}
+          </span>,
           isMobile && !!repo && <span className="kbc-searchpage__scope">scoped to {repo}</span>,
-          response?.stale && (
-            <span
-              className="kbc-searchpage__generation"
-              title="The daemon's index generation this answer was computed from. It rises each time the index changes; two answers with the same number saw the same files."
-            >
-              index generation {response.stale.generation}
-            </span>
-          ),
         ]}
       />
 
@@ -728,9 +771,21 @@ export default function Search() {
         </section>
       )}
 
-      <div className={`kbc-searchpage__cols${previewPaneVisible ? "" : " kbc-searchpage__cols--no-preview"}`}>
-        {!isMobile && <FacetRail query={q} facets={response?.facets} scopes={scopes.data} onQuery={setQ} />}
-        <div className="kbc-searchpage__body" role="listbox" aria-label="search results">
+      <div
+        className={
+          "kbc-searchpage__cols" +
+          (previewPaneVisible ? "" : " kbc-searchpage__cols--no-preview") +
+          (railVisible ? "" : " kbc-searchpage__cols--no-rail")
+        }
+      >
+        {railVisible && facetRail}
+        {/* A list box only while it holds results: a card or a sentence is
+            not an option of one. */}
+        <div
+          ref={bodyRef}
+          className="kbc-searchpage__body"
+          {...(page.shown > 0 && trimmedQ !== "" ? { role: "listbox", "aria-label": "search results" } : {})}
+        >
           {error ? (
             isMobile ? (
               <StateCard kind="degraded" title="Search is unavailable" reason={error} />
@@ -760,7 +815,7 @@ export default function Search() {
               reason={
                 page.refined
                   ? `The refinement "${refineText}" removed every row of this page.${isMobile ? "" : " Escape clears it."}`
-                  : `Nothing in any lane of ${repo ? `repo ${repo}` : "any indexed repo"}.`
+                  : `Nothing in ${repo ? `repo ${repo}` : "any indexed repo"}.`
               }
               actions={
                 page.refined
@@ -782,6 +837,8 @@ export default function Search() {
                     ]
               }
             />
+          ) : firstSearch ? (
+            <LoadingRows rows={10} rowHeight="52px" label="Searching" />
           ) : (
             page.view.map((v, i) => (
               <SearchSection
@@ -806,7 +863,12 @@ export default function Search() {
           )}
         </div>
         {previewPaneVisible && (
-          <SearchPreview repo={previewAt?.repo ?? null} path={previewAt?.path ?? null} line={previewAt?.line} />
+          <SearchPreview
+            repo={previewAt?.repo ?? null}
+            path={previewAt?.path ?? null}
+            line={previewAt?.line}
+            hint={previewHint}
+          />
         )}
       </div>
       {isMobile && (
@@ -826,7 +888,7 @@ export default function Search() {
           />
         </>
       )}
-    </div>
+    </main>
   );
 }
 

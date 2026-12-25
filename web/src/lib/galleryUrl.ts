@@ -1,8 +1,7 @@
 // v0.22 — the single source of truth for "reader → gallery" deep-links.
 //
 // Every clickable metadata atom in the reader (a tag pill, the category,
-// each folder breadcrumb segment, the mtime "modified around" pivot, the
-// "Explore from here" facet chips) routes through `galleryUrl()` so the
+// each folder breadcrumb segment, the mtime "modified around" pivot) routes through `galleryUrl()` so the
 // gallery's URL grammar lives in ONE place and can't drift. It mirrors
 // `navItems.withKb` but for the full filter axis set.
 //

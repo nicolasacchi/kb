@@ -48,6 +48,7 @@ function Harness({
         onChange={(e) => draft.setText(e.target.value)}
       />
       <button onClick={draft.clear}>clear</button>
+      <button onClick={() => draft.restore("came back")}>restore</button>
     </div>
   );
 }
@@ -181,6 +182,26 @@ describe("useDraft — clear()", () => {
       vi.advanceTimersByTime(1000); // well past the debounce window
     });
     expect(readDraft("kb1", "art1", "file")).toBe("");
+  });
+});
+
+describe("useDraft — restore() after a submit that failed", () => {
+  const press = (name: string) => act(() => screen.getByText(name).click());
+
+  it("puts the text back on screen and in storage", () => {
+    render(<Harness kb="kb1" artifactId="art1" slot="file" />);
+    type("sent");
+    press("clear");
+    press("restore");
+    expect(box().value).toBe("came back");
+    expect(readDraft("kb1", "art1", "file")).toBe("came back");
+  });
+
+  it("never replaces what was typed since", () => {
+    render(<Harness kb="kb1" artifactId="art1" slot="file" />);
+    type("something new");
+    press("restore");
+    expect(box().value).toBe("something new");
   });
 });
 

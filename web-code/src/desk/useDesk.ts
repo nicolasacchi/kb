@@ -37,6 +37,7 @@ import {
   type DrawerSetsState,
 } from "./drawerSets";
 import type { DeskFocusRegion } from "./resizeSubmode";
+import { deskRoom, sideHidden, type DeskRoom, type NarrowSide } from "./room";
 import { useDeskOverride } from "../lib/deskParam";
 
 /// `full` is the ordinary desk. `focus` (F11) collapses the docks and
@@ -61,8 +62,20 @@ export interface DeskApi {
   resizeMode: boolean;
   setResizeMode: (on: boolean) => void;
 
+  /// How many side panels this window has room for (`room.ts`).
+  room: DeskRoom;
+  /// Whether a region is out of sight right now, for whatever reason.
+  /// `railAvailable: false` says the rail has no subject, so asking for it in
+  /// a narrow window does not put the tree away for nothing.
+  isCollapsed: (region: DeskRegionId, opts?: { railAvailable?: boolean }) => boolean;
+
   // --- convenience wrappers the shell + the reader both use --------------
-  toggleRegion: (region: DeskRegionId) => void;
+  /// Show or hide a region where it is asked for. In a narrow window the two
+  /// sides take turns and nothing is saved; everywhere else this is the saved
+  /// desk's own expand and collapse.
+  showRegion: (region: DeskRegionId) => void;
+  hideRegion: (region: DeskRegionId) => void;
+  toggleRegion: (region: DeskRegionId, opts?: { railAvailable?: boolean }) => void;
   applyPreset: (preset: DeskPresetName, opts?: { implicit?: boolean }) => void;
   setRailTab: (tab: RailTab) => void;
   nudge: (target: ResizeTarget, delta: number) => void;
@@ -95,12 +108,19 @@ export function effectiveCollapsed(
   region: DeskRegionId,
   chrome: DeskChrome,
   zoom: DeskFocusRegion | null,
+  room: DeskRoom = "wide",
+  asked: NarrowSide = null,
 ): boolean {
   // Zoom wins: exactly one region is visible, everything else is at its
   // stripe. Zooming a region obviously does not collapse that region.
   if (zoom !== null) return zoom !== (region as DeskFocusRegion);
   if (chrome !== "full") return true;
-  return state.regions[region].collapsed;
+  const saved = state.regions[region].collapsed;
+  return region === "drawer" ? saved : sideHidden(room, asked, region, saved);
+}
+
+function windowRoom(): DeskRoom {
+  return typeof window === "undefined" ? "wide" : deskRoom(window.innerWidth);
 }
 
 export function useDesk(repo: string): DeskApi {
@@ -110,6 +130,20 @@ export function useDesk(repo: string): DeskApi {
   const [zoom, setZoom] = useState<DeskFocusRegion | null>(null);
   const [focusRegion, setFocusRegion] = useState<DeskFocusRegion>("main");
   const [resizeMode, setResizeMode] = useState(false);
+  // Read at the first render, so a narrow window never paints both panels and
+  // then takes one away.
+  const [room, setRoom] = useState<DeskRoom>(windowRoom);
+  useEffect(() => {
+    const onResize = () => setRoom(windowRoom());
+    onResize();
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+  // What was asked for, together with the room it was asked in: another width
+  // starts again from that width's own default.
+  const [narrow, setNarrow] = useState<{ room: DeskRoom; side: NarrowSide }>({ room, side: null });
+  const asked: NarrowSide = narrow.room === room ? narrow.side : null;
+  const ask = useCallback((side: NarrowSide) => setNarrow({ room, side }), [room]);
 
   // Repo switch: re-seed from THAT repo's stored desk. A ref-guard, not a
   // `key` remount, so the reader's own state (open file, scroll, working
@@ -151,7 +185,8 @@ export function useDesk(repo: string): DeskApi {
     // Explicit, not implicit: a URL a human pasted IS a deliberate ask,
     // so it wins over a dirty desk (see `DeskState.dirty`).
     dispatch({ type: "setPreset", preset: override });
-  }, [override]);
+    ask(override === "review" ? "rail" : null);
+  }, [override, ask]);
 
   // Write-through. Cheap (one small JSON blob) and idempotent, so no
   // debounce: `onLayoutChanged` already fires only on pointer RELEASE,
@@ -167,16 +202,52 @@ export function useDesk(repo: string): DeskApi {
     saveDeskState(repo, state);
   }, [repo, state]);
 
-  const toggleRegion = useCallback(
-    (region: DeskRegionId) => {
-      dispatch({ type: state.regions[region].collapsed ? "expand" : "collapse", region, user: true });
-    },
-    [state.regions],
+  const isCollapsed = useCallback(
+    (region: DeskRegionId, opts?: { railAvailable?: boolean }) =>
+      effectiveCollapsed(
+        state,
+        region,
+        chrome,
+        zoom,
+        room,
+        asked === "rail" && opts?.railAvailable === false ? null : asked,
+      ),
+    [state, chrome, zoom, room, asked],
   );
 
-  const applyPreset = useCallback((preset: DeskPresetName, opts?: { implicit?: boolean }) => {
-    dispatch({ type: "setPreset", preset, implicit: opts?.implicit });
-  }, []);
+  const showRegion = useCallback(
+    (region: DeskRegionId) => {
+      if (room !== "wide" && region !== "drawer") ask(region);
+      else dispatch({ type: "expand", region, user: true });
+    },
+    [room, ask],
+  );
+
+  const hideRegion = useCallback(
+    (region: DeskRegionId) => {
+      if (room !== "wide" && region !== "drawer") ask("none");
+      else dispatch({ type: "collapse", region, user: true });
+    },
+    [room, ask],
+  );
+
+  const toggleRegion = useCallback(
+    (region: DeskRegionId, opts?: { railAvailable?: boolean }) => {
+      if (isCollapsed(region, opts)) showRegion(region);
+      else hideRegion(region);
+    },
+    [isCollapsed, showRegion, hideRegion],
+  );
+
+  const applyPreset = useCallback(
+    (preset: DeskPresetName, opts?: { implicit?: boolean }) => {
+      dispatch({ type: "setPreset", preset, implicit: opts?.implicit });
+      // Review is about the inspector, so asking for it shows the inspector
+      // even where only one side fits.
+      if (!opts?.implicit) ask(preset === "review" ? "rail" : null);
+    },
+    [ask],
+  );
 
   const setRailTab = useCallback((tab: RailTab) => dispatch({ type: "setTab", tab }), []);
 
@@ -231,6 +302,10 @@ export function useDesk(repo: string): DeskApi {
       setFocusRegion,
       resizeMode,
       setResizeMode,
+      room,
+      isCollapsed,
+      showRegion,
+      hideRegion,
       toggleRegion,
       applyPreset,
       setRailTab,
@@ -250,6 +325,10 @@ export function useDesk(repo: string): DeskApi {
       toggleZoom,
       focusRegion,
       resizeMode,
+      room,
+      isCollapsed,
+      showRegion,
+      hideRegion,
       toggleRegion,
       applyPreset,
       setRailTab,

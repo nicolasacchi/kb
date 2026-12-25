@@ -18,12 +18,15 @@ test.describe("memory view — MI-W4 visualization suite", () => {
     const row = page.getByTestId("memory-item").first();
     await expect(row).toBeVisible({ timeout: 10_000 });
     // OL R3 — the seeded corpus has never been recalled, so no sparkline is
-    // drawn; a recalled memory (recalls N >= 1) must have one.
-    const recalls = Number(
-      /recalls (\d+)/.exec((await row.getByTestId("memory-meta").textContent()) ?? "")?.[1],
-    );
-    expect(Number.isNaN(recalls)).toBe(false);
-    await expect(row.getByTestId("decay-sparkline")).toHaveCount(recalls >= 1 ? 1 : 0);
+    // drawn; a recalled memory (the daemon counts N >= 1) must have one.
+    const id = await row.getAttribute("data-id");
+    const answer = await page.request.get(`http://127.0.0.1:${PORT}/api/memory/recall?scope=all&limit=50`, {
+      headers: { Accept: "application/json" },
+    });
+    const { hits } = (await answer.json()) as { hits: { id: string; recall_count: number }[] };
+    const recalls = hits.find((h) => h.id === id)?.recall_count;
+    expect(recalls).toBeDefined();
+    await expect(row.getByTestId("decay-sparkline")).toHaveCount(recalls! >= 1 ? 1 : 0);
   });
 
   test("the DecayRail shows a 'fastest-decaying scores' rollup panel", async ({ page }) => {

@@ -30,8 +30,9 @@ export const BASE_MODE_CHIPS: Record<string, BaseChipSpec> = {
   pin: { token: "--warn", icon: "Pin" },
 };
 
-/// A row with no resolved policy at all (`base.mode` absent).
-export const BASE_LEGACY_CHIP: BaseChipSpec = { token: "--warn", icon: "Clock" };
+/// A row with no resolved policy at all (`base.mode` absent). Neutral: the
+/// review works, it only does not follow a branch. Nothing here is a warning.
+export const BASE_LEGACY_CHIP: BaseChipSpec = { token: "--ink-mute", icon: "Branch" };
 
 export function baseChipSpec(base: Pick<ReviewBaseOut, "mode">): BaseChipSpec {
   if (base.mode == null) return BASE_LEGACY_CHIP;
@@ -39,7 +40,7 @@ export function baseChipSpec(base: Pick<ReviewBaseOut, "mode">): BaseChipSpec {
 }
 
 /// The chip's primary label — `tracking main`, `local main`, a bare
-/// `pinned`, or `legacy` for a row with no resolved policy.
+/// `pinned`, or `fixed base` for a row with no resolved policy.
 ///
 /// A `pin` never names a commit here, because the wire cannot support the
 /// claim. `ReviewBaseOut` carries NO pin field: the only sha on it is
@@ -64,8 +65,38 @@ export function baseChipLabel(base: Pick<ReviewBaseOut, "mode" | "branch">): str
     case "pin":
       return "pinned";
     default:
-      return "legacy";
+      return "fixed base";
   }
+}
+
+/// What a base that follows no branch means for the reader, in one or two
+/// sentences. `null` for a base that is tracked.
+export function baseExplained(base: Pick<ReviewBaseOut, "mode">): string | null {
+  if (!baseNeedsRetrack(base)) return null;
+  return base.mode === "pin"
+    ? "This review is compared with one chosen commit. It does not follow the branch when that moves on."
+    : "This review is older than branch tracking. It is compared with the commit it started from and does not follow the branch.";
+}
+
+/// The outcome of a base check or update as a sentence. `class` is the
+/// daemon's own word (`RetrackClass`); an unknown one says only what the
+/// other fields say.
+export function retrackResultText(out: {
+  dry_run: boolean;
+  minted: boolean;
+  ps_number: number | null;
+  class: string;
+}): string {
+  if (!out.dry_run) {
+    return out.minted
+      ? `Base updated. Captured patchset ${out.ps_number ?? "?"}.`
+      : "The base is up to date. Nothing changed.";
+  }
+  if (out.class === "equivalent") return "The base is up to date. An update would change nothing.";
+  if (out.class === "custom") {
+    return "The base is a commit outside the branch's history. Look at it before you update.";
+  }
+  return "The branch has moved on. An update would capture a new patchset.";
 }
 
 /// The `· merge-base <sha>` suffix, shown whenever a merge-base has been

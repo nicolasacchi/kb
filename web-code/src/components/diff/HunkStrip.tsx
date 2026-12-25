@@ -134,7 +134,7 @@ export default function HunkStrip({
           // The RULE, verbatim, plus this hunk's own evidence for it. A
           // label whose reason a reader cannot see is a verdict, and this
           // page issues none.
-          title={`${label.rule} — ${label.detail}`}
+          title={`${label.rule}\n${label.detail}`}
           data-kbc-hunk-noise={label.cls}
         >
           {noiseLabelText(label.cls)}
@@ -148,7 +148,7 @@ export default function HunkStrip({
       {view.collapsed && view.collapsedBy !== null && (
         <span className="kbc-hunkstrip__why" data-kbc-hunk-collapsed-by={view.collapsedBy}>
           {view.collapsedBy === "noise"
-            ? "collapsed by the noise dial — still counted, one click to open"
+            ? "folded as noise"
             : view.collapsedBy === "viewed"
               ? "viewed"
               : "folded"}
@@ -194,7 +194,7 @@ export default function HunkStrip({
           className={"kbc-hunkstrip__turns" + (turnsOpen ? " is-open" : "")}
           onClick={onToggleTurns}
           aria-expanded={!!turnsOpen}
-          title="Which agent turn wrote this hunk? (loopback only, fetched on demand)"
+          title="Which agent turn wrote this hunk? Works on the machine that runs kb-code"
           data-kbc-hunk-turns={view.id}
         >
           turns

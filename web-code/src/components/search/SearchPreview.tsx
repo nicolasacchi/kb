@@ -18,18 +18,22 @@
 //     `:preview-key` lesson for an expensive previewer.
 
 import CodeView, { type GotoSel } from "../CodeView";
-import EmptyState from "../EmptyState";
-import { Icon } from "../iconSet";
+import LoadFailed from "../LoadFailed";
 import { useFile } from "../../hooks/useFile";
-import { StateCard } from "@kb/ui/StateCard";
+import { LoadingRows } from "@kb/ui/LoadingRows";
 
 export interface SearchPreviewProps {
   repo: string | null;
   path: string | null;
   line?: number;
+  /// What the pane says while no file is chosen: what will appear here, and
+  /// the key that brings it. The first result is NOT read on its own: every
+  /// `GET /api/file` counts as "opened", so each search would push a file
+  /// nobody chose into the recent files.
+  hint: string;
 }
 
-export default function SearchPreview({ repo, path, line }: SearchPreviewProps) {
+export default function SearchPreview({ repo, path, line, hint }: SearchPreviewProps) {
   const file = useFile(repo ?? undefined, path ?? undefined, undefined);
   // `nonce` is what makes CM6 re-scroll when the SAME line is re-selected
   // after a detour; the line number is a fine, deterministic value for it.
@@ -44,26 +48,18 @@ export default function SearchPreview({ repo, path, line }: SearchPreviewProps) 
             {line ? `:${line}` : ""}
           </span>
         ) : (
-          <span className="kbc-searchpreview__path kbc-searchpreview__path--none">no file focused</span>
+          <span className="kbc-searchpreview__path">Preview</span>
         )}
       </header>
       <div className="kbc-searchpreview__body">
         {!path || !repo ? (
-          // V80-R1 — the shared `EmptyState` (was a bare `.kbc-reader__hint`
-          // line, which that class is reserved for transient loading/error
-          // states, never "nothing here, and it's worth explaining").
-          <EmptyState
-            icon={<Icon.Eye />}
-            title="Nothing focused"
-            hint="Move the cursor onto a file hit to preview it."
-            variant="rail"
-          />
+          <p className="kbc-searchpreview__hint">{hint}</p>
         ) : file.isLoading ? (
-          <StateCard size="inline" kind="loading" title="Loading…" />
+          <LoadingRows rows={12} rowHeight="20px" label="Loading the preview" />
         ) : file.error ? (
-          <p className="kbc-reader__hint kbc-reader__hint--error">{(file.error as Error).message}</p>
+          <LoadFailed what="this file" error={file.error} onRetry={() => void file.refetch()} />
         ) : !file.data ? null : file.data.encoding !== "utf8" ? (
-          <p className="kbc-reader__hint">Binary file — no preview.</p>
+          <p className="kbc-searchpreview__hint">A binary file: nothing to read here.</p>
         ) : (
           <CodeView
             content={file.data.content}

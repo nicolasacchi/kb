@@ -2,10 +2,10 @@
 //
 // PH2-TOOLS-A - the reader tools sheet on a phone: no head or grab pill or X, the contract ids kept, six
 // rail tabs, a caption naming the active tab (not About), and Contents leading About, open. The desktop
-// (docked, not a sheet) tree keeps its head, its caption-free rail and Topics after Passport.
+// (docked, not a sheet) tree keeps its head and its caption-free rail, and lists no Topics.
 import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render } from "@testing-library/react";
+import { cleanup, fireEvent, render } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import PreviewInspector from "./PreviewInspector";
@@ -58,7 +58,11 @@ function mount(props: Partial<React.ComponentProps<typeof PreviewInspector>> = {
   );
 }
 
-function postToc(toc: unknown = [{ id: "a", text: "Alpha", level: 1 }]) {
+const TWO = [
+  { id: "a", text: "Alpha", level: 1 },
+  { id: "b", text: "Beta", level: 2 },
+];
+function postToc(toc: unknown = TWO) {
   act(() => {
     window.dispatchEvent(
       new MessageEvent("message", {
@@ -117,8 +121,30 @@ describe("PreviewInspector on a phone sheet", () => {
     postToc();
     const body = container.querySelector(".kb-pinsp__body")!;
     const first = body.querySelector("h4")!;
-    expect(first.textContent).toBe("Topics (1)");
+    expect(first.textContent).toBe("Topics (2)");
     expect(body.querySelector(".kb-pinsp__toc")).not.toBeNull();
+  });
+
+  it("lists no contents for a page whose only heading is its title", () => {
+    const { container } = mount({ asSheet: true });
+    postToc([{ id: "a", text: "Alpha", level: 1 }]);
+    expect(container.querySelector(".kb-pinsp__topics-h")).toBeNull();
+  });
+
+  it("keeps Tab inside the sheet", () => {
+    const { container } = mount({
+      asSheet: true,
+      readMark: { state: "unread", mark: null, toggle: () => undefined },
+    });
+    const aside = container.querySelector<HTMLElement>("aside.kb-pinsp")!;
+    aside.focus();
+    expect(document.activeElement).toBe(aside);
+    fireEvent.keyDown(aside, { key: "Tab", shiftKey: true });
+    const last = document.activeElement as HTMLElement;
+    expect(last).not.toBe(aside);
+    fireEvent.keyDown(last, { key: "Tab" });
+    // The first stop is the active tab of the rail.
+    expect(document.activeElement).toBe(container.querySelector('[data-kb-itab="all"]'));
   });
 
   it("ignores a contents list whose text is not a string", () => {
@@ -126,7 +152,7 @@ describe("PreviewInspector on a phone sheet", () => {
     postToc();
     postToc([{ id: "b", text: { a: 1 }, level: 1 }]);
     const rows = [...container.querySelectorAll(".kb-pinsp__toc-row")].map((r) => r.textContent);
-    expect(rows).toEqual(["Alpha"]);
+    expect(rows).toEqual(["Alpha", "Beta"]);
   });
 });
 
@@ -140,14 +166,14 @@ describe("PreviewInspector on desktop (docked)", () => {
     expect(container.querySelector("aside.kb-pinsp")!.getAttribute("id")).toBeNull();
   });
 
-  it("keeps the head when a close handler is passed and Topics after Passport, collapsed", () => {
+  it("keeps the head when a close handler is passed, and leaves the contents to the index beside the page", () => {
     const { container } = mount();
     expect(container.querySelector(".kb-pinsp__sheet-head")).not.toBeNull();
     expect(container.querySelector(".kb-pinsp__rail-cap")).toBeNull();
     postToc();
     const heads = [...container.querySelectorAll(".kb-pinsp__body h4")].map((h) => h.textContent);
     expect(heads.indexOf("Passport")).toBeGreaterThanOrEqual(0);
-    expect(heads.indexOf("Topics (1)")).toBeGreaterThan(heads.indexOf("Passport"));
+    expect(heads.some((h) => (h ?? "").startsWith("Topics"))).toBe(false);
     expect(container.querySelector(".kb-pinsp__toc")).toBeNull();
   });
 });

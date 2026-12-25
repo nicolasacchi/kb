@@ -4,10 +4,11 @@ import { useIsMobile } from "../../hooks/useIsMobile";
 import type { ParsedDiff } from "../../lib/diff";
 import type { DiagnosticGutterMark } from "../../lib/diagnostics";
 import type { DiffHighlights } from "../../lib/diffHighlight";
-import { worstSeverity } from "../../lib/diffFindings";
+import { threadVisibleInOverlay, worstSeverity } from "../../lib/diffFindings";
 import type { DiffMode } from "../../lib/prefs";
-import type { DiffCommentsApi } from "../../lib/reviewComments";
+import { threadsOffRows, type DiffCommentsApi } from "../../lib/reviewComments";
 import DiffFileHeader from "./DiffFileHeader";
+import DiffThread from "./DiffThread";
 import type { HunkView } from "./HunkStrip";
 import SplitHunks from "./SplitHunks";
 import UnifiedHunks from "./UnifiedHunks";
@@ -132,6 +133,34 @@ export default function DiffFile({
   const worstFindingSeverity = fileFindings.length > 0 ? worstSeverity(fileFindings) : null;
   const findingCount = fileFindings.length;
 
+  // Threads no row below can carry: about the whole file, or on a line outside the shown hunks. They go
+  // above the diff, so everything the page counts can also be read and linked to.
+  const offRows = useMemo(() => {
+    if (!comments) return [];
+    const lines = parsed.hunks.flatMap((hunk, i) => {
+      const wider = hunkViews?.[i]?.lines;
+      return wider && wider.length > 0 ? wider : hunk.lines;
+    });
+    return threadsOffRows(comments, path, lines).filter((t) =>
+      threadVisibleInOverlay(comments.findingsById.has(t.id), comments.overlay),
+    );
+  }, [comments, path, parsed, hunkViews]);
+  const offRowThreads =
+    comments && offRows.length > 0 ? (
+      <div className="kbc-rthread-file" data-kbc-review-file-threads={path}>
+        {offRows.map((t) => (
+          <div key={t.id}>
+            <div className="kbc-rthread-file__where">
+              {t.resolution.line
+                ? `On line ${t.resolution.line}, outside the lines shown below`
+                : "About the whole file"}
+            </div>
+            <DiffThread thread={t} comments={comments} />
+          </div>
+        ))}
+      </div>
+    ) : null;
+
   if (parsed.binary) {
     return (
       <div className="kbc-diff kbc-diff--binary" data-kbc-diff-mode="binary">
@@ -149,6 +178,7 @@ export default function DiffFile({
           impactChip={impactChip}
           onImpactClick={onImpactClick}
         />
+        {offRowThreads}
         Binary file differs
       </div>
     );
@@ -179,6 +209,7 @@ export default function DiffFile({
           impactChip={impactChip}
           onImpactClick={onImpactClick}
         />
+        {offRowThreads}
         <span data-kbc-diff-empty-note>{emptyNote ?? "No textual difference"}</span>
       </div>
     );
@@ -206,6 +237,7 @@ export default function DiffFile({
           {wholeFileNote}
         </p>
       )}
+      {offRowThreads}
       {effectiveMode === "split" ? (
         <SplitHunks
           path={path}

@@ -155,6 +155,18 @@
  * 40ch, a pathological basename); the toolbar gives way (tighter gaps in
  * reader.css, then wrapping below). The full path lives in the top-bar
  * breadcrumb. */
+h1.kbc-panechrome__file,
+.kbc-panechrome__title {
+  margin: 0;
+  line-height: inherit;
+}
+/* The phone's heading holds the button that opens the path. */
+.kbc-panechrome__title {
+  display: flex;
+  flex: 1 1 0;
+  min-width: 0;
+  font-size: inherit;
+}
 .kbc-panechrome__file {
   flex: 0 0 auto;
   min-width: 0;

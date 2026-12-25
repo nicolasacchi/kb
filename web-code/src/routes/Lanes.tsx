@@ -1,11 +1,15 @@
+import type { ReactNode } from "react";
 import { useParams } from "react-router";
 import EmptyState from "../components/EmptyState";
+import InlineMarkdown from "../components/InlineMarkdown";
+import LoadFailed from "../components/LoadFailed";
 import MetaLine from "../components/MetaLine";
 import PageHeader from "../components/PageHeader";
 import { useLanes } from "../hooks/useLanes";
 import { useListScrollRestoration } from "../hooks/useScrollRestoration";
+import { formatCount } from "../lib/format";
 import { formatLastIngest, isFamilyTemplate } from "../lib/lanes";
-import { StateCard } from "@kb/ui/StateCard";
+import { LoadingRows } from "@kb/ui/LoadingRows";
 import "../styles/lanes.css";
 
 /// V76-R3a — `/r/:repo/~lanes`: the aug-lane/1 registry dock.
@@ -20,98 +24,106 @@ export default function Lanes() {
   const { repo = "" } = useParams<{ repo: string }>();
   const q = useLanes(repo);
 
-  const header = (
-    <PageHeader
-      title="Lanes"
-      lede={
-        <>
-          aug-lane/1 registry for {repo}. A lane is enabled only by <code>[lanes] enabled</code> — never
-          by this page.
-        </>
-      }
-    />
+  const page = (state: string, children: ReactNode) => (
+    <main className="kbc-lanes" data-kbc-lanes data-kbc-lanes-state={state} id="main">
+      <PageHeader
+        title={`Lanes — ${repo}`}
+        lede={
+          <>
+            A lane adds facts from another tool, such as test coverage. The daemon's config turns it on:{" "}
+            <code>[lanes] enabled</code>.
+          </>
+        }
+      />
+      {children}
+    </main>
   );
 
   if (q.isLoading) {
-    return (
-      <div className="kbc-lanes" data-kbc-lanes data-kbc-lanes-state="loading" id="main">
-        {header}
-        <StateCard size="inline" kind="loading" title="Loading…" />
-      </div>
-    );
+    return page("loading", <LoadingRows rows={8} rowHeight="38px" label="Loading the lanes" />);
   }
-  if (q.error) {
-    return (
-      <div className="kbc-lanes" data-kbc-lanes data-kbc-lanes-state="error" id="main">
-        {header}
-        <EmptyState
-          title="Could not load lanes"
-          hint={q.error instanceof Error ? q.error.message : "request failed"}
-        />
-      </div>
-    );
+  if (!q.data) {
+    return page("error", <LoadFailed what="the lanes" error={q.error} onRetry={() => void q.refetch()} />);
   }
-  const lanes = q.data?.lanes ?? [];
-  const unknown = q.data?.unknown_enabled ?? [];
+  const { lanes } = q.data;
+  const unknown = q.data.unknown_enabled ?? [];
+  const failed = q.error && (
+    <LoadFailed what="the lanes" error={q.error} onRetry={() => void q.refetch()} stale />
+  );
   if (lanes.length === 0) {
-    return (
-      <div className="kbc-lanes" data-kbc-lanes data-kbc-lanes-state="empty" id="main">
-        {header}
-        <EmptyState title="No lanes registered" hint="This daemon shipped no aug-lane/1 registry rows." />
-      </div>
+    return page(
+      "empty",
+      <>
+        {failed}
+        <EmptyState title="No lanes" hint="This daemon knows no lanes." />
+      </>,
     );
   }
 
-  return (
-    <div className="kbc-lanes" data-kbc-lanes data-kbc-lanes-state="ready" id="main">
-      {header}
+  return page(
+    "ready",
+    <>
+      {failed}
       {unknown.length > 0 && (
         <div data-kbc-lanes-unknown>
           <MetaLine
             className="kbc-lanes__unknown"
-            items={[`unknown in [lanes] enabled: ${unknown.join(", ")}`]}
+            items={[`The config turns on lanes this daemon does not know: ${unknown.join(", ")}`]}
           />
         </div>
       )}
       <table className="kbc-lanes__table">
         <thead>
           <tr>
-            <th>id</th>
-            <th>kind</th>
-            <th>enabled</th>
-            <th>facts</th>
-            <th>runs</th>
-            <th>last ingest</th>
-            <th>retention</th>
+            <th>Lane</th>
+            <th>Kind</th>
+            <th>State</th>
+            <th data-kbc-col-numeric>Facts</th>
+            <th data-kbc-col-numeric>Runs</th>
+            <th>Last run</th>
+            <th title="Older facts are dropped after this time.">Kept for</th>
           </tr>
         </thead>
         <tbody>
-          {lanes.map((lane) => (
-            <tr
-              key={lane.id}
-              data-kbc-lanes-row={lane.id}
-              data-kbc-lanes-enabled={lane.enabled ? "1" : "0"}
-              data-kbc-lanes-family={lane.family ? "1" : undefined}
-            >
-              <td className="kbc-lanes__id">{lane.id}</td>
-              <td>{isFamilyTemplate(lane) ? "template" : lane.kind}</td>
-              <td>{isFamilyTemplate(lane) ? "—" : lane.enabled ? "on" : "off"}</td>
-              <td>{lane.facts ?? "—"}</td>
-              <td>{lane.runs ?? "—"}</td>
-              <td>{formatLastIngest(lane.last_ingest_at)}</td>
-              <td>{lane.retention_days}d</td>
-            </tr>
-          ))}
+          {lanes.map((lane) => {
+            const template = isFamilyTemplate(lane);
+            return (
+              <tr
+                key={lane.id}
+                data-kbc-lanes-row={lane.id}
+                data-kbc-lanes-enabled={lane.enabled ? "1" : "0"}
+                data-kbc-lanes-family={lane.family ? "1" : undefined}
+              >
+                <td className="kbc-lanes__id">{lane.id}</td>
+                <td data-label="Kind">{template ? "template" : lane.kind}</td>
+                <td
+                  data-label="State"
+                  className={!template && lane.enabled ? "kbc-lanes__on" : "kbc-lanes__off"}
+                  title={template ? "A pattern for lane names, not a lane of its own." : undefined}
+                >
+                  {template ? "—" : lane.enabled ? "on" : "off"}
+                </td>
+                <td data-kbc-col-numeric data-label="Facts">
+                  {lane.facts == null ? "—" : formatCount(lane.facts)}
+                </td>
+                <td data-kbc-col-numeric data-label="Runs">
+                  {lane.runs == null ? "—" : formatCount(lane.runs)}
+                </td>
+                <td data-label="Last run">{formatLastIngest(lane.last_ingest_at)}</td>
+                <td data-label="Kept for">{lane.retention_days}d</td>
+              </tr>
+            );
+          })}
         </tbody>
       </table>
       {lanes.map(
         (lane) =>
           lane.note && (
             <p key={`${lane.id}-note`} className="kbc-lanes__note" data-kbc-lanes-note={lane.id}>
-              {lane.id}: {lane.note}
+              <span className="kbc-lanes__id">{lane.id}</span>: <InlineMarkdown text={lane.note} />
             </p>
           ),
       )}
-    </div>
+    </>,
   );
 }

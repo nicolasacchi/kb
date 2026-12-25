@@ -124,10 +124,20 @@ describe("ui IconBtn default markup is frozen (DK-U0a)", () => {
 });
 
 describe("ui IconBtn desktop props (DK-U0a)", () => {
-  it("badge is aria-hidden and the accessible name stays the label", () => {
+  it("the name says the badge after the label, once; the title stays the label", () => {
+    const b = mount(<IconBtn label="Inbox" icon={<i />} badge={3} />).querySelector("button")!;
+    expect(b.getAttribute("aria-label")).toBe("Inbox, 3");
+    expect(b.getAttribute("title")).toBe("Inbox");
+    act(() => root!.render(<IconBtn label="comments, 3 open" icon={<i />} badge={3} />));
+    expect(b.getAttribute("aria-label")).toBe("comments, 3 open");
+    // "13" does not say "3".
+    act(() => root!.render(<IconBtn label="Room 13" icon={<i />} badge={3} />));
+    expect(b.getAttribute("aria-label")).toBe("Room 13, 3");
+  });
+
+  it("badge is an aria-hidden mark", () => {
     const el = mount(<IconBtn label="Inbox" icon={<i />} badge={3} />);
     const b = el.querySelector("button")!;
-    expect(b.getAttribute("aria-label")).toBe("Inbox");
     const badge = b.querySelector(".kb-ibtn__badge")!;
     expect(badge.textContent).toBe("3");
     expect(badge.getAttribute("aria-hidden")).toBe("true");

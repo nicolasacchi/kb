@@ -6,11 +6,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import VersionsPanel from "./VersionsPanel";
+import { fetchDiff } from "../api/versions";
 
-const state = vi.hoisted(() => ({ versions: [] as unknown[] }));
+const state = vi.hoisted(() => ({ versions: [] as unknown[], error: null as string | null, refetch: vi.fn() }));
 
 vi.mock("../hooks/useVersions", () => ({
-  useVersions: () => ({ versions: state.versions, mode: "git", loading: false, error: null }),
+  useVersions: () => ({
+    versions: state.versions,
+    mode: "git",
+    loading: false,
+    error: state.error,
+    refetch: state.refetch,
+  }),
 }));
 vi.mock("../api/versions", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api/versions")>()),
@@ -42,6 +49,8 @@ function mount(props: Partial<React.ComponentProps<typeof VersionsPanel>> = {}) 
 beforeEach(() => {
   stubDesktop();
   state.versions = [];
+  state.error = null;
+  state.refetch.mockClear();
 });
 afterEach(() => cleanup());
 
@@ -107,5 +116,53 @@ describe("VersionsPanel on desktop - header and as-of popover", () => {
       "vp__dot vp__dot--index",
     ]);
     expect(container.querySelector(".vp__timeline")?.textContent).not.toMatch(/[✎●○]/u);
+  });
+});
+
+describe("VersionsPanel on desktop - words, keys and failures", () => {
+  const THREE = [
+    { ref: "WORKING", short: "wt", source: "working", ts_unix: 1_700_000_100, label: "", author: "" },
+    { ref: "b", short: "bbb", source: "git", ts_unix: 1_700_000_000, label: "second", author: "me" },
+    { ref: "a", short: "aaa", source: "git", ts_unix: 1_699_000_000, label: "first", author: "me" },
+  ];
+
+  it("calls the file on disk now, and says what has not changed", async () => {
+    state.versions = THREE;
+    const { container } = mount();
+    expect([...container.querySelectorAll(".vp__short")].map((s) => s.textContent)).toEqual(["now", "bbb", "aaa"]);
+    expect(await screen.findByText("No text changes since bbb.")).toBeTruthy();
+  });
+
+  it("is one Tab stop on the compared version, with the arrows inside", () => {
+    state.versions = THREE;
+    const { container } = mount();
+    const rows = [...container.querySelectorAll<HTMLButtonElement>(".vp__verbtn")];
+    expect(rows.map((r) => r.tabIndex)).toEqual([-1, 0, -1]);
+    expect(rows[1]!.getAttribute("aria-pressed")).toBe("true");
+    rows[1]!.focus();
+    fireEvent.keyDown(rows[1]!, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(rows[2]);
+    // Moving is not choosing.
+    expect(rows[1]!.getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("offers to try again when the list or the comparison fails", async () => {
+    state.error = "503";
+    const failed = mount();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(state.refetch).toHaveBeenCalledTimes(1);
+    failed.unmount();
+    state.error = null;
+    state.versions = THREE;
+    vi.mocked(fetchDiff).mockRejectedValueOnce(new Error("gone"));
+    mount();
+    fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+    expect(await screen.findByText("No text changes since bbb.")).toBeTruthy();
+  });
+
+  it("says so when there is no earlier version", () => {
+    state.versions = THREE.slice(0, 1);
+    mount();
+    expect(screen.getByText(/No earlier version yet/)).toBeTruthy();
   });
 });

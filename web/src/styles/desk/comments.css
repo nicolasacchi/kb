@@ -52,9 +52,10 @@
     background: var(--bg-card-hi);
     color: var(--ink);
   }
+  /* On an accent tint the accent itself is too pale for a word: the tint and the line say "on", the ink reads. */
   :root:root .comments-panel .cp__filter-btn.is-active {
     background: color-mix(in srgb, var(--accent) 25%, transparent);
-    color: var(--accent);
+    color: var(--ink);
     box-shadow: inset 0 -2px 0 var(--accent);
   }
   :root:root .comments-panel .cp__head-actions {
@@ -72,8 +73,8 @@
   }
   :root:root .comments-panel .cp__annot.is-active,
   :root:root .comments-panel .cp__errata.is-active {
-    background: color-mix(in srgb, var(--accent) 25%, transparent);
-    color: var(--accent);
+    background: var(--accent-bg);
+    color: var(--accent-soft);
     box-shadow: inset 0 -2px 0 var(--accent);
   }
   /* Every header and versions icon button reads as one ghost control, with or without the IconBtn class. */
@@ -146,7 +147,12 @@
      must never change the layout under the pointer (focusing a button inside would expand a collapsed
      composer and move the button between mousedown and mouseup). A non-empty draft, or one focused in the
      editor, stays open; its buttons are then stable. An empty draft has its add button disabled. A draft marked
-     private, or carrying tags, keeps its meta row visible: the operator must see it. */
+     private, or carrying tags, keeps its meta row visible: the operator must see it.
+     The tabs, the toolbar and the add button (off while the draft is empty) go too: an unused composer is one
+     line. Only in the Write view: the tabs are the way out of the other two. */
+  :root:root .comments-panel .cp__file-scope:not(:focus-within):has(.cme--write .cm-placeholder):not(:has(.cp__attach-chip)) :is(.cp__editor-head, .cp__file-scope-btn) {
+    display: none;
+  }
   :root:root .comments-panel .cp__file-scope:not(:focus-within):has(.cm-placeholder) .cp__compose-meta:not(:has(.cp__compose-note.is-active, .cp__compose-tags:not(:placeholder-shown))) {
     display: none;
   }
@@ -208,8 +214,8 @@
     color: var(--ink);
   }
   :root:root .comments-panel .cp__row-actions .kb-ibtn.is-active {
-    background: color-mix(in srgb, var(--accent) 25%, transparent);
-    color: var(--accent);
+    background: var(--accent-bg);
+    color: var(--accent-soft);
   }
   /* The words show from 1500px up (IconBtn clips them below that); the row must still hold one line. */
   :root:root .comments-panel .cp__row-actions .kb-ibtn__word {
@@ -260,7 +266,7 @@
   }
   :root:root .versions-panel .vp__toggle button.is-on {
     background: color-mix(in srgb, var(--accent) 25%, transparent);
-    color: var(--accent);
+    color: var(--ink);
     box-shadow: inset 0 -2px 0 var(--accent);
   }
   :root:root .versions-panel .vp__openas-toggle {
@@ -271,8 +277,8 @@
     margin-left: 0;
   }
   :root:root .versions-panel .vp__openas-toggle.is-on {
-    background: color-mix(in srgb, var(--accent) 25%, transparent);
-    color: var(--accent);
+    background: var(--accent-bg);
+    color: var(--accent-soft);
   }
   :root:root .versions-panel .vp__openas-pop {
     position: absolute;

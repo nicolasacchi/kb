@@ -8,7 +8,7 @@ import { useIsMobile } from "../../hooks/useIsMobile";
 import { readerUrl } from "../../lib/breadcrumbs";
 import { branchesUrl, codeBasePath, commitUrl, hotspotsUrl, reviewsUrl } from "../../lib/codeUrl";
 import { effectiveIntelProviders } from "../../lib/diagnostics";
-import { shortSha } from "../../lib/format";
+import { formatCount, shortSha } from "../../lib/format";
 import { fullSearchUrl } from "../../lib/searchLanes";
 import { Icon } from "../iconSet";
 import IconLink from "../IconLink";
@@ -151,7 +151,7 @@ export default function RepoCard({ repo }: RepoCardProps) {
       <div className="kbc-home-card__subhead">
         <HeadChip repoName={repo.name} head={repo.head} />
         <span className="kbc-home-card__counts">
-          {repo.file_count} files · {repo.symbol_count} symbols
+          {formatCount(repo.file_count)} files · {formatCount(repo.symbol_count)} symbols
         </span>
       </div>
 

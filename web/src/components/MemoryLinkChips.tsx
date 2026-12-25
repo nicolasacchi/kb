@@ -21,9 +21,11 @@ import { Icon } from "@kb/ui/icons";
 export default function MemoryLinkChips({
   hit,
   onChanged,
+  tabIndex,
 }: {
   hit: RecallHit;
   onChanged?: () => void;
+  tabIndex?: number;
 }) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -32,6 +34,13 @@ export default function MemoryLinkChips({
   const [draftLinks, setDraftLinks] = useState<string[]>(hit.linked_kbs ?? []);
   const [kbs, setKbs] = useState<KbSummary[] | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  // Closed from the keyboard or by a button of its own, the editor hands the
+  // focus back to the chips; a click elsewhere keeps the focus where it went.
+  const close = () => {
+    setOpen(false);
+    triggerRef.current?.focus();
+  };
 
   // Reset draft to the hit's actual state whenever the popover opens
   // (a stale draft after an external SSE refresh would clobber).
@@ -93,7 +102,7 @@ export default function MemoryLinkChips({
         global: draftGlobal,
         linked_kbs: draftLinks,
       });
-      setOpen(false);
+      close();
       onChanged?.();
     } catch (e) {
       setErr(String(e));
@@ -107,8 +116,10 @@ export default function MemoryLinkChips({
   return (
     <div className="kb-mem__links" ref={rootRef}>
       <button
+        ref={triggerRef}
         type="button"
         className="kb-mem__links-trigger"
+        tabIndex={tabIndex}
         onClick={() => setOpen((o) => !o)}
         aria-expanded={open}
         aria-haspopup="dialog"
@@ -151,10 +162,16 @@ export default function MemoryLinkChips({
           className="kb-mem__links-pop"
           role="dialog"
           aria-label={`edit links for ${hit.title}`}
+          onKeyDown={(e) => {
+            if (e.key !== "Escape") return;
+            e.stopPropagation();
+            close();
+          }}
         >
           <label className="kb-mem__links-row">
             <input
               type="checkbox"
+              autoFocus
               checked={draftGlobal}
               onChange={(e) => setDraftGlobal(e.target.checked)}
             />
@@ -192,7 +209,7 @@ export default function MemoryLinkChips({
           <div className="kb-mem__links-actions">
             <button
               type="button"
-              onClick={() => setOpen(false)}
+              onClick={close}
               disabled={busy}
             >
               cancel

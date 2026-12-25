@@ -343,6 +343,14 @@ export function claimAnnotationBody(c: CommentOut): string {
 /// a wrong dashboard default, not a silent divergence.
 export const ACTIONABLE_STATES: readonly string[] = ["drifted", "aged", "unreasoned"];
 
+/// How many blocks, from the top, may be drawn while others still load. A
+/// block under an unfinished one would be pushed down when that one lands, so
+/// it waits; the unfinished one's place is held by placeholder rows.
+export function settledPrefix(settled: readonly boolean[]): number {
+  const open = settled.indexOf(false);
+  return open === -1 ? settled.length : open;
+}
+
 export interface CommentsDashboardFilters {
   kind: string | null;
   keyword: string | null;

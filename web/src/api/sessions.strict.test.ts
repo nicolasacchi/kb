@@ -1,7 +1,7 @@
 // HUBHOST — fetchSessionStrict: only a 404 is "unknown"; every other failure
 // throws. The shared lenient fetchSession keeps returning null on a 500.
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { SessionFetchError, fetchSession, fetchSessionStrict } from "./sessions";
+import { SessionFetchError, fetchSession, fetchSessionsPage, fetchSessionStrict } from "./sessions";
 
 function stub(status: number, body: unknown = {}) {
   vi.stubGlobal(
@@ -13,6 +13,17 @@ function stub(status: number, body: unknown = {}) {
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+});
+
+describe("fetchSessionsPage", () => {
+  it("a server error is a failure, not an empty list", async () => {
+    stub(503);
+    await expect(fetchSessionsPage()).rejects.toThrow("503");
+  });
+  it("a daemon without the route has no sessions", async () => {
+    stub(404);
+    expect(await fetchSessionsPage()).toEqual({ sessions: [] });
+  });
 });
 
 describe("fetchSessionStrict", () => {

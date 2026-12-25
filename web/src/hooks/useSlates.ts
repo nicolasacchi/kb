@@ -53,6 +53,8 @@ export type UseSlatesResult = {
   attention: number;
   loading: boolean;
   error: string | null;
+  /// Read again now (the error state offers it).
+  retry: () => void;
 };
 
 /// The list + the nav chip read ONE cache entry.
@@ -68,6 +70,7 @@ export function useSlates(): UseSlatesResult {
     attention: useMemo(() => totalAttention(slates), [slates]),
     loading: q.isPending,
     error: q.error ? String(q.error) : null,
+    retry: () => void q.refetch(),
   };
 }
 
@@ -82,9 +85,11 @@ export function useSlatesAttention(): number {
 }
 
 export type SlateBoardResult = {
+  /// The last good answer; it stays while a later read fails.
   board: SlateBoardResponse | undefined;
   loading: boolean;
   error: string | null;
+  retry: () => void;
 };
 
 /// The board itself (`?view=board`). Never budget-truncated — the board
@@ -116,6 +121,7 @@ export function useSlateBoard(
     board: q.data,
     loading: q.isPending,
     error: q.error ? String(q.error) : null,
+    retry: () => void q.refetch(),
   };
 }
 
@@ -168,7 +174,8 @@ export function useInvalidateSlate(slug: string): () => void {
 ///
 /// Refusals (rules matrix "Drop and edit friction (the one rule)"):
 ///   * `slate-taken` (409) — a live take on the same subject. Toasts with a
-///     "post anyway" action that resends with `anyway: true`.
+///     "post anyway" action that resends with `anyway: true`, and says so
+///     through `onForced`: the form that asked is still open with its text.
 ///   * `slate-live-author` (409) — a drop/edit of a live other session's
 ///     now/warn/take/unacknowledged hand. Opens `useConfirm` naming the
 ///     holder, and resends with `anyway: true` on yes.
@@ -189,10 +196,11 @@ export function useSlatePost(
     toastErr: (msg: string, action?: { label: string; onClick: () => void }) => void;
     toastInfo: (msg: string, action?: { label: string; onClick: () => void }) => void;
     onOpenHistory?: () => void;
+    onForced?: (body: SlatePostBody) => void;
   },
 ): SlatePostFn {
   const invalidate = useInvalidateSlate(slug);
-  const { confirm, toastErr, toastInfo, onOpenHistory } = deps;
+  const { confirm, toastErr, toastInfo, onOpenHistory, onForced } = deps;
 
   return useCallback(
     async (body: SlatePostBody, ctx?: SlateActionContext) => {
@@ -252,8 +260,9 @@ export function useSlatePost(
           toastErr(e.title, {
             label: "post anyway",
             onClick: () => {
-              void send({ ...body, anyway: true }).catch((e2) =>
-                toastErr(e2 instanceof SlateApiError ? e2.title : String(e2)),
+              void send({ ...body, anyway: true }).then(
+                () => onForced?.(body),
+                (e2) => toastErr(e2 instanceof SlateApiError ? e2.title : String(e2)),
               );
             },
           });
@@ -264,6 +273,6 @@ export function useSlatePost(
         return null;
       }
     },
-    [slug, invalidate, confirm, toastErr, toastInfo, onOpenHistory],
+    [slug, invalidate, confirm, toastErr, toastInfo, onOpenHistory, onForced],
   );
 }

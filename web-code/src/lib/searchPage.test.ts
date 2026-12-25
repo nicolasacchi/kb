@@ -3,7 +3,8 @@ import type { LaneSection } from "../api/types";
 import { laneRowCount, orderSections } from "./searchLanes";
 import { resolveSearchTarget } from "./searchTargets";
 import { sectionsToRowCounts } from "./omniSearch";
-import { buildPageView, laneCounts, refineSection, splitByGroups } from "./searchPage";
+import { buildPageView, enterCursor, laneCounts, refineSection, splitByGroups } from "./searchPage";
+import { HEADER_ROW } from "./paletteReducer";
 import { parseRefinement } from "./refine";
 
 function filesSection(): LaneSection {
@@ -122,6 +123,28 @@ describe("searchPage — server grouping, client refinement", () => {
     const sessions: LaneSection = { lane: "sessions", truncated: false, results: [] };
     const { view } = buildPageView([sessions, filesSection()], "");
     expect(view.map((v) => v.section.lane)).toEqual(["files", "files", "sessions"]);
+  });
+});
+
+describe("enterCursor", () => {
+  const counts = [
+    { lane: "files", rowCount: 0 },
+    { lane: "symbols", rowCount: 2 },
+    { lane: "text", rowCount: 0 },
+  ];
+
+  it("keeps a chosen row", () => {
+    expect(enterCursor({ section: 1, row: 1 }, counts)).toEqual({ section: 1, row: 1 });
+  });
+
+  it("a header means its lane's first result", () => {
+    expect(enterCursor({ section: 1, row: HEADER_ROW }, counts)).toEqual({ section: 1, row: 0 });
+  });
+
+  it("from the untouched start it skips empty lanes, but never leaves a lane somebody chose", () => {
+    expect(enterCursor({ section: 0, row: HEADER_ROW }, counts)).toEqual({ section: 1, row: 0 });
+    expect(enterCursor({ section: 2, row: HEADER_ROW }, counts)).toBeNull();
+    expect(enterCursor({ section: 0, row: HEADER_ROW }, [])).toBeNull();
   });
 });
 

@@ -7,7 +7,8 @@ const EMPTY: FolderNode[] = [];
 // cache entry (the whole `/folders` response) the move-artifact dialog, the reader and `useFacetCounts` read, so
 // they share one fetch; the SSE bridge (queryClient.ts docsGate) invalidates it on index churn, so the hook
 // carries no subscribe or refetch plumbing (#23). `select` only narrows what this caller sees.
-export function useFolders(kb: string | null | undefined): FolderNode[] {
+// `loading` is also true while the kb itself is not known yet: "no folders" is only said once the daemon said it.
+export function useFoldersState(kb: string | null | undefined): { folders: FolderNode[]; loading: boolean } {
   const q = useQuery({
     queryKey: ["folders", kb] as const,
     enabled: !!kb,
@@ -15,5 +16,5 @@ export function useFolders(kb: string | null | undefined): FolderNode[] {
     staleTime: Infinity,
     select: (r) => r.folders,
   });
-  return q.data ?? EMPTY;
+  return { folders: q.data ?? EMPTY, loading: q.isPending };
 }

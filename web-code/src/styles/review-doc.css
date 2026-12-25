@@ -70,7 +70,7 @@
 .kbc-doc__cli {
   font-family: var(--font-mono);
   font-size: var(--fs-xs);
-  color: var(--ink-faint);
+  color: var(--ink-mute);
   margin-left: auto;
 }
 
@@ -101,7 +101,7 @@
 
 .kbc-doc__none {
   font-size: var(--fs-xs);
-  color: var(--ink-faint);
+  color: var(--ink-mute);
   font-style: italic;
 }
 
@@ -124,7 +124,7 @@
 
 .kbc-doc__omitted-kind {
   margin-left: 0.35rem;
-  color: var(--ink-faint);
+  color: var(--ink-mute);
 }
 
 .kbc-doc__body p,
@@ -297,7 +297,7 @@
 
 .kbc-refcard__scheme {
   font-family: var(--font-mono);
-  color: var(--ink-faint);
+  color: var(--ink-mute);
 }
 
 .kbc-refcard__addr {
@@ -335,7 +335,7 @@
 }
 
 .kbc-refcard__gutter {
-  color: var(--ink-faint);
+  color: var(--ink-mute);
   text-align: right;
   min-width: 3ch;
   user-select: none;
@@ -386,7 +386,7 @@
 
 .kbc-refcards__scheme {
   font-family: var(--font-mono);
-  color: var(--ink-faint);
+  color: var(--ink-mute);
 }
 
 .kbc-refcards__addr {

@@ -1,0 +1,92 @@
+/* components/LibraryPlaceholders.tsx: shapes that hold the Library's room while it loads. They come in after 150 ms,
+ * so a fast answer never flashes them, and then stand still. Sizes follow what they stand for: the card is chrome.css's
+ * 196 px (132 px on a phone, VirtualGrid's PHONE_CARD_H) on VirtualGrid's 280 px column and 14 px gap. */
+.kb-wait {
+  opacity: 0;
+  animation: kb-wait-in 150ms ease-out 150ms forwards;
+}
+@keyframes kb-wait-in {
+  to {
+    opacity: 1;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .kb-wait {
+    animation-duration: 1ms;
+  }
+}
+.kb-wait__bar {
+  box-sizing: border-box;
+  height: 40px;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+}
+.kb-wait__cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 14px;
+}
+.kb-wait__card {
+  height: 196px;
+  border: 1px solid var(--rule);
+  border-radius: 10px;
+  background: var(--bg-card);
+}
+.kb-wait__mast {
+  min-height: 82px;
+}
+.kb-wait__story {
+  display: flex;
+  flex-direction: column;
+  min-height: 480px;
+}
+.kb-wait__line {
+  display: block;
+  flex: none;
+  border-radius: var(--radius-sm);
+  background: var(--rule);
+}
+.kb-wait__line--kicker {
+  width: 180px;
+  max-width: 60%;
+  height: 12px;
+  margin-bottom: 14px;
+}
+.kb-wait__line--lead {
+  width: 80%;
+  height: 28px;
+  margin-bottom: 18px;
+}
+.kb-wait__line--title {
+  width: 85%;
+  height: 18px;
+  margin-bottom: 10px;
+}
+.kb-wait__line--text {
+  width: 65%;
+  height: 12px;
+}
+.kb-wait__features {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 64px 32px;
+  margin-top: 56px;
+}
+.kb-wait__feature {
+  display: block;
+}
+@media (max-width: 860px) {
+  .kb-wait__bar {
+    height: var(--touch-min);
+  }
+  .kb-wait__card {
+    height: 132px;
+  }
+  .kb-wait__mast {
+    min-height: 132px;
+  }
+  .kb-wait__features {
+    grid-template-columns: 1fr;
+  }
+}

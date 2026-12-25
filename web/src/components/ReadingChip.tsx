@@ -17,6 +17,7 @@ export default function ReadingChip({
     return (
       <span
         className="reading-chip reading-chip--done"
+        role="img"
         title="fully read"
         aria-label="fully read"
       >
@@ -27,6 +28,7 @@ export default function ReadingChip({
   return (
     <span
       className={`reading-chip${compact ? " reading-chip--compact" : ""}`}
+      role="img"
       title={`read up to ${pct}%`}
       aria-label={`read up to ${pct}%`}
     >

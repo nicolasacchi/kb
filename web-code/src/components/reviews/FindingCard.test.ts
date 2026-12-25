@@ -117,6 +117,15 @@ describe("findingDiffHref", () => {
     const f = finding({ resolution: { line: 42, line_end: null, orphaned: false, confidence: "exact" } });
     const href = findingDiffHref("myrepo", 7, f);
     expect(href).toContain("line=42");
+    expect(href).toContain("side=new");
+  });
+
+  it("looks on the old side for a line this diff removed", () => {
+    const f = finding({
+      location: { kind: "single", path: "app/models/order.rb", lines: [88], removed: true },
+      resolution: { line: 88, line_end: null, orphaned: false, confidence: "exact" },
+    });
+    expect(findingDiffHref("myrepo", 7, f)).toContain("side=old");
   });
 
   it("appends ?ps= only for a non-latest patchset", () => {
@@ -125,9 +134,14 @@ describe("findingDiffHref", () => {
     expect(findingDiffHref("myrepo", 7, f, "2")).toContain("ps=2");
   });
 
-  it("never emits a finding= param — that's a sibling unit's (U3) upgrade", () => {
-    const href = findingDiffHref("myrepo", 7, finding());
-    expect(href).not.toContain("finding=");
+  it("always names the finding, which is all a whole-file finding has to land on", () => {
+    const f = finding({
+      location: { kind: "whole_file", path: "README.md", lines: null, removed: false },
+      resolution: { line: null, line_end: null, orphaned: false, confidence: "exact" },
+    });
+    const href = findingDiffHref("myrepo", 7, f);
+    expect(href).toContain("finding=f-dedup-race");
+    expect(href).not.toContain("line=");
   });
 });
 

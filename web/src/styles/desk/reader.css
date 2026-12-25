@@ -47,8 +47,8 @@
     color: var(--ink);
   }
   :root:root .kb-ctxbar .kb-ibtn[aria-pressed="true"] {
-    color: var(--accent);
-    background: color-mix(in srgb, var(--accent) 25%, transparent);
+    color: var(--accent-soft);
+    background: var(--accent-bg);
     box-shadow: inset 0 -2px 0 var(--accent);
   }
   :root:root .kb-ctxbar .kb-ibtn:focus-visible {
@@ -94,6 +94,10 @@
   :root:root .kb-ctxbar__menu .kb-menu__item.is-on .kb-menu__icon {
     color: var(--accent);
   }
+  /* On is said by a mark too, not only by the colour. */
+  :root:root .kb-ctxbar__menu .kb-menu__item[aria-checked="true"] .kb-menu__label::after {
+    content: " \2713" / "";
+  }
 
   /* ── The rail: icons, the active word, the dock toggle (DK-READER) ───────
    * `.kb-pinsp__rail` wraps the tab strip, the active tab's word and the toggle (desktop only; the phone
@@ -110,6 +114,18 @@
     flex: 1 1 auto;
     min-width: 0;
     border-bottom: 0;
+  }
+  /* A count that asks for nothing is a quiet number beside the icon: a filled pill (kept for open comments)
+   * lies over the next icon. */
+  :root:root .kb-pinsp__itab-n {
+    position: absolute;
+    top: calc(var(--pad-2) * -1);
+    left: calc(100% - var(--pad-1));
+    font-size: var(--fs-xs);
+    line-height: 1;
+    font-variant-numeric: tabular-nums;
+    color: var(--ink-mute);
+    pointer-events: none;
   }
   :root:root .kb-pinsp__rail-lbl {
     flex: none;
@@ -154,6 +170,40 @@
   :root:root .kb-pinsp--rail .kb-pinsp__dock-toggle {
     order: -1;
   }
+  /* The dock's width is the reader's choice (DockGrip writes the property), never more than half the window. */
+  :root:root .detail--with-inspector,
+  :root:root .detail--with-panel,
+  :root:root .detail--with-versions {
+    grid-template-columns: minmax(0, 1fr) min(var(--kb-dock-w, 360px), 50vw);
+  }
+  :root:root .kb-dock {
+    position: relative;
+  }
+  :root:root .kb-dock__grip {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    width: var(--pad-2);
+    cursor: col-resize;
+    touch-action: none;
+  }
+  :root:root .kb-dock__grip:hover,
+  :root:root .kb-dock__grip[data-dragging] {
+    box-shadow: inset 2px 0 0 var(--accent);
+  }
+  :root:root .kb-dock__grip:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+  :root:root .kb-dock:has(> .kb-pinsp--rail) .kb-dock__grip {
+    display: none;
+  }
+  /* The frame must not take the pointer while the edge is dragged over it. */
+  :root:root .detail:has(.kb-dock__grip[data-dragging]) .detail__frame {
+    pointer-events: none;
+  }
+
   /* The column shrinks to the rail: one control cell plus the strip's own padding and the dock border. */
   :root:root .detail--with-inspector:has(.kb-pinsp--rail),
   :root:root .detail--with-panel:has(.kb-pinsp--rail),
@@ -208,24 +258,35 @@
 
   /* ── The Topics index gets a gutter instead of floating over the artifact (POLISH-WEB) ───────────────────
    * `.kb-toc-spy` (chrome.css) is absolutely positioned inside `.detail__main`, which the iframe fills at
-   * `width: 100%`, so the index always painted over the artifact's right edge. Reserve the room as padding on
+   * `width: 100%`, so the index would paint over the artifact's right edge. Reserve the room as padding on
    * the same box: the frame ends where the index begins. The index keeps its own rules (right: 14px; 168px
-   * wide, or the 18px "Topics" rail once shrunk); this only makes the box around the frame smaller. A two-pane
-   * compare (`.detail__panes`) keeps the old overlay: its halves are too narrow to give a gutter away. Below
-   * 1101px the expanded index also keeps the overlay, because a docked 360px rail would leave the page too
-   * little width; the narrow rail still gets its gutter at every desktop width. */
-  :root:root .detail:not(:has(.detail__panes)) .detail__main:has(> .kb-toc-spy--shrunk) {
-    box-sizing: border-box;
-    padding-right: 38px;
-  }
-}
-
-/* The wide-viewport half of the Topics gutter, a flat block of its own: a nested @media here is valid CSS but
- * is the only nested at-rule in the desk sheets, and the sheets imported after this one (comments, sessions,
- * hub) are not worth betting on how every minifier lowers it. */
-@media (min-width: 1101px) {
-  :root:root .detail:not(:has(.detail__panes)) .detail__main:has(> .kb-toc-spy:not(.kb-toc-spy--shrunk)) {
+   * wide, or the 18px "Topics" rail once shrunk). Whether there is room for the wide one is TocSpy's decision,
+   * from the box's own width, so a narrow window, a wide dock and each half of a compare all get the thin
+   * rail and its gutter; opened there it lies over the page (`--over`) and the page does not move. */
+  :root:root .detail__main:has(> .kb-toc-spy) {
     box-sizing: border-box;
     padding-right: 194px;
+  }
+  :root:root .detail__main:has(> .kb-toc-spy--shrunk),
+  :root:root .detail__main:has(> .kb-toc-spy--over) {
+    padding-right: 38px;
+  }
+  :root:root .kb-toc-spy--over {
+    width: min(280px, calc(100% - var(--pad-4)));
+    padding: var(--pad-2) var(--pad-2) var(--pad-2) var(--pad-3);
+    background: var(--bg-panel);
+    border: 1px solid var(--rule);
+    border-radius: var(--radius-md);
+    box-shadow: var(--shadow);
+    backdrop-filter: none;
+  }
+  :root:root .kb-toc-spy--over .kb-toc-spy__acts {
+    background: var(--bg-panel);
+  }
+  :root:root .kb-toc-spy__item:focus-visible,
+  :root:root .kb-toc-spy__head:focus-visible,
+  :root:root .kb-toc-spy__copy:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
   }
 }

@@ -81,7 +81,7 @@
 }
 .kbc-recipes__cat-needs {
   font-size: var(--fs-xs);
-  color: var(--ink-faint, var(--ink-mute));
+  color: var(--ink-mute);
 }
 .kbc-recipes__run {
   min-width: 0;
@@ -246,11 +246,13 @@
   padding-top: 12px;
 }
 .kbc-recipes__legacy-title {
-  color: var(--ink-mute);
   font-size: var(--fs-title);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
+  margin: 0 0 2px;
+}
+.kbc-recipes__legacy-hint {
   margin: 0 0 12px;
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
 }
 
 /* -- recipe home: intent groups --------------------------------------- */
@@ -274,6 +276,8 @@
 .kbc-recipe-home__card {
   display: flex;
   flex-direction: column;
+  box-sizing: border-box;
+  height: 100%;
   gap: 6px;
   border: 1px solid var(--rule);
   border-radius: var(--radius-md);
@@ -399,7 +403,7 @@
 }
 .kbc-recipe-form__range {
   font-size: var(--fs-xs);
-  color: var(--ink-faint, var(--ink-mute));
+  color: var(--ink-mute);
   margin: 0;
 }
 .kbc-recipe-form__error {
@@ -532,7 +536,7 @@
 }
 .kbc-recipe-census__detail dt {
   min-width: 8em;
-  color: var(--ink-faint, var(--ink-mute));
+  color: var(--ink-mute);
 }
 .kbc-recipe-census__detail dd {
   margin: 0;

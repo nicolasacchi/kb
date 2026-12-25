@@ -43,6 +43,9 @@ export type ZeroHitRecoveryProps = {
   activeKb?: string;
   filters: ZeroHitFilters;
   hasFilters: boolean;
+  /// No embedding model: hybrid and semantic would only be refused, so they are
+  /// neither tried nor offered.
+  noModel?: boolean;
   set: (key: string, value: string | null) => void;
   setMany: (patch: Record<string, string | null>) => void;
 };
@@ -124,6 +127,7 @@ export default function ZeroHitRecovery({
   activeKb,
   filters,
   hasFilters,
+  noModel = false,
   set,
   setMany,
 }: ZeroHitRecoveryProps) {
@@ -133,8 +137,8 @@ export default function ZeroHitRecovery({
     [mode],
   );
 
-  const modeAProbe = useProbe(hasQuery, q, otherModes[0], scope, kb, filters, false);
-  const modeBProbe = useProbe(hasQuery, q, otherModes[1], scope, kb, filters, false);
+  const modeAProbe = useProbe(hasQuery && !(noModel && otherModes[0] !== "keyword"), q, otherModes[0], scope, kb, filters, false);
+  const modeBProbe = useProbe(hasQuery && !(noModel && otherModes[1] !== "keyword"), q, otherModes[1], scope, kb, filters, false);
   const scopeAllProbe = useProbe(
     hasQuery && scope === "one",
     q,
@@ -156,20 +160,20 @@ export default function ZeroHitRecovery({
 
   const chips: ProbeChipDef[] = [];
   if (hasQuery) {
-    chips.push({
-      key: `mode:${otherModes[0]}`,
-      label: otherModes[0],
-      count: modeAProbe.data?.hits.length,
-      loading: modeAProbe.isFetching,
-      onClick: () => set("mode", otherModes[0] === "hybrid" ? null : otherModes[0]),
-    });
-    chips.push({
-      key: `mode:${otherModes[1]}`,
-      label: otherModes[1],
-      count: modeBProbe.data?.hits.length,
-      loading: modeBProbe.isFetching,
-      onClick: () => set("mode", otherModes[1] === "hybrid" ? null : otherModes[1]),
-    });
+    for (const [other, probe] of [
+      [otherModes[0], modeAProbe],
+      [otherModes[1], modeBProbe],
+    ] as const) {
+      // A mode that cannot run here is no way out.
+      if ((noModel && other !== "keyword") || probe.isError) continue;
+      chips.push({
+        key: `mode:${other}`,
+        label: `${other} search`,
+        count: probe.data?.hits.length,
+        loading: probe.isFetching,
+        onClick: () => set("mode", other === "hybrid" ? null : other),
+      });
+    }
     if (scope === "one") {
       chips.push({
         key: "scope:all",
@@ -294,7 +298,7 @@ export default function ZeroHitRecovery({
 
       {hasMuseum && activeKb && (
         <div className="kb-zero__museum">
-          <div className="kb-zero__museum-h">Try instead</div>
+          <h2 className="kb-zero__museum-h">Or look at these</h2>
           {hasExamples && (
             <div className="kb-zero__examples">
               {topTags.map((t) => (
@@ -326,6 +330,7 @@ export default function ZeroHitRecovery({
                   key={d.id}
                   to={artifactHref(activeKb, d.source_relative)}
                   className="kb-zero__deck-card"
+                  title={d.title || undefined}
                 >
                   {d.title || "(untitled)"}
                 </Link>

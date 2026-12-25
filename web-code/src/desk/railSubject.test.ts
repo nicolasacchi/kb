@@ -75,20 +75,20 @@ describe("railSubject — the cascade", () => {
   it("a caret outside every symbol degrades to line-level WITH a caption", () => {
     const s = subjectFor({ path: "order.rb", line: 100, symbols: SYMS, symbolsLoaded: true })!;
     expect(s.kind).toBe("line");
-    expect(s.caption).toBe("caret is outside every symbol — showing line-level");
+    expect(s.caption).toBe("no symbol here");
     expect(subjectLabel(s)).toBe("order.rb:100");
   });
 
   it("a file with no symbols at all says so", () => {
     const s = subjectFor({ path: "data.json", line: 3, symbols: [], symbolsLoaded: true })!;
     expect(s.kind).toBe("line");
-    expect(s.caption).toBe("no symbol data — showing line-level");
+    expect(s.caption).toBe("no symbols in this file");
   });
 
   it("no caret yet, no symbols → file-level with the file-level caption", () => {
     const s = subjectFor({ path: "data.json", line: null, symbols: [], symbolsLoaded: true })!;
     expect(s.kind).toBe("file");
-    expect(s.caption).toBe("no symbol data — showing file-level");
+    expect(s.caption).toBe("no symbols in this file");
   });
 
   it("while the file is still loading, the fallback is UNCAPTIONED — unknown is not empty", () => {

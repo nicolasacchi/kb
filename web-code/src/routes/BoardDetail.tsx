@@ -27,6 +27,7 @@ import type { BoardNode } from "../api/types";
 import { ApiError } from "../api/client";
 import BoardCanvas from "../components/boards/BoardCanvas";
 import BoardThreadPanel from "../components/boards/BoardThreadPanel";
+import LoadFailed from "../components/LoadFailed";
 import PeekPanel from "../components/peek/PeekPanel";
 import { Icon } from "../components/iconSet";
 import { useCommandHandlers, useCommandScope } from "../commands/CommandRoot";
@@ -46,7 +47,7 @@ import {
 } from "../lib/boardsUrl";
 import { codeUrl, mergeCurrentSearch } from "../lib/codeUrl";
 import { toast } from "../lib/toast";
-import { StateCard } from "@kb/ui/StateCard";
+import { LoadingRows } from "@kb/ui/LoadingRows";
 import "../styles/boards.css";
 
 /// How long `p` (play) waits between steps. A visible indicator names it, and
@@ -56,7 +57,7 @@ const AUTOPLAY_MS = 6000;
 
 function refusalMessage(err: unknown): string {
   if (err instanceof ApiError && (err.status === 403 || err.status === 404)) {
-    return `${err.message} — board mutations are LOOPBACK-ONLY; they only work when kb-code is reached at 127.0.0.1.`;
+    return `${err.message}. Boards can be changed only on the machine that runs kb-code (127.0.0.1).`;
   }
   return err instanceof Error ? err.message : String(err);
 }
@@ -245,7 +246,7 @@ export default function BoardDetail() {
         return;
       }
       if (want && !hasContextExpansion(node)) {
-        toast.warn("this card has no context range — its author gave it only a primary range");
+        toast.warn("This card has no lines around it to show.");
         return;
       }
       setExpanded((prev) => {
@@ -268,7 +269,7 @@ export default function BoardDetail() {
       }
       try {
         await apply.mutateAsync({ doc: composed.doc });
-        toast.ok(`pinned ${node.id} — the layout will leave it where it is`);
+        toast.ok(`Pinned ${node.id}. It stays where it is now.`);
       } catch (e) {
         toast.err(refusalMessage(e));
       }
@@ -282,7 +283,7 @@ export default function BoardDetail() {
       const composed = composePin(data, node.id, null);
       try {
         await apply.mutateAsync({ doc: composed.doc });
-        toast.ok(`released ${node.id}'s pin — the layout engine places it again`);
+        toast.ok(`Unpinned ${node.id}. The layout places it again.`);
       } catch (e) {
         toast.err(refusalMessage(e));
       }
@@ -321,7 +322,7 @@ export default function BoardDetail() {
         `[data-kbc-board-node="${CSS.escape(node.id)}"] a[href]`,
       );
       if (el) el.click();
-      else toast.warn(`${node.id} has no honest destination — its address is shown, not linked`);
+      else toast.warn(`${node.id} has no place to open.`);
     },
     "boards.fold": () => focusedId && setFold(focusedId, true),
     "boards.unfold": () => focusedId && setFold(focusedId, false),
@@ -341,7 +342,7 @@ export default function BoardDetail() {
     "boards.accept": () => void acceptThis(),
     "boards.walkthrough": () => {
       if (steps.length === 0) {
-        toast.warn("this board declares no steps — a walkthrough needs a reading order");
+        toast.warn("This board has no steps to walk through.");
         return;
       }
       goToStep(0);
@@ -356,20 +357,28 @@ export default function BoardDetail() {
     "dismiss.mode": () => goToStep(null),
   });
 
-  if (board.isLoading) return <StateCard kind="loading" title="Loading board…" />;
-  if (board.error) {
+  if (board.isLoading) {
     return (
-      <div className="kbc-reader__hint kbc-reader__hint--error" data-kbc-board-error>
-        {(board.error as Error).message}
-      </div>
+      <main className="kbc-boards" id="main">
+        <LoadingRows rows={8} label="Loading the board" />
+      </main>
     );
   }
-  if (!data) return null;
+  if (!data) {
+    return (
+      <main className="kbc-boards" id="main" data-kbc-board-error>
+        <LoadFailed what="this board" error={board.error} onRetry={() => void board.refetch()} />
+      </main>
+    );
+  }
 
   const step = stepIndex !== null ? steps[stepIndex] : null;
 
   return (
-    <div className="kbc-board" data-kbc-board={data.slug}>
+    <main className="kbc-board" id="main" data-kbc-board={data.slug}>
+      {board.error && (
+        <LoadFailed what="this board" error={board.error} onRetry={() => void board.refetch()} stale />
+      )}
       <header className="kbc-board__head">
         <div className="kbc-board__title-row">
           <Link to={boardsHref(repo)} className="kbc-board__back">
@@ -388,14 +397,14 @@ export default function BoardDetail() {
               onClick={() => void acceptThis()}
               disabled={accept.isPending}
               data-kbc-board-accept
-              title="An agent-proposed board is pending until a human accepts it (loopback only)."
+              title="An agent proposed this board. It stays pending until you accept it."
             >
               <Icon.Check /> Accept
             </button>
           )}
           {data.status === "pending" && !loopback && (
             <span className="kbc-board__gate" data-kbc-board-accept-gate>
-              accepting is loopback-only
+              can be accepted only on the machine that runs kb-code
             </span>
           )}
         </div>
@@ -422,7 +431,7 @@ export default function BoardDetail() {
             />
             Live query counts
             <span className="kbc-board__caption">
-              — re-runs every query card on this read (a full search per card)
+              runs the search of every query card again
             </span>
           </label>
           <label>
@@ -435,8 +444,8 @@ export default function BoardDetail() {
               }}
               data-kbc-board-ctx
             />
-            Fetch ± context
-            <span className="kbc-board__caption">— the daemon reads each card's context range</span>
+            Show context
+            <span className="kbc-board__caption">the lines around each card's code</span>
           </label>
           <button type="button" onClick={() => foldAll(true)} data-kbc-board-fold-all>
             Fold all
@@ -451,8 +460,8 @@ export default function BoardDetail() {
             data-kbc-board-walkthrough
             title={
               steps.length === 0
-                ? "this board declares no steps — a walkthrough needs a reading order"
-                : "Walk the board's own reading order"
+                ? "This board has no steps to walk through."
+                : "Go through the cards in the board's own order"
             }
           >
             <Icon.Spark /> {walkthrough ? "Leave walkthrough" : "Walkthrough"}
@@ -482,7 +491,7 @@ export default function BoardDetail() {
           </button>
           {playing && (
             <span data-kbc-board-playing>
-              playing — one step every {AUTOPLAY_MS / 1000}s; any key stops
+              Playing, one step every {AUTOPLAY_MS / 1000}s. Any key stops.
             </span>
           )}
         </div>
@@ -491,20 +500,20 @@ export default function BoardDetail() {
       {sweepOpen && (
         <section className="kbc-board__sweep" data-kbc-board-sweep-panel>
           {sweep.isLoading ? (
-            <p>Sweeping…</p>
+            <p role="status">Checking every card.</p>
           ) : sweep.error ? (
-            <p className="kbc-boards__error">{(sweep.error as Error).message}</p>
+            <LoadFailed what="the drift check" error={sweep.error} onRetry={() => void sweep.refetch()} />
           ) : (
             <ul>
               {(sweep.data?.boards[0]?.nodes ?? []).map((n) => (
                 <li key={n.node} data-kbc-board-sweep-node={n.node}>
-                  {n.node} — {n.state} ({n.reason}) {n.address}
+                  {n.node}: {n.state} ({n.reason}) {n.address}
                   {n.shifted_by ? ` · moved ${n.shifted_by}` : ""}
                   {n.delta ? ` · query ${n.delta > 0 ? "+" : ""}${n.delta}` : ""}
-                  {n.stale_pin ? " · STALE PIN" : ""}
+                  {n.stale_pin ? " · pin out of date" : ""}
                 </li>
               ))}
-              {sweep.data && !sweep.data.boards[0]?.drifted && <li>no drift</li>}
+              {sweep.data && !sweep.data.boards[0]?.drifted && <li>No drift.</li>}
             </ul>
           )}
         </section>
@@ -559,6 +568,6 @@ export default function BoardDetail() {
           onClose={peek.close}
         />
       )}
-    </div>
+    </main>
   );
 }

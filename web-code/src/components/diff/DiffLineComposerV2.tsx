@@ -6,6 +6,7 @@ import {
 } from "../../hooks/useReviewMutationsAdmitted";
 import { INTENT_OPTIONS, intentLabel } from "../../lib/annotations";
 import { SEVERITIES, severityLabel, type FindingSeverity } from "../../lib/diffFindings";
+import { useKeptText } from "../../lib/keptText";
 import type { DiffSide } from "../../lib/reviewComments";
 import { toast } from "../../lib/toast";
 import { useIsMobile } from "../../hooks/useIsMobile";
@@ -35,6 +36,9 @@ export type ComposerMode = "comment" | "finding" | "question";
 export interface DiffLineComposerV2Props {
   side: DiffSide;
   line: number;
+  /// Names the place this text is for (review, path, side, line). What is typed here is kept under it until
+  /// it is sent, so a cancel, a fold or a reload does not lose it.
+  keepKey: string;
   onSubmit: (body: string, intent: string) => Promise<void>;
   /// PRR-U3 (addendum §E) — creates a manual finding at this composer's
   /// line/side. Omitted callers (none in this crate today, but kept
@@ -57,18 +61,19 @@ export interface DiffLineComposerV2Props {
 export default function DiffLineComposerV2({
   side,
   line,
+  keepKey,
   onSubmit,
   onSubmitFinding,
   onDone,
 }: DiffLineComposerV2Props) {
   const [mode, setMode] = useState<ComposerMode>("comment");
-  const [body, setBody] = useState("");
+  const [body, setBody] = useKeptText(`compose:${keepKey}:body`);
   const [intent, setIntent] = useState<AnnotationIntent>("note");
   const [severity, setSeverity] = useState<FindingSeverity>("concern");
-  const [category, setCategory] = useState("");
-  const [title, setTitle] = useState("");
-  const [rationale, setRationale] = useState("");
-  const [recommendation, setRecommendation] = useState("");
+  const [category, setCategory] = useKeptText(`compose:${keepKey}:category`);
+  const [title, setTitle] = useKeptText(`compose:${keepKey}:title`);
+  const [rationale, setRationale] = useKeptText(`compose:${keepKey}:rationale`);
+  const [recommendation, setRecommendation] = useKeptText(`compose:${keepKey}:recommendation`);
   const [busy, setBusy] = useState(false);
   /// V80-F2 — `POST /api/reviews/{id}/findings` (manual finding create) is
   /// one of `review_mutations_gate`'s five graduated families; the
@@ -98,6 +103,7 @@ export default function DiffLineComposerV2({
     setBusy(true);
     try {
       await onSubmit(trimmed, intent);
+      setBody("");
       onDone();
     } catch (e) {
       toast.err(`couldn't save comment: ${e instanceof Error ? e.message : String(e)}`);
@@ -112,6 +118,7 @@ export default function DiffLineComposerV2({
     setBusy(true);
     try {
       await onSubmitFinding({ severity, category, title, rationale, recommendation });
+      for (const clear of [setCategory, setTitle, setRationale, setRecommendation]) clear("");
       onDone();
     } catch (e) {
       toast.err(`couldn't save finding: ${e instanceof Error ? e.message : String(e)}`);
@@ -129,6 +136,7 @@ export default function DiffLineComposerV2({
     setBusy(true);
     try {
       await onSubmit(trimmed, "question");
+      setBody("");
       onDone();
     } catch (e) {
       toast.err(`couldn't ask: ${e instanceof Error ? e.message : String(e)}`);
@@ -148,7 +156,7 @@ export default function DiffLineComposerV2({
       data-kbc-review-composer={`${side}:${line}`}
     >
       <div className="kbc-rcompose__label">
-        {modeLabel} on {side} side — line {line}
+        {modeLabel} on line {line}, {side} side
       </div>
       <div
         className="kbc-rcompose__mode"
@@ -192,9 +200,9 @@ export default function DiffLineComposerV2({
       {mode === "question" ? (
         <>
           <p className="kbc-rcompose__hint" data-kbc-review-composer-question-hint>
-            Posts as a question at line {line} — shows{" "}
-            {isMobile ? "❓" : <Icon.Question className="kbc-rcompose__hint-icon" aria-hidden="true" />} awaiting
-            agent until a claude-authored reply lands.
+            Asks the agent about line {line}. The thread says{" "}
+            <Icon.Question className="kbc-rcompose__hint-icon" aria-hidden="true" /> waiting for the agent until
+            it replies.
           </p>
           <textarea
             className="kbc-rcompose__body"
@@ -227,8 +235,8 @@ export default function DiffLineComposerV2({
       ) : mode === "finding" && showFindingMode ? (
         <>
           <p className="kbc-rcompose__hint" data-kbc-review-composer-finding-hint>
-            Findings are code-anchored — this creates one at line {line}. For a general point, use a
-            comment instead.
+            A finding belongs to a line. This one goes on line {line}. For a general point, write a comment
+            instead.
           </p>
           {!findingWritesAdmitted && (
             <p
@@ -276,7 +284,7 @@ export default function DiffLineComposerV2({
           />
           <textarea
             className="kbc-rcompose__body"
-            placeholder="Rationale — why this matters"
+            placeholder="Why this matters"
             value={rationale}
             onChange={(e) => setRationale(e.target.value)}
             rows={3}

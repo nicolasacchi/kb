@@ -6,6 +6,7 @@ import type { SetSpanOut } from "../api/types";
 import CodeView, { type GotoSel } from "../components/CodeView";
 import EmptyState from "../components/EmptyState";
 import { Icon } from "../components/iconSet";
+import LoadFailed from "../components/LoadFailed";
 import StepperBar from "../components/story/StepperBar";
 import { useFile } from "../hooks/useFile";
 import { useSet } from "../hooks/useSets";
@@ -16,7 +17,7 @@ import { createTourUrlSync } from "../lib/tourUrlSync";
 import { setUrl } from "../lib/setsUrl";
 import { useCommandHandlers, useCommandScope } from "../commands/CommandRoot";
 import { spanLineLabel } from "./SetDetail";
-import { StateCard } from "@kb/ui/StateCard";
+import { LoadingRows } from "@kb/ui/LoadingRows";
 import "../styles/sets.css";
 
 // Phase E4 ("kb-code v2 — The Operable Reader") — tour mode: a guided
@@ -125,24 +126,34 @@ export default function Tour() {
   });
 
   if (set.isLoading) {
-    return <StateCard kind="loading" title="Loading tour…" />;
+    return (
+      <main className="kbc-sets" id="main">
+        <LoadingRows rows={8} label="Loading the tour" />
+      </main>
+    );
   }
-  if (set.error) {
-    return <div className="kbc-reader__hint kbc-reader__hint--error">{(set.error as Error).message}</div>;
+  if (!set.data) {
+    return (
+      <main className="kbc-sets" id="main">
+        <LoadFailed what="this set" error={set.error} onRetry={() => void set.refetch()} />
+      </main>
+    );
   }
   if (spans.length === 0 || !current) {
     return (
-      <EmptyState
-        icon={<Icon.List />}
-        title="Nothing to tour"
-        hint="This reading set has no spans yet."
-        action={{ label: "Back to set", to: setUrl(repo, id) }}
-      />
+      <main className="kbc-sets" id="main">
+        <EmptyState
+          icon={<Icon.List />}
+          title="Nothing to walk through"
+          hint="This reading set is empty."
+          action={{ label: "Back to the set", to: setUrl(repo, id) }}
+        />
+      </main>
     );
   }
 
   return (
-    <div className="kbc-tour" data-kbc-tour>
+    <main className="kbc-tour" id="main" data-kbc-tour>
       <header className="kbc-tour__head">
         <span className="kbc-tour__set-name">{set.data?.name}</span>
         <span className="kbc-tour__path" data-kbc-tour-path>
@@ -168,13 +179,13 @@ export default function Tour() {
 
       <div className="kbc-tour__stage">
         {file.isLoading ? (
-          <StateCard size="inline" kind="loading" title="Loading…" />
+          <LoadingRows rows={12} rowHeight="20px" label="Loading the file" />
         ) : file.error ? (
-          <div className="kbc-reader__hint kbc-reader__hint--error">{(file.error as Error).message}</div>
+          <LoadFailed what="this file" error={file.error} onRetry={() => void file.refetch()} />
         ) : file.data && file.data.encoding === "utf8" ? (
           <CodeView content={file.data.content} spans={file.data.highlights} blobHash={file.data.blob_hash} gotoSel={gotoSel} />
         ) : file.data ? (
-          <div className="kbc-reader__hint">Binary file — preview not supported</div>
+          <div className="kbc-reader__hint">A binary file: nothing to read here.</div>
         ) : null}
       </div>
 
@@ -195,6 +206,6 @@ export default function Tour() {
         sliderAriaLabel="tour step"
         onStep={goToStep}
       />
-    </div>
+    </main>
   );
 }

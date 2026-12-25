@@ -6,6 +6,7 @@ import {
   unpinAnchor,
   type CorkboardEntry,
 } from "../api/client";
+import { toast } from "../lib/toast";
 
 // v0.10 K3 — cross-kb anchor corkboard, live-synced. TQ3: one shared
 // ["anchors"] cache entry across every consumer; the SSE bridge
@@ -67,7 +68,7 @@ export function useAnchors(): UseAnchorsResult {
       } catch (e) {
         // Roll back; consumers fire-and-forget these, so don't rethrow.
         queryClient.setQueryData(KEY, before);
-        console.warn("[anchors] pin failed", e);
+        toast.err(`The anchor was not set: ${e instanceof Error ? e.message : String(e)}`);
       }
     },
     [queryClient],
@@ -84,7 +85,7 @@ export function useAnchors(): UseAnchorsResult {
       } catch (e) {
         // Roll back; consumers fire-and-forget these, so don't rethrow.
         queryClient.setQueryData(KEY, before);
-        console.warn("[anchors] unpin failed", e);
+        toast.err(`The anchor was not removed: ${e instanceof Error ? e.message : String(e)}`);
       }
     },
     [queryClient],

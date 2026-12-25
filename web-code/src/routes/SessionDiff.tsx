@@ -8,6 +8,7 @@ import { formatUnixMillis } from "../lib/format";
 import { readerUrl } from "../lib/breadcrumbs";
 import { commitUrl } from "../lib/codeUrl";
 import { commitFileStat, commitShortSha, totalsSummary } from "../lib/sessionDiff";
+import { LoadingRows } from "@kb/ui/LoadingRows";
 import { StateCard } from "@kb/ui/StateCard";
 import "../styles/provenance.css";
 import "../styles/sets.css";
@@ -27,13 +28,17 @@ export default function SessionDiff() {
   const isMobile = useIsMobile();
 
   if (isLoading) {
-    return <StateCard size="inline" kind="loading" title="Loading session diff…" />;
+    return (
+      <main className="kbc-sessiondiff" id="main">
+        <LoadingRows rows={8} rowHeight="44px" label="Loading the session" />
+      </main>
+    );
   }
   if (isError && isMobile) {
     // PH2-CFIND - a short refusal card; the long explanation sits behind a disclosure so the first screen
     // is not a paragraph that overflows a 360 px column.
     return (
-      <div className="kbc-sessiondiff kbc-sessiondiff--error" data-kbc-sessiondiff-error>
+      <main id="main" className="kbc-sessiondiff kbc-sessiondiff--error" data-kbc-sessiondiff-error>
         <StateCard
           kind="refused"
           title="Session diff is unavailable"
@@ -43,24 +48,24 @@ export default function SessionDiff() {
           <summary>Why</summary>
           <p>
             Session diff is unavailable{error instanceof Error ? `: ${error.message}` : ""}. This view is
-            LOOPBACK-ONLY — it only works when kb-code is reached at 127.0.0.1.
+            LOOPBACK-ONLY: it only works when kb-code is reached at 127.0.0.1.
           </p>
         </details>
-      </div>
+      </main>
     );
   }
   if (isError) {
     return (
-      <div className="kbc-sessiondiff kbc-sessiondiff--error" data-kbc-sessiondiff-error>
+      <main id="main" className="kbc-sessiondiff kbc-sessiondiff--error" data-kbc-sessiondiff-error>
         Session diff is unavailable{error instanceof Error ? `: ${error.message}` : ""}. This view is
-        LOOPBACK-ONLY — it only works when kb-code is reached at 127.0.0.1.
-      </div>
+        LOOPBACK-ONLY: it only works when kb-code is reached at 127.0.0.1.
+      </main>
     );
   }
   if (!data) return null;
 
   return (
-    <div className="kbc-sessiondiff">
+    <main className="kbc-sessiondiff" id="main">
       <PageHeader
         title={isMobile ? (data.display_name ?? "Session diff") : (data.display_name ?? data.session_id)}
         actions={
@@ -76,7 +81,7 @@ export default function SessionDiff() {
       />
       {data.commits_status.status === "degraded" && (
         <div className="kbc-sessiondiff__degraded" data-kbc-sessiondiff-degraded>
-          Commit data degraded — {data.commits_status.reason}
+          Some commits could not be read: {data.commits_status.reason}
         </div>
       )}
       <div className="kbc-sessiondiff__segments">
@@ -155,6 +160,6 @@ export default function SessionDiff() {
           );
         })}
       </div>
-    </div>
+    </main>
   );
 }

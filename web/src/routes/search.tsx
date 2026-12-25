@@ -9,11 +9,18 @@ import { useRovingCursor } from "../hooks/useRovingCursor";
 import { type SearchHit, type SearchMode } from "../api/client";
 import { recordSearch } from "../api/history";
 import { artifactHref } from "../lib/artifactHref";
+import { followCursor } from "../lib/cursorFocus";
 import { useKbs } from "../hooks/useKbs";
-import SearchResultCard from "../components/search/SearchResultCard";
+import SearchResultCard, { type SearchResultCardProps } from "../components/search/SearchResultCard";
 import SearchRail from "../components/search/SearchRail";
 import SearchSortControl from "../components/search/SearchSortControl";
-import { buildSearchClusters, isNoEmbeddingModelError, kbHasNoEmbeddingModel } from "../lib/searchControls";
+import {
+  buildSearchClusters,
+  isNoEmbeddingModelError,
+  kbHasNoEmbeddingModel,
+  searchMode,
+} from "../lib/searchControls";
+import { LoadingRows } from "@kb/ui/LoadingRows";
 import { StateCard } from "@kb/ui/StateCard";
 import SearchViewBar from "../components/search/SearchViewBar";
 import SearchChipBar, { type Chip } from "../components/search/SearchChipBar";
@@ -32,7 +39,6 @@ import {
   type SortDir,
 } from "../lib/searchSort";
 
-const MODES: SearchMode[] = ["hybrid", "keyword", "semantic"];
 const DEFAULT_LIMIT = 50;
 
 function clampLimit(n: number): number {
@@ -64,15 +70,12 @@ function groupByKb(hits: SearchHit[]): { kb: string; hits: SearchHit[] }[] {
 export default function SearchRoute() {
   const { params, set, setMany } = useUrl();
   const loc = useLocation();
-  // X1 — restore window scroll per search URL (query/mode/scope/filters), so
+  // X1 — restore the page's scroll per search URL (query/mode/scope/filters), so
   // returning from a result lands back where you were in the result list.
   useScrollRestoration(loc.pathname + loc.search);
 
   const q = params.get("q") || "";
-  const rawMode = params.get("mode");
-  const mode: SearchMode = MODES.includes(rawMode as SearchMode)
-    ? (rawMode as SearchMode)
-    : "hybrid";
+  const askedMode = params.get("mode");
   const scope = params.get("scope") === "all" ? "all" : "one";
   const category = params.get("category") || "";
   const folder = params.get("folder") || "";
@@ -122,9 +125,12 @@ export default function SearchRoute() {
   // `scope=all` ignores kb on the wire (federated fan-out). K1 — the shared
   // ["kbs"] query (not a private fetch) so the kbs[0] default matches the
   // header pill's resolution and never shifts on a racing fetch order (#23).
-  const { data: kbs = [] } = useKbs();
+  const { data: kbs = [], isPending: kbsPending } = useKbs();
   const activeKb = params.get("kb") || kbs[0]?.name || undefined;
-  const wireKb = scope === "all" ? undefined : activeKb;
+  const mode: SearchMode = searchMode(askedMode, kbHasNoEmbeddingModel(kbs, scope, activeKb));
+  // Which mode is the default depends on the kb's model: with no mode in the
+  // address the search waits for the kb list instead of asking twice.
+  const wireKb = scope === "all" || (kbsPending && !askedMode) ? undefined : activeKb;
   // R0-opt-in (architecture invariant #11) — looked up so the rail's
   // "include session transcripts" toggle can reflect the server's silent
   // default for the active kb, not just the literal `category` param.
@@ -225,6 +231,44 @@ export default function SearchRoute() {
     scrollToIndex: scrollCursorIntoView,
     enabled: flatResults.length > 0,
   });
+  // The results are one tab stop, and the focus follows the cursor inside them.
+  const resultsRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    followCursor(resultsRef.current);
+  }, [cursor.focusedIndex]);
+  const { setFocusedIndex } = cursor;
+  const enterResults = useCallback(() => {
+    const first = resultsRef.current?.querySelector<HTMLElement>(".kb-search-card__link");
+    if (!first) return;
+    setFocusedIndex(0);
+    first.focus();
+  }, [setFocusedIndex]);
+  const stop = Math.max(0, cursor.focusedIndex);
+  const card = (hit: SearchHit, kb: string, index: number, rest: Pick<SearchResultCardProps, "progress" | "showCorpus" | "rank" | "total">) => {
+    const isFocused = cursor.focusedIndex === index;
+    return (
+      <div
+        key={`${kb}:${hit.id}`}
+        ref={(el) => {
+          registerCardEl(index, el);
+        }}
+        className={isFocused ? "kb-search-card--focused" : undefined}
+        role="listitem"
+        data-kb-index={index}
+        data-kb-cursor={isFocused ? "true" : undefined}
+      >
+        <SearchResultCard
+          hit={hit}
+          kb={kb}
+          query={q}
+          scoreMax={scoreMax}
+          mode={mode}
+          tabStop={index === stop}
+          {...rest}
+        />
+      </div>
+    );
+  };
 
   // FS5 — active-filter chips, derived from the same URL the rail reads.
   // Each chip's remove is the inverse of its rail setter; clear-all nulls
@@ -419,17 +463,19 @@ export default function SearchRoute() {
         }
       : {}),
   });
-  const countText =
-    res.loading && hitCount === 0
-      ? browse
-        ? "browsing…"
-        : "searching…"
-      : `${hitCount} ${unit}${hitCount === 1 ? "" : "s"}`;
+  const countText = res.pending
+    ? browse
+      ? "looking…"
+      : "searching…"
+    : `${hitCount} ${unit}${hitCount === 1 ? "" : "s"}`;
+  // A daemon with no knowledge base answers no search.
+  const noKb = scope === "one" && !activeKb && !kbsPending;
 
   return (
     <div className="kb-search">
       {!isMobile && rail}
       <div className="kb-search__main">
+        <h1 className="gallery-sr">Search</h1>
         <div className="kb-search__topbar">
           {isMobile && (
             <button
@@ -450,7 +496,12 @@ export default function SearchRoute() {
               )}
             </button>
           )}
-          <SearchInput value={q} onChange={(next) => set("q", next || null)} phone={isMobile} />
+          <SearchInput
+            value={q}
+            onChange={(next) => set("q", next || null)}
+            onDown={enterResults}
+            phone={isMobile}
+          />
           <SearchSavedBar
             {...(isMobile
               ? {
@@ -477,7 +528,7 @@ export default function SearchRoute() {
             !showResults ? undefined : isMobile ? (
               <span className="kb-search__meta" role="status">
                 <span className="kb-search__count">{countText}</span>
-                {res.cacheHit && <span className="kb-search__cache">cached</span>}
+                {!res.pending && res.cacheHit && <span className="kb-search__cache">cached</span>}
               </span>
             ) : (
               // DKLIBB: the desktop meta line lives in the bar's lead (the page's one `.kb-search__meta`).
@@ -491,13 +542,13 @@ export default function SearchRoute() {
                 )}
                 <span className="kb-search__dot">·</span>
                 <span>{scopeLabel}</span>
-                {res.ms != null && (
+                {!res.pending && res.ms != null && (
                   <>
                     <span className="kb-search__dot">·</span>
                     <span>{res.ms}ms</span>
                   </>
                 )}
-                {res.cacheHit && <span className="kb-search__cache">cached</span>}
+                {!res.pending && res.cacheHit && <span className="kb-search__cache">cached</span>}
               </span>
             )
           }
@@ -522,7 +573,11 @@ export default function SearchRoute() {
             <EmptyState
               icon={<Icon.Search />}
               title="Search the knowledge base"
-              hint="Type a query, or pick a filter to browse. The full page adds search modes, cross-corpus search, filters, sorting, and rich result cards — the Cmd+K popup stays for fast lookups."
+              hint={
+                isMobile
+                  ? "Type what you are looking for, or open the filters to browse."
+                  : "Type what you are looking for, or pick a filter to browse. For a quick jump from any page, press Ctrl+K."
+              }
             />
             {/* item 1.d — zero-hit memory: quiet retry chips for past
                 queries that came back empty, only on this true landing
@@ -531,8 +586,15 @@ export default function SearchRoute() {
             <RecentMisses kb={activeKb} onRetry={(qq) => set("q", qq)} />
           </>
         ) : (
-          <>
-            {res.error ? (
+          <div className="kb-search__results" ref={resultsRef} aria-busy={res.pending}>
+            {noKb ? (
+              <StateCard
+                kind="degraded"
+                title="There is nothing to search"
+                reason="The list of knowledge bases is empty or could not be read."
+                actions={[{ key: "retry", label: "Try again", onClick: () => window.location.reload() }]}
+              />
+            ) : res.error ? (
               refusedNow ? (
                 <StateCard
                   kind="refused"
@@ -548,17 +610,26 @@ export default function SearchRoute() {
                   ]}
                 />
               ) : (
-                <StateCard kind="degraded" title="Search failed" reason={res.error} />
+                <StateCard
+                  kind="degraded"
+                  title="Search failed"
+                  reason={res.error}
+                  actions={[{ key: "retry", label: "Try again", onClick: res.retry }]}
+                />
               )
-            ) : !res.loading && hitCount === 0 ? (
+            ) : hitCount === 0 && res.pending ? (
+              <LoadingRows rows={6} rowHeight="118px" label="Searching" />
+            ) : hitCount === 0 ? (
               <>
                 <StateCard
                   kind="empty"
                   title="No matches"
                   reason={
                     browse
-                      ? "No artifacts match these filters — clear one in the rail, or try one of the ideas below."
-                      : "Widen the query, switch search mode, or clear a filter — or try one of the ideas below."
+                      ? "Nothing here matches all these filters. Clear one, or look at the ideas below."
+                      : hasFilters
+                        ? "Try other words or clear a filter, or look at the ideas below."
+                        : "Try other words, or look at the ideas below."
                   }
                 />
                 {/* item 1 — never-empty search: bounded probe chips for
@@ -587,6 +658,7 @@ export default function SearchRoute() {
                     readTo: readTo ?? undefined,
                   }}
                   hasFilters={hasFilters}
+                  noModel={noModel}
                   set={set}
                   setMany={setMany}
                 />
@@ -597,70 +669,30 @@ export default function SearchRoute() {
                 return (
                   <section key={g.kb} className="kb-search-group">
                     <header className="kb-search-group__h">
-                      <span className="kb-search-group__name">{g.kb}</span>
+                      <h2 className="kb-search-group__name">{g.kb}</h2>
                       <span className="kb-search-group__ct">{g.hits.length}</span>
                     </header>
-                    <div className="kb-search__cards">
-                      {g.hits.map((h, i) => {
-                        const flatIndex = base + i;
-                        const isFocused = cursor.focusedIndex === flatIndex;
-                        return (
-                          <div
-                            key={`${g.kb}:${h.id}`}
-                            ref={el => {
-                              registerCardEl(flatIndex, el);
-                            }}
-                            className={isFocused ? "kb-search-card--focused" : undefined}
-                            role="option"
-                            aria-selected={isFocused}
-                            data-kb-cursor={isFocused ? "true" : undefined}
-                          >
-                            <SearchResultCard
-                              hit={h}
-                              kb={g.kb}
-                              query={q}
-                              scoreMax={scoreMax}
-                              showCorpus
-                              mode={mode}
-                              rank={i + 1}
-                              total={g.hits.length}
-                            />
-                          </div>
-                        );
-                      })}
+                    <div className="kb-search__cards" role="list" aria-label={`Results in ${g.kb}`}>
+                      {g.hits.map((h, i) =>
+                        card(h, g.kb, base + i, { showCorpus: true, rank: i + 1, total: g.hits.length }),
+                      )}
                     </div>
                   </section>
                 );
               })
             ) : activeKb ? (
-              <div className="kb-search__cards">
-                {res.hits.map((h, i) => {
-                  const isFocused = cursor.focusedIndex === i;
-                  return (
-                    <div
-                      key={h.id}
-                      ref={el => {
-                        registerCardEl(i, el);
-                      }}
-                      className={isFocused ? "kb-search-card--focused" : undefined}
-                      role="option"
-                      aria-selected={isFocused}
-                      data-kb-cursor={isFocused ? "true" : undefined}
-                    >
-                      <SearchResultCard
-                        hit={h}
-                        kb={activeKb}
-                        query={q}
-                        scoreMax={scoreMax}
-                        progress={progress.get(h.id)}
-                        mode={mode}
-                        rank={i + 1}
-                        total={res.hits.length}
-                      />
-                    </div>
-                  );
-                })}
-              </div>
+              <>
+                <h2 className="gallery-sr">Results</h2>
+                <div className="kb-search__cards" role="list" aria-label="Results">
+                  {res.hits.map((h, i) =>
+                    card(h, activeKb, i, {
+                      progress: progress.get(h.id),
+                      rank: i + 1,
+                      total: res.hits.length,
+                    }),
+                  )}
+                </div>
+              </>
             ) : null}
 
             {/* lance search has no offset — "show more" re-queries at a
@@ -671,10 +703,10 @@ export default function SearchRoute() {
                 className="kb-search__more"
                 onClick={() => set("limit", String(clampLimit(limit * 2)))}
               >
-                Show more — up to {clampLimit(limit * 2)}
+                Show more (up to {clampLimit(limit * 2)})
               </button>
             )}
-          </>
+          </div>
         )}
       </div>
       {isMobile && (
@@ -704,10 +736,13 @@ export default function SearchRoute() {
 export function SearchInput({
   value,
   onChange,
+  onDown,
   phone = false,
 }: {
   value: string;
   onChange: (next: string) => void;
+  /** Arrow down: the keyboard goes on to the results. */
+  onDown?: () => void;
   /** Phone only: no autofocus over an existing query (it would raise the keyboard on a results page), and the
    *  keyboard's action key reads "search". Desktop takes the focus over a query too and keeps its exact markup. */
   phone?: boolean;
@@ -752,6 +787,17 @@ export function SearchInput({
         placeholder="Search the knowledge base…"
         value={draft}
         onChange={(e) => setDraft(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.nativeEvent.isComposing || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+          if (e.key === "ArrowDown") {
+            e.preventDefault();
+            onDown?.();
+          } else if (e.key === "Enter" && draft !== value) {
+            // Enter asks now, without waiting out the debounce.
+            lastWrittenRef.current = draft;
+            onChangeRef.current(draft);
+          }
+        }}
         aria-label="search query"
         {...(phone ? { enterKeyHint: "search" as const } : {})}
       />

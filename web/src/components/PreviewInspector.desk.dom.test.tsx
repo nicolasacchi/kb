@@ -3,14 +3,15 @@
 // DK-READER - the desktop dock: a six-tab icon rail (the strip keeps exactly six `[data-kb-itab]`), the active
 // tab's word beside it, and a dock toggle OUTSIDE the strip that collapses the dock to an icon rail and
 // persists `kb:inspector-collapsed.detail`. The phone sheet renders none of it.
-import { act } from "react";
+import { act, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render } from "@testing-library/react";
+import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import PreviewInspector from "./PreviewInspector";
 import { LiveTailPortalProvider } from "../context/LiveTailPortalContext";
 import type { DocSummary } from "../api/client";
+import { __resetToasts, peekToasts } from "../lib/toast";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -125,6 +126,74 @@ describe("PreviewInspector desktop dock (DK-READER)", () => {
     expect(onComments).toHaveBeenCalledTimes(1);
     act(() => undefined);
     expect(container.querySelector("aside.kb-pinsp")!.className).not.toContain("kb-pinsp--rail");
+  });
+});
+
+describe("PreviewInspector desktop rail and About", () => {
+  beforeEach(() => stubMedia(false));
+
+  it("is one Tab stop: the arrows move the focus and switch nothing", () => {
+    const { container } = mount();
+    const strip = container.querySelector(".kb-pinsp__icons")!;
+    const tabs = [...strip.querySelectorAll<HTMLElement>('[role="tab"]')];
+    expect(tabs.filter((t) => t.tabIndex === 0)).toEqual([tabs[0]]);
+    tabs[0]!.focus();
+    fireEvent.keyDown(tabs[0]!, { key: "ArrowRight" });
+    expect(document.activeElement).toBe(tabs[1]);
+    expect(tabs[0]!.getAttribute("aria-selected")).toBe("true");
+    fireEvent.keyDown(tabs[1]!, { key: "End" });
+    expect(document.activeElement).toBe(strip.querySelector('[data-kb-act="dock-versions"]'));
+  });
+
+  it("fills the badge for open comments only, and names the count", () => {
+    const { container } = mount({ commentCount: 3 });
+    expect([...container.querySelectorAll(".kb-pinsp__itab-badge")].map((b) => b.getAttribute("data-kb-act"))).toEqual([
+      "comments-badge",
+    ]);
+    expect(container.querySelector('[data-kb-act="dock-comments"]')!.getAttribute("aria-label")).toBe("comments (3)");
+  });
+
+  it("shows each tag once, with its words in the ink and its hue on the border", () => {
+    const { container } = mount({
+      doc: { ...DOC, tags: ["alpha", "beta"], kb_category: "design" },
+      onMetaChange: () => undefined,
+    });
+    expect([...container.querySelectorAll(".kb-pinsp__tagchip-link")].map((a) => a.textContent)).toEqual(["alpha", "beta"]);
+    const text = container.querySelector(".kb-pinsp__body")!.textContent!;
+    expect(text.split("alpha")).toHaveLength(2);
+    const chip = container.querySelector<HTMLElement>(".kb-pinsp__tagchip")!;
+    expect(chip.style.color).toBe("");
+    expect(chip.style.borderColor).not.toBe("");
+  });
+
+  it("a removed tag can be put back", async () => {
+    const saved: unknown[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        if (init?.method !== "PATCH") throw new Error("offline");
+        const body = JSON.parse(String(init.body)) as { tags: string[] };
+        saved.push(body.tags);
+        return new Response(JSON.stringify({ tags: body.tags, kb_category: null }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }),
+    );
+    __resetToasts();
+    // The route owns the document: it takes the patch, as detail.tsx does.
+    function Route() {
+      const [doc, setDoc] = useState<DocSummary>({ ...DOC, tags: ["alpha", "beta"] });
+      return tree({ doc, onMetaChange: (patch) => setDoc((d) => ({ ...d, ...patch })) });
+    }
+    const { container } = render(<Route />);
+    const chips = () => [...container.querySelectorAll(".kb-pinsp__tagchip-link")].map((a) => a.textContent);
+    fireEvent.click(container.querySelector('[aria-label="remove tag alpha"]')!);
+    await waitFor(() => expect(peekToasts()).toHaveLength(1));
+    expect(chips()).toEqual(["beta"]);
+    act(() => peekToasts()[0]!.action!.onClick());
+    await waitFor(() => expect(saved).toEqual([["beta"], ["alpha", "beta"]]));
+    expect(chips()).toEqual(["alpha", "beta"]);
   });
 });
 

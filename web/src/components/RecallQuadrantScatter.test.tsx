@@ -107,6 +107,26 @@ describe("RecallQuadrantScatter", () => {
     expect(screen.getByTestId("recall-quadrant-focus").textContent).toContain("Space Target");
   });
 
+  it("is one tab stop, and the arrows walk the points from left to right", () => {
+    renderScatter([
+      row({ id: "never", title: "Never recalled" }),
+      row({ id: "old", title: "Forty days ago", lastRecalledAt: NOW - 40 * DAY }),
+      row({ id: "new", title: "Yesterday", lastRecalledAt: NOW - DAY }),
+    ]);
+    const stops = () =>
+      screen.getAllByTestId("recall-quadrant-point").filter((p) => p.getAttribute("tabindex") === "0");
+    expect(stops()).toHaveLength(1);
+    const first = stops()[0];
+    expect(first.getAttribute("aria-label")).toContain("Yesterday");
+
+    first.focus();
+    fireEvent.keyDown(first, { key: "ArrowRight" });
+    expect(document.activeElement?.getAttribute("aria-label")).toContain("Forty days ago");
+    expect(stops()).toHaveLength(1);
+    fireEvent.keyDown(document.activeElement!, { key: "End" });
+    expect(document.activeElement?.getAttribute("aria-label")).toContain("Never recalled");
+  });
+
   it("an unrelated key does not activate the point", () => {
     renderScatter([row({ id: "aaaaaaaaaaaa", title: "Untouched" })]);
     const point = screen.getByTestId("recall-quadrant-point");

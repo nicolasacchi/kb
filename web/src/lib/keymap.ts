@@ -50,6 +50,8 @@ export type Scope =
   // sibling nav in the reader, `j`/`k` is the roving cursor in the gallery)
   // and those surfaces are never mounted at the same time as this one.
   | "replay"
+  // The sessions list (`routes/sessions.tsx`), only while a row has the focus.
+  | "sessions"
   // SL4 — the slate board (`routes/slateBoard.tsx`). Its own scope for the
   // same reason `replay` has one: it reuses `j`/`k` (the gallery roving
   // cursor), `m` (marks) and `p` (the reading-list trail), and it is never
@@ -153,6 +155,12 @@ export const REGISTRY: readonly Binding[] = [
   { keys: "w h", scope: "reader", group: "Panes", label: "Focus the left pane", actionId: "panes.focusLeft", when: "routes/detail.tsx — split open" },
   { keys: "w l", scope: "reader", group: "Panes", label: "Focus the right pane", actionId: "panes.focusRight", when: "routes/detail.tsx — split open" },
   { keys: "w o", scope: "reader", group: "Panes", label: "Only — close the second pane and focus the first", actionId: "panes.only", when: "routes/detail.tsx — split open" },
+
+  // Sessions — doc-only: the list's own key handler (`hooks/useRowRoving.ts`)
+  // and the route's Escape own them, on the focused row.
+  { keys: "↑ / ↓", scope: "sessions", group: "Sessions", label: "Move between the sessions of the list", actionId: "sessions.rowMove", when: "hooks/useRowRoving.ts - a row of the list has the focus" },
+  { keys: "Home / End", scope: "sessions", group: "Sessions", label: "Jump to the first / last session shown", actionId: "sessions.rowEnds", when: "hooks/useRowRoving.ts - a row of the list has the focus" },
+  { keys: "Escape", scope: "sessions", group: "Sessions", label: "Close the session's details", actionId: "sessions.closeDetails", when: "routes/sessions.tsx - details open" },
 
   // Replay (W3.R-c) — the session-replay reader's playhead. Doc-only rows
   // (the W2.6a two-layer rule): `routes/replay.tsx` owns a single route-local

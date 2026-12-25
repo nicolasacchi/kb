@@ -153,10 +153,10 @@ export default function GuestsRoute() {
     <div className="kb-guests" data-testid="guests-board">
       <PageHeader
         size="title"
-        title="guests"
+        title="Guests"
         meta={
           <Link to="/sessions" className="kb-guests__back">
-            sessions
+            All sessions
           </Link>
         }
         lede="Agents that are not yours, each with a key. Who holds one, what it can reach, what it did, what left this machine and when it ends."

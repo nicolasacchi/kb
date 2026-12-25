@@ -1,13 +1,14 @@
 import { describe, expect, it } from "vitest";
 import type { DocSummary, EchoOut, ResurfaceItem } from "../api/client";
 import { composePage } from "./broadsheet";
+import { collapsedKey, visitKey } from "./frontpageKeys";
 import {
-  collapsedKey,
   composeFrontPage,
   countNewSince,
   echoAge,
   echoTarget,
   editionLine,
+  folderKicker,
   fleetKbs,
   FLEET_KB_CAP,
   mastheadDate,
@@ -16,7 +17,6 @@ import {
   rotateVisit,
   rowKey,
   showsFrontPage,
-  visitKey,
   type FrontPageGate,
   type FrontRow,
 } from "./frontpage";
@@ -139,6 +139,14 @@ describe("countNewSince", () => {
   it("is a lower bound when every loaded row is new and more exist", () => {
     expect(countNewSince([{ rows, hasMore: true }], 50)).toEqual({ count: 2, exact: false });
     expect(countNewSince([{ rows, hasMore: false }], 50)).toEqual({ count: 2, exact: true });
+  });
+});
+
+describe("folderKicker", () => {
+  it("keeps the last two levels, and says that something is missing", () => {
+    expect(folderKicker("a/b/c/d")).toBe("… / c / d");
+    expect(folderKicker("a/b")).toBe("a / b");
+    expect(folderKicker("")).toBe("");
   });
 });
 

@@ -1,9 +1,10 @@
 import { Link } from "react-router-dom";
 import { tagColor } from "../lib/derive";
 
-// Small monospace pill for a single tag. When `accent` is true,
-// the border + text shift to the tag's color (used for the
-// `accentTag` — the primary / first tag of an artifact).
+// Small monospace pill for a single tag. When `accent` is true, the border
+// takes the tag's color and the text goes to full ink (used for the
+// `accentTag` — the primary / first tag of an artifact). The hue never paints
+// the text: most hues are unreadable on a light surface.
 //
 // v0.22 — when `to` is set the pill renders as a react-router <Link>
 // (a clickable deep-link into a pre-filtered gallery); otherwise it stays
@@ -21,7 +22,7 @@ export default function TagPill({
   const c = tagColor(tag);
   const style = {
     borderColor: accent ? c : "var(--rule)",
-    color: accent ? c : "var(--ink-mute)",
+    color: accent ? "var(--ink)" : "var(--ink-mute)",
   };
   if (to) {
     return (

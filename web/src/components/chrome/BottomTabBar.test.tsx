@@ -75,8 +75,12 @@ describe("BottomTabBar (PH2SHELLA)", () => {
   it("the Inbox badge shows totalOpen and its name carries the count", () => {
     st.inbox = 7;
     const html = render();
-    expect(html).toMatch(/data-testid="tabbar-badge-inbox"[^>]*>.*<span>7<\/span>/);
+    expect(html).toMatch(/data-testid="tabbar-badge-inbox"[^>]*>7</);
     expect(html).toContain('aria-label="Inbox, 7 open"');
+    // Three digits have no room beside the glyph; the name still says the whole number.
+    st.inbox = 128;
+    expect(render()).toMatch(/data-testid="tabbar-badge-inbox"[^>]*>99\+</);
+    expect(render()).toContain('aria-label="Inbox, 128 open"');
     st.inbox = 0;
     expect(render()).not.toContain("tabbar-badge-inbox");
   });

@@ -35,8 +35,13 @@
   padding: var(--pad-3);
   box-sizing: border-box;
 }
+/* A link a finger can hit; the margins keep the header as tight as its text. */
 .kb-dispatch__back {
-  color: var(--ink-mute);
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--touch-min);
+  margin-block: -8px;
+  color: var(--ink);
 }
 .kb-dispatch__h2 {
   margin: 0 0 var(--pad-2);
@@ -130,7 +135,7 @@
 .kb-dispatch__btn--approve {
   border-color: var(--accent);
   background: var(--accent-bg);
-  color: var(--accent);
+  color: var(--accent-soft);
 }
 .kb-dispatch__btn--pause.is-on,
 .kb-dispatch__btn.is-on {
@@ -179,9 +184,10 @@
   border-radius: var(--radius-md);
   background: var(--bg-panel);
 }
+/* Over: an outline instead of a filled card. The text stays readable. */
 .kb-dispatch__need.is-expired {
   border-color: var(--rule);
-  opacity: 0.8;
+  background: transparent;
 }
 .kb-dispatch__left {
   margin-left: auto;
@@ -419,7 +425,8 @@
   font: var(--fs-sm) / 1.4 var(--font-sans);
 }
 .kb-dispatch__rule.is-ended {
-  opacity: 0.7;
+  background: transparent;
+  color: var(--ink-mute);
 }
 .kb-dispatch__rule-pattern {
   font: var(--fs-sm) / 1.4 var(--font-mono);

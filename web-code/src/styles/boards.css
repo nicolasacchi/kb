@@ -43,6 +43,35 @@
   font-size: var(--fs-sm);
 }
 
+.kbc-boards__controls label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--pad-2);
+}
+.kbc-boards__controls select,
+.kbc-boards__controls button {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--pad-1);
+  background: var(--bg-card);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sm);
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--fs-sm);
+  padding: 5px 10px;
+  cursor: pointer;
+}
+.kbc-board__controls label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--pad-1);
+}
+.kbc-boards__controls select:hover,
+.kbc-boards__controls button:hover {
+  border-color: var(--rule-hi);
+}
+
 .kbc-boards__list {
   list-style: none;
   margin: 0;
@@ -96,7 +125,7 @@
 }
 
 .kbc-boards__status--archived {
-  opacity: 0.7;
+  border-style: dashed;
 }
 
 .kbc-boards__sweep,
@@ -106,10 +135,6 @@
   padding: 0.5rem 0.75rem;
   background: var(--bg-card-hi);
   font-size: var(--fs-sm);
-}
-
-.kbc-boards__error {
-  color: var(--danger);
 }
 
 .kbc-boards__legacy {

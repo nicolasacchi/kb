@@ -17,11 +17,20 @@ import {
   nextGutterMode,
   parseRubySignatureParams,
   parseYardParams,
+  settledPrefix,
   sortStatesForDashboard,
   yardSignatureDisagreement,
 } from "./comments";
 
 const NONE_STATE: CommentState = { state: "none" };
+
+describe("settledPrefix", () => {
+  it("draws nothing under a block that still loads", () => {
+    expect(settledPrefix([false, true, true])).toBe(0);
+    expect(settledPrefix([true, false, true])).toBe(1);
+    expect(settledPrefix([true, true, true])).toBe(3);
+  });
+});
 
 function comment(overrides: Partial<CommentOut> = {}): CommentOut {
   return {

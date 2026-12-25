@@ -5,13 +5,15 @@
   margin: 0 auto;
   padding: 32px 16px 64px;
 }
-.kbc-todos__trunc {
-  margin-bottom: 12px;
-  padding: 8px 12px;
-  background: color-mix(in srgb, var(--warn) 14%, var(--bg-card));
-  border: 1px solid var(--warn);
-  border-radius: var(--radius-sm);
-  color: var(--ink);
+.kbc-todos__hint {
+  margin: 0 0 16px;
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+}
+/* A long list is normal here, so its caption is a caption, not a warning. */
+.kbc-todos__caption {
+  margin: 0 0 8px;
+  color: var(--ink-mute);
   font-size: var(--fs-sm);
 }
 .kbc-todos__filters {
@@ -88,13 +90,10 @@
   font-size: var(--fs-sm);
   padding: 7px 10px;
 }
-.kbc-todos__muted {
-  color: var(--ink-mute);
-  font-size: var(--fs-sm);
-}
-.kbc-todos__error {
-  color: var(--red);
-  font-size: var(--fs-sm);
+.kbc-todos__search:focus-visible,
+.kbc-todos__item:focus-visible,
+.kbc-todos__group-head:focus-visible {
+  outline-offset: -2px;
 }
 .kbc-todos__groups {
   display: flex;

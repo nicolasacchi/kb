@@ -104,6 +104,7 @@ const CONTROLS: readonly (readonly string[])[] = [
   [".slate-now__act", ".slate-now__act--primary"],
   [".slate-now__act", ".slate-now__act--cell", ".slate-now__act--primary"],
   [".kb-rsv__btn", ".kb-rsv__btn--primary"],
+  [".inbox-answer__btn", ".inbox-answer__btn--send"],
   [".slates-row__attention"],
   [".slates-row__foryou"],
   [".slate-card__to", ".is-you"],

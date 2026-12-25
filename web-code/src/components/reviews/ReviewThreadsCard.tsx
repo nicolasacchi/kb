@@ -15,6 +15,7 @@ import GithubDiffCard from "./GithubDiffCard";
 import PromoteToFinding from "./PromoteToFinding";
 import { reviewDiffHref } from "./ReviewHeader";
 import { rungForMouse, type RampRung, type RampTarget } from "../../nav/ramp";
+import { LoadingRows } from "@kb/ui/LoadingRows";
 import { StateCard } from "@kb/ui/StateCard";
 
 export type ThreadFilter = "all" | "open" | "resolved" | "orphaned" | "github" | QuestionFilterKey;
@@ -115,8 +116,8 @@ const FILTERS: { key: ThreadFilter; label: string }[] = [
   { key: "open", label: "Open" },
   { key: "resolved", label: "Resolved" },
   { key: "orphaned", label: "Orphaned" },
-  { key: "awaiting-agent", label: "❓ awaiting agent" },
-  { key: "awaiting-you", label: "❓ awaiting you" },
+  { key: "awaiting-agent", label: "For the agent" },
+  { key: "awaiting-you", label: "For you" },
   { key: "github", label: "GitHub" },
 ];
 
@@ -294,12 +295,14 @@ export default function ReviewThreadsCard({
                 data-kbc-review-ann={c.id}
               >
                 <strong>{c.intent}</strong>
+                {c.resolved && " · resolved"}
                 {qstate && (
                   <span
                     className={`kbc-rthreads__qstate kbc-rthreads__qstate--${qstate}`}
                     data-kbc-question-state={qstate}
                   >
-                    {qstate === "awaiting-agent" ? "❓ awaiting agent" : "❓ awaiting you"}
+                    <Icon.Question aria-hidden="true" />
+                    {qstate === "awaiting-agent" ? "waiting for the agent" : "waiting for you"}
                   </span>
                 )}
                 {c.resolution.orphaned && c.resolution.original
@@ -417,7 +420,7 @@ export default function ReviewThreadsCard({
           </button>
         ))}
       </div>
-      <div className="kbc-rthreads__awaiting" role="group" aria-label="awaiting / GitHub">
+      <div className="kbc-rthreads__awaiting" role="group" aria-label="whose turn it is, and GitHub">
         {AWAITING_FILTERS.map((f) => (
           <button
             key={f.key}
@@ -427,6 +430,7 @@ export default function ReviewThreadsCard({
             onClick={() => setFilter(f.key)}
             data-kbc-review-threads-filter={f.key}
           >
+            {f.key !== "github" && <Icon.Question aria-hidden="true" />}
             {f.label}
             {f.key === "github" ? ` (${githubThreads.length})` : ""}
           </button>
@@ -469,6 +473,17 @@ export default function ReviewThreadsCard({
   return (
     <section className="kbc-review__card" data-kbc-review-annotations data-kbc-review-threads>
       {isMobile && filterControl}
+      {/* Room for the list while it loads, so what is below it does not jump down when it arrives. */}
+      {findingsQ.isLoading && <LoadingRows rows={3} rowHeight="88px" label="Loading findings" />}
+      {findingsQ.isError && (
+        <StateCard
+          size="inline"
+          kind="degraded"
+          title="The findings did not load"
+          reason={(findingsQ.error as Error).message}
+          actions={[{ label: "Try again", key: "retry-findings", onClick: () => void findingsQ.refetch() }]}
+        />
+      )}
       {findingTotal > 0 && (
         <div className="kbc-review__findings" data-kbc-review-findings>
           <h2 className="kbc-review__card-title">
@@ -504,7 +519,7 @@ export default function ReviewThreadsCard({
       {!isMobile && threadFilters}
       {filter === "github" ? (
         githubQ.isLoading ? (
-          <StateCard size="inline" kind="loading" title="Loading…" />
+          <LoadingRows rows={3} rowHeight="44px" label="Loading GitHub threads" />
         ) : githubThreads.length === 0 ? (
           <p className="kbc-review__card-empty" data-kbc-review-threads-github-empty>
             {prNumber == null ? "This review isn't bound to a PR." : "No GitHub threads."}
@@ -539,10 +554,18 @@ export default function ReviewThreadsCard({
           ))
         )
       ) : q.isLoading ? (
-        <StateCard size="inline" kind="loading" title="Loading…" />
+        <LoadingRows rows={4} rowHeight="44px" label="Loading threads" />
+      ) : q.isError ? (
+        <StateCard
+          size="inline"
+          kind="degraded"
+          title="The threads did not load"
+          reason={(q.error as Error).message}
+          actions={[{ label: "Try again", key: "retry-threads", onClick: () => void q.refetch() }]}
+        />
       ) : groups.length === 0 ? (
         <p className="kbc-review__card-empty">
-          {filter === "all" ? "No threads on this change set." : `No ${filter} threads.`}
+          {filter === "all" ? "Nobody has commented on this review yet." : "No threads match this filter."}
         </p>
       ) : (
         <>

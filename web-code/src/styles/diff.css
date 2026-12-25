@@ -249,6 +249,14 @@
   cursor: default;
 }
 
+/* Threads that belong to no row of the diff, above it. */
+.kbc-rthread-file__where {
+  padding: var(--pad-1) 14px;
+  color: var(--ink-mute);
+  font-family: var(--font-sans);
+  font-size: var(--fs-sm);
+}
+
 .kbc-rthread {
   padding: var(--pad-2) 14px;
   background: var(--bg-card);
@@ -256,10 +264,6 @@
   border-bottom: 1px solid var(--rule);
   font-family: var(--font-sans);
   font-size: var(--fs-md);
-}
-
-.kbc-rthread--resolved {
-  opacity: 0.85;
 }
 
 .kbc-rthread--orphaned {
@@ -483,7 +487,7 @@
   word-break: break-all;
 }
 .kbc-sugdiff__line--eq {
-  opacity: 0.55;
+  color: var(--ink-mute);
 }
 .kbc-sugdiff__line--old {
   background: var(--diff-del-bg);
@@ -710,7 +714,8 @@
   /* V80-F2 — the chip stays VISIBLE when review-mutation writes are not
      admitted (see `useReviewMutationsAdmitted`'s doc: never hide, only
      disable-with-reason); this is the visual affordance for that. */
-  opacity: 0.5;
+  border-style: dashed;
+  background: transparent;
   cursor: default;
 }
 
@@ -896,21 +901,31 @@ span.kbc-diff__diag-chip {
  * shared class across stylesheets) since the two host elements sit in
  * different flex contexts. ── */
 
+/* The words are plain ink; the hue is on the mark and the edge, where a pale ground cannot wash it out. */
 .kbc-rthread__qstate {
   display: inline-flex;
   align-items: center;
+  gap: var(--pad-1);
   font-size: var(--fs-sm);
   font-weight: 600;
   padding: 1px 8px;
+  border: 1px solid var(--rule);
   border-radius: 999px;
+  color: var(--ink);
 }
 
 .kbc-rthread__qstate--awaiting-agent {
+  border-color: var(--warn);
+}
+
+.kbc-rthread__qstate--awaiting-agent svg {
   color: var(--warn);
-  background: color-mix(in srgb, var(--warn) 14%, transparent);
 }
 
 .kbc-rthread__qstate--awaiting-you {
+  border-color: var(--blue);
+}
+
+.kbc-rthread__qstate--awaiting-you svg {
   color: var(--blue);
-  background: color-mix(in srgb, var(--blue) 14%, transparent);
 }

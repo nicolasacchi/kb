@@ -20,7 +20,6 @@ test.describe("memory rows (OL R3)", () => {
     const row = page.getByTestId("memory-item").first();
     await expect(row).toBeVisible({ timeout: 10_000 });
 
-    await expect(row.getByTestId("memory-meta")).toContainText("recalls");
     await expect(row.getByTestId("memory-meta")).toContainText("salience");
 
     const more = row.getByRole("button", { name: "more actions" });

@@ -4,6 +4,7 @@ import { ApiError, type SetSpanInput } from "../api/client";
 import type { SetSpanOut } from "../api/types";
 import EmptyState from "../components/EmptyState";
 import { Icon } from "../components/iconSet";
+import LoadFailed from "../components/LoadFailed";
 import { useConfirm } from "../components/ConfirmProvider";
 import { useDocLens } from "../hooks/useDocLens";
 import { useAppendSetSpan, useDeleteSet, useFromDocSet, usePatchSet, useSet } from "../hooks/useSets";
@@ -11,7 +12,7 @@ import { codeUrl } from "../lib/codeUrl";
 import { shortSha } from "../lib/format";
 import { setsUrl, setUrl, tourUrl } from "../lib/setsUrl";
 import { toast } from "../lib/toast";
-import { StateCard } from "@kb/ui/StateCard";
+import { LoadingRows } from "@kb/ui/LoadingRows";
 import "../styles/sets.css";
 
 /// Repo-relative "path:start-end" label for one span — used both for the
@@ -83,12 +84,19 @@ export default function SetDetail() {
   }, [set.data?.id]);
 
   if (set.isLoading) {
-    return <StateCard kind="loading" title="Loading set…" />;
+    return (
+      <main className="kbc-sets" id="main">
+        <LoadingRows rows={8} label="Loading the reading set" />
+      </main>
+    );
   }
-  if (set.error) {
-    return <div className="kbc-reader__hint kbc-reader__hint--error">{(set.error as Error).message}</div>;
+  if (!set.data) {
+    return (
+      <main className="kbc-sets" id="main">
+        <LoadFailed what="this reading set" error={set.error} onRetry={() => void set.refetch()} />
+      </main>
+    );
   }
-  if (!set.data) return null;
 
   // (reconciled: M18/R14) — `null` on EITHER side means "unknown", never
   // "changed": comparing `null !== null` would already be `false` (no
@@ -111,7 +119,7 @@ export default function SetDetail() {
     } catch (e) {
       if (e instanceof ApiError && e.status === 403) {
         toast.err(
-          "Re-materializing a reading set is LOOPBACK-ONLY — it only works when kb-code is reached at 127.0.0.1.",
+          "A reading set can be made again only on the machine that runs kb-code (127.0.0.1).",
         );
       } else {
         toast.err(`couldn't re-materialize: ${e instanceof Error ? e.message : String(e)}`);
@@ -189,7 +197,10 @@ export default function SetDetail() {
   }
 
   return (
-    <div className="kbc-sets" id="main">
+    <main className="kbc-sets" id="main">
+      {set.error && (
+        <LoadFailed what="this reading set" error={set.error} onRetry={() => void set.refetch()} stale />
+      )}
       <header className="kbc-sets__detail-head">
         <div className="kbc-sets__detail-head-main">
           {renaming ? (
@@ -259,14 +270,14 @@ export default function SetDetail() {
 
       {changed && (
         <div className="kbc-sets__stale-banner" data-kbc-set-stale-banner>
-          This set's source doc has changed since it was materialized.
+          The document this set was made from has changed since.
           <button
             type="button"
             onClick={() => void rematerialize()}
             disabled={fromDoc.isPending}
             data-kbc-set-rematerialize
           >
-            {fromDoc.isPending ? "Re-materializing…" : "Re-materialize as new set"}
+            {fromDoc.isPending ? "Making a new set…" : "Make a new set from it"}
           </button>
         </div>
       )}
@@ -274,8 +285,8 @@ export default function SetDetail() {
       {spans.length === 0 ? (
         <EmptyState
           icon={<Icon.List />}
-          title="No spans yet"
-          hint="Add a file/range below to start this reading set."
+          title="This set is empty"
+          hint="Add the first file or passage below."
         />
       ) : (
         <ol className="kbc-sets__spans" data-kbc-set-spans>
@@ -341,7 +352,7 @@ export default function SetDetail() {
       )}
 
       <form className="kbc-sets__add-span" onSubmit={(e) => void addSpan(e)} data-kbc-set-add-span-form>
-        <h2 className="kbc-sets__add-span-title">Add span</h2>
+        <h2 className="kbc-sets__add-span-title">Add a file or passage</h2>
         <div className="kbc-sets__add-span-row">
           <input
             type="text"
@@ -379,9 +390,9 @@ export default function SetDetail() {
           data-kbc-set-add-note
         />
         <button type="submit" disabled={!newPath.trim() || appendSpan.isPending} data-kbc-set-add-submit>
-          {appendSpan.isPending ? "Adding…" : "Add span"}
+          {appendSpan.isPending ? "Adding…" : "Add"}
         </button>
       </form>
-    </div>
+    </main>
   );
 }
