@@ -10124,21 +10124,62 @@ pub async fn beat(State(state): State<Arc<KbHandles>>, Json(body): Json<BeatBody
         crate::terminal::events::emit_row_changed(&state, &term);
     }
 
+    // Whose turn is over decides when a message marked "send when done" goes.
+    // Only a session in a terminal can have one; its claim counts too, since
+    // the terminal may be bound a moment after this beat.
+    let ending = if had_term_claim || outcome.row.term.is_some() {
+        // Background shells do not count: a dev server never ends.
+        let helpers = outcome.row.background.is_some_and(|b| b.agent > 0);
+        state
+            .terminals
+            .when_done
+            .beat(&outcome.row.session_id, &body.event, at_unix, helpers)
+    } else {
+        None
+    };
+
+    // A new question takes one more key that is no text. A `prompt` beat says
+    // nothing of the input line: in omp a wake or a claimed message sends one
+    // too, over a half typed text.
+    if body.event == "blocked" {
+        if let Some(term) = state
+            .live_registry
+            .term_for_session(&outcome.row.session_id, now_unix)
+        {
+            state.terminals.operator_input.asked(&term);
+        }
+    }
+
     // kbt2 DISP23: a `prompt` or `turn_end` beat reaches the dispatch
     // delivery service, response-neutral and a no-op until the service has
     // been built. `on_beat` runs BEFORE `on_turn_end`, so the beat that
-    // delivers a held message does not also mark it seen.
-    if matches!(body.event.as_str(), "prompt" | "turn_end") {
-        if let Some(svc) = state.dispatch_start.current() {
-            let sid = outcome.row.session_id.clone();
-            let turn_end = body.event == "turn_end";
-            tokio::spawn(async move {
-                svc.on_beat(&sid).await;
-                if turn_end {
-                    svc.on_turn_end(&sid).await;
+    // delivers a held message does not also mark it seen. The operator's own
+    // marked messages come after dispatch: what it delivers now starts the
+    // next turn, and the two never type into one terminal at the same time.
+    let svc = matches!(body.event.as_str(), "prompt" | "turn_end")
+        .then(|| state.dispatch_start.current())
+        .flatten();
+    if let Some(svc) = svc {
+        let sid = outcome.row.session_id.clone();
+        let turn_end = body.event == "turn_end";
+        let state = state.clone();
+        tokio::spawn(async move {
+            svc.on_beat(&sid).await;
+            if turn_end {
+                let done = svc.on_turn_end(&sid).await;
+                let taken = done
+                    .iter()
+                    .any(|(_, o)| *o == crate::dispatch_delivery::SubmitOutcome::Delivered);
+                if let Some(turn) = ending {
+                    state.terminals.when_done.turn_over(&sid, turn, taken);
                 }
-            });
-        }
+            }
+        });
+    } else if let Some(turn) = ending {
+        state
+            .terminals
+            .when_done
+            .turn_over(&outcome.row.session_id, turn, false);
     }
 
     if body.event == "end" {
@@ -14233,6 +14274,7 @@ mod evidence_wire_tests {
             first_push_after_edit_seq: None,
             unnamed_edits: vec!["render.rs".into()],
             unnamed_edits_total: 1,
+            pulls: Vec::new(),
         }
     }
 

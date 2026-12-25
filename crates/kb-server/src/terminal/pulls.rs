@@ -77,10 +77,13 @@ fn in_order(parts: &[String], of: &HashMap<String, Vec<OpenedPull>>) -> Vec<Term
     pulls.split_off(pulls.len().saturating_sub(MAX_PER_SESSION))
 }
 
+/// A session and what its capture says it opened.
+type Opened = (String, Vec<OpenedPull>);
+
 /// What each capture in `ids` says its part of a session opened.
 async fn opened(state: &Arc<KbHandles>, ids: Vec<String>) -> HashMap<String, Vec<OpenedPull>> {
     let ids = &ids;
-    let mut futs: Vec<CorpusFut<'_, Vec<(String, Vec<OpenedPull>)>>> = Vec::new();
+    let mut futs: Vec<CorpusFut<'_, Vec<Opened>>> = Vec::new();
     for (kb, ctx) in state.session_kbs() {
         futs.push(Box::pin(async move {
             let rows = ctx

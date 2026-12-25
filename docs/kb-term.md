@@ -1988,10 +1988,66 @@ up to 8192 bytes, 100 items per project). Add, edit, reorder, delete, mark done.
 bracketed paste off a line break could press Enter, so the text is flattened) and
 then marks it done; it is disabled while the bound session is blocked, and beside
 a terminal that is dead or stale, with Resend's own sentence. Nothing is
-ever sent on its own and the daemon never writes a queued prompt to a terminal.
+ever sent on its own but what you marked **Send when done**
+([below](#send-when-done)).
 Emptying a project's queue removes its ledger file, so the revision restarts at
 0: clients treat any revision change as a reload, and a stale write is answered
 412 with the current `rev`.
+
+### Send when done
+
+While the agent works there is one more choice beside **Send**: a clock, *Send when
+done*. The message then waits in the daemon and goes into that terminal by itself
+when the agent has finished its turn, also with every page closed and the phone
+locked. The choice is there in the message field of a conversation, of the phone and
+of the To review page, and on the entries of the prompt queue. When the agent is free
+it is not offered: Send does the same.
+
+- **Only that.** kb sends by itself nothing but a message you wrote and marked: once,
+  at the end of a turn, into the terminal and the session you marked it for.
+- **Where it shows.** Over the terminal, or above the message field: its first words,
+  what it waits for, **Send now** and **Cancel**. It is an entry of the project's
+  prompt queue (the terminal's folder names the project), so every device shows it and
+  can cancel it. The terminal's row on the Terminals page says how many there are.
+- **The end of a turn** is taken as one after 3 s without a new sign of work. While the
+  agent's own helpers (background agents) still work it is not done, and the message
+  waits for the turn in which it hears from them. A background shell does not count. In
+  omp a session that was started before this version may still count a helper that is
+  done: Send now goes all the same.
+- **It waits on** while the agent asks something, for 20 s after somebody typed in the
+  terminal, and while no session is linked or the terminal does not answer. The reason
+  is shown.
+- **It never goes into another text.** When something was typed into the terminal and no
+  Enter came after it, it waits until one comes, also when the text was erased again:
+  kb keeps only that something was typed, never what. The Enter that answers a question
+  does not count when a text stood there before the question. It
+  waits as well while a message of another agent (dispatch) stands in the input line,
+  and dispatch leaves the terminal alone while yours goes in. Not seen is what you type
+  in a terminal of the host that is attached to it (`kb-term attach`).
+- **Send now** does not wait for the end of the turn, nor for helpers, nor for a line
+  that was begun more than 20 s ago: look at the input line first. Every other check
+  stays, and it goes behind no message that may still stand in the line.
+- **Several** go in the order they were marked, one at each end of a turn. After an omp
+  command that starts no turn (`/compact` and the like) the next one goes 20 s later;
+  omp keeps it until the compaction is done.
+- **After Esc** the message waits. Claude tells nobody that a turn ended that way, so
+  it goes at the end of the next one, or with Send now.
+- **It ends unsent**, with the reason, when the terminal closes or is paused, the
+  machine restarts, another session is in the terminal (also after `/clear` or `/new`),
+  the session ends, or after 24 hours. The text stays in the prompt queue, and the To
+  review page lists it. A terminal that is reopened does not take it up again. The
+  automatic pause leaves a terminal alone while a message waits for it.
+- **Never twice.** kb saves that a message goes out before it writes it. When the
+  daemon stops at that moment, or the terminal gives no clear answer, it reads "May
+  have been sent": look in the terminal and say which it was. When the text is in the
+  input line and its Enter was refused, it says that. Neither is tried again, and
+  nothing goes behind it until you have decided.
+- **After a restart** of the daemon the messages still wait. What the agent did
+  meanwhile was not heard, so they go after the next end of a turn, or with Send now.
+- **What cannot wait:** a text that starts with `@`, a `/` command that may open a menu
+  (the list is `PLAIN_COMMANDS`, as for *Send to several*), and one over 8192 bytes.
+- An older daemon refuses a queue file that holds such a message and leaves it alone;
+  it can read it again once no entry is marked.
 
 ### Unsent text
 

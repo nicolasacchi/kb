@@ -1,7 +1,8 @@
 // PQUI — the Now tab's prompt queue: the project's saved to-do prompts, kept by
 // the daemon (so every device sees the same list). Add, edit, reorder, delete,
 // mark done, and Send = paste into THIS terminal WITHOUT Enter, then mark done.
-// Nothing here ever presses Enter and nothing sends on its own. Every prompt is
+// Nothing here ever presses Enter. While the agent works an entry can be marked
+// "Send when done": then the daemon sends it, once (`prompts/whenDone.ts`). Every prompt is
 // a text node (no raw-HTML injection API) and its text never reaches a URL, a
 // log line or a toast. The export name and `data-testid="now-queue"` /
 // `data-seam="pqui"` are the place RAILNOW reserved in the Now column.
@@ -10,11 +11,14 @@ import { useState, type ReactElement } from "react";
 import { StateCard } from "@kb/ui/StateCard";
 import { useConfirm } from "../../../components/ConfirmProvider";
 import { usePhonePanel } from "../../../hooks/useIsMobile";
+import { useLiveSessions } from "../../../hooks/useLiveSessions";
 import type { Drive } from "../../phone/driveApi";
 import { PromptsApiError, type PromptItem } from "../../prompts/promptsApi";
 import { byteLength, COUNT_NEAR_BYTES, MAX_PROMPT_BYTES, moveTarget, splitItems, textOk } from "../../prompts/promptsModel";
 import { FLATTENED_CAPTION, MARK_FAILED_CAPTION, sendPrompt } from "../../prompts/sendPrompt";
 import { usePromptActions, useTermPrompts } from "../../prompts/usePrompts";
+import { WHEN_DONE_LABEL, WHEN_DONE_TITLE, cannotWait, inTurn } from "../../prompts/whenDone";
+import { WhenDoneMark } from "../../prompts/WhenDoneBar";
 import { useDraft, useSending } from "../../drafts";
 import { useTermProject } from "../../useTermProject";
 import { useTermRail } from "../context";
@@ -59,6 +63,9 @@ function Queue({ project }: { project: string }): ReactElement {
   // The same gate, and the same sentence, as the Conversation tab's resend: Send needs a terminal that is
   // running (not ended, not stale) and a session that is not waiting on the operator.
   const gate = useSendGate({ termId, sid, presumed });
+  const { rows: live } = useLiveSessions();
+  // Only a session verified in this terminal says when it is done.
+  const works = inTurn(live.find((r) => r.term === termId));
   const q = useTermPrompts(project);
   const act = usePromptActions(project);
   const { open, done } = splitItems(q.data);
@@ -121,6 +128,12 @@ function Queue({ project }: { project: string }): ReactElement {
     } finally {
       setBusy(false);
     }
+  };
+
+  const holdBack = (item: PromptItem): void => {
+    const why = cannotWait(harness, item.text, null);
+    if (why !== null) setNote(why);
+    else void run(async () => void (await act.patch(item.id, { arm: termId })));
   };
 
   const remove = async (item: PromptItem): Promise<void> => {
@@ -224,23 +237,32 @@ function Queue({ project }: { project: string }): ReactElement {
                     <p className="kb-nowq__text" data-testid="queue-text">
                       {it.text}
                     </p>
-                    <div className="kb-nowq__actions">
-                      <button type="button" className="kb-nowq__btn kb-nowq__btn--go" data-testid="queue-send" disabled={busy || !gate.ok} onClick={() => void send(it)}>
-                        Send
-                      </button>
-                      <button type="button" className="kb-nowq__btn" data-testid="queue-edit" disabled={busy} onClick={() => setEditing({ id: it.id, text: it.text })}>
-                        Edit
-                      </button>
-                      <button type="button" className="kb-nowq__btn" data-testid="queue-up" aria-label="Move up" disabled={busy || i === 0} onClick={() => move(it, -1)}>
-                        Up
-                      </button>
-                      <button type="button" className="kb-nowq__btn" data-testid="queue-down" aria-label="Move down" disabled={busy || i === open.length - 1} onClick={() => move(it, 1)}>
-                        Down
-                      </button>
-                      <button type="button" className="kb-nowq__btn" data-testid="queue-delete" disabled={busy} onClick={() => void remove(it)}>
-                        Delete
-                      </button>
-                    </div>
+                    {it.when_done !== undefined ? (
+                      <WhenDoneMark m={{ project, rev: body.rev, item: it }} />
+                    ) : (
+                      <div className="kb-nowq__actions">
+                        <button type="button" className="kb-nowq__btn kb-nowq__btn--go" data-testid="queue-send" disabled={busy || !gate.ok} onClick={() => void send(it)}>
+                          Send
+                        </button>
+                        {works ? (
+                          <button type="button" className="kb-nowq__btn" data-testid="queue-when-done" title={WHEN_DONE_TITLE} disabled={busy} onClick={() => holdBack(it)}>
+                            {WHEN_DONE_LABEL}
+                          </button>
+                        ) : null}
+                        <button type="button" className="kb-nowq__btn" data-testid="queue-edit" disabled={busy} onClick={() => setEditing({ id: it.id, text: it.text })}>
+                          Edit
+                        </button>
+                        <button type="button" className="kb-nowq__btn" data-testid="queue-up" aria-label="Move up" disabled={busy || i === 0} onClick={() => move(it, -1)}>
+                          Up
+                        </button>
+                        <button type="button" className="kb-nowq__btn" data-testid="queue-down" aria-label="Move down" disabled={busy || i === open.length - 1} onClick={() => move(it, 1)}>
+                          Down
+                        </button>
+                        <button type="button" className="kb-nowq__btn" data-testid="queue-delete" disabled={busy} onClick={() => void remove(it)}>
+                          Delete
+                        </button>
+                      </div>
+                    )}
                   </>
                 )}
               </li>

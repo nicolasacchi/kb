@@ -652,6 +652,10 @@ pub async fn serve_with_paths(
     // on the shutdown watch and are joined in `teardown_tasks` (#13).
     tasks.extend(routes::guest::spawn_tasks(handles.clone()));
     tasks.extend(terminal::pause_tick::spawn_tasks(handles.clone()));
+    // The messages marked "send when done". Watches the shutdown signal and is
+    // joined in `teardown_tasks` (#13); one cut off on its way out is never
+    // sent again.
+    tasks.push(terminal::when_done::spawn_task(handles.clone()));
     // One-shot startup auto-compact for kbs whose lance dataset has
     // shredded into many small fragments / many manifest versions. The
     // helper inspects each kb's dataset shape via `dataset_stats()`
@@ -2140,6 +2144,7 @@ async fn serve_fixture(
     // GHOST1 — the guest surface's two tickers, detached like the tasks above.
     drop(routes::guest::spawn_tasks(handles.clone()));
     drop(terminal::pause_tick::spawn_tasks(handles.clone()));
+    drop(terminal::when_done::spawn_task(handles.clone()));
     let app = build_router(handles);
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;

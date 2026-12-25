@@ -551,6 +551,7 @@ fn operator_router(state: Arc<KbHandles>) -> Router {
         // kbt2 PQSTORE — the per-project prompt queue (terminal tier; the
         // gate runs in each handler). Outside `/terms/` so no `{id}` route
         // can shadow it.
+        .route("/term-prompts", get(terminal::prompts::marked))
         .route("/term-prompts/{project}", get(terminal::prompts::list))
         .route("/term-prompts/{project}", post(terminal::prompts::add))
         .route(
@@ -560,6 +561,10 @@ fn operator_router(state: Arc<KbHandles>) -> Router {
         .route(
             "/term-prompts/{project}/{item}",
             delete(terminal::prompts::delete),
+        )
+        .route(
+            "/term-prompts/{project}/{item}/send",
+            post(terminal::prompts::send),
         )
         // The saved launches (terminal tier; the gate runs in each handler).
         .route("/term-launches", get(terminal::launches::list))

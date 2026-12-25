@@ -131,7 +131,7 @@ impl StartState {
         self.svc.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
-    fn set(&self, svc: Option<Arc<DeliveryService>>) {
+    pub(crate) fn set(&self, svc: Option<Arc<DeliveryService>>) {
         *self.svc.lock().unwrap_or_else(|e| e.into_inner()) = svc;
     }
 }
