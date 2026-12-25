@@ -4,7 +4,7 @@
 
 use assert_cmd::Command;
 use std::io::{Read as _, Write as _};
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
@@ -22,7 +22,10 @@ impl Host {
         for dir in ["home/.claude/sessions", "corpus", "bin", "work"] {
             std::fs::create_dir_all(root.join(dir)).unwrap();
         }
-        symlink("/bin/echo", root.join("bin/claude")).unwrap();
+        // Says its arguments. A link to `echo` would not do: some coreutils go by the name they are called with.
+        let claude = root.join("bin/claude");
+        std::fs::write(&claude, "#!/bin/sh\necho \"$@\"\n").unwrap();
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
         Self { _tmp: tmp, root }
     }
 
