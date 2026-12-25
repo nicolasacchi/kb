@@ -47,7 +47,7 @@
 
 use crate::store::{Store, StoreError};
 use crate::transcripts::parse::{self, ParsedTurn};
-use notify::RecursiveMode;
+use notify::{EventKind, RecursiveMode};
 use notify_debouncer_full::{new_debouncer, DebounceEventResult, Debouncer, RecommendedCache};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -157,6 +157,13 @@ pub fn tail_file(
     let file_len = meta.len();
 
     let existing = store.get_transcript_file(&src_file)?;
+    if existing
+        .as_ref()
+        .is_some_and(|e| e.inode == inode && e.mtime == mtime && e.byte_offset as u64 == file_len)
+    {
+        // Everything is indexed already: no open, no state write.
+        return Ok(TailStats::default());
+    }
     let mut force_full = existing.as_ref().is_some_and(|e| e.inode != inode);
     let mut start_offset = existing.as_ref().map(|e| e.byte_offset as u64).unwrap_or(0);
     if start_offset > file_len {
@@ -380,6 +387,12 @@ fn drain_loop(
         match result {
             Ok(events) => {
                 for event in events {
+                    // Reading a transcript raises Access(Open) on it, so
+                    // tailing on Access would make this loop feed itself.
+                    // An append arrives as Modify, a new file as Create.
+                    if matches!(event.event.kind, EventKind::Access(_)) {
+                        continue;
+                    }
                     for path in &event.event.paths {
                         if !path.exists() {
                             // A remove/rename-away — tail state is left as
@@ -682,6 +695,142 @@ mod tests {
             None,
             "non-.jsonl files must be ignored"
         );
+    }
+
+    /// Counts the opens of `.jsonl` files under a directory, by file name.
+    #[cfg(target_os = "linux")]
+    struct OpenCounter {
+        _watcher: notify::RecommendedWatcher,
+        counts: Arc<std::sync::Mutex<std::collections::HashMap<String, usize>>>,
+    }
+
+    #[cfg(target_os = "linux")]
+    impl OpenCounter {
+        fn new(dir: &Path) -> Self {
+            use notify::event::AccessKind;
+            use notify::Watcher;
+            let counts = Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+            let sink = Arc::clone(&counts);
+            let mut watcher =
+                notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+                    let Ok(event) = res else { return };
+                    if !matches!(event.kind, EventKind::Access(AccessKind::Open(_))) {
+                        return;
+                    }
+                    for path in &event.paths {
+                        if path.extension().is_some_and(|e| e == "jsonl") {
+                            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                            *sink.lock().unwrap().entry(name).or_insert(0) += 1;
+                        }
+                    }
+                })
+                .unwrap();
+            watcher.watch(dir, RecursiveMode::Recursive).unwrap();
+            Self {
+                _watcher: watcher,
+                counts,
+            }
+        }
+
+        fn get(&self, name: &str) -> usize {
+            self.counts.lock().unwrap().get(name).copied().unwrap_or(0)
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while !done() {
+            assert!(std::time::Instant::now() < deadline, "timed out: {what}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn tail_file_does_not_open_an_unchanged_file() {
+        let (_tmp, store) = open_store();
+        let root = tempfile::tempdir().unwrap();
+        let proj = root.path().join("proj-a");
+        std::fs::create_dir_all(&proj).unwrap();
+        let file = proj.join("session1.jsonl");
+        std::fs::write(&file, format!("{}\n", user_line("u1", None, "hello"))).unwrap();
+        let opens = OpenCounter::new(root.path());
+
+        tail_file(&store, root.path(), &file, "proj-a", true).unwrap();
+        wait_until("the first tail opens the file", || {
+            opens.get("session1.jsonl") == 1
+        });
+
+        let again = tail_file(&store, root.path(), &file, "proj-a", true).unwrap();
+        assert_eq!(again, TailStats::default());
+        // A later open of another file marks the end of the event stream.
+        std::fs::write(proj.join("marker.jsonl"), "").unwrap();
+        wait_until("the marker is seen", || opens.get("marker.jsonl") == 1);
+        assert_eq!(opens.get("session1.jsonl"), 1);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_live_watcher_does_not_react_to_its_own_reads() {
+        use std::io::Write;
+        let (_tmp, store) = open_store();
+        let store = Arc::new(store);
+        let root = tempfile::tempdir().unwrap();
+        let proj = root.path().join("proj-a");
+        std::fs::create_dir_all(&proj).unwrap();
+        let whole = proj.join("whole.jsonl");
+        let partial = proj.join("partial.jsonl");
+        for (file, uuid) in [(&whole, "w1"), (&partial, "p1")] {
+            std::fs::write(file, format!("{}\n", user_line(uuid, None, "before"))).unwrap();
+        }
+        let _watcher = TranscriptWatcher::start(
+            Arc::clone(&store),
+            root.path().to_path_buf(),
+            Vec::new(),
+            true,
+        )
+        .unwrap();
+        let indexed = |text: &str| {
+            store
+                .search_transcripts(text, 10, None, None)
+                .unwrap()
+                .len()
+        };
+        wait_until("the startup walk", || indexed("before") == 2);
+
+        let append = |file: &Path, text: &str| {
+            let mut f = std::fs::OpenOptions::new().append(true).open(file).unwrap();
+            f.write_all(text.as_bytes()).unwrap();
+        };
+        append(
+            &whole,
+            &format!("{}\n", user_line("w2", Some("w1"), "after")),
+        );
+        // This file keeps an unfinished last line, so its offset never
+        // reaches the end of the file.
+        append(
+            &partial,
+            &format!("{}\n{{\"type\":", user_line("p2", Some("p1"), "after")),
+        );
+        wait_until("the appended lines", || indexed("after") == 2);
+
+        // Let the events of the appends drain, then nothing may read again.
+        let window = Duration::from_millis(DEFAULT_DEBOUNCE_MS);
+        std::thread::sleep(window * 4);
+        let opens = OpenCounter::new(root.path());
+        std::thread::sleep(window * 6);
+        assert_eq!(
+            (opens.get("whole.jsonl"), opens.get("partial.jsonl")),
+            (0, 0),
+            "an idle transcript must not be read again"
+        );
+
+        append(
+            &whole,
+            &format!("{}\n", user_line("w3", Some("w2"), "later")),
+        );
+        wait_until("a later append is still seen", || indexed("later") == 1);
     }
 
     #[test]
