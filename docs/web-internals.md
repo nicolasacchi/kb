@@ -393,6 +393,40 @@ kb was re-based onto this ramp by `ui/scripts/codemod-type.mjs` (OL F3); the
 rewrite list is in `ui/scripts/codemod-type.report.md`. A deliberate literal is
 written `/* kb-literal: <reason> */` on the same line.
 
+### Text colours: 4.5:1 everywhere
+
+Every token that paints text is at least 4.5:1 on every ground text stands on:
+the five surfaces, the diff tints and `--accent-bg` (a selected row), in every
+theme. The three inks also keep an order you can see:
+
+| Token | Floor | For |
+|---|---|---|
+| `--ink` | 5.8:1 | what is read |
+| `--ink-mute` | 5.1:1 | secondary text |
+| `--ink-dim` | 4.5:1 | small counts, paths, captions |
+| `--ink-faint` | none | rules and disabled glyphs, never text |
+
+- `ui/src/themes/derive.ts` moves an ink that falls short, in lightness only.
+  `node ui/scripts/theme-lint.mjs` fails below the floors, and
+  `ui/src/themes/ink.contrast.test.ts` measures every theme and holds kb-code's
+  own `tokens.css` to the registry's `kbc-*` values.
+- On `--accent-bg` write `--accent-soft` or an ink. `--accent-fg` is only for a
+  solid `--accent`.
+- `opacity` on text takes contrast away again. Use a quieter ink.
+- A colour that belongs to a tag or a session is too pale to be text. Draw dots
+  and stripes with it, and write text with `hueInk(color)` (`@kb/ui/hueInk`):
+  the same hue, at a lightness that reads in the current theme.
+
+### Pieces for lists
+
+- `@kb/ui/LoadingRows`: empty rows of the final height, so nothing jumps when
+  the list arrives. Bars and words come after 150 ms; nothing moves.
+- `@kb/ui/rowKeys`: `rovingStop` and `rovingIndex` make a long list one tab stop
+  with the arrow keys, Home and End inside. The caller moves the focus.
+- `@kb/ui/tellApart`: for names that start alike, the first hint (folder,
+  branch, time) that no other row with the same start has; null where the name
+  is enough.
+
 ### Frontend gates (OL F10)
 
 Four gates fail CI when the interface drifts. Each is two-way: going over the

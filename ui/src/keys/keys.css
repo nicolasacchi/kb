@@ -208,9 +208,6 @@
   height: 1px;
   background: var(--rule);
 }
-.kbc-kbdhelp__cols--rest {
-  opacity: 0.85;
-}
 
 /* ── the `?` sheet's new chrome ─────────────────────────────────────────── */
 .kbc-kbdhelp__scopename {
@@ -244,8 +241,9 @@
   color: var(--ink-mute);
 }
 
-.kbc-kbdhelp__row.is-planned {
-  opacity: 0.66;
+/* Quieter by ink, not by opacity: a see-through text falls below 4.5:1. */
+.kbc-kbdhelp__row.is-planned :is(dd, dt kbd, .kbc-kbdhelp__planned) {
+  color: var(--ink-dim);
 }
 
 .kbc-kbdhelp__planned {

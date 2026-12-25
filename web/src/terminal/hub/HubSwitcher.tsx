@@ -14,6 +14,7 @@
 import { memo, useCallback, useMemo, useRef, useState, type FocusEvent, type KeyboardEvent, type MouseEvent, type ReactElement } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { Icon } from "@kb/ui/icons";
+import { rovingIndex, rovingStop } from "@kb/ui/rowKeys";
 import { StateMark } from "@kb/ui/StateMark";
 import { useNowTick } from "../../hooks/useNowTick";
 import { Meter, RunTally, toneForContext } from "../charts";
@@ -25,7 +26,7 @@ import { openBeside, useBesideId } from "../split/splitPage";
 import { AttentionMarks } from "./AttentionMarks";
 import { titleAmongOthers } from "./autoName";
 import { RunBadge } from "./RunBadge";
-import { opensHere, rovingIndex, rovingStop, runSummary } from "./railModel";
+import { opensHere, runSummary } from "./railModel";
 import { countRuns, type RunState } from "./runState";
 import { disconnectNames } from "./switchModel";
 import { buildHubUrl, switchNavOptions, type HubRow, type HubTier } from "./termHub";

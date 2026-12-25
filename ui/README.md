@@ -68,4 +68,6 @@ per-app default sizes (kb-code overrides Search, Folder and X). Glyphs share one
 
 **Sheet** (`@kb/ui/Sheet`): a bottom sheet with closed/peek/full detents. The detent machine (`sheet/detents.ts`) is pure; the component adds the scrim, dialog role, grab handle (pointer drag and arrow keys), Esc and the platform close request (`useCloseRequest`) to close, focus move and restore, and a body scroll lock that restores the previous inline value. `asSheet={false}` renders a plain div so one component serves both a desktop panel and a mobile sheet. Height transitions run only under `prefers-reduced-motion: no-preference`.
 
+**Lists and text** — `LoadingRows` (placeholder rows of the final height), `rowKeys` (one tab stop, arrows inside), `tellApart` (what sets rows with the same start apart) and `hueInk` (a tag's own hue as readable text). The 4.5:1 rule for text colours is in `docs/web-internals.md`.
+
 **keys/** — `WhichKey` (next-key overlay for a pending chord) and `KeyboardHelp` (`?` sheet) take generic `KeyRow`/`KeyScopeView` data; an app adapter maps its own registry onto them. They own markup, Esc-to-close and CSS, never key dispatch. Import from `@kb/ui/keys/WhichKey`, `@kb/ui/keys/KeyboardHelp`, `@kb/ui/keys/types`.

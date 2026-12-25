@@ -110,7 +110,7 @@ a.kbc-lens__doc-title:hover {
 .kbc-lens__repo.is-selected {
   border-color: var(--accent);
   background: var(--accent-bg);
-  color: var(--accent-fg);
+  color: var(--accent-soft);
 }
 .kbc-lens__repo-name {
   font-weight: 500;
@@ -238,7 +238,7 @@ a.kbc-lens__doc-title:hover {
 }
 .kbc-lens__rail-row.is-selected {
   background: var(--accent-bg);
-  color: var(--accent-fg);
+  color: var(--accent-soft);
   border: 1px solid var(--accent-bor);
 }
 .kbc-lens__rail-label {

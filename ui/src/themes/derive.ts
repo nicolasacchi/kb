@@ -150,6 +150,10 @@ export interface DerivedTheme {
   /// The subset of `roles` that resolve to an opaque sRGB colour, for the
   /// lint's arithmetic. Non-colour roles (shadows, `age-tint`) are absent.
   colors: Record<string, Rgb>;
+  /// What `--accent-bg` (the ground of a selected row or a chosen chip) looks
+  /// like where it is painted: one entry when it is opaque, one per surface
+  /// when it is translucent. Label → colour, for the lint and the tests.
+  accentGrounds: Record<string, Rgb>;
   repairs: Repair[];
   overridden: string[];
 }
@@ -174,6 +178,13 @@ function clamp255(v: number): number {
 export function toHex(c: Rgb): string {
   const h = (v: number) => Math.round(clamp255(v)).toString(16).padStart(2, "0");
   return `#${h(c.r)}${h(c.g)}${h(c.b)}`;
+}
+
+/// The colour a browser paints: channels are whole numbers in the emitted hex,
+/// and a ratio measured before that rounding can sit on the wrong side of a
+/// floor.
+function paint(c: Rgb): Rgb {
+  return parseHex(toHex(c));
 }
 
 function srgbToLinear(v: number): number {
@@ -265,6 +276,15 @@ export function fromOklch(v: Oklch): Rgb {
   };
 }
 
+/// OKLCH → sRGB the way a browser paints an `oklch()` it cannot show: each
+/// channel is clipped. Used to measure colours the stylesheet computes itself
+/// (`hueInk`), where no gamut mapping of ours runs.
+export function clipOklch(v: Oklch): Rgb {
+  const [r, g, b] = oklchToLinearTriple(v);
+  const channel = (c: number) => clamp255(linearToSrgb(Math.max(0, Math.min(1, c))));
+  return paint({ r: channel(r), g: channel(g), b: channel(b) });
+}
+
 /// `color-mix(in oklch, b <t*100>%, a)` — polar interpolation of L/C/H with
 /// the SHORTER hue arc, matching the CSS default (`shorter hue`). A hue is
 /// meaningless at zero chroma, so an achromatic endpoint inherits the
@@ -329,11 +349,15 @@ export function bestContrast(bg: Rgb, candidates: Rgb[]): Rgb {
 
 /// Text floor: WCAG AA body text.
 export const FLOOR_TEXT = 4.5;
-/// Non-text / decorative floor: WCAG AA for UI components and graphical
-/// objects. `--ink-dim` / `--ink-faint` live here BY DESIGN — tokens.css's
-/// own SH.C1 note already records that `--ink-faint` is "decorative
-/// rules/disabled glyphs only, never running text".
+/// Non-text floor: WCAG AA for UI components and graphical objects.
 export const FLOOR_NONTEXT = 3.0;
+/// The two louder inks stay visibly ahead of `--ink-dim`, which sits at the
+/// text floor: about 0.03 of OKLCH lightness per step, just enough to tell two
+/// weights apart side by side. Without a floor of their own the three would
+/// fall together in the low-contrast families, whose authored inks are all
+/// close to 4.5:1.
+export const FLOOR_INK_MUTE = 5.1;
+export const FLOOR_INK = 5.8;
 
 const WHITE: Rgb = { r: 255, g: 255, b: 255 };
 
@@ -358,10 +382,11 @@ function worstAgainst(fg: Rgb, bgs: Rgb[]): { ratio: number; bg: Rgb } {
 }
 
 /// Nudge `fg`'s OKLCH lightness away from the backgrounds until it clears
-/// `floor` against ALL of them. Hue and chroma are preserved (the gamut
-/// mapper may reduce chroma when a lightness step pushes the colour out of
-/// sRGB — that is the only chroma change, and it is forced, not chosen).
-/// Returns the input unchanged when it already passes.
+/// `floor` against ALL of them, measured on the whole-number channels that are
+/// painted. Hue and chroma are preserved (the gamut mapper may reduce chroma
+/// when a lightness step pushes the colour out of sRGB — that is the only
+/// chroma change, and it is forced, not chosen). Returns the input unchanged
+/// when it already passes.
 export function repairContrast(fg: Rgb, bgs: Rgb[], floor: number, appearance: Appearance): Rgb {
   if (worstAgainst(fg, bgs).ratio >= floor) return fg;
   const start = toOklch(fg);
@@ -370,7 +395,7 @@ export function repairContrast(fg: Rgb, bgs: Rgb[], floor: number, appearance: A
   for (let i = 1; i <= REPAIR_MAX_STEPS; i++) {
     const l = start.l + dir * REPAIR_STEP * i;
     if (l < 0 || l > 1) break;
-    const cur = fromOklch({ l, c: start.c, h: start.h });
+    const cur = paint(fromOklch({ l, c: start.c, h: start.h }));
     if (worstAgainst(cur, bgs).ratio >= floor) return cur;
   }
   // Unreachable in-hue: fall back to the extreme the direction points at.
@@ -643,6 +668,70 @@ function clampElevation(c: Rgb, base: Rgb): Rgb {
   return fromOklch({ l: b.l + Math.sign(d) * MAX_ELEVATION_L, c: x.c, h: x.h });
 }
 
+/// An `rgba()` as the registry writes it.
+const RGBA_RE = /^rgba\(\s*(\d+),\s*(\d+),\s*(\d+),\s*([\d.]+)\s*\)$/;
+
+/// The grounds `value` (an `--accent-bg`) makes on `surfaces`. A value that is
+/// neither a hex nor an `rgba()` cannot be measured and yields none.
+function groundsOf(value: string, surfaces: Record<string, Rgb>): Record<string, Rgb> {
+  if (HEX_RE.test(value.trim())) return { "accent-bg": parseHex(value) };
+  const m = RGBA_RE.exec(value.trim());
+  if (!m) return {};
+  const alpha = Number(m[4]);
+  const over = (top: string, under: number) => Number(top) * alpha + under * (1 - alpha);
+  return Object.fromEntries(
+    Object.entries(surfaces).map(([name, s]) => [
+      `accent-bg over --${name}`,
+      paint({ r: over(m[1], s.r), g: over(m[2], s.g), b: over(m[3], s.b) }),
+    ]),
+  );
+}
+
+/// The colours an app gives a tag or a session: any hue, at these saturations
+/// and lightnesses (percent). They carry identity, so the hue has to stay.
+export const HUE_INK_SOURCES: readonly { s: number; l: number }[] = [
+  { s: 64, l: 64 },
+  { s: 65, l: 60 },
+];
+
+/// `hsl(h s% l%)`.
+export function hslToRgb(h: number, s: number, l: number): Rgb {
+  const reach = (s / 100) * Math.min(l / 100, 1 - l / 100);
+  const channel = (n: number) => {
+    const k = (n + h / 30) % 12;
+    return 255 * (l / 100 - reach * Math.max(-1, Math.min(k - 3, 9 - k, 1)));
+  };
+  return { r: channel(0), g: channel(8), b: channel(4) };
+}
+
+/// The lightness a tag's own colour must reach to be text on `bgs`: at least
+/// this light in a dark theme, at most this light in a light one. One number
+/// per theme, because the stylesheet clamps the colour with it (`hueInk`) and
+/// cannot search.
+function hueInkLimit(bgs: Rgb[], appearance: Appearance): number {
+  const dark = appearance === "dark";
+  // The ground closest to the text is the only one that decides.
+  const nearest = bgs.reduce((a, b) => ((luminance(b) > luminance(a)) === dark ? b : a));
+  const tags: Oklch[] = [];
+  for (const { s, l } of HUE_INK_SOURCES) {
+    for (let h = 0; h < 360; h++) tags.push(toOklch(hslToRgb(h, s, l)));
+  }
+  const reads = (limit: number) =>
+    tags.every((t) => {
+      const l = dark ? Math.max(t.l, limit) : Math.min(t.l, limit);
+      return contrastRatio(clipOklch({ l, c: t.c, h: t.h }), nearest) >= FLOOR_TEXT;
+    });
+  // `pass` always reads (white on dark, black on light); `fail` changes nothing.
+  let pass = dark ? 100 : 0;
+  let fail = 100 - pass;
+  while (Math.abs(pass - fail) > 1) {
+    const mid = Math.round((pass + fail) / 2);
+    if (reads(mid / 100)) pass = mid;
+    else fail = mid;
+  }
+  return pass / 100;
+}
+
 function rgba(c: Rgb, alpha: number): string {
   return `rgba(${Math.round(c.r)}, ${Math.round(c.g)}, ${Math.round(c.b)}, ${alpha})`;
 }
@@ -660,10 +749,13 @@ export function deriveTheme(def: ThemeDef): DerivedTheme {
   const appearance = def.appearance;
   const dark = appearance === "dark";
 
+  // Every ground is taken as it is painted, so what is measured is what shows.
+  const tint = (over: Rgb, hue: Rgb, t: number): Rgb => paint(mixOklch(over, hue, t));
+
   const base = px("base");
-  const surface = clampElevation(px("surface"), base);
-  const sunken = clampElevation(px("sunken"), base);
-  const overlay = clampElevation(px("overlay"), base);
+  const surface = paint(clampElevation(px("surface"), base));
+  const sunken = paint(clampElevation(px("sunken"), base));
+  const overlay = paint(clampElevation(px("overlay"), base));
 
   const diffAdd = px("diffAdd");
   const diffDel = px("diffDel");
@@ -672,43 +764,50 @@ export function deriveTheme(def: ThemeDef): DerivedTheme {
   // Diff tints are BACKGROUNDS code text sits on (the diff renderer paints
   // the same `.kbc-hl-*` classes onto tinted lines), so they must exist
   // before the repair pass touches a single code foreground.
-  const diffAddBg = mixOklch(base, diffAdd, 0.1);
-  const diffDelBg = mixOklch(base, diffDel, 0.1);
-  const diffModBg = mixOklch(base, diffMod, 0.1);
+  const diffAddBg = tint(base, diffAdd, 0.1);
+  const diffDelBg = tint(base, diffDel, 0.1);
+  const diffModBg = tint(base, diffMod, 0.1);
 
-  /// TWO background sets, because the Lane Budget says where each role can
+  /// SEVERAL background sets, because the Lane Budget says where each role can
   /// appear and the repair pass must not over-correct a role onto a surface
   /// it never touches:
   ///
   ///   surfaceBgs — the four chrome surfaces. Chrome roles (`--accent`,
-  ///     `--warn`/`--green`/`--red`/`--blue` as chip/label text, the two
-  ///     decorative inks) are measured here ONLY: `--accent` is link/focus
-  ///     chrome and never paints a diff line.
-  ///   codeBgs — surfaces PLUS the three diff tints. `--ink` and all fifteen
-  ///     `--syn-*` roles are measured here, because the diff renderer paints
-  ///     the same highlight classes onto tinted lines.
-  ///   inkBgs — `codeBgs` PLUS all ten blame-age bands. Only the PRIMARY
-  ///     foreground is held to this: whatever a lane paints, the legend /
-  ///     date / line number rendered over an age band must stay readable.
-  ///     The decorative inks are NOT — `--ink-faint` is documented in
-  ///     tokens.css as "decorative rules/disabled glyphs only".
+  ///     `--warn`/`--green`/`--red`/`--blue` as chip/label text) are measured
+  ///     here ONLY: `--accent` is link/focus chrome and never paints a diff
+  ///     line.
+  ///   codeBgs — surfaces PLUS the three diff tints. All `--syn-*` roles are
+  ///     measured here, because the diff renderer paints the same highlight
+  ///     classes onto tinted lines.
+  ///   textBgs — `codeBgs` PLUS `--accent-bg`, the ground of a selected row.
+  ///     The three inks are measured here: a row keeps its title, its path and
+  ///     its counts when it is selected.
+  ///   ageBands — the ten blame-age bands. Only `--ink` is held to them:
+  ///     whatever a lane paints, the legend / date / line number rendered over
+  ///     an age band must stay readable.
   const surfaceBgs: Rgb[] = [base, surface, sunken, overlay];
 
   const repairs: Repair[] = [];
   /// `ground` says which way to move: away from dark `bgs` or from light ones.
   /// It is the theme's own appearance except for a fill, whose `bgs` is its ink.
-  const fix = (role: string, from: Rgb, floor: number, bgs: Rgb[], ground = appearance): Rgb => {
+  /// A role measured twice (against two sets with two floors) keeps ONE record,
+  /// from the authored value to the final one.
+  const fix = (role: string, raw: Rgb, floor: number, bgs: Rgb[], ground = appearance): Rgb => {
+    const from = paint(raw);
     const before = worstAgainst(from, bgs);
     if (before.ratio >= floor) return from;
     const to = repairContrast(from, bgs, floor, ground);
-    repairs.push({
+    const earlier = repairs.findIndex((r) => r.role === role);
+    const authored = earlier < 0 ? from : parseHex(repairs[earlier].from);
+    const was = earlier < 0 ? before : worstAgainst(authored, bgs);
+    repairs.splice(earlier < 0 ? repairs.length : earlier, 1, {
       role,
-      from: toHex(from),
+      from: toHex(authored),
       to: toHex(to),
       floor,
-      before: Math.round(before.ratio * 100) / 100,
+      before: Math.round(was.ratio * 100) / 100,
       after: Math.round(worstAgainst(to, bgs).ratio * 100) / 100,
-      against: toHex(before.bg),
+      against: toHex(was.bg),
     });
     return to;
   };
@@ -716,7 +815,7 @@ export function deriveTheme(def: ThemeDef): DerivedTheme {
   const colors: Record<string, Rgb> = {};
   const roles: Record<string, string> = {};
   const put = (role: string, c: Rgb) => {
-    colors[role] = c;
+    colors[role] = paint(c);
     roles[role] = toHex(c);
   };
 
@@ -753,25 +852,43 @@ export function deriveTheme(def: ThemeDef): DerivedTheme {
 
   const ageBands: Rgb[] = [];
   for (let i = 0; i < AGE_BANDS; i++) {
-    ageBands.push(mixOklch(base, blue, AGE_TINT_MAX - i * AGE_TINT_STEP));
+    ageBands.push(tint(base, blue, AGE_TINT_MAX - i * AGE_TINT_STEP));
   }
   ageBands.forEach((c, i) => put(`age-band-${i}`, c));
 
   const codeBgs: Rgb[] = [...surfaceBgs, diffAddBg, diffDelBg, diffModBg];
-  const inkBgs: Rgb[] = [...codeBgs, ...ageBands];
+
+  // The selected row's ground, before the inks that are read on it. An authored
+  // `--accent-bg` replaces the derived one below, so it is the one to measure.
+  const accent = fix("accent", px("accent"), FLOOR_TEXT, surfaceBgs);
+  const accentBg = tint(base, accent, 0.12);
+  const authoredAccentBg = def.overrides?.["accent-bg"] ?? def.overrides?.["--accent-bg"];
+  const selectedBgs = Object.values(
+    groundsOf(authoredAccentBg ?? toHex(accentBg), {
+      bg: base,
+      "bg-panel": surface,
+      "bg-panel-2": sunken,
+      "bg-card-hi": overlay,
+    }),
+  );
+  const textBgs: Rgb[] = [...codeBgs, ...selectedBgs];
 
   // --- ink --------------------------------------------------------------
-  const ink = fix("ink", px("text"), FLOOR_TEXT, inkBgs);
-  const inkMute = fix("ink-mute", px("subtle"), FLOOR_TEXT, codeBgs);
+  const ink = fix("ink", fix("ink", px("text"), FLOOR_INK, textBgs), FLOOR_TEXT, ageBands);
+  const inkMute = fix("ink-mute", px("subtle"), FLOOR_INK_MUTE, textBgs);
   put("ink", ink);
   put("ink-mute", inkMute);
-  put("ink-dim", fix("ink-dim", mixOklch(inkMute, base, 0.25), FLOOR_NONTEXT, surfaceBgs));
+  put("ink-dim", fix("ink-dim", mixOklch(inkMute, base, 0.25), FLOOR_TEXT, textBgs));
   // `--ink-faint` is exempt by its own contract (decorative rules / disabled
-  // glyphs, never running text) — derived, never repaired, never linted.
+  // glyphs, never text) — derived, never repaired, never linted.
   put("ink-faint", mixOklch(inkMute, base, 0.45));
 
+  // The lightness window `hueInk` clamps a tag's or a session's own colour into.
+  const hueLimit = hueInkLimit(textBgs, appearance);
+  roles["hue-ink-min"] = dark ? String(hueLimit) : "0";
+  roles["hue-ink-max"] = dark ? "1" : String(hueLimit);
+
   // --- accent -----------------------------------------------------------
-  const accent = fix("accent", px("accent"), FLOOR_TEXT, surfaceBgs);
   const accentLch = toOklch(accent);
   const softRaw = fromOklch({
     l: Math.max(0, Math.min(1, accentLch.l + (dark ? 0.1 : -0.08))),
@@ -779,8 +896,9 @@ export function deriveTheme(def: ThemeDef): DerivedTheme {
     h: accentLch.h,
   });
   put("accent", accent);
-  put("accent-soft", fix("accent-soft", softRaw, FLOOR_TEXT, surfaceBgs));
-  put("accent-bg", mixOklch(base, accent, 0.12));
+  // `--accent-soft` is the ink of a chosen chip or row, on `--accent-bg`.
+  put("accent-soft", fix("accent-soft", softRaw, FLOOR_TEXT, [...surfaceBgs, ...selectedBgs]));
+  put("accent-bg", accentBg);
   put("accent-bor", mixOklch(base, accent, 0.32));
   // R12 — `--accent-fg` was a theme-invariant white; on a light accent that
   // is white-on-light. Pick by measurement, preferring the authored value.
@@ -887,7 +1005,9 @@ export function deriveTheme(def: ThemeDef): DerivedTheme {
     else delete colors[key];
   }
 
-  return { id: def.id, appearance, roles, colors, repairs, overridden };
+  const surfaces = Object.fromEntries(SURFACE_BG_ROLES.map((role) => [role, colors[role]]));
+  const accentGrounds = groundsOf(roles["accent-bg"], surfaces);
+  return { id: def.id, appearance, roles, colors, accentGrounds, repairs, overridden };
 }
 
 /* ---------------------------------------------------------------------- */
@@ -1039,7 +1159,7 @@ export function generateRegistryTs(registry: Registry): string {
 // repair pass measures against, so lint and repair can never disagree.
 
 /// Backgrounds any chrome text can sit on.
-export const SURFACE_BG_ROLES: readonly string[] = ["bg", "bg-panel", "bg-panel-2", "bg-card-hi"];
+export const SURFACE_BG_ROLES: readonly string[] = ["bg", "bg-panel", "bg-panel-2", "bg-card", "bg-card-hi"];
 
 /// Backgrounds a CODE line can carry: the surfaces plus the three diff
 /// tints plus the strongest blame-age band.
@@ -1063,7 +1183,17 @@ export const INK_BG_ROLES: readonly string[] = [
 export const CODE_TEXT_ROLES: readonly string[] = [
   "ink",
   "ink-mute",
+  "ink-dim",
   ...SYNTAX_ROLES.map((r) => `syn-${r}`),
+];
+
+/// The three inks, loudest first, each with the floor it holds on every code
+/// background and on `--accent-bg` (`DerivedTheme.accentGrounds`). The order of
+/// the floors is the order the reader sees.
+export const INK_FLOORS: readonly { role: string; floor: number }[] = [
+  { role: "ink", floor: FLOOR_INK },
+  { role: "ink-mute", floor: FLOOR_INK_MUTE },
+  { role: "ink-dim", floor: FLOOR_TEXT },
 ];
 
 /// Chrome text: labels, chips, links, counts. Floor: AA 4.5.
@@ -1079,18 +1209,16 @@ export const CHROME_TEXT_ROLES: readonly string[] = [
   "diff-mod-fg",
 ];
 
-/// Graphical objects and decorative ink on the chrome surfaces — gutter
-/// line numbers, rules, disabled glyphs, the 2px provenance rail.
+/// Graphical objects on the chrome surfaces: the 2px provenance rail.
 /// Floor: AA non-text 3.0.
-export const DECORATIVE_ROLES: readonly string[] = [
-  "ink-dim",
-  ...Array.from({ length: PROV_HUES }, (_, i) => `prov-hue-${i}`),
-];
+export const DECORATIVE_ROLES: readonly string[] = Array.from(
+  { length: PROV_HUES },
+  (_, i) => `prov-hue-${i}`,
+);
 
 /// Roles the lint MEASURES and REPORTS but never fails on, because their own
 /// documented contract puts them outside the WCAG text/non-text scope.
-/// `--ink-faint` is tokens.css's SH.C1 carve-out verbatim: "decorative
-/// rules/disabled glyphs only, never running text".
+/// `--ink-faint` draws rules and disabled glyphs and never text.
 export const EXEMPT_ROLES: readonly string[] = ["ink-faint"];
 
 /// Solid fills with their own foreground — checked as a pair, not against

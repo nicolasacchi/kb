@@ -119,7 +119,10 @@
   --accent-soft: #aaa2ff;
   --accent-bg: #1a1830;
   --accent-bor: #3a3870;
-  --accent-fg: #ffffff;
+  /* The ink of a solid `--accent`. White is only 3.2:1 on this light violet; the
+   * light theme's darker accent carries white. Never on `--accent-bg`: that tint
+   * takes `--accent-soft` or `--ink`. */
+  --accent-fg: #000000;
 
   --font-sans:
     "Inter Tight", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
@@ -161,15 +164,18 @@
   --bg-card-hi: #1a1a1f;
 
   --ink: #e8e6df;
-  --ink-mute: #8a857d;
-  /* SH.C1 — contrast bump (parity with web/'s parallel unit, one design
-   * language): the old #5a554f measured under AA even for large/label text
-   * against `--bg`. */
-  --ink-dim: #726c65;
-  /* SH.C1 — the OLD `--ink-dim` value, kept for callers that only ever
-   * needed decorative contrast. Decorative rules/disabled glyphs only,
-   * never running text. */
+  /* The three inks are text on every surface, and on `--accent-bg`: at least
+   * 5.8, 5.1 and 4.5:1, so the order stays visible. These are the values the
+   * theme generator gives the `kbc-*` entries of the registry;
+   * ui/src/themes/ink.contrast.test.ts compares the two. */
+  --ink-mute: #918c84;
+  --ink-dim: #88827b;
+  /* Decorative rules and disabled glyphs only, never text: 2.3:1. */
   --ink-faint: #5a554f;
+  /* The lightness window `hueInk()` (@kb/ui/hueInk) moves a colour of its own
+   * into, so that it reads as text here. */
+  --hue-ink-min: 0.64;
+  --hue-ink-max: 1;
 
   --rule: #23232a;
   --rule-hi: #2c2c36;
@@ -236,21 +242,23 @@
   --lt-bg-card-hi: #faf9f6;
 
   --lt-ink: #1c1b19;
-  --lt-ink-mute: #6d685f;
-  /* SH.C1 — contrast bump (parity with web/'s parallel unit). */
-  --lt-ink-dim: #8a8376;
-  /* SH.C1 — the OLD `--ink-dim` value. Decorative rules/disabled glyphs
-   * only, never running text. */
+  /* Same floors as the dark inks above. */
+  --lt-ink-mute: #5e5951;
+  --lt-ink-dim: #686155;
+  /* Decorative rules and disabled glyphs only, never text. */
   --lt-ink-faint: #a39d92;
+  --lt-hue-ink-min: 0;
+  --lt-hue-ink-max: 0.46;
 
   --lt-rule: #e4e1da;
   --lt-rule-hi: #d6d2c9;
   --lt-hl-high: #c9c4b9;
 
-  --lt-accent: #6657f5;
+  --lt-accent: #6150ee;
   --lt-accent-soft: #5546e0;
   --lt-accent-bg: rgba(102, 87, 245, 0.1);
   --lt-accent-bor: rgba(102, 87, 245, 0.28);
+  --lt-accent-fg: #ffffff;
 
   /* F5 light-theme parity audit — darkened from the values these replaced
    * (#b9822f/#4f9468/#c2543f/#4f7fd8, still kb's own light-theme values):
@@ -306,6 +314,8 @@
   --ink-mute: var(--lt-ink-mute);
   --ink-dim: var(--lt-ink-dim);
   --ink-faint: var(--lt-ink-faint);
+  --hue-ink-min: var(--lt-hue-ink-min);
+  --hue-ink-max: var(--lt-hue-ink-max);
 
   --rule: var(--lt-rule);
   --rule-hi: var(--lt-rule-hi);
@@ -315,6 +325,7 @@
   --accent-soft: var(--lt-accent-soft);
   --accent-bg: var(--lt-accent-bg);
   --accent-bor: var(--lt-accent-bor);
+  --accent-fg: var(--lt-accent-fg);
 
   --warn: var(--lt-warn);
   --green: var(--lt-green);
@@ -348,6 +359,8 @@
     --ink-mute: var(--lt-ink-mute);
     --ink-dim: var(--lt-ink-dim);
     --ink-faint: var(--lt-ink-faint);
+    --hue-ink-min: var(--lt-hue-ink-min);
+    --hue-ink-max: var(--lt-hue-ink-max);
 
     --rule: var(--lt-rule);
     --rule-hi: var(--lt-rule-hi);
@@ -357,6 +370,7 @@
     --accent-soft: var(--lt-accent-soft);
     --accent-bg: var(--lt-accent-bg);
     --accent-bor: var(--lt-accent-bor);
+    --accent-fg: var(--lt-accent-fg);
 
     --warn: var(--lt-warn);
     --green: var(--lt-green);
