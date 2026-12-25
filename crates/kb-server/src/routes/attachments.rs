@@ -345,6 +345,12 @@ pub async fn stage(
     let guard = lock.lock().await;
     // `add_comment` looks for the upload under the id it resolves the same way.
     let id = crate::routes::comments::current_id(&state, &kb_name, &id).await;
+    let Some(ctx) = state.kbs.get(&kb_name) else {
+        return error_to_problem_json(&kb_core::Error::NotFound(format!("kb {kb_name}")));
+    };
+    if let Err(e) = crate::routes::comments::check_commentable(&state, ctx, &kb_name, &id).await {
+        return error_to_problem_json(&e);
+    }
     if let Err(e) = std::fs::create_dir_all(state.paths.kb_attachment_dir(&kb_name, &id)) {
         return error_to_problem_json(&kb_core::Error::Io(e));
     }

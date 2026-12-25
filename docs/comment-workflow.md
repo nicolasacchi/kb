@@ -469,12 +469,12 @@ you comment in SPA ─▶ POST …/review/{id}/comments ─▶ comments.updated 
 ```
 
 ```bash
-kb comments watch --path <artifact-or-folder> --json --once --timeout 1200
+kb comments watch --kb NAME --path <artifact-or-folder> --json --once --timeout 1200
 ```
 
 | flag | effect |
 |---|---|
-| `--path` | a single artifact, **or** a folder (all descendants, resolved once at startup via `/docs?folder=`) |
+| `--path` | a single artifact, **or** a folder (all descendants, also the ones added later). End the path of a folder that is still empty with `/` |
 | `--json` | one JSON object per surfaced item (vs a human block); carries a `kind` |
 | `--once` | exit after the first surfaced item — one per loop turn |
 | `--timeout S` | exit 0 after `S` seconds with nothing surfaced |
@@ -483,9 +483,10 @@ kb comments watch --path <artifact-or-folder> --json --once --timeout 1200
 **Why scoping is client-side:** a scope can be a whole folder, which the
 `/api/events` `?filter=` tokens (`run:`, `kb:`, `artifact:`, `slug:`,
 `session:`) cannot express. `watch`
-resolves the scope to a set of artifact ids once, subscribes to
+resolves the scope to a set of artifact ids, subscribes to
 `comments.updated`, and on each in-scope event diffs that artifact's
-review file to surface only comments it hasn't seen.
+review file to surface only comments it hasn't seen. An event for an id it
+does not know is looked up once, to see if the document is in the folder.
 
 **Why it's echo-safe:** the watch only surfaces `you`-authored items.
 Claude's own `reply` is `author: claude` (skipped), and `resolve` adds no
@@ -519,11 +520,11 @@ A reply on one of Claude's comments (e.g. an `Apply` button tap) adds
 `kb desk wait [--path handoff/<slug>.<ext>] [--once] [--timeout SECS]` is
 the desk-scoped entry to **this same watch loop** (it delegates to
 `kb comments watch`; backoff and echo-safety stay single-sourced). Default
-`--path` is the `handoff/` folder. Typical agent pair:
+`--path` is the `handoff/` folder. `offer` prints the matching `wait` command. Typical agent pair:
 
 ```bash
-kb desk offer draft.md --as ticket-123
-kb desk wait --path handoff/ticket-123.md --once --timeout 900
+kb desk offer draft.md --kb NAME --as ticket-123
+kb desk wait --kb NAME --path handoff/ticket-123.md --once --timeout 900
 ```
 
 ## Driving it from Claude Code (`/loop`)
@@ -542,9 +543,10 @@ Each turn blocks until you post a comment, then Claude **triages** it:
 
 Notes and limits:
 
-- Folder membership is fixed at watch startup — restart the watch to
-  pick up artifacts added to the folder afterward.
-- On reconnect, `watch` rescans the in-scope reviews (with
+- A document that is moved is followed under its new name, as long as it
+  stays in the watched folder. One that is moved INTO the folder shows its
+  open comments as new at the next comment on it.
+- On reconnect, `watch` lists the folder again and rescans the reviews (with
   `Last-Event-ID` resume) so a comment posted during a reconnect gap is
   still surfaced.
 - Concurrent SPA + CLI edits serialise server-side under `review_lock`

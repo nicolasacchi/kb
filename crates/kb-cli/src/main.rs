@@ -1168,7 +1168,7 @@ enum Cmd {
     /// browser — an honest `stripped` flag, never a silent 404. A loopback
     /// daemon (the default) always serves it verbatim.
     Prompt {
-        /// Artifact id (the 12-hex canonical id `kb search` prints).
+        /// Artifact id, source-relative path or unique file name.
         id: String,
         #[arg(long)]
         kb: Option<String>,
@@ -1388,6 +1388,7 @@ enum Cmd {
     /// Print outbound link graph for an artifact (uses
     /// /api/kb/{kb}/graph/{id}?depth=N).
     Related {
+        /// Artifact id, source-relative path or unique file name.
         id: String,
         #[arg(long)]
         kb: Option<String>,
@@ -1402,6 +1403,7 @@ enum Cmd {
     /// (uses /api/kb/{kb}/atlas/similar/{id}?limit=N). Distinct from
     /// `kb related`'s link graph — this is vector-space cosine similarity.
     Similar {
+        /// Artifact id, source-relative path or unique file name.
         id: String,
         #[arg(long)]
         kb: Option<String>,

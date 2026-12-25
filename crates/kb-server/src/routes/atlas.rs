@@ -1316,7 +1316,7 @@ pub struct SimilarResponse {
     /// Honest-empty marker: `"no-embedding"` when the seed doc itself has no
     /// stored embedding (never indexed with one, or a kb with no
     /// `embedding_model` configured) — the caller gets a 200 with an empty
-    /// list and a reason, not a 404 (the doc may well exist). Absent
+    /// list and a reason, not the 404 of an id no doc has. Absent
     /// whenever `neighbors` came from a real vector query, even one that
     /// itself found zero other docs.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1345,7 +1345,7 @@ pub async fn similar(
     Path((kb, id)): Path<(String, String)>,
     Query(q): Query<SimilarQuery>,
 ) -> Response<Body> {
-    let (_kb_name, ctx) = match crate::routes::resolve_kb(&state, &kb) {
+    let (kb_name, ctx) = match crate::routes::resolve_kb(&state, &kb) {
         Ok(v) => v,
         Err(resp) => return resp,
     };
@@ -1359,6 +1359,9 @@ pub async fn similar(
         Err(e) => return error_to_problem_json(&e),
     };
     let Some(seed_vec) = seed_vec else {
+        if let Err(e) = crate::routes::require_doc(ctx, kb_name.as_str(), &id).await {
+            return error_to_problem_json(&e);
+        }
         return Json(SimilarResponse {
             neighbors: Vec::new(),
             reason: Some("no-embedding".to_string()),

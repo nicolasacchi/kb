@@ -1,15 +1,17 @@
-//! `kb similar <id> [--kb] [--limit] [--json]` — true (embedding-space)
+//! `kb similar <id|path> [--kb] [--limit] [--json]` — true (embedding-space)
 //! nearest neighbors for one artifact. Pulls from `GET
 //! /api/kb/{kb}/atlas/similar/{id}?limit=N` (W2.3a). Distinct from `kb
 //! related` (the `kind='link'` wikilink/hub graph) — this is vector-space
 //! cosine similarity, not the link graph or text-query recall.
 
-use crate::http::{client_with_timeout_and_bearer, encode_path_segment};
-use anyhow::{anyhow, Context, Result};
+use crate::http::{
+    client_with_timeout_and_bearer, encode_path_segment, resolve_artifact_target, send_json,
+};
+use anyhow::Result;
 use serde_json::Value;
 
 pub async fn run(
-    id: &str,
+    target: &str,
     kb: Option<&str>,
     limit: Option<u32>,
     daemon: Option<&str>,
@@ -19,7 +21,7 @@ pub async fn run(
     let base = daemon
         .unwrap_or("http://127.0.0.1:4000")
         .trim_end_matches('/');
-    let kb = kb.ok_or_else(|| anyhow!("--kb is required"))?;
+    let (kb, id) = &resolve_artifact_target(kb, target, daemon, bearer).await?;
     let mut url = format!(
         "{base}/api/kb/{}/atlas/similar/{}",
         encode_path_segment(kb),
@@ -30,15 +32,7 @@ pub async fn run(
     }
 
     let client = client_with_timeout_and_bearer(10, bearer)?;
-    let body: Value = client
-        .get(&url)
-        .send()
-        .await
-        .with_context(|| format!("GET {url}"))?
-        .error_for_status()
-        .with_context(|| format!("GET {url}"))?
-        .json()
-        .await?;
+    let body = send_json(client.get(&url), "similar").await?;
 
     if json {
         println!("{}", serde_json::to_string_pretty(&body)?);
