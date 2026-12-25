@@ -1,9 +1,11 @@
 // One message to several terminals: the button that starts the choice, and the line at the bottom with the text.
 
 import { useId, type ReactElement, type Ref } from "react";
+import { CompareLink } from "../compare/CompareDoor";
 import type { HubRow } from "../hub/termHub";
+import { ManyField } from "./ManyField";
 import { canChoose, totals } from "./manyModel";
-import { leaveMany, openMany, sameMessage, sendMany, setManyText, useMany } from "./manyStore";
+import { leaveMany, openMany, sameMessage, sendMany, setManyText, takersOf, useMany } from "./manyStore";
 import "./many.css";
 
 /** The desktop header's button. A phone has it in the header's More sheet. */
@@ -52,7 +54,9 @@ export function ManyBar({
   const leave = (): void => {
     if (leaveMany()) onLeave();
   };
-  const said = sending ? "Sending\u2026" : (stop ?? (results.size > 0 && (same || text === "") ? totals(results.values()) : ""));
+  // What came of the message sent last, until another one is written.
+  const done = !sending && stop === null && results.size > 0 && (same || text === "");
+  const said = sending ? "Sending\u2026" : (stop ?? (done ? totals(results.values()) : ""));
   return (
     <form
       className="kb-many"
@@ -66,34 +70,18 @@ export function ManyBar({
       <p className="kb-many__count" data-testid="many-count">
         {targets.length === 0 ? "Choose the terminals that get the message." : `${targets.length} chosen${unseen > 0 ? `, ${unseen} not in this view` : ""}`}
       </p>
-      <textarea
-        className="kb-many__text"
-        data-testid="many-text"
-        aria-label="Message to the chosen terminals"
-        aria-describedby={hintId}
+      <ManyField
+        testId="many-text"
+        label="Message to the chosen terminals"
         placeholder="Message"
+        hintId={hintId}
         rows={2}
-        enterKeyHint={phone ? "enter" : "send"}
-        spellCheck
-        value={text}
+        text={text}
         readOnly={sending}
-        onChange={(e) => setManyText(e.target.value)}
-        onKeyDown={(e) => {
-          // A key that chooses a word of an input method is not meant for the page.
-          if (e.nativeEvent.isComposing) return;
-          if (e.key === "Escape") {
-            e.preventDefault();
-            e.stopPropagation();
-            leave();
-            return;
-          }
-          // As in the composer: on a phone's keyboard, which has no Shift+Enter, Enter is a new line.
-          const plain = !phone && !e.shiftKey && !e.altKey;
-          if (e.key !== "Enter" || !(e.ctrlKey || e.metaKey || plain)) return;
-          e.preventDefault();
-          // A held Enter must not try the refused ones again by itself.
-          if (!e.repeat) send();
-        }}
+        phone={phone}
+        onText={setManyText}
+        onSend={send}
+        onEscape={leave}
       />
       <div className="kb-many__btns">
         <button type="button" className="kb-many__btn" data-testid="many-cancel" aria-disabled={sending || undefined} onClick={leave}>
@@ -106,6 +94,7 @@ export function ManyBar({
       <p className="kb-many__said" role="status" data-testid="many-said">
         {said}
       </p>
+      {done ? <CompareLink ids={takersOf(results)} /> : null}
       <p className="kb-many__hint" id={hintId}>
         {phone ? "Enter adds a new line. " : "Enter sends, Shift and Enter add a new line. "}
         kb writes only where the agent asks nothing and nobody typed in the last 20 seconds. It cannot see an older

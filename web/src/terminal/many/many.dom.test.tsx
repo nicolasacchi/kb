@@ -171,7 +171,10 @@ describe("sending", () => {
     expect(pastes).toEqual([]);
     fireEvent.keyDown(text(), { key: "Enter" });
     fireEvent.keyDown(text(), { key: "Enter" });
+    expect(screen.queryByTestId("many-compare")).toBeNull();
     await waitFor(() => expect(said()).toBe("Sent to 2."));
+    // The way to the answers, until the next message is written.
+    expect(screen.getByRole("link", { name: "Compare answers" }).getAttribute("href")).toBe("/terminals/_compare?t=a,b");
     const body = { text: "start it\nin parallel", enter: true, if_free: true };
     expect(pastes.sort((x, y) => x.id.localeCompare(y.id))).toEqual([
       { id: "a", body },
@@ -180,6 +183,8 @@ describe("sending", () => {
     expect(note("a")).toBe("Sent.");
     expect(note("c")).toBeNull();
     expect(text().value).toBe("");
+    write("the next one");
+    expect(screen.queryByTestId("many-compare")).toBeNull();
   });
 
   it("one that asks and one with a held line are refused in words, and only they are tried again", async () => {
@@ -192,6 +197,8 @@ describe("sending", () => {
     write("go on");
     fireEvent.click(send());
     await waitFor(() => expect(said()).toBe("Sent to 1. 3 not sent."));
+    // One answer is nothing to compare.
+    expect(screen.queryByTestId("many-compare")).toBeNull();
     // The line this page itself left a text in is not even asked for.
     expect(sentTo().sort()).toEqual(["asks", "free", "typed"]);
     expect(note("asks")).toMatch(/^Not sent\. It asks something/);

@@ -146,6 +146,31 @@ describe("useConvTail", () => {
     expect(fake.calls[fake.calls.length - 1].from).toBe(42);
   });
 
+  it("at a page's own pace it polls when the page says so, only while it may, and gives up no read for the next one", async () => {
+    const page: { every: number[]; poll: (() => void) | null } = { every: [], poll: null };
+    const pace: ConvTailOpts["pace"] = (everyMs, poll) => {
+      page.every.push(everyMs);
+      page.poll = poll;
+      return () => {
+        page.poll = null;
+      };
+    };
+    const h = setup({ ...ON, pace });
+    await advance(0);
+    expect(fake.calls).toHaveLength(1);
+    await advance(30_000);
+    expect(fake.calls).toHaveLength(1);
+    expect(page.every).toEqual([3_000]);
+    let aborted = false;
+    fake.answer = (_after, _cursor, signal) => new Promise(() => signal?.addEventListener("abort", () => (aborted = true)));
+    for (let i = 0; i < 3; i += 1) page.poll?.();
+    await advance(10);
+    expect(fake.calls).toHaveLength(2);
+    expect(aborted).toBe(false);
+    h.rerender({ ...ON, pace, open: false });
+    expect(page.poll).toBeNull();
+  });
+
   it("does not ask while the session is not working, except one catch-up read for a capture that is behind", async () => {
     setup({ ...ON, working: false });
     await advance(30_000);

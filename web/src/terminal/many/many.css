@@ -118,6 +118,22 @@
 .kb-many__said:empty {
   margin-top: calc(var(--pad-1) * -1);
 }
+/* Beside what came of the message: the way to its answers. */
+.kb-many__said:has(+ .kb-many__compare) {
+  grid-column: 1;
+  align-self: center;
+}
+.kb-many__compare {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  text-decoration: none;
+}
+.kb-many__compare:hover {
+  color: var(--ink);
+  text-decoration: none;
+}
 .kb-many__hint {
   color: var(--ink-mute);
   font-size: var(--fs-xs);
