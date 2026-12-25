@@ -13,6 +13,8 @@ export type UseVersions = {
   mode: string;
   loading: boolean;
   error: string | null;
+  /// Ask again after an error.
+  refetch: () => void;
 };
 
 export function useVersions(
@@ -35,5 +37,6 @@ export function useVersions(
         ? q.error.message
         : String(q.error)
       : null,
+    refetch: () => void q.refetch(),
   };
 }

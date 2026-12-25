@@ -3855,8 +3855,9 @@ Every reader-chrome feature has exactly ONE home, by altitude:
   menu). Mobile keeps `inspect` visible. Copy-link shows a 1.5 s inline
   "copied ✓" swap (`is-ok`/`is-fail`); the failure path surfaces via the F1
   toast. The six inspector sub-tabs and every other `data-kb-act` value are
-  unchanged; OL-R2 only reordered the About stack (Explore from here → Passport
-  → one Reading line → collapsed Topics). **Mark as read / unread**
+  unchanged; the About stack reads Passport → one Reading line → Tags →
+  Category and on (the phone sheet leads with an open Topics; a wide window has
+  the TocSpy index beside the page instead). **Mark as read / unread**
   (`data-kb-act="mark-read"`, `x`) has its one home under that Reading line, not
   in the ContextBar: it changes the state the line shows. `useReadMark` owns the
   state and the key, for the focused pane. The frame forwards nine bare keys
@@ -3872,8 +3873,11 @@ Every reader-chrome feature has exactly ONE home, by altitude:
   `.kb-pinsp__rail-gap` divider. **v0.22 reshaped the rail**: the standalone
   `about` sub-tab was dropped and the merged stack-everything tab (internal key
   still `"all"`, so `show()` + persisted localStorage are unchanged) is now
-  FIRST and relabeled **About**. Badges follow ONE grammar (`itabBadge(t)` →
-  `.kb-pinsp__itab-badge` count when >0, else the meta error `.kb-pinsp__itab-dot`):
+  FIRST and relabeled **About**. Counts follow ONE grammar (`itabBadge(t)`, shown
+  when >0, else the meta error `.kb-pinsp__itab-dot`; on desktop a quiet
+  `.kb-pinsp__itab-n`, with the filled `.kb-pinsp__itab-badge` for open comments
+  only, on the phone the filled badge for all). The tablist is one Tab stop with
+  the arrows inside; focus alone switches nothing:
   folder (sibling count) · links (out+back) · sessions (related-memories count)
   · comments (`comments-badge`, open count) · versions (`versions-badge`, index-
   snapshot count). The comments/versions PANELS no longer carry their own ✕
@@ -3896,8 +3900,13 @@ Every reader-chrome feature has exactly ONE home, by altitude:
     **v0.23** collapsed the mobile surface to ONE `kb-ctxbar__act--mobile` button
     (the surviving `data-kb-act="inspect"`) that raises the SAME merged rail as a
     single bottom sheet — see the v0.23 subsection below.
-  - The inspector column is `360px` (was 320 — matched to the comments/versions
-    width so the persistent rail doesn't reflow when you switch body).
+  - The dock column is `360px` until the reader drags its edge (`DockGrip`,
+    `lib/dockWidth.ts`: 300 to 640 px, never over half the window, kept as
+    `kb:dock-width`), the same for the inspector and both panels, so the rail
+    doesn't reflow when you switch body. In a window up to 1100 px wide it starts
+    as the icon rail (`useInspectorCollapsed` keeps that choice under
+    `kb:inspector-collapsed.detail.narrow`); whatever asks for a panel (an anchor,
+    a marker, `?panel=`, View changes, the pencil) opens it (`raisePanel`).
 - **v0.22 — metadata is navigation; three explicit viewing modes.** The reader
   became a faceted-discovery surface (see also the gallery deep-link grammar in
   #35):
@@ -3906,10 +3915,10 @@ Every reader-chrome feature has exactly ONE home, by altitude:
     `FolderCrumbLinks`, root → "(root)"), category + mtime + each tag deep-link
     via `galleryUrl()`, the id copies to clipboard, and a `created` row was
     added. `TagPill` gained an optional `to` (renders a `<Link>` when set).
-  - **"Explore from here"** chip strip (top of About): every facet (folder ·
-    category · each tag) pivots into the gallery, badged with the corpus-wide
-    count from `useFacetCounts(kb)` — ONE cached fetch each of /tags + /facets +
-    /folders, intersected client-side (never per-facet count queries).
+  - **Each facet leads to the gallery from the one place it is shown**: folder,
+    category and mtime in the Passport, each tag from its chip. Tag and category
+    counts come from `useFacetCounts(kb)`: ONE cached fetch each of /tags +
+    /facets + /folders, intersected client-side (never per-facet count queries).
   - **Links tab is a directed graph**: Outlinks → (`src===self`) + ← Backlinks
     (`dst===self`), both from the corpus-local edge graph (#29). The dead
     `doc.backlinks/outlinks` Metrics rows (null on the single-doc GET) are gone.
@@ -4191,7 +4200,7 @@ paths green.
 ### 35. Reader→gallery deep-links go through ONE builder; the gallery filter grammar is SPA↔wire↔server lock-step (v0.22)
 
 Every clickable metadata atom in the reader (tag pill · category · folder
-breadcrumb segment · mtime pivot · "Explore from here" chip) builds its URL
+breadcrumb segment · mtime pivot) builds its URL
 through the single `galleryUrl(kb, {tags, category, folder, from, to, sort, dir})`
 helper (`web/src/lib/galleryUrl.ts`, golden-test-pinned) — never ad-hoc string
 concatenation — so the gallery's URL grammar has one source of truth and can't
@@ -4207,7 +4216,7 @@ branch (route-injected, no DSL atom), unit-pinned in `docs_query.rs`. These
 filters are PER-KB (every reader deep-link carries `?kb=`); a fleet variant
 would be NEW work under #28. The category facet that makes a deep-link
 refinable comes from `GET /api/kb/{kb}/facets` (the gallery Sidebar's Category
-control + the reader's Explore chips both read it). **W1.A** extends the same
+control + the reader's category count both read it). **W1.A** extends the same
 builder/wire grammar with a fourth flat param, `?read=` (csv over
 `never-opened|unread|in_progress|read`) — unlike `category`/`from`/`to` it is
 enforced as a route-side set-membership filter in `routes/docs.rs::list` over

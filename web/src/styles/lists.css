@@ -563,7 +563,6 @@ span.kb-listd__title.is-dead {
   font-size: var(--fs-xs);
   opacity: 0;
 }
-.kb-toc-spy__row:hover .kb-atl__iconbtn,
 .kb-atl__iconbtn:focus-visible,
 .kb-atl__iconbtn[aria-expanded="true"] {
   opacity: 1;
@@ -588,10 +587,14 @@ span.kb-listd__title.is-dead {
   flex-direction: column;
   gap: 2px;
 }
-/* TocSpy rows sit at the right edge — open leftward instead. */
+/* A TocSpy row opens it in the flow, under the heading (chrome.css). */
 .kb-toc-spy__row .kb-atl__pop {
-  top: 0;
-  right: calc(100% + 6px);
+  position: static;
+  flex: 0 0 100%;
+  min-width: 0;
+}
+.kb-toc-spy__row .kb-atl__new input {
+  min-width: 0;
 }
 .kb-atl__scope {
   font-size: var(--fs-xs);

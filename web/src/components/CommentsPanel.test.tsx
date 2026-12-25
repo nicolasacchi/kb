@@ -150,9 +150,118 @@ describe("CommentsPanel — file-scope draft (type→reload→restored)", () => 
     vi.advanceTimersByTime(400);
     expect(readDraft("kb1", "art1", "file")).toBe("ship it");
 
-    fireEvent.click(screen.getByText("add file-scope"));
+    fireEvent.click(screen.getByText("add comment"));
     expect(onAddComment).toHaveBeenCalled();
     expect(readDraft("kb1", "art1", "file")).toBe("");
+  });
+});
+
+// The failure used to throw the text away: the box was emptied before the
+// daemon had answered.
+describe("CommentsPanel — a comment that could not be added", () => {
+  it("is back in the box with its private flag and its tags", async () => {
+    const onAddComment = vi.fn().mockRejectedValueOnce(new Error("offline")).mockResolvedValue({});
+    renderPanel({ onAddComment });
+    const box = () => screen.getByLabelText("file-scope comment") as HTMLTextAreaElement;
+    const flag = () => screen.getByLabelText(/private note/) as HTMLInputElement;
+    const tags = () => screen.getByLabelText("tags for this comment") as HTMLInputElement;
+    fireEvent.click(flag());
+    fireEvent.change(tags(), { target: { value: "wording" } });
+    fireEvent.change(box(), { target: { value: "keep me" } });
+    fireEvent.click(screen.getByText("add comment"));
+    expect(box().value).toBe("");
+    await waitFor(() => expect(box().value).toBe("keep me"));
+    expect(flag().checked).toBe(true);
+    expect(tags().value).toBe("wording");
+
+    fireEvent.click(screen.getByText("add comment"));
+    await waitFor(() => expect(onAddComment).toHaveBeenCalledTimes(2));
+    expect(onAddComment.mock.calls[1]![2]).toMatchObject({ private: true, tags: ["wording"] });
+    expect(box().value).toBe("");
+    expect(flag().checked).toBe(false);
+  });
+
+  it("on a place in the page keeps its composer open until it is added", async () => {
+    const onCloseCompose = vi.fn();
+    const onAddComment = vi.fn().mockRejectedValueOnce(new Error("offline")).mockResolvedValue({});
+    const anchor: Anchor = { kind: "section", id: "h1", tag: null, snippet: null };
+    renderPanel({ onAddComment, onCloseCompose, composeAnchor: anchor });
+    const box = () => screen.getByLabelText("new comment body") as HTMLTextAreaElement;
+    fireEvent.change(box(), { target: { value: "about this part" } });
+    fireEvent.click(screen.getByText("add comment"));
+    await waitFor(() => expect(box().value).toBe("about this part"));
+    expect(onCloseCompose).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText("add comment"));
+    await waitFor(() => expect(onCloseCompose).toHaveBeenCalledTimes(1));
+  });
+
+  it("a reply comes back too, and a reply left unsent can be found again", async () => {
+    const file = emptyReview("kb1", "art1", "Doc Title");
+    file.comments = [
+      {
+        id: "c1", status: "open", body: "b", file: "art1", fileLabel: "art1", anchor: { kind: "file" },
+        author: "you", createdAt: "2026-01-01T00:00:00Z", editedAt: null, replies: [],
+      },
+    ] as unknown as typeof file.comments;
+    const onAddReply = vi.fn().mockRejectedValue(new Error("offline"));
+    renderPanel({ file, onAddReply });
+    fireEvent.click(screen.getByRole("button", { name: "reply" }));
+    const box = () => screen.getByLabelText("reply body") as HTMLTextAreaElement;
+    fireEvent.change(box(), { target: { value: "my answer" } });
+    fireEvent.click(screen.getByText("send"));
+    await waitFor(() => expect(box().value).toBe("my answer"));
+    fireEvent.click(screen.getByRole("button", { name: "cancel reply" }));
+    fireEvent.click(screen.getByText("Unsent reply: continue"));
+    expect(box().value).toBe("my answer");
+  });
+});
+
+describe("CommentsPanel — a private draft survives a reload as private", () => {
+  it("brings back the flag with the text, at once and not after the typing pause", () => {
+    const { unmount } = renderPanel();
+    fireEvent.change(screen.getByLabelText("file-scope comment"), { target: { value: "for me only" } });
+    fireEvent.click(screen.getByLabelText(/private note/));
+    expect(readDraft("kb1", "art1", "file#meta")).toContain('"private":true');
+    unmount();
+    renderPanel();
+    expect((screen.getByLabelText("file-scope comment") as HTMLTextAreaElement).value).toBe("for me only");
+    expect((screen.getByLabelText(/private note/) as HTMLInputElement).checked).toBe(true);
+  });
+
+  it("never carries the flag to another place in the page", () => {
+    const at = (id: string): Anchor => ({ kind: "section", id, tag: null, snippet: null });
+    const panel = (id: string) => (
+      <ConfirmProvider>
+        <CommentsPanel {...baseProps({ composeAnchor: at(id), onCloseCompose: vi.fn() })} />
+      </ConfirmProvider>
+    );
+    const { rerender } = render(panel("h1"));
+    const flag = () => screen.getByLabelText(/private note/) as HTMLInputElement;
+    fireEvent.click(flag());
+    rerender(panel("h2"));
+    expect(flag().checked).toBe(false);
+    rerender(panel("h1"));
+    expect(flag().checked).toBe(true);
+  });
+});
+
+describe("CommentsPanel — an empty list says what to do", () => {
+  it("offers the resolved ones when there are any, else how to make one", () => {
+    const file = emptyReview("kb1", "art1", "Doc Title");
+    file.comments = [
+      {
+        id: "c1", status: "resolved", body: "done", file: "art1", fileLabel: "art1", anchor: { kind: "file" },
+        author: "you", createdAt: "2026-01-01T00:00:00Z", editedAt: null, replies: [],
+      },
+    ] as unknown as typeof file.comments;
+    const { unmount } = renderPanel({ file });
+    fireEvent.click(screen.getByText("Show resolved (1)"));
+    expect(screen.getByText("done")).toBeTruthy();
+    unmount();
+    renderPanel({ onRequestFlash: vi.fn() });
+    expect(screen.getByText(/Select some text in the page/)).toBeTruthy();
+    // No "(0)" on the filters.
+    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["open", "resolved", "all"]);
   });
 });
 
@@ -235,7 +344,7 @@ describe("CommentsPanel — note meta rides the create (v0.40 TN)", () => {
       target: { value: "fleet-doc, wording" },
     });
     fireEvent.click(screen.getByLabelText(/private note/));
-    fireEvent.click(screen.getByText("add file-scope"));
+    fireEvent.click(screen.getByText("add comment"));
 
     expect(onAddComment).toHaveBeenCalledTimes(1);
     const opts = onAddComment.mock.calls[0][2];
@@ -274,7 +383,7 @@ describe("CommentsPanel — note meta rides the create (v0.40 TN)", () => {
       target: { value: "an ordinary comment" },
     });
     vi.advanceTimersByTime(400);
-    fireEvent.click(screen.getByText("add file-scope"));
+    fireEvent.click(screen.getByText("add comment"));
 
     const opts = onAddComment.mock.calls[0][2];
     // Not merely falsy: the keys must be ABSENT, so a plain add's JSON

@@ -152,11 +152,17 @@ with kb-code), plus a per-view control row. It replaced the old 52px header,
   active, add to list, share, **More**). More holds Reading mode (`r`), Anchor
   (`a`), Copy link, Open beside or Close this pane (`w v` / `w q`), Folio
   reading, Full screen (`o`), Open bare (`b`), Download and Exclude from index. The
-  rail's About tab reads top-down: Explore from here, a two-line Passport (folder
+  rail's About tab reads top-down: a two-line Passport (folder
   · category · mtime, then the id; a Details disclosure holds the rest), one
   Reading line with the read state and **Mark as read / unread** (`x`) under it,
-  and a collapsed "Topics (N)". The rail's count badges sit on
-  the tab icon, not on the stretched tab button. Block highlights are clipped to
+  then tags (with how many documents share each), category and folder. The rail's
+  counts sit on the tab icon, not on the stretched tab button. Drag the dock's
+  left edge, or use the arrow keys on it, to change its width; double click for
+  the usual one. In a window up to 1100 px wide the dock starts as its icon rail.
+- **Topics index.** With room beside the page it stands in its own gutter (`g t`
+  shrinks it to a thin rail). Without room it is the thin rail; opened there it
+  lies over the page until you jump, press Escape or press outside. A page with
+  fewer than two headings has none. Block highlights are clipped to
   their scroll container: a table taller than its `overflow: auto` wrapper no
   longer paints a band over the next heading.
 - **Memory, Worklog, Search, Settings.** Memory rows lead with the memory (a

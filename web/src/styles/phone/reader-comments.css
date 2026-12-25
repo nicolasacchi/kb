@@ -147,6 +147,7 @@
   :root:root .comments-panel .cp__attach-remove,
   :root:root .comments-panel .cp__attach-btn,
   :root:root .comments-panel .cp__editor-tab,
+  :root:root .comments-panel .kb-statecard__action,
   :root:root .versions-panel .vp__verbtn,
   :root:root .versions-panel .vp__openas-btn {
     box-sizing: border-box;

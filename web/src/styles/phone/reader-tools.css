@@ -24,6 +24,11 @@
     height: 45dvh;
   }
 
+  /* The sheet itself takes the focus when it opens; the ring belongs to its controls. */
+  :root:root .kb-pinsp[role="dialog"]:focus {
+    outline: none;
+  }
+
   /* The rail is a 44 px icon instrument. */
   :root:root .kb-pinsp__icons {
     padding: 0;

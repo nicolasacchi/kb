@@ -109,13 +109,13 @@ select:focus-visible,
   gap: 6px;
   transition: right 0.15s ease;
 }
-/* When the detail comments panel is open it occupies the rightmost
-   360px (.detail--with-panel grid). Shift the fixed StatusPill left of
+/* When the detail comments panel is open it occupies the dock's column
+   (.detail--with-panel grid). Shift the fixed StatusPill left of
    that panel so the Idle badge stops covering the panel's Export
    button (.cp__export-btn). */
 .app:has(.detail--with-panel) .pill-container,
 .app:has(.detail--with-versions) .pill-container {
-  right: calc(360px + var(--pad-3) * 2);
+  right: calc(min(var(--kb-dock-w, 360px), 50vw) + var(--pad-3) * 2);
 }
 .pill {
   display: inline-flex;
@@ -1090,6 +1090,13 @@ select:focus-visible,
   font-family: var(--font-serif);
   font-size: var(--fs-xl);
   line-height: 1.75;
+}
+
+/* The page before its document is known: loading, not found, could not open. */
+.detail__pending {
+  box-sizing: border-box;
+  max-width: 100%;
+  padding: var(--pad-4) var(--pad-3);
 }
 
 .detail__error {
@@ -3467,7 +3474,48 @@ select:focus-visible,
   text-align: center;
   color: var(--ink-mute);
   padding: var(--pad-3);
-  font-style: italic;
+}
+.cp__empty p {
+  margin: 0;
+}
+.cp__empty .cp__empty-how {
+  margin-top: var(--pad-1);
+}
+.cp__empty-act,
+.cp__unsent {
+  margin-top: var(--pad-2);
+  min-height: var(--ctl-h);
+  padding: 0 var(--pad-2);
+  background: var(--bg);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sm);
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--fs-xs);
+  cursor: pointer;
+}
+.cp__empty-act:hover,
+.cp__unsent:hover {
+  border-color: var(--accent);
+}
+.cp__pending {
+  padding: var(--pad-3);
+}
+.cp__banner-retry {
+  padding: 0 var(--pad-1);
+  background: transparent;
+  border: 1px solid currentcolor;
+  border-radius: var(--radius-sm);
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+@media (pointer: coarse) {
+  .cp__empty-act,
+  .cp__unsent,
+  .cp__banner-retry {
+    min-height: var(--touch-min);
+  }
 }
 .cp__group {
   margin-bottom: var(--pad-3);

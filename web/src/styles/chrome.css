@@ -1676,7 +1676,7 @@
 .kb-pinsp__toc-row--l3 {
   padding-left: 26px;
 }
-/* SH.B1's precedent (below, `.kb-pinsp__chip`/`.kb-pinsp__kv-link`/
+/* SH.B1's precedent (below, `.kb-pinsp__kv-link`/
  * `.kb-pinsp__id-copy`) — 44px MB5 touch-target floor, kept here since
  * chrome.css owns `.kb-pinsp` selectors. */
 @media (pointer: coarse) {
@@ -1805,57 +1805,16 @@
   color: var(--ink-dim);
   margin: 0 2px;
 }
-/* D1 — "Explore from here" facet chips: every facet of the artifact pivots
-   into the gallery, badged with the corpus-wide count. */
-.kb-pinsp__chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-  padding: 2px 0 4px;
-}
-.kb-pinsp__chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  max-width: 100%;
-  padding: 2px 4px 2px 8px;
-  border: 1px solid var(--rule);
-  border-radius: 11px;
-  background: var(--bg-panel);
-  color: var(--ink-mute);
-  font-size: var(--fs-xs);
-  line-height: 1.6;
-  text-decoration: none;
-}
-.kb-pinsp__chip:hover {
-  border-color: var(--accent);
-  color: var(--accent);
-}
-.kb-pinsp__chip-lbl {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.kb-pinsp__chip-n {
-  flex: none;
-  min-width: 15px;
-  padding: 0 5px;
-  border-radius: 9px;
-  background: var(--bg-card-hi);
-  color: var(--ink);
-  font-variant-numeric: tabular-nums;
-  text-align: center;
-}
 /* SH.B1 — the metadata-passport touch targets the MB5 pass missed: these
- * read as plain text (folder/category/mtime links, the id-copy button,
- * the Explore chips) at their natural line-height, well under a
- * comfortable tap target. 44px floor, matching the MB5 convention
+ * read as plain text (folder/category/mtime links, the id-copy button) at
+ * their natural line-height, well under a comfortable tap target. 44px
+ * floor, matching the MB5 convention
  * (`.kb-iconbtn`/… in mobile.css's own `pointer:
  * coarse` block) — kept here since chrome.css owns these selectors. */
 @media (pointer: coarse) {
-  .kb-pinsp__chip,
   .kb-pinsp__kv-link,
   .kb-pinsp__id-copy {
+    min-width: 44px;
     min-height: 44px;
     display: inline-flex;
     align-items: center;
@@ -1863,8 +1822,7 @@
 }
 /* CT-B3 — `IdsGalleryChip`: the "show in gallery" exit shared by every
    cross-entity list that resolves to artifact ids (session files/recalls,
-   memory lineage). Mirrors `.kb-pinsp__chip`'s look; `--disabled` is the
-   over-cap state (invariant #35's degrade-LOUDLY rule — a `<span>`, not a
+   memory lineage). `--disabled` is the over-cap state (invariant #35's degrade-LOUDLY rule — a `<span>`, not a
    `<Link>`, so there's nothing to click). */
 .kb-idschip {
   display: inline-flex;
@@ -1921,11 +1879,20 @@ a.kb-idschip:hover {
   gap: 3px;
   height: 20px;
   padding: 0 3px 0 7px;
-  border: 1px solid currentColor;
+  /* The tag's hue is the border's (set on the element); as text it is too pale to read on a light ground. */
+  border: 1px solid var(--rule);
   border-radius: 3px;
+  color: var(--ink);
   font-size: var(--fs-xs);
   line-height: 1;
   background: transparent;
+}
+/* Always there, so a chip keeps its width when the counts arrive. */
+.kb-pinsp__tagchip-n {
+  min-width: 2ch;
+  color: var(--ink-mute);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
 }
 .kb-pinsp__tagx {
   display: inline-flex;
@@ -2036,6 +2003,11 @@ a.kb-idschip:hover {
   color: var(--ink-mute);
 }
 .kb-pinsp__reading.kb-pinsp__readby {
+  /* Three lines: the most it takes at the dock's usual width. */
+  box-sizing: border-box;
+  min-height: calc(3 * 1.5em + 18px);
+  align-content: flex-start;
+  line-height: 1.5;
   flex-wrap: wrap;
   gap: 0;
   margin-top: 0;
@@ -3584,9 +3556,15 @@ a.kb-idschip:hover {
   margin-left: -7px;
   font-family: inherit;
   font-size: inherit;
-  white-space: nowrap;
+  line-height: 1.35;
+}
+/* Two lines, so headings that begin alike can be told apart. */
+.kb-toc-spy__txt {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
   overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
 }
 .kb-toc-spy__item:hover {
   color: var(--ink);
@@ -3639,10 +3617,7 @@ a.kb-idschip:hover {
   /* SH.A1 — was a hardcoded gold literal. */
   border-left-color: color-mix(in srgb, var(--warn) 50%, transparent);
 }
-.kb-toc-spy__item--unseen {
-  opacity: 0.5;
-}
-.kb-toc-spy__item.is-stop::after {
+.kb-toc-spy__item.is-stop .kb-toc-spy__txt::after {
   content: " ⟵";
   /* SH.A1 — was a hardcoded gold literal. */
   color: var(--warn);
@@ -3677,14 +3652,37 @@ a.kb-idschip:hover {
   letter-spacing: 0.16em;
   text-transform: uppercase;
 }
-/* RLs1 — TOC row = jump button + hover-revealed copy-section-link. The
- * jump button keeps every existing .kb-toc-spy__item style; the row only
- * adds the flex shell so the copy affordance can sit beside it without
- * nesting buttons. */
+/* RLs1 — TOC row = jump button + the two verbs of the row in use (copy the
+ * section's link, add it to a list), laid over the row's end so the heading
+ * keeps the full width. */
 .kb-toc-spy__row {
+  position: relative;
   display: flex;
+  flex-wrap: wrap;
   align-items: stretch;
   min-width: 0;
+}
+.kb-toc-spy__acts {
+  position: absolute;
+  top: 0;
+  right: 0;
+  display: inline-flex;
+  align-items: center;
+  background: var(--bg);
+}
+.kb-toc-spy__acts .kb-atl__iconbtn {
+  opacity: 1;
+}
+/* The list picker opens under its row, inside the index: the index scrolls,
+ * so anything beside it would be cut off. */
+.kb-toc-spy__acts:has(.kb-atl__pop) {
+  position: static;
+  flex: 0 0 100%;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.kb-toc-spy__acts:has(.kb-atl__pop) .kb-atl {
+  display: contents;
 }
 .kb-toc-spy__row .kb-toc-spy__item {
   flex: 1;
@@ -3699,11 +3697,6 @@ a.kb-idschip:hover {
   color: var(--ink-dim);
   cursor: pointer;
   padding: 0 4px;
-  opacity: 0;
-}
-.kb-toc-spy__row:hover .kb-toc-spy__copy,
-.kb-toc-spy__copy:focus-visible {
-  opacity: 1;
 }
 .kb-toc-spy__copy:hover {
   color: var(--accent);
@@ -6871,11 +6864,8 @@ a.proposal-row__chip:hover {
   border-color: var(--rule);
 }
 /* AddToListButton's icon variant (lists.css `.kb-atl__iconbtn`) defaults
- * to opacity:0, only revealed by a `.kb-toc-spy__row:hover` ancestor (or
- * focus/aria-expanded) — TocSpy's per-row reveal-on-hover affordance. Not
- * applicable here (there's no toc row), so make it always-visible when
- * nested in this chooser; more specific than the base rule, so TocSpy's
- * own reveal-on-hover behavior elsewhere is untouched. */
+ * to opacity:0 until focus/aria-expanded. Always visible when nested in this
+ * chooser. */
 .kb-selact .kb-atl__iconbtn {
   opacity: 1;
 }
