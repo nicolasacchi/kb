@@ -14,9 +14,6 @@ import type { UsageProviderRow } from "./generated/UsageProviderRow";
 import type { UsageSessionRow } from "./generated/UsageSessionRow";
 import type { UsageTokens } from "./generated/UsageTokens";
 
-/** The windows that can be asked for. */
-export type UsageSpan = UsageBySessionReply["window"];
-
 function decodeTokens(raw: unknown): UsageTokens | null {
   if (!isRecord(raw)) return null;
   const total = num(raw.total);
@@ -121,7 +118,7 @@ export function decodeUsageBySession(raw: unknown): UsageBySessionReply | null {
 
 /** `provider` null asks for all plans. Null when this daemon has no such route, or its answer is no reply. */
 export async function fetchUsageBySession(
-  window: UsageSpan,
+  window: UsageBySessionReply["window"],
   provider: string | null,
   signal?: AbortSignal,
 ): Promise<UsageBySessionReply | null> {

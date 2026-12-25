@@ -4,9 +4,11 @@
 import type { UsageBySessionReply } from "../../api/generated/UsageBySessionReply";
 import type { UsageSessionRow } from "../../api/generated/UsageSessionRow";
 import type { UsageTokens } from "../../api/generated/UsageTokens";
-import type { UsageSpan } from "../../api/usageBySession";
 import { launchHarnessLabel } from "../../lib/termLaunch";
 import { providerName } from "./limitsModel";
+
+/** The windows that can be asked for. */
+export type UsageSpan = UsageBySessionReply["window"];
 
 export const SPANS: readonly { span: UsageSpan; label: string }[] = [
   { span: "5h", label: "5 hours" },

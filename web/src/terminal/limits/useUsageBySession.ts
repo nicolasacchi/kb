@@ -4,7 +4,8 @@
 
 import { useQuery } from "@tanstack/react-query";
 import type { UsageBySessionReply } from "../../api/generated/UsageBySessionReply";
-import { fetchUsageBySession, type UsageSpan } from "../../api/usageBySession";
+import { fetchUsageBySession } from "../../api/usageBySession";
+import type { UsageSpan } from "./whoUsedModel";
 
 export const WHO_USED_STALE_MS = 60_000;
 

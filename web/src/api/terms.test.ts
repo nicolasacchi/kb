@@ -178,6 +178,14 @@ describe("terms API", () => {
     }
   });
 
+  it("the count of messages that wait is there only when there are some", () => {
+    const live = loadTermsGoldens().find((x) => x.name === "live")!.row as Record<string, unknown>;
+    expect(decodeTermRow({ ...live, when_done: 2 })!.when_done).toBe(2);
+    for (const odd of [undefined, null, 0, -1, "2"]) {
+      expect(decodeTermRow({ ...live, when_done: odd })).not.toHaveProperty("when_done");
+    }
+  });
+
   it("label, pin and title pass through as sent, and stay absent when the runner did not send them", () => {
     const live = loadTermsGoldens().find((x) => x.name === "live")!.row as Record<string, unknown>;
     const known = decodeTermRow({ ...live, label: "build box", pinned: true, title: "tests" })!;

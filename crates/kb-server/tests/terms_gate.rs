@@ -2540,10 +2540,13 @@ fn pq_ledger(tmp: &tempfile::TempDir, project: &str) -> std::path::PathBuf {
     find_file(tmp.path(), &format!("{project}.json")).expect("ledger file")
 }
 
-/// The four routes as `(method, suffix, body)`; PATCH/DELETE carry a valid
+/// The routes as `(method, suffix, body)`; PATCH/DELETE carry a valid
 /// `If-Match` in the gate tests so a refusal can only come from the gate.
 fn pq_routes() -> Vec<(reqwest::Method, String, Option<&'static str>)> {
+    let send = format!("/demo/{PQ_ITEM}/send");
     vec![
+        (reqwest::Method::GET, String::new(), None),
+        (reqwest::Method::POST, send, None),
         (reqwest::Method::GET, "/demo".to_string(), None),
         (
             reqwest::Method::POST,
@@ -2988,6 +2991,52 @@ async fn twenty_concurrent_adds_lose_nothing() {
     texts.sort();
     texts.dedup();
     assert_eq!(texts.len(), 20, "no lost write");
+}
+
+/// "Send when done" needs a session verified in the terminal: without one
+/// nothing is marked, nothing is saved and no terminal is written to.
+#[tokio::test]
+async fn a_prompt_is_not_marked_for_a_terminal_without_a_session() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path(), Default::default());
+    let (tmp, addr) = boot(enabled_terminal(), &fake, false).await;
+    let c = client();
+    for (arm, status, urn) in [
+        (TERM_ID, 409, "term-unbound"),
+        ("Not An Id", 400, "bad-request"),
+    ] {
+        let resp = pq_req(&c, reqwest::Method::POST, addr, "/demo")
+            .body(serde_json::json!({ "text": PQ_SENTINEL, "arm": arm }).to_string())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), status);
+        let (_s, text) = body_text(resp).await;
+        assert_problem(&text, urn);
+        assert!(!text.contains(PQ_SENTINEL), "{text}");
+    }
+    assert!(find_file(tmp.path(), "demo.json").is_none());
+
+    let v = pq_add(&c, addr, "demo", "a plain one").await;
+    let id = v["items"][0]["id"].as_str().unwrap();
+    assert!(v["items"][0].get("when_done").is_none(), "{v}");
+    let path = format!("/demo/{id}/send");
+    let resp = pq_req(&c, reqwest::Method::POST, addr, &path)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 409);
+    let (_s, text) = body_text(resp).await;
+    assert_problem(&text, "prompt-not-marked");
+    let marked: serde_json::Value = pq_get(&c, addr, "")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(marked, serde_json::json!({ "items": [] }));
+    assert_eq!(fake.conns.load(Ordering::SeqCst), 0);
 }
 
 /// PQUI carries: the 412 body names the current revision as a number, an

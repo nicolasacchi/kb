@@ -47,6 +47,7 @@ pub mod ticket;
 pub mod upload;
 pub mod usage_by_session;
 pub mod usage_limits;
+pub(crate) mod when_done;
 pub mod wire;
 pub mod ws;
 
@@ -117,6 +118,10 @@ pub struct TerminalState {
     /// relay and the composer routes. In memory only (LF-7); see
     /// [`operator_input`].
     pub(crate) operator_input: operator_input::OperatorInputBook,
+    /// What the daemon knows about the messages marked "send when done": which
+    /// queues hold one, why each waits, whose turn is over. In memory only; the
+    /// marks are in the prompt queue. See [`when_done`].
+    pub(crate) when_done: when_done::WhenDoneBook,
     /// BPH-S2 — the pause policy's in-memory state (monitor, warning
     /// windows, the lazily opened ledger). The ledger is the record; this is
     /// rebuilt on restart.

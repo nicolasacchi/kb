@@ -6,7 +6,6 @@ import { useEffect, useMemo, useRef, useState, type MouseEvent, type ReactElemen
 import { Link, useNavigate } from "react-router-dom";
 import type { UsageBySessionReply } from "../../api/generated/UsageBySessionReply";
 import type { UsageProjectRow } from "../../api/generated/UsageProjectRow";
-import type { UsageSpan } from "../../api/usageBySession";
 import { Meter } from "../charts";
 import { isEndedRow } from "../hub/hubActions";
 import { HubSheet } from "../hub/HubSheet";
@@ -28,6 +27,7 @@ import {
   tokenWords,
   usedWords,
   type NamedSession,
+  type UsageSpan,
 } from "./whoUsedModel";
 
 type View = "sessions" | "projects";
