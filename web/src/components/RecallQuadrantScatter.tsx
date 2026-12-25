@@ -41,6 +41,8 @@ const X_CAP_DAYS = 180;
 
 export interface RecallQuadrantScatterProps {
   rows: QuadrantInput[];
+  /** Which memories are plotted, in words. */
+  basis?: string;
   nowUnix: number;
   highSalienceThreshold: number;
   dormantDays: number;
@@ -54,6 +56,7 @@ function pointDescription(p: QuadrantPoint): string {
 
 export default function RecallQuadrantScatter({
   rows,
+  basis,
   nowUnix,
   highSalienceThreshold,
   dormantDays,
@@ -114,6 +117,7 @@ export default function RecallQuadrantScatter({
   return (
     <section className="kb-mem__quadrant" id="mem-quadrant" tabIndex={-1} data-testid="recall-quadrant">
       <h2>Salience × recall quadrant</h2>
+      {basis && <p className="kb-mem__basis">{basis}</p>}
       <svg
         className="kb-mem__quadrant-svg"
         viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
