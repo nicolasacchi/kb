@@ -65,6 +65,8 @@ import { markKilledSeen } from "../terminal/pause/killedSeen";
 import { usePauseActions, useTermMemory } from "../terminal/pause/usePause";
 import { RestartedGroup } from "../terminal/pause/RestartedGroup";
 import { HubFab, HubMenuSheet } from "../terminal/hub/HubPhone";
+import { CompareDoor } from "../terminal/compare/CompareDoor";
+import { forgetQuestion } from "../terminal/compare/lastQuestion";
 import { ReviewDoor } from "../terminal/review/ReviewDoor";
 import { ManyBar, ManyDoor } from "../terminal/many/ManyBar";
 import { canChoose } from "../terminal/many/manyModel";
@@ -200,6 +202,7 @@ function HubList(): ReactElement {
     lastPruned.current = idKey;
     prunePrefs(idKey.split(","));
     pruneLeftSuppressed(idKey.split(","));
+    forgetQuestion(idKey.split(","));
   }, [idKey, isLoading, isError, fetching]);
   const needsCount = useMemo(() => all.filter((r) => r.tier === "needs").length, [all]);
   const options = useMemo(() => hubFilterOptions(all), [all]);
@@ -366,6 +369,7 @@ function HubList(): ReactElement {
       <header className={`kb-hub__head${phone ? " kb-hub__head--phone" : ""}`}>
         <h1 className="kb-hub__title">Terminals</h1>
         <ReviewDoor rows={all} />
+        {phone ? null : <CompareDoor />}
         {phone ? (
           <>
             {state === null ? (

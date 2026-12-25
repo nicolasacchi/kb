@@ -78,6 +78,8 @@ const TermPageRoute = lazy(() => import("./routes/termPage"));
 const TerminalsPageRoute = lazy(() => import("./routes/terminalsPage"));
 // The terminals that finished a turn, one card under the other.
 const TerminalsReviewRoute = lazy(() => import("./routes/terminalsReview"));
+// The answers of several terminals to one question, next to each other.
+const TerminalsCompareRoute = lazy(() => import("./routes/terminalsCompare"));
 // SHAREFILES — confirm + send files picked on the phone into a terminal upload.
 const UploadFileRoute = lazy(() => import("./routes/uploadFile"));
 const NotesRoute = lazy(() => import("./routes/notes"));
@@ -429,6 +431,14 @@ export default function App() {
           element={
             <RailShell rail={false}>
               <TerminalsReviewRoute />
+            </RailShell>
+          }
+        />
+        <Route
+          path="/terminals/_compare"
+          element={
+            <RailShell rail={false}>
+              <TerminalsCompareRoute />
             </RailShell>
           }
         />
