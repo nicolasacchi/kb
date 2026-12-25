@@ -7,10 +7,10 @@
 //!
 //! # In-memory path cache
 //!
-//! [`FileIndex`] holds one path list per repo, rebuilt lazily from
-//! [`crate::store::Store::list_files`] whenever the store's generation
+//! [`FileIndex`] holds one path list per repo, brought up to date lazily
+//! (`super::up_to_date`) whenever the repo's own generation
 //! counter has moved past what the cached snapshot was built from (see
-//! `store.rs`'s `generation` field doc). This is the "rebuild on a
+//! [`crate::store::Store::repo_generation`]). This is the "rebuild on a
 //! generation counter" option the design brief offered as an alternative to
 //! subscribing to the live-mirror `EventBus` directly — chosen because it
 //! needs no background task wired into `bind_and_spawn` and no extra
@@ -42,7 +42,7 @@
 
 use super::matcher::{HaystackKind, MatchTier, NameMatcher};
 use super::{GenCached, LaneOpts};
-use crate::store::{Store, StoreError};
+use crate::store::{FileRow, Store, StoreError};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -115,7 +115,7 @@ pub struct FileEntry {
 pub struct FileIndex {
     cache: Mutex<HashMap<i64, GenCached<Vec<FileEntry>>>>,
     /// V70-A3X — the frecency blend's per-repo `last_opened_map` snapshot,
-    /// gated on [`Store::opens_generation`] (NOT [`Store::generation`]):
+    /// gated on [`Store::opens_generation`] (NOT [`Store::repo_generation`]):
     /// before this cache, [`Self::search`] ran a fresh `GROUP BY` over
     /// `file_opens` on EVERY call (every keystroke of an interactive
     /// search), even though open history changes far less often than that.
@@ -129,34 +129,30 @@ impl FileIndex {
         Self::default()
     }
 
-    fn snapshot(&self, store: &Store, repo_id: i64) -> Result<Arc<Vec<FileEntry>>, StoreError> {
-        let current_gen = store.generation();
-        {
-            let cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(entry) = cache.get(&repo_id) {
-                if entry.generation == current_gen {
-                    return Ok(entry.value.clone());
-                }
-            }
-        }
-        let rows = store.list_files(repo_id)?;
-        let paths: Arc<Vec<FileEntry>> = Arc::new(
-            rows.into_iter()
-                .map(|r| FileEntry {
-                    path: r.path,
-                    blob_hash: r.blob_hash,
-                })
+    /// Every file of `repo_id` as the index has it now, by path.
+    pub(crate) fn snapshot(
+        &self,
+        store: &Store,
+        repo_id: i64,
+    ) -> Result<Arc<Vec<FileEntry>>, StoreError> {
+        let entry = |row: FileRow| FileEntry {
+            path: row.path,
+            blob_hash: row.blob_hash,
+        };
+        let path: fn(&FileEntry) -> &str = |file| &file.path;
+        super::up_to_date(&self.cache, store, repo_id, path, |changed| match changed {
+            Some(paths) => paths
+                .iter()
+                .filter_map(|path| store.get_file(repo_id, path).transpose())
+                .map(|row| row.map(entry))
                 .collect(),
-        );
-        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-        cache.insert(
-            repo_id,
-            GenCached {
-                generation: current_gen,
-                value: paths.clone(),
-            },
-        );
-        Ok(paths)
+            None => Ok(store.list_files(repo_id)?.into_iter().map(entry).collect()),
+        })
+    }
+
+    /// Read the files of `repo_id` now rather than on the first request.
+    pub fn warm(&self, store: &Store, repo_id: i64) -> Result<(), StoreError> {
+        self.snapshot(store, repo_id).map(|_| ())
     }
 
     /// V70-A3X — [`Store::last_opened_map`], memoised per repo, gated on
