@@ -1141,10 +1141,12 @@ pub async fn add(
         Ok(p) => p,
         Err(e) => return e,
     };
-    let arm = match parsed.arm.map(|term| when_done::target(&state, &term)) {
+    let arm = match parsed.arm {
         None => None,
-        Some(Ok(target)) => Some(target),
-        Some(Err(e)) => return e,
+        Some(term) => match when_done::target(&state, &term) {
+            Ok(target) => Some(target),
+            Err(e) => return e,
+        },
     };
     let op = Op::Add {
         text: parsed.text,
