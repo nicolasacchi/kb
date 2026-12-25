@@ -10138,17 +10138,15 @@ pub async fn beat(State(state): State<Arc<KbHandles>>, Json(body): Json<BeatBody
         None
     };
 
-    // A prompt took the input line with it. A new question takes one more key
-    // that is no text.
-    if matches!(body.event.as_str(), "prompt" | "blocked") {
-        let term = state
+    // A new question takes one more key that is no text. A `prompt` beat says
+    // nothing of the input line: in omp a wake or a claimed message sends one
+    // too, over a half typed text.
+    if body.event == "blocked" {
+        if let Some(term) = state
             .live_registry
-            .term_for_session(&outcome.row.session_id, now_unix);
-        let typed = &state.terminals.operator_input;
-        match term {
-            Some(term) if body.event == "prompt" => typed.prompted(&term, at_unix.min(now_unix)),
-            Some(term) => typed.asked(&term),
-            None => {}
+            .term_for_session(&outcome.row.session_id, now_unix)
+        {
+            state.terminals.operator_input.asked(&term);
         }
     }
 

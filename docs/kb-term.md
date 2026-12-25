@@ -2007,8 +2007,9 @@ it is not offered: Send does the same.
   terminal, and while no session is linked or the terminal does not answer. The reason
   is shown.
 - **It never goes into another text.** When something was typed into the terminal and no
-  Enter came after it, it waits until one comes or the agent takes a prompt, also when
-  the text was erased again: kb keeps only that something was typed, never what. It
+  Enter came after it, it waits until one comes, also when the text was erased again:
+  kb keeps only that something was typed, never what. The Enter that answers a question
+  does not count when a text stood there before the question. It
   waits as well while a message of another agent (dispatch) stands in the input line,
   and dispatch leaves the terminal alone while yours goes in. Not seen is what you type
   in a terminal of the host that is attached to it (`kb-term attach`).

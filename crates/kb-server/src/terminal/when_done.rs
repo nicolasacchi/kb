@@ -1427,7 +1427,7 @@ mod tests {
     /// Half a sentence was typed, and read over for half a minute.
     #[tokio::test]
     async fn a_line_somebody_began_holds_it_however_old() {
-        for freed_by in ["enter", "prompt", "send now"] {
+        for freed_by in ["enter", "send now"] {
             let rig = rig().await;
             let state = &rig.state;
             let typed = &state.terminals.operator_input;
@@ -1443,19 +1443,18 @@ mod tests {
                 stands(state, &id),
                 (WhenDoneState::Armed, Some(WhenDoneWhy::Unsent))
             );
-            assert!(rig.sent().is_empty());
-            match freed_by {
-                "enter" => {
-                    typed.typed(TERM, now_unix(), Typed::Enter, false);
-                    long_ago();
-                }
-                "prompt" => {
-                    later(state, 60);
-                    hears(state, "prompt", serde_json::Value::Null).await;
-                    hears(state, "turn_end", serde_json::Value::Null).await;
-                    later(state, SETTLE_SECS);
-                }
-                _ => assert!(send_now(state, &slug(), &id).await.is_ok()),
+            // A turn that nobody typed for: a background job woke the agent.
+            later(state, 60);
+            hears(state, "prompt", serde_json::Value::Null).await;
+            hears(state, "turn_end", serde_json::Value::Null).await;
+            later(state, SETTLE_SECS);
+            pass(state).await;
+            assert!(rig.sent().is_empty(), "the line still stands there");
+            if freed_by == "enter" {
+                typed.typed(TERM, now_unix(), Typed::Enter, false);
+                long_ago();
+            } else {
+                assert!(send_now(state, &slug(), &id).await.is_ok());
             }
             pass(state).await;
             assert_eq!(rig.sent(), ["go on!"], "{freed_by}");

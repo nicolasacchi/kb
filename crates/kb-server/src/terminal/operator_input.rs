@@ -154,6 +154,9 @@ struct Seen {
     /// The daemon itself pressed Enter after it.
     entered: bool,
     line: Line,
+    /// Text stood in the line when the session began to ask something. The
+    /// Enter that answers the question leaves it there.
+    under: bool,
 }
 
 /// Terminal id -> the operator's last input.
@@ -179,11 +182,15 @@ impl OperatorInputBook {
                 g.remove(&oldest);
             }
         }
+        let (line, under) = g
+            .get(term)
+            .map_or((Line::Empty, false), |seen| (seen.line, seen.under));
         let seen = Seen {
             unix: now,
             at: Instant::now(),
             entered: false,
-            line: g.get(term).map_or(Line::Empty, |seen| seen.line),
+            line,
+            under,
         };
         g.insert(term.to_string(), seen);
     }
@@ -193,8 +200,10 @@ impl OperatorInputBook {
     pub fn typed(&self, term: &str, now: i64, what: Typed, asks: bool) {
         self.stamp(term, now);
         if let Some(seen) = self.lock().get_mut(term) {
+            seen.under &= asks || what != Typed::Enter;
             seen.line = match what {
                 Typed::Nothing => seen.line,
+                Typed::Enter if seen.under => Line::Text,
                 Typed::Enter => Line::Empty,
                 Typed::One if asks && seen.line == Line::Empty => Line::Answer,
                 Typed::One | Typed::Text => Line::Text,
@@ -202,21 +211,14 @@ impl OperatorInputBook {
         }
     }
 
-    /// The session in `term` took a prompt at `at`: what was typed up to then
-    /// went with it.
-    pub fn prompted(&self, term: &str, at: i64) {
-        if let Some(seen) = self.lock().get_mut(term) {
-            if seen.unix <= at {
-                seen.line = Line::Empty;
-            }
-        }
-    }
-
-    /// The session in `term` asks something new: the next character answers it.
+    /// The session in `term` asks something new: the next character answers it,
+    /// and what was typed before stands under the question.
     pub fn asked(&self, term: &str) {
         if let Some(seen) = self.lock().get_mut(term) {
-            if seen.line == Line::Answer {
-                seen.line = Line::Empty;
+            match seen.line {
+                Line::Answer => seen.line = Line::Empty,
+                Line::Text => seen.under = true,
+                Line::Empty => {}
             }
         }
     }
@@ -228,6 +230,7 @@ impl OperatorInputBook {
             seen.entered = seen.at <= since;
             if seen.entered {
                 seen.line = Line::Empty;
+                seen.under = false;
             }
         }
     }
@@ -349,7 +352,7 @@ mod tests {
     }
 
     #[test]
-    fn half_a_line_stands_until_an_enter_or_a_prompt() {
+    fn half_a_line_stands_until_an_enter() {
         let b = OperatorInputBook::default();
         b.typed("t1", 10, Typed::One, false);
         assert!(b.holds_line("t1") && !b.holds_line("t2"));
@@ -358,12 +361,6 @@ mod tests {
         b.stamp("t1", 12);
         assert!(b.holds_line("t1"));
         b.typed("t1", 13, Typed::Enter, false);
-        assert!(!b.holds_line("t1"));
-
-        b.typed("t1", 20, Typed::Text, false);
-        b.prompted("t1", 19);
-        assert!(b.holds_line("t1"), "typed behind that prompt");
-        b.prompted("t1", 20);
         assert!(!b.holds_line("t1"));
 
         b.typed("t1", 30, Typed::Text, false);
@@ -383,6 +380,25 @@ mod tests {
         assert!(b.holds_line("t1"), "nobody answers one question twice");
         b.asked("t1");
         assert!(b.holds_line("t1"));
+    }
+
+    #[test]
+    fn half_a_line_under_a_question_outlives_its_answer() {
+        let b = OperatorInputBook::default();
+        b.typed("t1", 10, Typed::Text, false);
+        b.asked("t1");
+        b.typed("t1", 11, Typed::One, true);
+        b.typed("t1", 12, Typed::Enter, true);
+        assert!(b.holds_line("t1"), "that Enter went to the question");
+        b.typed("t1", 13, Typed::Enter, false);
+        assert!(!b.holds_line("t1"));
+
+        // An answer in words, over an empty line, goes with its Enter.
+        b.asked("t1");
+        b.typed("t1", 20, Typed::Text, true);
+        assert!(b.holds_line("t1"));
+        b.typed("t1", 21, Typed::Enter, true);
+        assert!(!b.holds_line("t1"));
     }
 
     #[test]
