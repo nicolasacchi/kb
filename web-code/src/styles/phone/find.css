@@ -48,6 +48,9 @@
     min-width: 0;
     min-height: var(--touch-min);
     font-size: var(--fs-input);
+    /* The box is at the edge of the screen: a ring outside it is cut off. */
+    outline-offset: -2px;
+    padding-inline: var(--pad-2);
   }
   :root:root .kbc-omnibox__close {
     flex: 0 0 auto;
@@ -170,12 +173,16 @@
   }
   /* Columns are one column and the preview is never drawn on a phone. */
   :root:root .kbc-searchpage__cols,
-  :root:root .kbc-searchpage__cols--no-preview {
+  :root:root .kbc-searchpage__cols--no-preview,
+  :root:root .kbc-searchpage__cols--no-rail {
     grid-template-columns: minmax(0, 1fr);
     margin-top: 0;
   }
   :root:root .kbc-searchpage__body {
     margin-top: 0;
+  }
+  :root:root .kbc-searchpage .kb-statecard__action {
+    min-height: var(--touch-min);
   }
   /* Touch has no hover or cursor, so the active-row accent (a keyboard cursor) is not painted. */
   @media (pointer: coarse) {
@@ -528,6 +535,14 @@
   }
   :root:root .kbc-todos__item {
     min-height: var(--touch-min);
-    align-items: center;
+    align-items: baseline;
+  }
+  /* Two lines: with one, a phone showed the first four words of each note. */
+  :root:root .kbc-todos__text {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
 }

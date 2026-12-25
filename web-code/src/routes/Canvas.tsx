@@ -19,6 +19,7 @@ import {
 } from "../api/client";
 import type { SymbolHit } from "../api/types";
 import EmptyState from "../components/EmptyState";
+import LoadFailed from "../components/LoadFailed";
 import MetaLine from "../components/MetaLine";
 import PageHeader from "../components/PageHeader";
 import { useConfirm } from "../components/ConfirmProvider";
@@ -48,10 +49,12 @@ import {
   placeBeside,
   type EdgeDirection,
 } from "../lib/canvasPlacement";
+import { useIsMobile } from "../hooks/useIsMobile";
 import { canvasUrl, parseCanvasSearch } from "../lib/canvasUrl";
 import { readerUrl } from "../lib/breadcrumbs";
 import { relativeTime } from "../lib/format";
 import { toast } from "../lib/toast";
+import { LoadingRows } from "@kb/ui/LoadingRows";
 import { StateCard } from "@kb/ui/StateCard";
 import "../styles/canvas.css";
 
@@ -93,6 +96,7 @@ export default function CanvasPage() {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const confirm = useConfirm();
+  const isMobile = useIsMobile();
   // V73-K6 — publish the scope so the palette/`?` sheet/which-key overlay
   // list `board.pan` while this route is mounted (discoverability only:
   // `CanvasSurface`'s own listener below still executes it directly — see
@@ -350,13 +354,14 @@ export default function CanvasPage() {
   const openName = canvasQ.data?.name;
 
   return (
-    <div className="kbc-canvas" id="main" data-kbc-canvas>
+    <main className={"kbc-canvas" + (openId == null ? " kbc-canvas--pick" : "")} id="main" data-kbc-canvas>
       <PageHeader
         title={`Canvas${openName ? ` — ${openName}` : ""} · ${repo}`}
         lede={
           <span data-kbc-canvas-hint>
-            Read-only symbol fragments on a pan-zoom surface. Alt-drag or middle-drag to pan;
-            ctrl+wheel to zoom. Layout is saved per canvas (loopback edits only).
+            {isMobile
+              ? "Symbols from the code, side by side. Drag the surface to move around."
+              : "Symbols from the code, side by side. Drag the surface, or Alt-drag anywhere, to move. Ctrl and the wheel zoom."}
           </span>
         }
         actions={
@@ -404,15 +409,20 @@ export default function CanvasPage() {
             </button>
           </form>
 
-          {listQ.isLoading && <StateCard size="inline" kind="loading" title="Loading…" />}
+          {listQ.isLoading && <LoadingRows rows={4} rowHeight="72px" label="Loading the canvases" />}
           {listQ.error && (
-            <div className="kbc-canvas__error">{(listQ.error as Error).message}</div>
+            <LoadFailed
+              what="the canvases"
+              error={listQ.error}
+              onRetry={() => void listQ.refetch()}
+              stale={listQ.data !== undefined}
+            />
           )}
-          {!listQ.isLoading && items.length === 0 && (
+          {listQ.data && items.length === 0 && (
             <EmptyState
               icon={<Icon.List />}
               title="No canvases yet"
-              hint="Create one above to pin symbol fragments on a pan-zoom surface."
+              hint="Name one above, then add symbols to it."
             />
           )}
           <ul className="kbc-canvas__list" data-kbc-canvas-list>
@@ -463,12 +473,12 @@ export default function CanvasPage() {
         <section className="kbc-canvas__main" data-kbc-canvas-main>
           {openId == null ? (
             <div className="kbc-canvas__empty-main" data-kbc-canvas-pick>
-              Select or create a canvas to open the surface.
+              Pick a canvas, or create one.
             </div>
           ) : canvasQ.isLoading ? (
-            <StateCard size="inline" kind="loading" title="Loading canvas…" />
-          ) : canvasQ.error ? (
-            <div className="kbc-canvas__error">{(canvasQ.error as Error).message}</div>
+            <LoadingRows rows={6} rowHeight="72px" label="Loading the canvas" />
+          ) : canvasQ.error && !canvasQ.data ? (
+            <LoadFailed what="this canvas" error={canvasQ.error} onRetry={() => void canvasQ.refetch()} />
           ) : (
             <CanvasSurface
               repo={repo}
@@ -495,7 +505,7 @@ export default function CanvasPage() {
           )}
         </section>
       </div>
-    </div>
+    </main>
   );
 }
 
@@ -1052,7 +1062,7 @@ function CanvasSurface({
                   <StateCard size="inline" kind="loading" title="Loading…" />
                 ) : stale ? (
                   <div className="kbc-canvas__card-stale" data-kbc-canvas-card-stale>
-                    stale — symbol not found at HEAD
+                    This symbol is no longer in the file.
                   </div>
                 ) : (
                   <pre className="kbc-canvas__card-body" data-kbc-canvas-card-body>

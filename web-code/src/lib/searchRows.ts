@@ -3,8 +3,9 @@
 // and `lib/searchTargets.ts` (click/Enter resolution), so both read the
 // SAME flattened row list rather than two independently-maintained loops.
 
-import type { TextFileResult, TextMatch } from "../api/types";
+import type { FileHit, TextFileResult, TextMatch } from "../api/types";
 import { makeByteToUtf16Mapper } from "./decorations";
+import { relativeTime } from "./format";
 
 /// One navigable row in the text lane. `search::text::TextFileResult` is
 /// one row per FILE with an array of matches (`search::text`'s own
@@ -49,6 +50,20 @@ export function highlightMatch(line: string, byteRange: TextMatch["byte_range"])
   if (to <= from) return { before: line, match: "", after: "" };
   return { before: line.slice(0, from), match: line.slice(from, to), after: line.slice(to) };
 }
+
+/// "opened 3 minutes ago" for a recents row, `null` for a match.
+///
+/// A recents hit (the empty query) has no `tier`, and its `score` IS the unix
+/// MILLISECOND the file was last opened; a match has a tier, and its score is
+/// a ranking number that means nothing to a reader. An older daemon sends no
+/// tier for either, so the value must also look like a time.
+export function openedCaption(hit: Pick<FileHit, "score" | "tier">, now: number = Date.now()): string | null {
+  if (hit.tier !== undefined || !(hit.score > EARLIEST_OPEN_MS)) return null;
+  return `opened ${relativeTime(Math.floor(hit.score / 1000), now)}`;
+}
+
+/// 2001-09-09, the first 13-digit millisecond: no ranking score gets there.
+const EARLIEST_OPEN_MS = 1e12;
 
 /// `SessionHit.started_at` is unix SECONDS (kb's own session-digest
 /// convention). A plain `YYYY-MM-DD` - deterministic under the vitest

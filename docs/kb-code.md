@@ -5688,7 +5688,8 @@ persisted — a restart re-derives the same state from a fresh boot walk):
 
 The web UI shows a "catching up…" chip beside the existing watcher badge
 (`RepoCard`/`RepoPill`, `data-kbc-catching-up`) whenever `catching_up` is
-`true`; it disappears once the repo settles.
+`true`; it disappears once the repo settles. Home also names the repos that are
+still indexing in one line beside its "Repos" title.
 
 ### `@ref` frames (D14)
 

@@ -2185,8 +2185,11 @@ described the pre-OL shape.
   minus the dead param, and `parseDeskParam` no longer returns `"legacy"`.
 - **`PageHeader` renders a `<div>`, not a banner.** The top bar is the page's one
   `banner`; the hand-maintained regions `.aria.yml` goldens list one banner per
-  page (Home keeps its separate third). A second `<header>` per page re-breaks
-  every golden. Pinned by `PageHeader.test.ts`.
+  page. A second `<header>` per page re-breaks every golden. Pinned by
+  `PageHeader.test.ts`.
+- **A page's root is `<main id="main">`**, in its loading and failed states too:
+  the skip link and a screen reader land there. Landmarks inside it (Canvas's and
+  Recipes' `complementary`, Home's named region) nest under `main` in the golden.
 - **New repo-less / repo routes:** `/r/:repo/~collections` and `/~settings`
   (`settingsUrl()`, golden in `codeUrl.test.ts`, in the location round-trip
   table). Both have hand-authored ARIA goldens (`regions-routes.ts`; these are not
@@ -2197,8 +2200,19 @@ described the pre-OL shape.
 - **Review diff layout.** Above 860px the review title is its own row above the
   toolbar (`--rdiff-toolbar-h` is three lines). `kbc-rdiff--drafts-open` pads the
   diff body by `min(60vh, 620px)` while the drafts tray is open.
-- **Loading and failure go through `StateCard`** (`kind` loading / empty / refused
-  / degraded / mismatch, `size="inline"` in panels); no ad-hoc strings.
+- **Loading and failure have one look each.** A list or page that loads draws
+  `LoadingRows` (`@kb/ui/LoadingRows`) at its own row height, so nothing jumps when
+  the answer comes. A failed read is `components/LoadFailed`: what, why, "Try
+  again", and with `stale` one line above the rows that loaded before. Everything
+  else goes through `StateCard` (`size="inline"` in panels); no ad-hoc strings.
+- **Blocks that load apart are drawn from the top down.** A block that lands late
+  may not push one that is already being read: hold its place, or hold the blocks
+  under it (`settledPrefix` in `lib/comments.ts`).
+- **A long list is one tab stop** (`hooks/useRowKeys`): arrows, Home and End walk
+  it. It takes only those keys, unmodified and from a focused row, so every other
+  key still reaches `CommandRoot`.
+- **The search preview never opens a file by itself.** `GET /api/file` counts as
+  "opened", so previewing the first hit unasked would fill the recent files.
 - **The visual spec is opt-in, but the golden dispatch renders it.**
   `e2e/visual.spec.ts` is skipped unless `KBC_VISUAL=1` and is not part of the
   normal CI run. `ci.yml`'s `update_snapshots` dispatch sets `KBC_VISUAL=1` and
