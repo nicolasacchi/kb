@@ -2252,7 +2252,7 @@ async fn cors_is_not_applied_to_api_repos_or_healthz() {
 /// EXACTLY the five doc-lens routes (`/api/doc-lens`, `/doc-lens/repos`,
 /// `/doc-lens/pin`, `/doc-lens/pins`, `/doc-lens/path`) plus
 /// `/api/session-card` (A5, the code-side session card kb's SPA fetches
-/// cross-origin). Every phase that lands one of the asserted-absent routes
+/// cross-origin) and `/api/pulls` (how named pull requests stand). Every phase that lands one of the asserted-absent routes
 /// lands its probe entry in the SAME commit: an entry may never be added
 /// ahead of the route (the test would probe a 404 and pass vacuously)
 /// nor after it (a window where the route's CORS posture is unpinned).
@@ -2303,6 +2303,9 @@ async fn cors_layer_route_set_is_pinned() {
         // paths, no text). Flipped to asserted-PRESENT in A5's own commit,
         // so the widening is a reviewed decision.
         ("/api/session-card?sid=sess-0001", true, true, "A5"),
+        // kb's terminals page asks how the pull requests stand that its agents
+        // opened: titles, numbers and states, no paths, no text.
+        ("/api/pulls?prs=acme/widget/7", true, true, "pulls"),
         // R20: W2.B adds this route but mounts it on the PLAIN api router. A
         // corpus-wide path→id lookup behind an exact-origin ACAO +
         // Allow-Credentials would hand every allowlisted origin a
@@ -2478,8 +2481,9 @@ async fn cors_layer_route_set_is_pinned() {
             "/api/doc-lens/pins?kb=platform",
             "/api/doc-lens/path?kb=platform&path=a.rb",
             "/api/session-card?sid=sess-0001",
+            "/api/pulls?prs=acme/widget/7",
         ],
-        "the ACAO-carrying set is EXACTLY the five doc-lens routes plus /api/session-card"
+        "the ACAO-carrying set is EXACTLY the five doc-lens routes plus /api/session-card and /api/pulls"
     );
 }
 

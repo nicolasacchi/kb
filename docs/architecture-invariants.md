@@ -3184,7 +3184,11 @@ Links tab already makes, and the chip then stays hint-worded.
 The session-card query `["sessionCard", "code", sid, repo]` joins the same
 category under the same rules (`staleTime` 30 s, `retry: false`, manual
 refresh): kb's SPA fetches kb-code cross-origin, so there is likewise no
-bridge invalidation to forward.
+bridge invalidation to forward. `["term","pull-standings",…]` (how the pull requests
+stand that the agents in the terminals opened, kb-code's `/api/pulls`) is the one of
+them that polls: 30 s while a check runs, else 60 s, only while the page is in sight and
+only with a pull request to ask for. Which ones there are is kb's own
+(`["term","pulls"]`, invalidated by `session.captured`).
 
 Neither category is a licence to skip the bridge: a same-origin, same-daemon
 query whose invalidation the bridge CAN express belongs on the bridge with
