@@ -77,15 +77,22 @@ impl SpawnMode {
     }
 }
 
-/// Daemon-side IPC client.
-pub struct IpcBackend {
+/// The running subprocess.
+struct Proc {
     child: Child,
     stdin: ChildStdin,
+}
+
+/// Daemon-side IPC client.
+pub struct IpcBackend {
+    /// `None` until the first start of a [`deferred`](Self::deferred) backend.
+    proc: Option<Proc>,
     // `Option` so a timed read can move the reader onto a throwaway thread and
     // leave `None` behind when the child wedges (the reader is detached, not
     // recovered); `respawn` repopulates it. `Some` in every steady state.
     stdout: Option<BufReader<ChildStdout>>,
     next_req_id: u64,
+    /// No subprocess answers: not started yet, or gone.
     dead: bool,
     // Retained so a dead subprocess can be respawned in place. The embedder
     // is shared per-model across every kb on that model (one
@@ -116,13 +123,23 @@ impl IpcBackend {
     }
 
     fn spawn_mode(mode: SpawnMode, model_name: &str, cache_dir: &Path, nice: i32) -> Result<Self> {
-        let (child, stdin, stdout) = Self::connect(mode, model_name, cache_dir, nice)?;
-        Ok(Self {
-            child,
-            stdin,
-            stdout: Some(stdout),
+        let mut backend = Self::not_started(mode, model_name, cache_dir, nice);
+        backend.start()?;
+        Ok(backend)
+    }
+
+    /// An embedding backend whose subprocess is not started. [`Self::start`]
+    /// loads the model; a request that comes first does it too.
+    pub fn deferred(model_name: &str, cache_dir: &Path, nice: i32) -> Self {
+        Self::not_started(SpawnMode::Embed, model_name, cache_dir, nice)
+    }
+
+    fn not_started(mode: SpawnMode, model_name: &str, cache_dir: &Path, nice: i32) -> Self {
+        Self {
+            proc: None,
+            stdout: None,
             next_req_id: 1,
-            dead: false,
+            dead: true,
             model_name: model_name.to_string(),
             cache_dir: cache_dir.to_path_buf(),
             nice,
@@ -130,7 +147,15 @@ impl IpcBackend {
             respawns: 0,
             next_probe: None,
             probe_wait: PROBE_WAIT_MIN,
-        })
+        }
+    }
+
+    /// Start the subprocess unless one runs. Blocks until the model is loaded.
+    pub fn start(&mut self) -> Result<()> {
+        if self.dead {
+            self.respawn()?;
+        }
+        Ok(())
     }
 
     /// Spawn the kb-embedder subprocess and complete the `Ready` handshake.
@@ -258,22 +283,24 @@ impl IpcBackend {
 
     /// Bring up a fresh subprocess after the current one died, swapping it in
     /// place so the shared `Arc<Mutex<Embedder>>` recovers without a daemon
-    /// restart. Reloads the model, so it blocks for the handshake; that cost
-    /// is paid only on the rare recovery path. Propagates the spawn error if
-    /// the binary itself is now unavailable (caller then degrades to keyword
-    /// search rather than looping).
+    /// restart; also the first start. Loads the model, so it blocks for the
+    /// handshake. Propagates the spawn error if the binary itself is
+    /// unavailable (caller then degrades to keyword search rather than
+    /// looping).
     fn respawn(&mut self) -> Result<()> {
         let (child, stdin, stdout) =
             Self::connect(self.mode, &self.model_name, &self.cache_dir, self.nice)?;
-        // Replacing `self.child` drops the dead Child, whose `Drop` reaps it.
-        self.child = child;
-        self.stdin = stdin;
+        // Replacing `self.proc` drops the dead Child, whose `Drop` reaps it.
+        let first = self.proc.replace(Proc { child, stdin }).is_none();
         self.stdout = Some(stdout);
         self.next_req_id = 1;
         self.dead = false;
-        self.respawns += 1;
         self.next_probe = None;
         self.probe_wait = PROBE_WAIT_MIN;
+        if first {
+            return Ok(());
+        }
+        self.respawns += 1;
         tracing::warn!(
             model = %self.model_name,
             respawns = self.respawns,
@@ -312,10 +339,10 @@ impl IpcBackend {
 
     fn ensure_alive_at(&mut self, now: Instant) -> bool {
         if !self.dead {
-            match self.child.try_wait() {
-                Ok(Some(_status)) => self.dead = true, // exited while idle
-                Ok(None) => return true,               // still running
-                Err(_) => self.dead = true,            // can't tell → assume dead
+            match self.proc.as_mut().map(|p| p.child.try_wait()) {
+                Some(Ok(None)) => return true, // still running
+                // Exited while idle, or can't tell: assume dead.
+                _ => self.dead = true,
             }
         }
         // Dead (already, or just detected): bring a fresh subprocess up now
@@ -362,6 +389,18 @@ impl IpcBackend {
         }
     }
 
+    /// Write one request line. A failure marks the transport dead.
+    fn send(&mut self, line: &str) -> Result<()> {
+        let written = match self.proc.as_mut() {
+            Some(p) => writeln!(p.stdin, "{line}").and_then(|()| p.stdin.flush()),
+            None => Err(std::io::ErrorKind::NotConnected.into()),
+        };
+        written.map_err(|e| {
+            self.dead = true;
+            Error::Storage(format!("write to kb-embedder: {e}"))
+        })
+    }
+
     /// One request/response round-trip. Sets `self.dead` on any transport
     /// failure (write / flush / EOF / read), which [`embed_batch`](Self::embed_batch)
     /// turns into a respawn.
@@ -374,14 +413,7 @@ impl IpcBackend {
         };
         let line = serde_json::to_string(&req)
             .map_err(|e| Error::Storage(format!("serialise request: {e}")))?;
-        if let Err(e) = writeln!(self.stdin, "{line}") {
-            self.dead = true;
-            return Err(Error::Storage(format!("write to embedder: {e}")));
-        }
-        if let Err(e) = self.stdin.flush() {
-            self.dead = true;
-            return Err(Error::Storage(format!("flush embedder stdin: {e}")));
-        }
+        self.send(&line)?;
         let resp_line = self.read_line_timeout(request_timeout())?;
         let resp: Response = serde_json::from_str(resp_line.trim())
             .map_err(|e| Error::Storage(format!("parse response: {e}")))?;
@@ -461,8 +493,10 @@ impl IpcBackend {
                 // only when the pipe's last write end closes, and a grandchild of
                 // the killed child can hold it open past the kill (same reasoning
                 // as the handshake). `self.stdout` stays `None`; `respawn` refills it.
-                let _ = self.child.kill();
-                let _ = self.child.wait();
+                if let Some(p) = self.proc.as_mut() {
+                    let _ = p.child.kill();
+                    let _ = p.child.wait();
+                }
                 drop(reader);
                 self.dead = true;
                 Err(Error::Storage(format!(
@@ -507,14 +541,7 @@ impl IpcBackend {
         };
         let line = serde_json::to_string(&req)
             .map_err(|e| Error::Storage(format!("serialise rerank request: {e}")))?;
-        if let Err(e) = writeln!(self.stdin, "{line}") {
-            self.dead = true;
-            return Err(Error::Storage(format!("write to reranker: {e}")));
-        }
-        if let Err(e) = self.stdin.flush() {
-            self.dead = true;
-            return Err(Error::Storage(format!("flush reranker stdin: {e}")));
-        }
+        self.send(&line)?;
         let resp_line = self.read_line_timeout(request_timeout())?;
         let resp: Response = serde_json::from_str(resp_line.trim())
             .map_err(|e| Error::Storage(format!("parse rerank response: {e}")))?;
@@ -547,8 +574,7 @@ impl IpcBackend {
             return;
         }
         let payload = serde_json::to_string(&Request::Shutdown).unwrap_or_default();
-        let _ = writeln!(self.stdin, "{payload}");
-        let _ = self.stdin.flush();
+        let _ = self.send(&payload);
         self.dead = true;
     }
 }
@@ -619,7 +645,9 @@ impl Drop for IpcBackend {
         // daemon stop / in-process config restart). `shutdown()` is a no-op if
         // the process is already dead.
         self.shutdown();
-        let _ = self.child.wait_timeout_or_kill();
+        if let Some(p) = self.proc.as_mut() {
+            let _ = p.child.wait_timeout_or_kill();
+        }
     }
 }
 
@@ -1153,8 +1181,9 @@ done
         let mut be = IpcBackend::spawn("bge-small-en-v1.5", dir.path(), 19).unwrap();
         assert_eq!(starts(), 1);
         std::fs::write(&down, "").unwrap();
-        be.child.kill().unwrap();
-        be.child.wait().unwrap();
+        let child = &mut be.proc.as_mut().unwrap().child;
+        child.kill().unwrap();
+        child.wait().unwrap();
 
         // Ten probes inside the first wait: one attempt.
         let t0 = Instant::now();
@@ -1185,6 +1214,33 @@ done
         assert!(be.ensure_alive_at(now));
         assert_eq!(be.next_probe, None);
         assert_eq!(be.probe_wait, PROBE_WAIT_MIN);
+
+        std::env::remove_var("KB_EMBEDDER_BIN");
+        std::env::remove_var("KB_FAKE_CNT");
+    }
+
+    /// A backend made without its subprocess starts it once, and that is no
+    /// respawn: the counter says how often the embedder died.
+    #[cfg(unix)]
+    #[test]
+    fn a_deferred_backend_starts_once() {
+        use std::os::unix::fs::PermissionsExt;
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let counter = dir.path().join("count");
+        let script = dir.path().join("refusing-embedder.sh");
+        std::fs::write(&script, REFUSING_EMBEDDER).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::env::set_var("KB_EMBEDDER_BIN", &script);
+        std::env::set_var("KB_FAKE_CNT", &counter);
+
+        let mut be = IpcBackend::deferred("bge-small-en-v1.5", dir.path(), 19);
+        assert!(!counter.exists(), "nothing started yet");
+        be.start().unwrap();
+        be.start().unwrap();
+        assert_eq!(be.embed_one("hi").unwrap(), vec![0.1, 0.2, 0.3]);
+        assert_eq!(std::fs::read_to_string(&counter).unwrap().trim(), "1");
+        assert_eq!(be.respawn_count(), 0);
 
         std::env::remove_var("KB_EMBEDDER_BIN");
         std::env::remove_var("KB_FAKE_CNT");
