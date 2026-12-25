@@ -19,11 +19,10 @@
 // TanStack cache (#23).
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useIdentity } from "../hooks/useArtifactHost";
 import { Lightbox } from "./Lightbox";
 import type { OpenPicture } from "./gfx/attach";
 import { MediaCache, type MediaCacheOptions, type MediaResult } from "./gfx/media";
-import { useSessionImageRefs, type TranscriptImageRef } from "./sessionImages";
+import type { TranscriptImageRef } from "./sessionImages";
 import "./imagesStrip.css";
 
 /** A picture the open terminal panel decoded. `seenAt` is epoch milliseconds. */
@@ -291,46 +290,5 @@ export function ImagesStripView({
         <Lightbox picture={picture} media={media} onClose={() => setPicture(null)} />
       )}
     </>
-  );
-}
-
-/**
- * The page-facing strip: its own `<details>` section (A4's markup classes),
- * fetching the view's picture refs only once the section is open.
- */
-export default function ImagesStrip({
-  sid,
-  open,
-  terminalImages,
-}: {
-  sid: string;
-  open: boolean;
-  terminalImages?: readonly TerminalImage[];
-}) {
-  const [expanded, setExpanded] = useState(false);
-  const active = open || expanded;
-  const identity = useIdentity();
-  const admitted = identity?.terminal_admitted === true;
-  const { refs, loading, error } = useSessionImageRefs(sid, active);
-  const count = active && !loading && error === null ? refs.length : null;
-  return (
-    <details
-      id="sec-images"
-      data-testid="session-sec-images"
-      open={open}
-      className="kb-sp__sec"
-      onToggle={(e) => setExpanded(e.currentTarget.open)}
-    >
-      <summary className="kb-sp__sum">{count === null ? "Images" : `Images · ${count}`}</summary>
-      <div className="kb-sp__body">
-        {!active ? null : loading ? (
-          <p className="kb-imgs__empty">loading</p>
-        ) : error !== null ? (
-          <p className="kb-imgs__empty">unavailable</p>
-        ) : (
-          <ImagesStripView admitted={admitted} refs={refs} terminalImages={terminalImages} />
-        )}
-      </div>
-    </details>
   );
 }

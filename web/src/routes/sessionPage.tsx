@@ -6,7 +6,7 @@
 // `<details>` — open on desktop (viewport wider than useIsMobile's 860px
 // MOBILE_MAX_WIDTH), collapsed on mobile.
 
-import { Suspense, lazy, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link, Navigate, useLocation, useParams } from "react-router-dom";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { StateCard } from "@kb/ui/StateCard";
@@ -44,9 +44,7 @@ import { replayUrl, turnOfHash } from "../lib/sessionsUrl";
 import { artifactHref } from "../lib/artifactHref";
 import { relativeAge } from "../lib/time";
 import { unsavedNote } from "../lib/unsaved";
-
-// T21 — the Images strip rides its own lazy chunk (it pulls the picture cache + lightbox).
-const ImagesStrip = lazy(() => import("../terminal/ImagesStrip"));
+import { ImagesSection } from "../terminal/ImagesSection";
 
 function fmtDate(unixSeconds: number): string {
   if (!unixSeconds) return "";
@@ -719,7 +717,7 @@ export default function SessionPage() {
       </Section>
       )}
 
-      <Suspense fallback={null}><ImagesStrip sid={sid} open={open} /></Suspense>
+      <ImagesSection sid={sid} open={open} />
 
       <ChildrenSection sid={sid} lane={card.children} open={open} />
 

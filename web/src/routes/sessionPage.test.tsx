@@ -297,10 +297,7 @@ describe("SessionPage", () => {
     await waitFor(() =>
       expect(screen.getByTestId("session-sec-outcome")).toBeTruthy(),
     );
-    // T21: the Images section rides a lazy chunk; wait for it to mount.
-    await waitFor(() =>
-      expect(screen.getByTestId("session-sec-images")).toBeTruthy(),
-    );
+    // Every heading is there from the first render: a late one would move those below it under a finger.
     const ids = [...container.querySelectorAll('[data-testid^="session-sec-"]')].map(
       (el) => el.getAttribute("data-testid"),
     );

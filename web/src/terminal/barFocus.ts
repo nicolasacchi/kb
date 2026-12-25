@@ -38,6 +38,14 @@ export function inDialog(target: EventTarget | null): boolean {
   return document.querySelector('dialog[open][aria-modal="true"]') !== null;
 }
 
+/**
+ * Where a phone panel that opens puts the focus: on itself, unless the reader already is in the panels above it.
+ * Its code can arrive after they have opened those and begun to type.
+ */
+export function phonePanelFocus(): "panel" | "none" {
+  return document.activeElement?.closest(".kb-termshell__sheet") ? "none" : "panel";
+}
+
 /** Give `el` the focus; false when it cannot take it (folded out of sight, disabled, gone). */
 function take(el: HTMLElement | null): boolean {
   if (el === null || !el.isConnected || (el as HTMLButtonElement).disabled === true) return false;
