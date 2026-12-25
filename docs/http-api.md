@@ -2389,6 +2389,10 @@ GET    /api/terms                           Relay the runner's session
                                             id with your own; `here`
                                             is false 60 s after its
                                             last socket closed.
+                                            `when_done` counts the
+                                            messages marked "send when
+                                            done" for it that are not
+                                            settled; absent for none.
                                             Each row is the generated
                                             `TermItem` (the runner's
                                             facts, plus `session_id`,
@@ -3714,7 +3718,9 @@ GET    /api/terms/{id}/ws                    SPA-only terminal byte
                                             durable mutation:
                                             `term.prompts`
                                             `{project, rev}` (the
-                                            prompt queue changed),
+                                            prompt queue changed, or a
+                                            marked item waits for another
+                                            reason, `rev` unchanged),
                                             `term.commands` `{rev}` (the
                                             command catalogue overlay
                                             changed),
@@ -5317,23 +5323,66 @@ GET    /api/terms/media/{sha256}            stored terminal picture [terminal]
                                             for every terminal route).
                                             Bodies are capped at 16 KiB
                                             (413). `rev` is the ETag and
-                                            moves on every mutation. The
-                                            daemon never sends a queued
-                                            prompt to a terminal and
-                                            never logs, events or
-                                            indexes its text; the SPA's
-                                            Send pastes it with no Enter.
+                                            moves on every mutation. The daemon
+                                            never sends a queued prompt to a
+                                            terminal, except one the operator
+                                            marked `when_done` (below): once, at
+                                            the end of a turn, into the same
+                                            terminal and session. It never logs,
+                                            events or indexes its text; the
+                                            SPA's Send pastes it with no Enter.
                                             Typed errors: `bad-text`
                                             400, `queue-full` 409 (100
                                             items, done ones included),
                                             `too-many-projects` 409,
                                             `prompt-not-found` 404,
                                             `prompts-stale` 412,
+                                            `prompt-going-out` 409 (it is
+                                            being sent now),
+                                            `prompt-not-marked` 409,
+                                            `prompt-line-taken` 409,
                                             `precondition-required` 428,
                                             `prompts-corrupt` /
                                             `prompts-io` 500 (a ledger
                                             with an unknown schema is
                                             left untouched).
+GET    /api/term-prompts                    every item marked `when_done`,
+                                            of all projects: {items:[{project,
+                                            rev, item}]} [terminal]
+POST   /api/term-prompts/{project}/{item}/send
+                                            send a marked item now, without
+                                            waiting for the end of the turn;
+                                            every other check stays. Answers the
+                                            queue; the item's `when_done` says
+                                            what came of it. `prompt-not-marked`
+                                            409; `prompt-line-taken` 409 while a
+                                            marked item before it, or a text of
+                                            dispatch, may stand in the input line
+                                            [terminal]
+                                            `when_done` on an item: {term_id,
+                                            session_id, armed_at, state, why?}.
+                                            Set by `arm:"<term id>"` on POST
+                                            (with `text`) or PATCH, taken off by
+                                            `disarm:true`, by an edit of the
+                                            text and by `done`. The terminal
+                                            needs a verified session. `state`:
+                                            `armed` (waits; `why` says for what:
+                                            `asks`, `just-typed`, `unsent` (a
+                                            line was begun), `other-text` (of
+                                            dispatch), `helpers` (background
+                                            agents work on), `unlinked`,
+                                            `no-turn-yet`, `unreachable`,
+                                            `earlier`; absent: for the end of the
+                                            turn), `sending`, `unsure` (may have
+                                            been sent; never sent again),
+                                            `written` (in the input line, Enter
+                                            refused), `ended` (not sent; `why`:
+                                            `closed`, `restarted`, `paused`,
+                                            `other-session`, `session-ended`,
+                                            `too-old`, `refused`). A sent item is a
+                                            done one without the mark. A file
+                                            with a mark has the schema
+                                            `kb-term-prompts/2`.
 GET    /api/term-prompts/{project}          a project's saved prompt queue
                                             {project, rev, items:[{id, text,
                                             created_at, done_at, order}]} +

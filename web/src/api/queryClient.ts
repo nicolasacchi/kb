@@ -835,12 +835,15 @@ export function startSseInvalidationBridge(): () => void {
   });
   // The quiet hours changed on some device (payload is the rev only); they are read with the push devices.
   on("term.quiet", () => invalidate(["term", "push"]));
-  // PQUI — a project's prompt queue changed (payload {project, rev}). Any rev
+  // PQUI — a project's prompt queue changed (payload {project, rev}), or what a
+  // message marked "send when done" waits for (the same rev). Any rev
   // change, a drop back to 0 included, is a reload: invalidation never compares
-  // revisions. A payload without a string project invalidates every queue.
-  on("term.prompts", (p) =>
-    invalidate(typeof p.project === "string" ? ["term", "prompts", p.project] : ["term", "prompts"]),
-  );
+  // revisions. A payload without a string project invalidates every queue. The
+  // marked messages of all projects are one more read of the same files.
+  on("term.prompts", (p) => {
+    invalidate(typeof p.project === "string" ? ["term", "prompts", p.project] : ["term", "prompts"]);
+    invalidate(["term", "when-done"]);
+  });
   // memory.* in full, plus artifact.removed (a forgotten memory is a removed
   // artifact). A session capture is not among them: a transcript is never
   // recalled, and what a capture does change under this prefix has its own

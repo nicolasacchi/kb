@@ -330,16 +330,22 @@ describe("SSE → TanStack invalidation bridge (invariant #23)", () => {
     expect(keys()).toEqual([["term", "push"]]);
   });
 
-  // PQUI — a project's queue event invalidates that project's key only.
-  it("term.prompts invalidates exactly [\"term\", \"prompts\", project]", () => {
+  // PQUI — a project's queue event invalidates that project's queue only, and the marked messages of all of them.
+  it("term.prompts invalidates exactly [\"term\", \"prompts\", project] and the marked messages", () => {
     emit("term.prompts", { project: "demo", rev: 3 });
-    expect(keys()).toEqual([["term", "prompts", "demo"]]);
+    expect(keys()).toEqual([
+      ["term", "prompts", "demo"],
+      ["term", "when-done"],
+    ]);
   });
   it("term.prompts without a project invalidates the prefix, and a rev drop to 0 still reloads", () => {
     emit("term.prompts", { rev: 1 });
-    expect(keys()).toEqual([["term", "prompts"]]);
+    expect(keys()).toEqual([
+      ["term", "prompts"],
+      ["term", "when-done"],
+    ]);
     emit("term.prompts", { project: "demo", rev: 0 });
-    expect(keys().at(-1)).toEqual(["term", "prompts", "demo"]);
+    expect(keys().at(-2)).toEqual(["term", "prompts", "demo"]);
   });
 
   // SL4 — the slate bridge. These four cases pin the EXACT key set: a fifth
