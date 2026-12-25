@@ -2,7 +2,7 @@
 import type { EbookKindle } from "./EbookKindle";
 
 /**
- * `POST /api/kb/{kb}/ebook/send` response.
+ * `POST …/ebook/send` response.
  */
 export type EbookSent = { status: "created" | "updated" | "unchanged", title: string, 
 /**
@@ -12,4 +12,8 @@ url: string,
 /**
  * `null` when the Kindle was not asked for.
  */
-kindle: EbookKindle | null, };
+kindle: EbookKindle | null, 
+/**
+ * kb sends it again by itself when its documents change.
+ */
+keep: boolean, };

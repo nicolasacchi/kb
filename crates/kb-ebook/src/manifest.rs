@@ -4,14 +4,20 @@
 //! file. Every key is optional and an unknown one is an error: a typo that
 //! went unnoticed would give a wrong book. Without a chapter list the book is
 //! the documents directly in the folder, in natural order.
+//!
+//! A collection has no manifest: it says all of this itself.
 
 use crate::pictures::is_hidden_in;
-use crate::{find_inside, language, read_inside, tidy, Doc, Error, Input, Target, MAX_DOCS};
+use crate::{
+    changed, find_inside, language, read_inside, seconds, tidy, Collection, Doc, Error, Input,
+    Item, Section, Target, MAX_DOCS,
+};
 use kb_core::reader_html::redact_text;
 use kb_core::scrub::OutboundCache;
 use serde::Deserialize;
 use std::cmp::Ordering;
-use std::path::PathBuf;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 use toml::Spanned;
 
 const MAX_MANIFEST_BYTES: usize = 256 * 1024;
@@ -19,7 +25,7 @@ const MAX_MANIFEST_BYTES: usize = 256 * 1024;
 const NAMED_FOLDERS: usize = 5;
 
 /// The file as it is written.
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Keys {
     title: Option<String>,
@@ -82,21 +88,46 @@ pub(crate) struct CoverFile {
 pub(crate) struct Found<'a> {
     pub manifest: Manifest,
     /// Where the manifest is, or would be, relative to the source folder.
-    pub path: String,
+    /// `None` for a collection.
+    pub path: Option<String>,
     pub exists: bool,
     /// The newest of the manifest and the cover, in Unix seconds.
     pub modified: u64,
-    /// In reading order, each once, never empty.
-    pub docs: Vec<&'a Doc>,
-    /// In reading order. With parts, every document stands in one.
+    /// In reading order, never empty. Only a collection can have a document
+    /// more than once.
+    pub docs: Vec<Chosen<'a>>,
+    /// In reading order.
     pub parts: Vec<Part>,
     /// The folder's `index.*` or `README.*`, in the book or not.
     pub index: Option<&'a Doc>,
     pub notes: Vec<String>,
 }
 
+/// One document of the book, or a section of it.
+pub(crate) struct Chosen<'a> {
+    pub doc: &'a Doc,
+    // The rest is only for the items of a collection, their words as the
+    // rules leave them.
+    pub section: Option<Section>,
+    pub part: Option<String>,
+    /// Paragraphs that stand under the title.
+    pub note: Vec<String>,
+}
+
+impl<'a> Chosen<'a> {
+    pub(crate) fn whole(doc: &'a Doc) -> Self {
+        Self {
+            doc,
+            section: None,
+            part: None,
+            note: Vec::new(),
+        }
+    }
+}
+
 pub(crate) struct Part {
-    pub title: String,
+    /// `None` where a part ends and none begins.
+    pub title: Option<String>,
     /// Its first document, as a position in [`Found::docs`].
     pub first: usize,
 }
@@ -132,42 +163,57 @@ impl Source<'_> {
 /// Reads the manifest of the target, if there is one, and chooses the
 /// documents.
 pub(crate) fn find<'a>(input: &Input<'a>) -> Result<Found<'a>, Error> {
-    let path = manifest_path(&input.target);
-    let file = read_inside(input.root, &path, MAX_MANIFEST_BYTES)?;
-    let exists = file.is_some();
-    let (bytes, mut modified) = file.map_or((Vec::new(), 0), |f| (f.bytes, f.modified));
-    if bytes.len() > MAX_MANIFEST_BYTES {
-        return Err(Error::Manifest(format!(
-            "{path}: larger than {} KB",
-            MAX_MANIFEST_BYTES / 1024
-        )));
-    }
-    let text = String::from_utf8(bytes)
-        .map_err(|_| Error::Manifest(format!("{path}: is not UTF-8 text")))?;
+    let Some(path) = manifest_path(&input.target) else {
+        return choose(input, &Keys::default(), &Source { path: "", text: "" });
+    };
+    let (text, modified) = read_manifest(input.sources[0].root, &path)?;
+    let exists = modified.is_some();
+    let mut modified = modified.unwrap_or(0);
     let source = Source {
         path: &path,
         text: &text,
     };
     let keys = source.parse()?;
 
-    let mut found = match &input.target {
-        Target::File(rel) => file_docs(input, rel, &keys, &source)?,
-        Target::Folder(rel) => folder_docs(input, rel, &keys, &source)?,
-    };
+    let mut found = choose(input, &keys, &source)?;
     found.manifest = check(input, keys, &source, &mut modified)?;
     found.modified = modified;
     found.exists = exists;
-    found.path = path;
+    found.path = Some(path);
     Ok(found)
 }
 
-fn chosen<'a>(docs: Vec<&'a Doc>) -> Found<'a> {
+fn choose<'a>(input: &Input<'a>, keys: &Keys, source: &Source<'_>) -> Result<Found<'a>, Error> {
+    match &input.target {
+        Target::File(rel) => file_docs(input, rel, keys, source),
+        Target::Folder(rel) => folder_docs(input, rel, keys, source),
+        Target::Collection(collection) => gather(input, collection),
+    }
+}
+
+/// The text of the manifest and when it changed, `None` when there is none.
+fn read_manifest(root: &Path, path: &str) -> Result<(String, Option<u64>), Error> {
+    let Some(file) = read_inside(root, path, MAX_MANIFEST_BYTES)? else {
+        return Ok((String::new(), None));
+    };
+    if file.bytes.len() > MAX_MANIFEST_BYTES {
+        return Err(Error::Manifest(format!(
+            "{path}: larger than {} KB",
+            MAX_MANIFEST_BYTES / 1024
+        )));
+    }
+    let text = String::from_utf8(file.bytes)
+        .map_err(|_| Error::Manifest(format!("{path}: is not UTF-8 text")))?;
+    Ok((text, Some(file.modified)))
+}
+
+fn chosen(docs: Vec<&Doc>) -> Found<'_> {
     Found {
         manifest: Manifest::default(),
-        path: String::new(),
+        path: None,
         exists: false,
         modified: 0,
-        docs,
+        docs: docs.into_iter().map(Chosen::whole).collect(),
         parts: Vec::new(),
         index: None,
         notes: Vec::new(),
@@ -175,11 +221,12 @@ fn chosen<'a>(docs: Vec<&'a Doc>) -> Found<'a> {
 }
 
 /// `F/ebook.toml` for a folder, `F/name.ebook.toml` for a file.
-fn manifest_path(target: &Target) -> String {
+fn manifest_path(target: &Target) -> Option<String> {
     match target {
-        Target::Folder(rel) if rel.is_empty() => "ebook.toml".to_string(),
-        Target::Folder(rel) => format!("{rel}/ebook.toml"),
-        Target::File(rel) => format!("{}.ebook.toml", without_extension(rel)),
+        Target::Folder(rel) if rel.is_empty() => Some("ebook.toml".to_string()),
+        Target::Folder(rel) => Some(format!("{rel}/ebook.toml")),
+        Target::File(rel) => Some(format!("{}.ebook.toml", without_extension(rel))),
+        Target::Collection(_) => None,
     }
 }
 
@@ -190,6 +237,7 @@ fn check(
     source: &Source<'_>,
     modified: &mut u64,
 ) -> Result<Manifest, Error> {
+    let crate::Source { root, rules, .. } = input.sources[0];
     if let Some(tag) = keys
         .language
         .as_ref()
@@ -227,19 +275,19 @@ fn check(
             let rel = beside(source.path, name.get_ref()).ok_or_else(|| {
                 source.error(&name, "`cover` must name a file inside the kb's folder")
             })?;
-            let (path, changed) = find_inside(input.root, &rel)?.ok_or_else(missing)?;
+            let (path, metadata) = find_inside(root, &rel)?.ok_or_else(missing)?;
             // As for the pictures of the text: what is hidden stays out.
-            if is_hidden_in(&path, input.root) || is_hidden_in(rel.as_ref(), input.root) {
+            if is_hidden_in(&path, root) || is_hidden_in(rel.as_ref(), root) {
                 return Err(source.error(&name, "`cover` names a hidden file"));
             }
-            *modified = changed.max(*modified);
+            *modified = seconds(&metadata).max(*modified);
             Some(CoverFile {
                 name: name.into_inner(),
                 path,
             })
         }
     };
-    let clean = |text: Option<String>| text.and_then(|t| public_text(&t, input.rules));
+    let clean = |text: Option<String>| text.and_then(|t| public_text(&t, rules));
     Ok(Manifest {
         title: clean(keys.title),
         author: clean(keys.author),
@@ -329,7 +377,7 @@ fn file_docs<'a>(
     let doc = input
         .docs
         .iter()
-        .find(|d| d.rel == rel)
+        .find(|d| d.source == 0 && d.rel == rel)
         .ok_or_else(|| Error::Refused(format!("`{rel}` is not a document of this kb")))?;
     Ok(chosen(vec![doc]))
 }
@@ -378,6 +426,7 @@ fn folder_docs<'a>(
     let mut shelf = Shelf {
         docs: docs
             .iter()
+            .filter(|doc| doc.source == 0)
             .filter_map(|doc| Some((inside(&doc.rel, folder)?, doc)))
             .collect(),
     };
@@ -415,7 +464,7 @@ fn folder_docs<'a>(
         let mut picker = Picker::new(&shelf);
         let mut titles = Vec::with_capacity(parts.get_ref().len());
         for part in parts.get_ref() {
-            let title = public_text(part.title.get_ref(), input.rules)
+            let title = public_text(part.title.get_ref(), input.sources[0].rules)
                 .ok_or_else(|| source.error(&part.title, "a part needs a title"))?;
             let first = picker.docs.len();
             picker.take(&part.chapters, source)?;
@@ -425,7 +474,10 @@ fn folder_docs<'a>(
                     &format!("the part \"{title}\" has no document that no earlier part took"),
                 ));
             }
-            titles.push(Part { title, first });
+            titles.push(Part {
+                title: Some(title),
+                first,
+            });
         }
         if titles.is_empty() {
             return Err(source.error(parts, "`part` names no document"));
@@ -447,14 +499,168 @@ fn folder_docs<'a>(
         }
         found
     };
-    if found.docs.len() > MAX_DOCS {
-        return Err(Error::TooLarge(format!(
-            "The book would hold {} documents; {MAX_DOCS} is the most.",
-            found.docs.len()
-        )));
-    }
+    check_number(found.docs.len())?;
     found.index = index;
     Ok(found)
+}
+
+fn check_number(docs: usize) -> Result<(), Error> {
+    if docs > MAX_DOCS {
+        return Err(Error::TooLarge(format!(
+            "The book would hold {docs} documents; {MAX_DOCS} is the most."
+        )));
+    }
+    Ok(())
+}
+
+/// The items of a collection. Its own words can speak of any of the documents,
+/// so the rules of every kb it takes from hold for them.
+fn gather<'a>(input: &Input<'a>, collection: &Collection) -> Result<Found<'a>, Error> {
+    if collection.items.is_empty() {
+        return Err(Error::Refused(
+            "There is no document in it to make a book of.".to_string(),
+        ));
+    }
+    check_number(collection.items.len())?;
+    let docs: &'a [Doc] = input.docs;
+    let known = |item: &Item| {
+        let doc = docs.get(item.doc)?;
+        (doc.source < input.sources.len()).then_some(doc)
+    };
+    let docs: Option<Vec<&'a Doc>> = collection.items.iter().map(known).collect();
+    let docs = docs.ok_or_else(|| {
+        Error::Refused("The book names a document that is not among those of its kbs.".to_string())
+    })?;
+    let used: HashSet<usize> = docs.iter().map(|doc| doc.source).collect();
+    let rules: Vec<&OutboundCache> = input
+        .sources
+        .iter()
+        .enumerate()
+        .filter(|(at, _)| used.contains(at))
+        .filter_map(|(_, source)| source.rules)
+        .collect();
+    let redacted = |text: &str| {
+        let hide = |text: String, rules: &&OutboundCache| redact_text(&text, Some(*rules));
+        rules.iter().fold(text.to_owned(), hide)
+    };
+    // Again on the one line that is printed: a rule is written for words, and
+    // a line break may have stood between them.
+    let clean = |text: &str| tidy(&redacted(text)).and_then(|line| tidy(&redacted(&line)));
+    let docs = collection
+        .items
+        .iter()
+        .zip(docs)
+        .map(|(item, doc)| Chosen {
+            doc,
+            section: item.section.clone(),
+            part: item.part.as_deref().and_then(clean),
+            note: match item.note.as_deref() {
+                Some(note) => redacted(note).lines().filter_map(clean).collect(),
+                None => Vec::new(),
+            },
+        })
+        .collect();
+    Ok(Found {
+        manifest: Manifest {
+            title: clean(&collection.title),
+            description: collection.description.as_deref().and_then(clean),
+            series: collection.series.as_deref().and_then(clean),
+            number: collection.number,
+            ..Manifest::default()
+        },
+        docs,
+        ..chosen(Vec::new())
+    })
+}
+
+/// A part wherever the items of a collection change theirs.
+pub(crate) fn parts_of(docs: &[Chosen<'_>]) -> Vec<Part> {
+    let mut parts: Vec<Part> = Vec::new();
+    for (first, chosen) in docs.iter().enumerate() {
+        let now = parts.last().and_then(|part| part.title.as_deref());
+        if chosen.part.as_deref() != now {
+            parts.push(Part {
+                title: chosen.part.clone(),
+                first,
+            });
+        }
+    }
+    parts
+}
+
+/// The files whose change can change the book, as [`crate::watched`] lists
+/// them. A manifest with a mistake in it is none here: the list then holds all
+/// that mending it can touch.
+pub(crate) fn watched(input: &Input<'_>) -> Result<Vec<Stamp>, Error> {
+    let Some(path) = manifest_path(&input.target) else {
+        let mut seen = HashSet::new();
+        return choose(input, &Keys::default(), &Source { path: "", text: "" })?
+            .docs
+            .iter()
+            .map(|chosen| chosen.doc)
+            .filter(|doc| seen.insert((doc.source, doc.rel.as_str())))
+            .map(|doc| stamp(input.sources[doc.source].root, &doc.rel))
+            .collect();
+    };
+    let root = input.sources[0].root;
+    let mut stamps = vec![stamp(root, &path)?];
+    let text = match read_manifest(root, &path) {
+        Ok((text, _)) => Some(text),
+        Err(e @ Error::Read { .. }) => return Err(e),
+        Err(_) => None,
+    };
+    let source = Source {
+        path: &path,
+        text: text.as_deref().unwrap_or_default(),
+    };
+    let keys = text.is_some().then(|| source.parse().ok()).flatten();
+    let found = keys
+        .as_ref()
+        .and_then(|keys| choose(input, keys, &source).ok());
+    match found {
+        Some(found) => {
+            // The index names the book, also from outside it.
+            let index = found.index.filter(|index| {
+                let same = |chosen: &Chosen<'_>| std::ptr::eq(chosen.doc, *index);
+                !found.docs.iter().any(same)
+            });
+            for doc in found.docs.iter().map(|chosen| chosen.doc).chain(index) {
+                stamps.push(stamp(root, &doc.rel)?);
+            }
+        }
+        None => {
+            for doc in input.docs.iter().filter(|doc| doc.source == 0) {
+                let held = match &input.target {
+                    Target::Folder(folder) => inside(&doc.rel, folder).is_some(),
+                    Target::File(rel) => doc.rel == *rel,
+                    Target::Collection(_) => false,
+                };
+                if held {
+                    stamps.push(stamp(root, &doc.rel)?);
+                }
+            }
+        }
+    }
+    let cover = keys.as_ref().and_then(|keys| keys.cover.as_ref());
+    if let Some(rel) = cover.and_then(|name| beside(&path, name.get_ref())) {
+        stamps.push(stamp(root, &rel)?);
+    }
+    Ok(stamps)
+}
+
+/// A file, when it changed (Unix nanoseconds) and its length.
+pub(crate) type Stamp = (PathBuf, u64, u64);
+
+/// Zeros for a file that is not there, or that no book would take.
+fn stamp(root: &Path, rel: &str) -> Result<Stamp, Error> {
+    match find_inside(root, rel) {
+        Ok(Some((path, metadata))) => {
+            let nanos = u64::try_from(changed(&metadata).as_nanos()).unwrap_or(u64::MAX);
+            Ok((path, nanos, metadata.len()))
+        }
+        Ok(None) | Err(Error::Refused(_)) => Ok((root.join(rel), 0, 0)),
+        Err(e) => Err(e),
+    }
 }
 
 /// Takes documents by pattern, each only once.
@@ -841,9 +1047,12 @@ mod tests {
 
     #[test]
     fn the_manifest_of_a_file_stands_beside_it() {
-        let path = |rel: &str| manifest_path(&Target::File(rel.into()));
+        let path = |rel: &str| manifest_path(&Target::File(rel.into())).unwrap();
         assert_eq!(path("storie/diga.md"), "storie/diga.ebook.toml");
         assert_eq!(path("v1.2/diga"), "v1.2/diga.ebook.toml");
-        assert_eq!(manifest_path(&Target::Folder(String::new())), "ebook.toml");
+        assert_eq!(
+            manifest_path(&Target::Folder(String::new())).unwrap(),
+            "ebook.toml"
+        );
     }
 }

@@ -5,21 +5,28 @@
 //! style or a prompt has no way into the book. Everything after it (scene
 //! breaks, sections, footnotes) works on that tree.
 //!
+//! Of a document that is wanted only in part, [`Range`] says before the walk
+//! which nodes belong to that part. What the walker never sees leaves nothing
+//! behind: no picture, no note about one that is missing.
+//!
 //! Every recursion here is as deep as that tree, and [`MAX_DEPTH`] bounds it.
 
 use crate::pictures::Pictures;
 use crate::{last_name, manifest, readable, Error};
+use ego_tree::NodeId;
 use kb_core::coderefs::DOC_EXTENSIONS;
 use kb_core::headings::{heading_id, HEADING_ID_PREFIX};
 use kb_core::markdown::{parse_frontmatter, render_fragment};
 use kb_core::reader_html::{percent_decode, redact_text, strip_kb_prompt};
+use kb_core::review::{fuzzy_resolve_anchor_in, Anchor, Resolution};
 use kb_core::scrub::OutboundCache;
 use regex::Captures;
 use scraper::node::Element;
 use scraper::{CaseSensitivity, ElementRef, Html, Node as DomNode};
 use std::borrow::Cow;
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
-use std::ops::{Deref, Range};
+use std::ops::Deref;
 
 /// How to read one document.
 pub(crate) struct ReadOptions<'a> {
@@ -33,6 +40,10 @@ pub(crate) struct ReadOptions<'a> {
     /// Lower-cased beginnings of paragraphs; the document ends before the
     /// first top-level block that starts with one.
     pub stop_before: &'a [String],
+    /// Only this section of it, as a chapter of its own. Never with `split`.
+    pub section: Option<&'a crate::Section>,
+    /// Paragraphs to put under the title, ready to print. Never with `split`.
+    pub note: &'a [String],
 }
 
 #[derive(Debug)]
@@ -186,11 +197,83 @@ const SKIP_LINKS: &[&str] = &[
     "vai al contenuto",
 ];
 
+impl ReadOptions<'_> {
+    /// An id or the fragment of a link as an XML name. Both sides of a link
+    /// come through here, also when they stand in two documents, so they still
+    /// meet: what XML does not allow is spelled out and never merely replaced.
+    fn name(&self, raw: &str) -> Option<String> {
+        let mut raw = percent_decode(raw.trim());
+        clean(&mut raw, self.rules);
+        let mut name = String::with_capacity(raw.len());
+        for c in raw.chars() {
+            let fits = if name.is_empty() {
+                starts_name(c)
+            } else {
+                in_name(c)
+            };
+            if fits {
+                name.push(c);
+            } else {
+                name.push_str(&format!("_x{:x}_", u32::from(c)));
+            }
+        }
+        (!name.is_empty()).then_some(name)
+    }
+
+    fn target(&self, href: &str) -> Option<Target> {
+        // Browsers ignore these inside an address, so `java\nscript:` is one.
+        let mut href: String = href.trim().chars().filter(|c| !c.is_control()).collect();
+        clean(&mut href, self.rules);
+        if let Some(fragment) = href.strip_prefix('#') {
+            return self.name(fragment).map(|id| Target::Place(Link::Here(id)));
+        }
+        if let Some(end) = href.find([':', '/', '?', '#']) {
+            if href[end..].starts_with(':') {
+                let scheme = href[..end].to_ascii_lowercase();
+                return matches!(scheme.as_str(), "http" | "https" | "mailto")
+                    .then(|| Target::Web(href.replace(' ', "%20")));
+            }
+        }
+        let (rest, fragment) = match href.split_once('#') {
+            Some((rest, fragment)) => (rest, self.name(fragment)),
+            None => (href.as_str(), None),
+        };
+        let path = percent_decode(rest.split('?').next().unwrap_or_default());
+        if path.starts_with('/') || path.contains('\\') {
+            return None;
+        }
+        let (_, extension) = path.rsplit_once('.')?;
+        if !DOC_EXTENSIONS
+            .iter()
+            .any(|known| extension.eq_ignore_ascii_case(known))
+        {
+            return None;
+        }
+        let folder = self.rel.rsplit_once('/').map_or("", |(f, _)| f);
+        let mut parts: Vec<&str> = folder.split('/').filter(|part| !part.is_empty()).collect();
+        for part in path.split('/') {
+            match part {
+                "" | "." => {}
+                ".." => {
+                    parts.pop()?;
+                }
+                part => parts.push(part),
+            }
+        }
+        let path = parts.join("/");
+        Some(Target::Place(match fragment {
+            Some(id) if path == self.rel => Link::Here(id),
+            id => Link::There { path, id },
+        }))
+    }
+}
+
+/// `None` when the document has no such section as is asked for.
 pub(crate) fn read(
     source: &str,
     options: &ReadOptions<'_>,
     pictures: &mut Pictures<'_>,
-) -> Result<Document, Error> {
+) -> Result<Option<Document>, Error> {
     let rules = options.rules;
     let (front_title, html) = if options.markdown {
         let (front, body) = parse_frontmatter(source);
@@ -204,13 +287,52 @@ pub(crate) fn read(
             options.rel
         ))
     })?;
+    // The person chose the section by the words the website shows, and a rule
+    // may hide some of them.
+    let mut before = None;
     if rules.is_some() {
-        html = redact_text(&html, rules);
+        let shown = redact_text(&html, rules);
+        if options.section.is_some() && shown != html {
+            before = Some(Html::parse_document(&html));
+        }
+        html = shown;
     }
     let dom = Html::parse_document(&html);
     drop(html);
 
     let page = dom.root_element();
+    let body = page
+        .child_elements()
+        .find(|el| el.value().name() == "body")
+        .unwrap_or(page);
+    // The part of the page the whole document would be.
+    let root = if options.markdown {
+        *body
+    } else {
+        content_root(*body)
+    };
+    let (only, headings) = match options.section {
+        Some(section) => {
+            let start = match &before {
+                Some(before) => same_place(before, section, &dom),
+                None => find_section(&dom, section),
+            };
+            let Some(start) = start else {
+                return Ok(None);
+            };
+            // An element around the whole text stands for that text.
+            let start = if root.ancestors().any(|node| node == start) {
+                root
+            } else {
+                start
+            };
+            let above = kept(*page).take_while(|node| *node != start);
+            let above = above.filter(|node| is_numbered(*node)).count();
+            (Some(Range::from(start, *page, root, options)), above)
+        }
+        None => (None, 0),
+    };
+    drop(before);
     let head = page.child_elements().find(|el| el.value().name() == "head");
     let meta = |name: &str| {
         head?
@@ -239,22 +361,26 @@ pub(crate) fn read(
         .filter(|_| !options.markdown)
         .and_then(|lang| one_line(lang, rules));
 
-    let body = page
-        .child_elements()
-        .find(|el| el.value().name() == "body")
-        .unwrap_or(page);
     let mut walker = Walker {
         options,
         pictures,
         depth: 0,
-        headings: 0,
+        headings,
         in_link: false,
         in_item: false,
         in_pre: false,
+        only,
         notes: Vec::new(),
     };
-    let mut blocks = walker.document(*body);
+    let mut blocks = walker.document(*body, root);
     let mut notes = walker.notes;
+    let in_part = options.section.is_some();
+    if in_part {
+        if blocks.is_empty() {
+            return Ok(None);
+        }
+        raise_headings(&mut blocks);
+    }
 
     let stopped = stop(&mut blocks, options.stop_before);
     let note_ids: HashSet<String> = notes
@@ -275,6 +401,12 @@ pub(crate) fn read(
     let title = h1
         .and_then(|at| label(&blocks[at].el()?.kids, rules))
         .or(file_title)
+        .or_else(|| {
+            // The title of the document stands outside of the section.
+            let mut elements = kept(*page).filter(|_| in_part);
+            let h1 = elements.find(|node| level_of(*node) == Some(1))?;
+            one_line(&text_of(h1), rules)
+        })
         .or_else(|| readable(manifest::without_extension(last_name(options.rel)), rules));
 
     lift_places(&mut blocks);
@@ -302,7 +434,7 @@ pub(crate) fn read(
         (vec![whole], false)
     };
 
-    let shares = share_notes(&sections, &notes, !stopped);
+    let shares = share_notes(&sections, &notes, !stopped && !in_part);
     for (section, share) in sections.iter_mut().zip(shares) {
         section.words = words(&section.nodes);
         if !prose && !parts {
@@ -314,18 +446,21 @@ pub(crate) fn read(
             section.headings = contents(&section.nodes, under, rules);
         }
         section.nodes.extend(note_list(&share, &mut notes));
+        if !options.note.is_empty() {
+            section.nodes.insert(1, under_title(options.note));
+        }
         mark_first(&mut section.nodes);
         collect_ids(&section.nodes, &mut section.ids);
     }
 
-    Ok(Document {
+    Ok(Some(Document {
         title,
         author: meta("author"),
         language,
         description: meta("description").or_else(|| meta("kb-summary")),
         sections,
         prose,
-    })
+    }))
 }
 
 impl Document {
@@ -552,6 +687,219 @@ fn after<'a>(mut node: Dom<'a>, root: Dom<'a>) -> Option<Dom<'a>> {
     None
 }
 
+/// `h2` is 2; `None` for what is no heading.
+fn level_of(node: Dom<'_>) -> Option<usize> {
+    let name = node.value().as_element()?.name();
+    HEADINGS
+        .iter()
+        .position(|tag| *tag == name)
+        .map(|at| at + 1)
+}
+
+/// Does the website count this among the headings it gives an id?
+fn is_numbered(node: Dom<'_>) -> bool {
+    level_of(node).is_some_and(|level| level <= 3) && !text_of(node).trim().is_empty()
+}
+
+fn text_of(node: Dom<'_>) -> String {
+    node.descendants()
+        .filter_map(|inside| Some(&**inside.value().as_text()?))
+        .collect()
+}
+
+/// The element a section begins with.
+fn find_section<'a>(dom: &'a Html, section: &crate::Section) -> Option<Dom<'a>> {
+    let page = *dom.root_element();
+    match section {
+        crate::Section::Id(id) => {
+            let named = kept(page).find(|node| {
+                node.value().as_element().is_some_and(|el| {
+                    el.attr("id") == Some(id) || el.attr("data-kb-id") == Some(id)
+                })
+            });
+            // The website gives an id to the headings that have none.
+            named.or_else(|| {
+                let headings = kept(page).filter(|node| is_numbered(*node));
+                let mut numbered = headings.enumerate();
+                let found = numbered.find(|(n, node)| heading_id(&text_of(*node), *n) == *id);
+                found.map(|(_, node)| node)
+            })
+        }
+        crate::Section::Heading(path) => {
+            // What kb itself takes this path for, also after a small change of
+            // the words.
+            let anchor = Anchor::Chapter { path: path.clone() };
+            let words = match fuzzy_resolve_anchor_in(dom, &anchor) {
+                Resolution::Exact(words) | Resolution::Fuzzy(words, _) => plain(&words),
+                Resolution::Stale => return None,
+            };
+            let above: Vec<String> = path.split(" > ").map(plain).collect();
+            let above = &above[..above.len() - 1];
+            // Several can be called the same: the one with most of the right
+            // headings above it, and then with the fewest others.
+            let mut open: Vec<(usize, String)> = Vec::new();
+            let mut best: Option<((usize, Reverse<usize>), Dom<'a>)> = None;
+            for node in kept(page) {
+                let Some(level) = level_of(node) else {
+                    continue;
+                };
+                open.retain(|(over, _)| *over < level);
+                let text = plain(&text_of(node));
+                if text == words {
+                    let right = open.iter().filter(|(_, text)| above.contains(text)).count();
+                    let rank = (right, Reverse(open.len()));
+                    if best.as_ref().is_none_or(|(most, _)| rank > *most) {
+                        best = Some((rank, node));
+                    }
+                }
+                open.push((level, text));
+            }
+            best.map(|(_, node)| node)
+        }
+    }
+}
+
+/// The words alone: kb puts a space between the pieces of a heading, and an
+/// author may break its line.
+fn plain(text: &str) -> String {
+    text.split_whitespace().collect()
+}
+
+/// The element of `after` that stands where the section begins in `before`,
+/// the same page without the rules. When they took elements away too, no place
+/// is the same, and what is left has to be found by itself.
+fn same_place<'a>(before: &Html, section: &crate::Section, after: &'a Html) -> Option<Dom<'a>> {
+    fn all(dom: &Html) -> impl Iterator<Item = Dom<'_>> {
+        let nodes = dom.root_element().descendants();
+        nodes.filter(|node| node.value().is_element())
+    }
+    if all(before).count() != all(after).count() {
+        return find_section(after, section);
+    }
+    let start = find_section(before, section)?.id();
+    let at = all(before).position(|node| node.id() == start)?;
+    all(after).nth(at)
+}
+
+/// The part of a page that is wanted.
+struct Range {
+    inside: HashSet<NodeId>,
+    /// The elements around it, which only lead there.
+    around: HashSet<NodeId>,
+}
+
+impl Range {
+    /// A heading goes on up to the next one of its level or a higher one; any
+    /// other element is all it holds. This is how a reading list counts the
+    /// words of a section. It ends where `root`, the text of the page, does.
+    /// Footnotes stand elsewhere: those the section refers to belong to it.
+    fn from<'a>(start: Dom<'a>, page: Dom<'a>, root: Dom<'a>, options: &ReadOptions<'_>) -> Self {
+        let mut range = Self {
+            inside: HashSet::new(),
+            around: HashSet::new(),
+        };
+        range.around.insert(root.id());
+        range.around.extend(root.ancestors().map(|node| node.id()));
+        // A heading can stand in front of the text, in the header of the page.
+        // Then what frames it there is its own as well.
+        let mut frame = None;
+        for node in std::iter::once(start).chain(start.ancestors()) {
+            if range.around.contains(&node.id()) {
+                break;
+            }
+            frame = Some(node);
+        }
+        let mut text: HashSet<NodeId> = root.descendants().map(|node| node.id()).collect();
+        if let Some(frame) = frame {
+            text.extend(frame.descendants().map(|node| node.id()));
+        }
+        let text: Vec<Dom<'a>> = kept(page)
+            .filter(|node| text.contains(&node.id()))
+            .collect();
+
+        match level_of(start) {
+            Some(level) => {
+                range.inside.insert(start.id());
+                let below = text.iter().skip_while(|node| **node != start).skip(1);
+                let below = below.take_while(|node| level_of(**node).is_none_or(|l| l > level));
+                range.inside.extend(below.map(|node| node.id()));
+            }
+            None => range.add(start),
+        }
+        range.around.extend(start.ancestors().map(|node| node.id()));
+        range.refer(start, &text, options);
+        range
+    }
+
+    /// Of the footnotes in `text`, leaves only those that the section, or one
+    /// of these notes, refers to.
+    fn refer<'a>(&mut self, start: Dom<'a>, text: &[Dom<'a>], options: &ReadOptions<'_>) {
+        let mut notes: HashMap<String, Dom<'a>> = HashMap::new();
+        for node in text.iter().copied() {
+            let Some(list) = notes_in(node) else {
+                continue;
+            };
+            // The section can be one of the notes itself.
+            if node == start || start.ancestors().any(|around| around == node) {
+                continue;
+            }
+            for inside in node.descendants() {
+                self.inside.remove(&inside.id());
+            }
+            self.inside.extend([node.id(), list.id()]);
+            self.around.extend(node.ancestors().map(|node| node.id()));
+            for (note, el) in elements(list) {
+                if let Some(name) = el.attr("id").and_then(|id| options.name(id)) {
+                    notes.entry(name).or_insert(note);
+                }
+            }
+        }
+        if notes.is_empty() {
+            return;
+        }
+        let leads_to = |node: Dom<'_>| {
+            let el = node.value().as_element().filter(|el| el.name() == "a")?;
+            match options.target(el.attr("href")?) {
+                Some(Target::Place(Link::Here(id))) => Some(id),
+                _ => None,
+            }
+        };
+        let mut links: Vec<String> = text
+            .iter()
+            .filter(|node| self.inside.contains(&node.id()))
+            .filter_map(|node| leads_to(*node))
+            .collect();
+        while let Some(link) = links.pop() {
+            if let Some(note) = notes.remove(&link) {
+                self.add(note);
+                links.extend(kept(note).filter_map(leads_to));
+            }
+        }
+    }
+
+    fn add(&mut self, node: Dom<'_>) {
+        self.inside.extend(node.descendants().map(|node| node.id()));
+    }
+}
+
+/// The list in a section that is nothing but a list of footnotes, as Markdown
+/// makes it.
+fn notes_in(node: Dom<'_>) -> Option<Dom<'_>> {
+    let el = node.value().as_element()?;
+    if !el.has_class("footnotes", CaseSensitivity::CaseSensitive) {
+        return None;
+    }
+    let mut list = None;
+    for (child, el) in elements(node) {
+        match el.name() {
+            "hr" => {}
+            "ol" if list.is_none() => list = Some(child),
+            _ => return None,
+        }
+    }
+    list.filter(|list| elements(*list).all(|(_, el)| el.name() == "li" && el.attr("id").is_some()))
+}
+
 /// The child elements of `node`, without what [`dropped`] names.
 fn elements<'a>(node: Dom<'a>) -> impl Iterator<Item = (Dom<'a>, &'a Element)> + 'a {
     node.children().filter_map(|child| {
@@ -693,18 +1041,22 @@ struct Walker<'a, 'p> {
     in_link: bool,
     in_item: bool,
     in_pre: bool,
+    /// Everything, or this part of the page.
+    only: Option<Range>,
     /// The `li` of every list of footnotes.
     notes: Vec<Node>,
 }
 
 impl Walker<'_, '_> {
-    /// The blocks of the document whose `<body>` this is.
-    fn document(&mut self, body: Dom<'_>) -> Vec<Node> {
-        let root = if self.options.markdown {
-            body
-        } else {
-            content_root(body)
-        };
+    /// The blocks of the document whose `<body>` this is; its text stands in
+    /// `root`.
+    fn document(&mut self, body: Dom<'_>, root: Dom<'_>) -> Vec<Node> {
+        if self.only.is_some() {
+            let kids = self.children(body);
+            let mut blocks = self.flow(kids, Wrap::Always);
+            blocks.retain(Node::is_block);
+            return blocks;
+        }
         let mut blocks = Vec::new();
         if let Some(el) = root.value().as_element() {
             self.container(root, el, &mut blocks);
@@ -738,6 +1090,16 @@ impl Walker<'_, '_> {
     /// Adds what `node` is in the book to `out`, which can hold blocks and
     /// inline content side by side until [`Self::flow`] sorts them.
     fn node(&mut self, node: Dom<'_>, out: &mut Vec<Node>) {
+        if let Some(only) = &self.only {
+            if !only.inside.contains(&node.id()) {
+                if only.around.contains(&node.id()) && self.depth < MAX_DEPTH {
+                    self.depth += 1;
+                    append(out, self.children(node));
+                    self.depth -= 1;
+                }
+                return;
+            }
+        }
         match node.value() {
             DomNode::Text(text) => push_text(out, text),
             DomNode::Element(el) if !dropped(el) => {
@@ -960,31 +1322,9 @@ impl Walker<'_, '_> {
         }
     }
 
-    /// The id of an element, as [`Self::name`] makes it.
+    /// The id of an element, as [`ReadOptions::name`] makes it.
     fn id(&self, el: &Element) -> Option<String> {
-        self.name(el.attr("id")?)
-    }
-
-    /// An id or the fragment of a link as an XML name. Both sides of a link
-    /// come through here, also when they stand in two documents, so they still
-    /// meet: what XML does not allow is spelled out and never merely replaced.
-    fn name(&self, raw: &str) -> Option<String> {
-        let mut raw = percent_decode(raw.trim());
-        clean(&mut raw, self.options.rules);
-        let mut name = String::with_capacity(raw.len());
-        for c in raw.chars() {
-            let fits = if name.is_empty() {
-                starts_name(c)
-            } else {
-                in_name(c)
-            };
-            if fits {
-                name.push(c);
-            } else {
-                name.push_str(&format!("_x{:x}_", u32::from(c)));
-            }
-        }
-        (!name.is_empty()).then_some(name)
+        self.options.name(el.attr("id")?)
     }
 
     /// An element without a tag of its own in the book: only its content.
@@ -1004,7 +1344,7 @@ impl Walker<'_, '_> {
         if el.has_class("kb-callout", CaseSensitivity::CaseSensitive) {
             return self.callout(node, el, out);
         }
-        if el.has_class("footnotes", CaseSensitivity::CaseSensitive) && self.footnotes(node) {
+        if self.footnotes(node) {
             return;
         }
         let kids = self.children(node);
@@ -1159,9 +1499,9 @@ impl Walker<'_, '_> {
         }
         let id = self
             .id(el)
-            .or_else(|| self.name(el.attr("name").unwrap_or_default()));
+            .or_else(|| self.options.name(el.attr("name").unwrap_or_default()));
         let target = match el.attr("href") {
-            Some(href) if !self.in_link => self.target(href),
+            Some(href) if !self.in_link => self.options.target(href),
             _ => None,
         };
         if target.is_none() {
@@ -1179,53 +1519,6 @@ impl Walker<'_, '_> {
         self.in_link = true;
         self.inline(shell, node, out);
         self.in_link = false;
-    }
-
-    fn target(&self, href: &str) -> Option<Target> {
-        // Browsers ignore these inside an address, so `java\nscript:` is one.
-        let mut href: String = href.trim().chars().filter(|c| !c.is_control()).collect();
-        clean(&mut href, self.options.rules);
-        if let Some(fragment) = href.strip_prefix('#') {
-            return self.name(fragment).map(|id| Target::Place(Link::Here(id)));
-        }
-        if let Some(end) = href.find([':', '/', '?', '#']) {
-            if href[end..].starts_with(':') {
-                let scheme = href[..end].to_ascii_lowercase();
-                return matches!(scheme.as_str(), "http" | "https" | "mailto")
-                    .then(|| Target::Web(href.replace(' ', "%20")));
-            }
-        }
-        let (rest, fragment) = match href.split_once('#') {
-            Some((rest, fragment)) => (rest, self.name(fragment)),
-            None => (href.as_str(), None),
-        };
-        let path = percent_decode(rest.split('?').next().unwrap_or_default());
-        if path.starts_with('/') || path.contains('\\') {
-            return None;
-        }
-        let (_, extension) = path.rsplit_once('.')?;
-        if !DOC_EXTENSIONS
-            .iter()
-            .any(|known| extension.eq_ignore_ascii_case(known))
-        {
-            return None;
-        }
-        let folder = self.options.rel.rsplit_once('/').map_or("", |(f, _)| f);
-        let mut parts: Vec<&str> = folder.split('/').filter(|part| !part.is_empty()).collect();
-        for part in path.split('/') {
-            match part {
-                "" | "." => {}
-                ".." => {
-                    parts.pop()?;
-                }
-                part => parts.push(part),
-            }
-        }
-        let path = parts.join("/");
-        Some(Target::Place(match fragment {
-            Some(id) if path == self.options.rel => Link::Here(id),
-            id => Link::There { path, id },
-        }))
     }
 
     fn image(&mut self, el: &Element, out: &mut Vec<Node>) {
@@ -1530,26 +1823,21 @@ impl Walker<'_, '_> {
         close(note, kids, out);
     }
 
-    /// Keeps the notes of a section that is a plain list of them, as Markdown
-    /// makes it. `false`, and nothing kept, for any other.
+    /// Keeps the notes of a section that is a plain list of them. `false`, and
+    /// nothing kept, for any other.
     fn footnotes(&mut self, node: Dom<'_>) -> bool {
-        let mut list = None;
-        for (child, el) in elements(node) {
-            match el.name() {
-                "hr" => {}
-                "ol" if list.is_none() => list = Some(child),
-                _ => return false,
-            }
-        }
-        let Some(list) = list else {
+        let Some(list) = notes_in(node) else {
             return false;
         };
-        if !elements(list).all(|(_, el)| el.name() == "li" && el.attr("id").is_some()) {
-            return false;
-        }
         let mut notes = Vec::new();
         for (li, el) in elements(list) {
-            self.item(li, el, &mut notes);
+            let wanted = |only: &Range| only.inside.contains(&li.id());
+            if self.only.as_ref().is_none_or(wanted) {
+                self.item(li, el, &mut notes);
+            } else {
+                // The others keep their numbers.
+                notes.push(Node::Text(String::new()));
+            }
         }
         self.notes.append(&mut notes);
         true
@@ -1941,7 +2229,7 @@ fn clean_across(nodes: &mut Vec<Node>, rules: Option<&OutboundCache>) {
             }
         }
     }
-    fn replace(nodes: &mut Vec<Node>, at: &mut usize, found: &[(Range<usize>, String)]) {
+    fn replace(nodes: &mut Vec<Node>, at: &mut usize, found: &[(std::ops::Range<usize>, String)]) {
         nodes.retain_mut(|node| match node {
             Node::Text(text) => {
                 let here = *at..*at + text.len();
@@ -1984,7 +2272,7 @@ fn clean_across(nodes: &mut Vec<Node>, rules: Option<&OutboundCache>) {
     for rule in &cache.rules {
         let mut whole = String::new();
         join(nodes, &mut whole);
-        let found: Vec<(Range<usize>, String)> = rule
+        let found: Vec<(std::ops::Range<usize>, String)> = rule
             .regex
             .captures_iter(&whole)
             .map(|found: Captures<'_>| {
@@ -2413,6 +2701,53 @@ fn contents(nodes: &[Node], tag: &str, rules: Option<&OutboundCache>) -> Vec<(St
         .collect()
 }
 
+/// The heading a section begins with is the title of a chapter now, and those
+/// under it follow.
+fn raise_headings(blocks: &mut [Node]) {
+    fn level(node: &Node) -> Option<usize> {
+        HEADINGS.iter().position(|tag| *tag == node.tag())
+    }
+    fn raise(nodes: &mut [Node], by: usize) {
+        for node in nodes {
+            let old = level(node);
+            if let Node::El(el) = node {
+                if let Some(old) = old {
+                    el.tag = HEADINGS[old.saturating_sub(by).max(1)];
+                }
+                raise(&mut el.kids, by);
+            }
+        }
+    }
+    let Some(top) = blocks.first().and_then(level) else {
+        return;
+    };
+    raise(&mut blocks[1..], top);
+    if let Some(Node::El(title)) = blocks.first_mut() {
+        title.tag = "h1";
+    }
+}
+
+/// What the reader of a list wrote about a chapter. A quotation, because both
+/// style sheets set it apart from the text.
+fn under_title(note: &[String]) -> Node {
+    let paragraph = |text: &String| {
+        let mut text = text.clone();
+        clean(&mut text, None);
+        let em = El {
+            kids: vec![Node::Text(text)],
+            ..El::new("em")
+        };
+        Node::El(El {
+            kids: vec![Node::El(em)],
+            ..El::new("p")
+        })
+    };
+    Node::El(El {
+        kids: note.iter().map(paragraph).collect(),
+        ..El::new("blockquote")
+    })
+}
+
 /// Marks the links to footnotes, so that a Kindle opens them in a pop-up.
 fn mark_noterefs(nodes: &mut [Node], notes: &HashSet<String>) {
     for node in nodes {
@@ -2648,6 +2983,16 @@ mod tests {
             rules: None,
             split: false,
             stop_before: &[],
+            section: None,
+            note: &[],
+        }
+    }
+
+    fn kb<'a>(root: &'a Path, options: &ReadOptions<'a>) -> crate::Source<'a> {
+        crate::Source {
+            kb: "storie",
+            root,
+            rules: options.rules,
         }
     }
 
@@ -2655,8 +3000,9 @@ mod tests {
         read(
             source,
             options,
-            &mut Pictures::new(root, options.rules, false),
+            &mut Pictures::new(kb(root, options), false),
         )
+        .unwrap()
         .unwrap()
     }
 
@@ -3307,7 +3653,7 @@ c
         let error = read(
             "<select><xmp><script>\"use strict\";</script></select>",
             &options("note/rotto.html"),
-            &mut Pictures::new(root.path(), None, false),
+            &mut Pictures::new(kb(root.path(), &options("note/rotto.html")), false),
         )
         .unwrap_err();
         assert!(

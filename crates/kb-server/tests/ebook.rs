@@ -1,16 +1,24 @@
-//! `/api/kb/{kb}/ebook`: what a target names, what the routes answer, and the
-//! send to Folio, against a local server that stands in for Folio.
+//! `/api/kb/{kb}/ebook`, `/api/ebook` and `/api/ebooks`: what a target names,
+//! what the routes answer, books from lists and of what is new, the send to
+//! Folio and the task that sends again, against a local server that stands in
+//! for Folio.
 
 mod common;
 
 use kb_core::config::KbConfig;
 use kb_core::ids::ArtifactId;
 use kb_core::paths::KbPaths;
+use kb_server::books::{Keeper, Rhythm};
+use kb_server::KbHandles;
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::io::Read;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::sync::Semaphore;
+use tokio::time::Instant;
 
 const TOKEN: &str = "folio-import-token-4417";
 const SHELF: &str = "https://folio.example.com/books/abc";
@@ -46,10 +54,16 @@ struct Stack {
     tmp: tempfile::TempDir,
     addr: SocketAddr,
     client: reqwest::Client,
+    handles: Arc<KbHandles>,
 }
 
 /// A daemon over [`FILES`] with `ebook` as its `[ebook]` section.
 async fn boot(ebook: &str) -> Stack {
+    boot_beside(ebook, &[]).await
+}
+
+/// The same, with a second kb `lavoro` that holds `beside`, when there is any.
+async fn boot_beside(ebook: &str, beside: &[(&str, &str)]) -> Stack {
     let tmp = tempfile::tempdir().unwrap();
     let corpus = tmp.path().join("corpus");
     for (rel, text) in FILES {
@@ -57,6 +71,17 @@ async fn boot(ebook: &str) -> Stack {
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(file, text).unwrap();
     }
+    let work = tmp.path().join("work");
+    for (rel, text) in beside {
+        let file = work.join(rel);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    }
+    let second = if beside.is_empty() {
+        String::new()
+    } else {
+        format!("[kb.lavoro]\npath = {work:?}\n")
+    };
     let name = format!("test-{}", tmp.path().file_name().unwrap().to_string_lossy());
     let cfg = KbConfig::from_toml_str(&format!(
         "[daemon]\nname = {name:?}\n\
@@ -64,19 +89,27 @@ async fn boot(ebook: &str) -> Stack {
          [ebook]\n{ebook}\n\
          [kb.libri]\npath = {corpus:?}\n\
          [kb.libri.outbound]\n\
-         redactions = [{{ pattern = \"Acme\", replacement = \"un cliente\" }}]\n"
+         redactions = [{{ pattern = \"Acme\", replacement = \"un cliente\" }}]\n{second}"
     ))
     .unwrap();
     let paths = KbPaths::rooted_at(tmp.path(), name);
-    let (addr, _task) = kb_server::serve_on_random_port_with_paths(cfg, paths)
+    let (addr, _task, handles) = kb_server::serve_on_random_port_with_handles(cfg, paths)
         .await
         .expect("serve");
     let documents = FILES.iter().filter(|(rel, _)| rel.ends_with(".md")).count();
     common::wait_docs_listed(addr, "libri", documents).await;
+    if !beside.is_empty() {
+        // Notes have a list of their own.
+        let listed = beside
+            .iter()
+            .filter(|(_, text)| !text.contains("category: note"));
+        common::wait_docs_listed(addr, "lavoro", listed.count()).await;
+    }
     Stack {
         tmp,
         addr,
         client: reqwest::Client::new(),
+        handles,
     }
 }
 
@@ -115,6 +148,67 @@ impl Stack {
             .unwrap();
         (resp.status().as_u16(), resp.json().await.unwrap())
     }
+
+    /// Any other request; the body is `null` when there is none.
+    async fn ask(&self, method: &str, route: &str, body: Value) -> (u16, Value) {
+        let resp = self
+            .client
+            .request(
+                method.parse().unwrap(),
+                format!("http://{}/api/{route}", self.addr),
+            )
+            .header("X-Requested-By", "kb-cli")
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        let status = resp.status().as_u16();
+        let text = resp.text().await.unwrap();
+        (status, serde_json::from_str(&text).unwrap_or(Value::Null))
+    }
+
+    /// The one book that was sent, as the list of them shows it.
+    async fn kept(&self) -> Value {
+        let (status, body) = self.ask("GET", "ebooks", Value::Null).await;
+        assert_eq!(status, 200, "{body}");
+        let books = body["books"].as_array().unwrap();
+        assert_eq!(books.len(), 1, "{body}");
+        books[0].clone()
+    }
+
+    fn write(&self, rel: &str, text: &str) {
+        std::fs::write(self.tmp.path().join("corpus").join(rel), text).unwrap();
+    }
+
+    /// A reading list with these documents, each with its note, and its
+    /// address in `/api/ebook`.
+    async fn list(&self, kb: &str, head: Value, entries: &[(&str, &str)]) -> String {
+        let (status, list) = self.ask("POST", &format!("kb/{kb}/lists"), head).await;
+        assert_eq!(status, 201, "{list}");
+        let id = list["id"].as_str().unwrap().to_string();
+        for (path, note) in entries {
+            let entry = json!({ "path": path, "note": note });
+            let route = format!("kb/{kb}/lists/{id}/entries");
+            let (status, answer) = self.ask("POST", &route, entry).await;
+            assert_eq!(status, 201, "{answer}");
+        }
+        format!("{kb}/{id}")
+    }
+}
+
+/// Part, kb and path of each chapter.
+fn table(preview: &Value) -> Vec<(String, String, String)> {
+    let word = |chapter: &Value, key: &str| chapter[key].as_str().unwrap_or("").to_string();
+    preview["plan"]["chapters"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no plan: {preview}"))
+        .iter()
+        .map(|c| (word(c, "part"), word(c, "kb"), word(c, "path")))
+        .collect()
+}
+
+fn row(part: &str, kb: &str, path: &str) -> (String, String, String) {
+    (part.into(), kb.into(), path.into())
 }
 
 async fn refusal(resp: reqwest::Response) -> (u16, String) {
@@ -411,7 +505,13 @@ async fn a_new_book_reaches_folio_as_an_epub_under_its_own_key() {
     assert_eq!(status, 200, "{body}");
     assert_eq!(
         body,
-        json!({ "status": "created", "title": "Il faro spento", "url": SHELF, "kindle": null })
+        json!({
+            "status": "created",
+            "title": "Il faro spento",
+            "url": SHELF,
+            "kindle": null,
+            "keep": false,
+        })
     );
 
     // The token is read again at each send.
@@ -514,4 +614,921 @@ async fn a_send_without_a_folio_or_a_token_is_a_409_that_names_the_key() {
         assert!(!detail.contains("bells"), "{detail}");
     }
     assert!(folio.calls.lock().unwrap().is_empty());
+}
+
+// ------------------------------------------------------- the books that were sent
+
+/// A Folio with a memory: it takes books, says which it has, and can be made
+/// to answer everything, or only the books, with an error.
+#[derive(Clone, Default)]
+struct Library {
+    has: Arc<Mutex<BTreeMap<String, String>>>,
+    taken: Arc<Mutex<Vec<Sent>>>,
+    asked: Arc<Mutex<usize>>,
+    away: Arc<Mutex<Option<u16>>>,
+    refuses: Arc<Mutex<Option<u16>>>,
+    /// While it is there, a book that arrives waits for one of its permits.
+    gate: Arc<Mutex<Option<Arc<Semaphore>>>>,
+    arrived: Arc<Mutex<usize>>,
+}
+
+#[derive(Clone)]
+struct Sent {
+    key: String,
+    kindle: bool,
+    text: String,
+}
+
+impl Library {
+    /// The address to put into `[ebook] folio_url`.
+    async fn open(&self) -> String {
+        let library = self.clone();
+        let app = axum::Router::new().fallback(move |req: axum::extract::Request| {
+            let library = library.clone();
+            async move {
+                let (parts, body) = req.into_parts();
+                let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
+                let gate = library.gate.lock().unwrap().clone();
+                if let (Some(gate), true) = (gate, parts.method == "PUT") {
+                    *library.arrived.lock().unwrap() += 1;
+                    drop(gate.acquire().await);
+                }
+                let (status, answer) = library.answer(&parts, &body);
+                axum::http::Response::builder()
+                    .status(status)
+                    .body(axum::body::Body::from(answer.to_string()))
+                    .unwrap()
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        url
+    }
+
+    fn answer(&self, parts: &axum::http::request::Parts, body: &[u8]) -> (u16, Value) {
+        *self.asked.lock().unwrap() += 1;
+        if let Some(status) = *self.away.lock().unwrap() {
+            return (status, json!({ "error": "closed for the night" }));
+        }
+        let mut has = self.has.lock().unwrap();
+        if parts.method == "GET" && parts.uri.path() == "/api/v1/library" {
+            let book = |(key, title): (&String, &String)| {
+                json!({
+                    "key": key, "title": title, "url": SHELF,
+                    "notes": { "count": 0, "rev": "0000000000000000" },
+                })
+            };
+            return (
+                200,
+                json!({ "books": has.iter().map(book).collect::<Vec<_>>() }),
+            );
+        }
+        if let Some(status) = *self.refuses.lock().unwrap() {
+            return (status, json!({ "error": "no room on the shelf" }));
+        }
+        let key = parts.uri.path().rsplit('/').next().unwrap().to_string();
+        let query = parts.uri.query().unwrap_or_default();
+        self.taken.lock().unwrap().push(Sent {
+            key: key.clone(),
+            kindle: query.contains("kindle=1"),
+            text: text_of(body),
+        });
+        let before = has.insert(key, "Il faro spento".into());
+        let status = if before.is_some() {
+            "updated"
+        } else {
+            "created"
+        };
+        let answer = json!({
+            "status": status,
+            "book": { "public_id": "abc", "title": "Il faro spento", "url": SHELF },
+            "kindle": null,
+        });
+        (200, answer)
+    }
+
+    /// From now on books wait at the door.
+    fn hold(&self) -> Arc<Semaphore> {
+        let gate = Arc::new(Semaphore::new(0));
+        *self.gate.lock().unwrap() = Some(gate.clone());
+        gate
+    }
+
+    /// The first of them stands there.
+    async fn at_the_door(&self) {
+        common::poll_until("a book at the door", || async {
+            let arrived = *self.arrived.lock().unwrap();
+            (arrived > 0).then_some(())
+        })
+        .await
+    }
+
+    fn sends(&self) -> usize {
+        self.taken.lock().unwrap().len()
+    }
+
+    fn last(&self) -> Sent {
+        self.taken.lock().unwrap().last().unwrap().clone()
+    }
+
+    fn asked(&self) -> usize {
+        *self.asked.lock().unwrap()
+    }
+}
+
+/// The task, looked at by the minute.
+struct Clock {
+    keeper: Keeper,
+    start: Instant,
+}
+
+impl Clock {
+    fn new() -> Self {
+        Self {
+            keeper: Keeper::new(Rhythm::default()),
+            start: Instant::now(),
+        }
+    }
+
+    async fn at(&mut self, st: &Stack, minute: u64) {
+        let now = self.start + Duration::from_secs(minute * 60);
+        self.keeper.tick(&st.handles, now).await;
+    }
+}
+
+/// A daemon with a kept book of `faro`, sent once.
+async fn keeping() -> (Stack, Library, tempfile::TempDir) {
+    let library = Library::default();
+    let (dir, _file, keys) = keys(&library.open().await, TOKEN);
+    let st = boot(&keys).await;
+    let body = json!({ "target": "faro", "keep": true, "kindle": true });
+    let (status, body) = st.send(body).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["keep"], true);
+    (st, library, dir)
+}
+
+const EDITED: &str = "# Il ritorno\n\nEgon riaccese il faro con le sue mani.\n";
+
+#[tokio::test]
+async fn a_sent_book_is_on_the_list_until_kb_forgets_it() {
+    let (st, library, _dir) = keeping().await;
+    let book = st.kept().await;
+    assert_eq!(book["title"], "Il faro spento");
+    assert_eq!(book["url"], SHELF);
+    assert_eq!(book["kb"], "libri");
+    assert_eq!(book["source_label"], "faro/");
+    assert_eq!(book["keep"], true);
+    assert_eq!(book["problem"], Value::Null);
+    let preview: Value = st.get("ebook/plan", "faro").await.json().await.unwrap();
+    assert_eq!(preview["keep"], true);
+    assert_eq!(preview["sent"], book["last_sent"]);
+    let other: Value = st.get("ebook/plan", "viaggio").await.json().await.unwrap();
+    assert_eq!(
+        (&other["keep"], &other["sent"]),
+        (&json!(false), &Value::Null)
+    );
+
+    // A send that says nothing about it leaves it kept.
+    let (_, body) = st.send(json!({ "target": "faro" })).await;
+    assert_eq!(body["keep"], true);
+    let route = format!("ebooks/{}", book["key"].as_str().unwrap());
+    let (status, body) = st.ask("PATCH", &route, json!({ "keep": false })).await;
+    assert_eq!((status, &body["keep"]), (200, &json!(false)), "{body}");
+    assert_eq!(st.kept().await["keep"], false);
+
+    let sends = library.sends();
+    assert_eq!(st.ask("DELETE", &route, Value::Null).await.0, 204);
+    let (_, all) = st.ask("GET", "ebooks", Value::Null).await;
+    assert_eq!(all["books"], json!([]));
+    assert_eq!(
+        (&all["folio"], &all["notes"]),
+        (&json!(true), &json!(false))
+    );
+    assert_eq!(st.ask("DELETE", &route, Value::Null).await.0, 404);
+    assert_eq!(
+        st.ask("PATCH", &route, json!({ "keep": true })).await.0,
+        404
+    );
+    assert_eq!(library.sends(), sends, "Folio keeps the book");
+}
+
+#[tokio::test]
+async fn a_kept_book_is_sent_again_once_its_text_was_left_alone() {
+    let (st, library, _dir) = keeping().await;
+    let mut events = st.handles.bus.subscribe();
+    let mut clock = Clock::new();
+    clock.at(&st, 0).await;
+    clock.at(&st, 60).await;
+    assert_eq!(library.asked(), 1, "nothing changed, so nobody is asked");
+
+    st.write("faro/02-ritorno.md", "# Il ritorno\n\nMezza frase\n");
+    clock.at(&st, 61).await;
+    st.write("faro/02-ritorno.md", EDITED);
+    clock.at(&st, 70).await;
+    clock.at(&st, 84).await;
+    assert_eq!(library.sends(), 1, "he was writing 14 minutes ago");
+    clock.at(&st, 85).await;
+    assert_eq!(library.sends(), 2);
+    let sent = library.last();
+    assert!(sent.text.contains("riaccese il faro"), "{}", sent.text);
+    assert!(!sent.kindle, "one taken off the Kindle stays off");
+    assert_eq!(sent.key, st.kept().await["key"]);
+    let event = loop {
+        let envelope = events.recv().await.unwrap();
+        if envelope.payload.get("by_itself").is_some() {
+            break envelope.payload;
+        }
+    };
+    assert_eq!(event["by_itself"], true);
+    assert_eq!(event["status"], "updated");
+    clock.at(&st, 86).await;
+    clock.at(&st, 200).await;
+    assert_eq!(library.sends(), 2, "once");
+}
+
+#[tokio::test]
+async fn a_send_goes_on_when_the_caller_hangs_up() {
+    let library = Library::default();
+    let (_dir, _file, keys) = keys(&library.open().await, TOKEN);
+    let st = boot(&keys).await;
+    let gate = library.hold();
+    let request = st
+        .client
+        .post(format!("http://{}/api/kb/libri/ebook/send", st.addr))
+        .header("X-Requested-By", "kb-cli")
+        .json(&json!({ "target": "faro", "keep": true }));
+    let caller = tokio::spawn(request.send());
+    library.at_the_door().await;
+    caller.abort();
+    assert!(caller.await.is_err());
+    // Time for the daemon to see that nobody is there any more.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    gate.add_permits(1);
+    common::poll_until("the book is on the list, and kept", || async {
+        let (_, all) = st.ask("GET", "ebooks", Value::Null).await;
+        (all["books"][0]["keep"] == true).then_some(())
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_copy_sent_by_hand_meanwhile_is_not_replaced() {
+    let (st, library, _dir) = keeping().await;
+    st.write("faro/02-ritorno.md", EDITED);
+    let mut clock = Clock::new();
+    clock.at(&st, 0).await;
+    let gate = library.hold();
+    let by_hand = st.send(json!({ "target": "faro" }));
+    let by_itself = async {
+        library.at_the_door().await;
+        // The task sees the old copy in the ledger, and makes the book too.
+        let release = async {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            gate.add_permits(1);
+        };
+        tokio::join!(clock.at(&st, 15), release);
+    };
+    let ((status, body), ()) = tokio::join!(by_hand, by_itself);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(library.sends(), 2, "the first one and the one by hand");
+    clock.at(&st, 16).await;
+    clock.at(&st, 40).await;
+    assert_eq!(library.sends(), 2);
+}
+
+#[tokio::test]
+async fn a_book_forgotten_while_it_is_sent_stays_forgotten() {
+    let (st, library, _dir) = keeping().await;
+    let route = format!("ebooks/{}", st.kept().await["key"].as_str().unwrap());
+    st.write("faro/02-ritorno.md", EDITED);
+    let mut clock = Clock::new();
+    clock.at(&st, 0).await;
+    let gate = library.hold();
+    let forget = async {
+        library.at_the_door().await;
+        let (status, _) = st.ask("DELETE", &route, Value::Null).await;
+        gate.add_permits(1);
+        status
+    };
+    let ((), status) = tokio::join!(clock.at(&st, 15), forget);
+    assert_eq!(status, 204);
+    assert_eq!(library.sends(), 2, "it was on its way already");
+    let (_, all) = st.ask("GET", "ebooks", Value::Null).await;
+    assert_eq!(all["books"], json!([]));
+}
+
+const PAGE_WITH_PICTURE: &str =
+    "# Il ritorno\n\nEgon vide la luce.\n\n![La luce del faro](luce.svg)\n";
+
+fn light(radius: u32) -> String {
+    format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\" width=\"100\" \
+         height=\"100\"><circle cx=\"50\" cy=\"50\" r=\"{radius}\" fill=\"black\"/></svg>"
+    )
+}
+
+#[tokio::test]
+async fn a_new_picture_alone_is_a_change_and_one_away_for_a_moment_is_not() {
+    let library = Library::default();
+    let (_dir, _file, keys) = keys(&library.open().await, TOKEN);
+    let st = boot(&keys).await;
+    st.write("faro/02-ritorno.md", PAGE_WITH_PICTURE);
+    st.write("faro/luce.svg", &light(10));
+    let (status, body) = st.send(json!({ "target": "faro", "keep": true })).await;
+    assert_eq!(status, 200, "{body}");
+
+    st.write("faro/luce.svg", &light(45));
+    let mut clock = Clock::new();
+    clock.at(&st, 0).await;
+    clock.at(&st, 14).await;
+    assert_eq!(library.sends(), 1, "it was drawn 14 minutes ago");
+    clock.at(&st, 15).await;
+    assert_eq!(library.sends(), 2);
+
+    let picture = st.tmp.path().join("corpus/faro/luce.svg");
+    let away = st.tmp.path().join("luce-altrove.svg");
+    std::fs::rename(&picture, &away).unwrap();
+    clock.at(&st, 20).await;
+    clock.at(&st, 34).await;
+    std::fs::rename(&away, &picture).unwrap();
+    clock.at(&st, 35).await;
+    clock.at(&st, 50).await;
+    clock.at(&st, 70).await;
+    assert_eq!(library.sends(), 2);
+}
+
+/// From a camera whose clock is wrong.
+#[tokio::test]
+async fn a_picture_dated_tomorrow_does_not_make_the_book_again_and_again() {
+    let library = Library::default();
+    let (_dir, _file, keys) = keys(&library.open().await, TOKEN);
+    let st = boot(&keys).await;
+    st.write("faro/02-ritorno.md", PAGE_WITH_PICTURE);
+    st.write("faro/luce.svg", &light(10));
+    let picture = st.tmp.path().join("corpus/faro/luce.svg");
+    let picture = std::fs::File::options().write(true).open(picture).unwrap();
+    picture
+        .set_modified(std::time::SystemTime::now() + Duration::from_secs(24 * 60 * 60))
+        .unwrap();
+    let (status, body) = st.send(json!({ "target": "faro", "keep": true })).await;
+    assert_eq!(status, 200, "{body}");
+    let mut clock = Clock::new();
+    for minute in [0, 15, 30, 45] {
+        clock.at(&st, minute).await;
+    }
+    assert_eq!(library.asked(), 1, "only the send by hand");
+}
+
+#[tokio::test]
+async fn a_new_chapter_in_the_folder_is_a_change_too() {
+    let (st, library, _dir) = keeping().await;
+    st.write(
+        "faro/03-coda.md",
+        "# La coda\n\nSerena spense la lampada.\n",
+    );
+    common::poll_until("the new chapter", || async {
+        (st.chapters("faro").await.len() == 3).then_some(())
+    })
+    .await;
+    let mut clock = Clock::new();
+    clock.at(&st, 0).await;
+    clock.at(&st, 15).await;
+    assert_eq!(library.sends(), 2);
+    assert!(library.last().text.contains("spense la lampada"));
+}
+
+#[tokio::test]
+async fn a_touched_file_with_the_same_text_is_not_sent() {
+    let (st, library, _dir) = keeping().await;
+    let file = st.tmp.path().join("corpus/faro/01-partenza.md");
+    let file = std::fs::File::options().write(true).open(file).unwrap();
+    file.set_modified(std::time::SystemTime::now() + Duration::from_secs(5))
+        .unwrap();
+    let mut clock = Clock::new();
+    clock.at(&st, 0).await;
+    clock.at(&st, 15).await;
+    assert_eq!(library.sends(), 1);
+    // It is remembered: the same files are not read again.
+    let asked = library.asked();
+    clock.at(&st, 60).await;
+    clock.at(&st, 120).await;
+    assert_eq!(library.asked(), asked);
+}
+
+#[tokio::test]
+async fn a_book_deleted_in_folio_is_not_made_again() {
+    let (st, library, _dir) = keeping().await;
+    library.has.lock().unwrap().clear();
+    st.write("faro/02-ritorno.md", EDITED);
+    let mut clock = Clock::new();
+    clock.at(&st, 0).await;
+    clock.at(&st, 15).await;
+    assert_eq!(library.sends(), 1);
+    let book = st.kept().await;
+    assert_eq!(book["keep"], false);
+    assert_eq!(book["problem"]["person"], true);
+    let why = book["problem"]["text"].as_str().unwrap();
+    assert!(why.contains("deleted in Folio"), "{why}");
+    // By hand it comes back, and all is well.
+    let (status, _) = st.send(json!({ "target": "faro", "keep": true })).await;
+    assert_eq!(status, 200);
+    let book = st.kept().await;
+    assert_eq!(
+        (&book["keep"], &book["problem"]),
+        (&json!(true), &Value::Null)
+    );
+}
+
+#[tokio::test]
+async fn a_folio_that_is_away_is_asked_again_ever_less_often() {
+    let (st, library, _dir) = keeping().await;
+    *library.away.lock().unwrap() = Some(503);
+    st.write("faro/02-ritorno.md", EDITED);
+    let mut clock = Clock::new();
+    let before = library.asked();
+    clock.at(&st, 0).await;
+    let mut tries = Vec::new();
+    for minute in 15..32 {
+        let asked = library.asked();
+        clock.at(&st, minute).await;
+        if library.asked() > asked {
+            tries.push(minute);
+        }
+    }
+    assert_eq!(tries, [15, 17, 21, 29]);
+    assert_eq!(library.asked(), before + tries.len());
+    let problem = st.kept().await["problem"].clone();
+    assert_eq!(problem["person"], false, "{problem}");
+    assert_eq!(st.kept().await["keep"], true);
+
+    *library.away.lock().unwrap() = None;
+    clock.at(&st, 45).await;
+    assert_eq!(library.sends(), 2);
+    assert_eq!(st.kept().await["problem"], Value::Null);
+}
+
+#[tokio::test]
+async fn a_refusal_of_folio_waits_for_a_person_or_for_another_text() {
+    let (st, library, dir) = keeping().await;
+    *library.refuses.lock().unwrap() = Some(422);
+    st.write("faro/02-ritorno.md", EDITED);
+    let mut clock = Clock::new();
+    clock.at(&st, 0).await;
+    clock.at(&st, 15).await;
+    let problem = st.kept().await["problem"].clone();
+    assert_eq!(problem["person"], true);
+    let why = problem["text"].as_str().unwrap();
+    assert!(why.contains("no room on the shelf"), "{why}");
+    let asked = library.asked();
+    clock.at(&st, 600).await;
+    assert_eq!(library.asked(), asked, "the same would be refused again");
+
+    // A new token is something a person did.
+    std::fs::write(dir.path().join("folio-token"), "a-newer-token\n").unwrap();
+    clock.at(&st, 601).await;
+    assert!(library.asked() > asked);
+
+    *library.refuses.lock().unwrap() = None;
+    st.write(
+        "faro/02-ritorno.md",
+        "# Il ritorno\n\nUn altro finale, breve.\n",
+    );
+    clock.at(&st, 610).await;
+    clock.at(&st, 625).await;
+    assert_eq!(library.sends(), 2);
+    assert_eq!(st.kept().await["problem"], Value::Null);
+}
+
+/// The reason was in Folio, where kb cannot see that it is gone.
+#[tokio::test]
+async fn ticking_a_refused_book_again_tries_it_again() {
+    let (st, library, _dir) = keeping().await;
+    let route = format!("ebooks/{}", st.kept().await["key"].as_str().unwrap());
+    *library.refuses.lock().unwrap() = Some(409);
+    st.write("faro/02-ritorno.md", EDITED);
+    let mut clock = Clock::new();
+    clock.at(&st, 0).await;
+    clock.at(&st, 15).await;
+    assert_eq!(st.kept().await["problem"]["person"], true);
+    *library.refuses.lock().unwrap() = None;
+    clock.at(&st, 16).await;
+    assert_eq!(library.sends(), 1);
+    let (status, body) = st.ask("PATCH", &route, json!({ "keep": true })).await;
+    assert_eq!(status, 200, "{body}");
+    clock.at(&st, 17).await;
+    assert_eq!(library.sends(), 2);
+    assert_eq!(st.kept().await["problem"], Value::Null);
+}
+
+/// Unticked while Folio had the book in its hands: nobody hears of the refusal,
+/// so it must not count either.
+#[tokio::test]
+async fn a_refusal_that_nobody_could_read_is_not_remembered() {
+    let (st, library, _dir) = keeping().await;
+    let route = format!("ebooks/{}", st.kept().await["key"].as_str().unwrap());
+    *library.refuses.lock().unwrap() = Some(409);
+    st.write("faro/02-ritorno.md", EDITED);
+    let mut clock = Clock::new();
+    clock.at(&st, 0).await;
+    let gate = library.hold();
+    let untick = async {
+        library.at_the_door().await;
+        let (status, _) = st.ask("PATCH", &route, json!({ "keep": false })).await;
+        gate.add_permits(1);
+        status
+    };
+    let ((), status) = tokio::join!(clock.at(&st, 15), untick);
+    assert_eq!(status, 200);
+    *library.refuses.lock().unwrap() = None;
+    st.ask("PATCH", &route, json!({ "keep": true })).await;
+    assert_eq!(st.kept().await["problem"], Value::Null);
+    clock.at(&st, 16).await;
+    clock.at(&st, 31).await;
+    assert_eq!(library.sends(), 2);
+}
+
+#[tokio::test]
+async fn a_new_id_makes_another_book_that_is_kept_in_place_of_the_old_one() {
+    let (st, library, _dir) = keeping().await;
+    let old = st.kept().await["key"].clone();
+    let file = st.tmp.path().join("corpus/faro/ebook.toml");
+    let manifest = std::fs::read_to_string(file).unwrap();
+    st.write(
+        "faro/ebook.toml",
+        &format!("{manifest}id = \"altro-faro\"\n"),
+    );
+    let mut clock = Clock::new();
+    clock.at(&st, 0).await;
+    clock.at(&st, 15).await;
+    assert_eq!(library.sends(), 1, "no second copy by itself");
+    let problem = st.kept().await["problem"].clone();
+    let why = problem["text"].as_str().unwrap();
+    assert!(why.contains("by hand") && why.contains("untick"), "{why}");
+
+    let (status, body) = st.send(json!({ "target": "faro" })).await;
+    assert_eq!((status, &body["keep"]), (200, &json!(true)), "{body}");
+    let (_, all) = st.ask("GET", "ebooks", Value::Null).await;
+    let books = all["books"].as_array().unwrap();
+    assert_eq!(books.len(), 2);
+    for book in books {
+        assert_eq!(book["problem"], Value::Null, "{book}");
+        assert_eq!(book["keep"], json!(book["key"] != old), "{book}");
+    }
+}
+
+#[tokio::test]
+async fn a_broken_manifest_is_said_and_mending_it_is_enough() {
+    let (st, library, _dir) = keeping().await;
+    let good = std::fs::read_to_string(st.tmp.path().join("corpus/faro/ebook.toml")).unwrap();
+    st.write("faro/ebook.toml", "titolo = \"Il faro\"\n");
+    let mut clock = Clock::new();
+    clock.at(&st, 0).await;
+    assert_eq!(st.kept().await["problem"], Value::Null, "he may be at it");
+    clock.at(&st, 15).await;
+    let problem = st.kept().await["problem"].clone();
+    assert_eq!(problem["person"], true);
+    assert!(problem["text"].as_str().unwrap().contains("titolo"));
+
+    st.write("faro/ebook.toml", &good.replace("spento", "acceso"));
+    clock.at(&st, 20).await;
+    clock.at(&st, 35).await;
+    assert_eq!(library.sends(), 2);
+    assert!(library.last().text.contains("Il faro acceso"));
+    assert_eq!(st.kept().await["problem"], Value::Null);
+}
+
+#[tokio::test]
+async fn nothing_is_sent_while_the_source_is_paused() {
+    let (st, library, _dir) = keeping().await;
+    let gate = st.handles.kbs.values().next().unwrap().ingest.gate();
+    gate.set_paused(true);
+    st.write("faro/02-ritorno.md", EDITED);
+    let mut clock = Clock::new();
+    clock.at(&st, 0).await;
+    clock.at(&st, 60).await;
+    assert_eq!(library.sends(), 1);
+    assert_eq!(st.kept().await["problem"], Value::Null);
+    // Somebody may have forgotten it.
+    let day = 24 * 60;
+    clock.at(&st, day + 1).await;
+    let problem = st.kept().await["problem"].clone();
+    assert_eq!(problem["person"], true, "{problem}");
+    let why = problem["text"].as_str().unwrap();
+    assert!(why.contains("libri is paused"), "{why}");
+
+    gate.set_paused(false);
+    clock.at(&st, day + 2).await;
+    clock.at(&st, day + 17).await;
+    assert_eq!(library.sends(), 2);
+    assert_eq!(st.kept().await["problem"], Value::Null);
+}
+
+// ----------------------------------------------------------------- reading lists
+
+const WORK: &[(&str, &str)] = &[
+    ("piano.md", "# Il piano\n\nPrima le case, poi il ponte.\n"),
+    ("viaggio.md", "# Trasferta\n\nDue giorni con Elmer.\n"),
+];
+
+#[tokio::test]
+async fn lists_of_two_kbs_are_one_book_in_their_order() {
+    let library = Library::default();
+    let (_dir, _file, keys) = keys(&library.open().await, TOKEN);
+    let st = boot_beside(&keys, WORK).await;
+    let head = json!({ "title": "Da leggere", "description": "Per il treno." });
+    let mine = [
+        ("viaggio.md", ""),
+        ("sud/diario.md", ""),
+        ("nord/diario.md", ""),
+    ];
+    let first = st.list("libri", head, &mine).await;
+    let head = json!({ "title": "Da Leggere" });
+    let second = st
+        .list(
+            "lavoro",
+            head,
+            &[("viaggio.md", ""), ("piano.md", "Prima questo.")],
+        )
+        .await;
+
+    let route = format!("ebook/plan?list={first}");
+    let (_, alone) = st.ask("GET", &route, Value::Null).await;
+    assert_eq!(
+        table(&alone),
+        [
+            row("", "libri", "viaggio.md"),
+            row("", "libri", "sud/diario.md"),
+            row("", "libri", "nord/diario.md"),
+        ],
+        "the order of the list, and no part for one kb"
+    );
+    assert_eq!(alone["plan"]["title"], "Da leggere");
+    assert_eq!(alone["plan"]["description"], "Per il treno.");
+
+    let route = format!("ebook/plan?list={first}&list={second}");
+    let (_, both) = st.ask("GET", &route, Value::Null).await;
+    assert_eq!(
+        table(&both),
+        [
+            row("libri", "libri", "viaggio.md"),
+            row("libri", "libri", "sud/diario.md"),
+            row("libri", "libri", "nord/diario.md"),
+            row("lavoro", "lavoro", "viaggio.md"),
+            row("lavoro", "lavoro", "piano.md"),
+        ]
+    );
+    let resp = reqwest::get(format!(
+        "http://{}/api/ebook?list={first}&list={second}",
+        st.addr
+    ));
+    let text = text_of(&resp.await.unwrap().bytes().await.unwrap());
+    for words in ["Prima questo.", "Due giorni con Elmer", "Una pagina sola"] {
+        assert!(text.contains(words), "{words}: {text}");
+    }
+
+    // Kept: another order in the list, and nothing else, is another book.
+    let body = json!({ "list": [first], "keep": true });
+    let (status, sent) = st.ask("POST", "ebook/send", body).await;
+    assert_eq!(status, 200, "{sent}");
+    let (_, again) = st
+        .ask("GET", &format!("ebook/plan?list={first}"), Value::Null)
+        .await;
+    assert_eq!(again["keep"], true);
+    assert_eq!(st.kept().await["source_label"], "Reading list");
+    let (_, list) = st
+        .ask(
+            "GET",
+            &format!("kb/libri/lists/{}", &first[6..]),
+            Value::Null,
+        )
+        .await;
+    let entries = list["entries"].as_array().unwrap();
+    let last = entries.last().unwrap()["id"].as_str().unwrap();
+    let route = format!("kb/libri/lists/{}/entries/{last}", &first[6..]);
+    let (status, moved) = st.ask("PATCH", &route, json!({ "position": 0 })).await;
+    assert_eq!(status, 200, "{moved}");
+    let mut clock = Clock::new();
+    clock.at(&st, 0).await;
+    clock.at(&st, 15).await;
+    assert_eq!(library.sends(), 2);
+    let text = library.last().text;
+    assert!(text.find("Neve.").unwrap() < text.find("Una pagina sola").unwrap());
+}
+
+/// The other kb does not know what this one must not let out.
+#[tokio::test]
+async fn the_words_of_a_list_are_under_the_rules_of_its_own_kb() {
+    let st = boot_beside("", WORK).await;
+    let head = json!({ "title": "Per Acme", "description": "Appunti per la Acme." });
+    let first = st.list("libri", head, &[("viaggio.md", "")]).await;
+    let head = json!({ "title": "Per Acme" });
+    let second = st.list("lavoro", head, &[("piano.md", "")]).await;
+    let route = format!("ebook/plan?list={first}&list={second}");
+    let (_, both) = st.ask("GET", &route, Value::Null).await;
+    assert_eq!(both["plan"]["title"], "Per un cliente");
+    assert_eq!(both["plan"]["description"], "Appunti per la un cliente.");
+
+    // Once it gives nothing to the book, it does not speak for it.
+    std::fs::remove_file(st.tmp.path().join("corpus/viaggio.md")).unwrap();
+    let alone = common::poll_until("only the other list", || async {
+        let (_, body) = st.ask("GET", &route, Value::Null).await;
+        (table(&body) == [row("", "lavoro", "piano.md")]).then_some(body)
+    })
+    .await;
+    assert_eq!(alone["plan"]["title"], "Per Acme", "its own kb has no rule");
+    assert_eq!(alone["plan"]["description"], Value::Null);
+}
+
+#[tokio::test]
+async fn an_entry_whose_document_is_gone_is_named_and_left_out() {
+    let st = boot("").await;
+    let head = json!({ "title": "Da leggere" });
+    let entries = [("viaggio.md", ""), ("nord/diario.md", "")];
+    let list = st.list("libri", head, &entries).await;
+    std::fs::remove_file(st.tmp.path().join("corpus/viaggio.md")).unwrap();
+    let route = format!("ebook/plan?list={list}");
+    let left = common::poll_until("the entry is left out", || async {
+        let (_, body) = st.ask("GET", &route, Value::Null).await;
+        let notes = body["plan"]["notes"].as_array()?.clone();
+        let named = |note: &Value| note.as_str().unwrap().contains("no longer in libri");
+        notes.iter().any(named).then_some(body)
+    })
+    .await;
+    assert_eq!(table(&left), [row("", "libri", "nord/diario.md")]);
+    let notes = left["plan"]["notes"].to_string();
+    assert!(notes.contains("entry 1"), "{notes}");
+}
+
+#[tokio::test]
+async fn two_passages_of_one_document_are_one_chapter_with_both_notes() {
+    let st = boot("").await;
+    let list = st.list("libri", json!({ "title": "Brani" }), &[]).await;
+    let route = format!("kb/libri/lists/{}/entries", &list[6..]);
+    for (snippet, note) in [("Una pagina", "Bello."), ("sola", "Vero?")] {
+        let anchor = json!({
+            "kind": "selection", "css_path": "p", "offset": 0, "snippet": snippet,
+        });
+        let entry = json!({ "path": "viaggio.md", "anchor": anchor, "note": note });
+        let (status, answer) = st.ask("POST", &route, entry).await;
+        assert_eq!(status, 201, "{answer}");
+    }
+    let (_, body) = st
+        .ask("GET", &format!("ebook/plan?list={list}"), Value::Null)
+        .await;
+    assert_eq!(table(&body), [row("", "libri", "viaggio.md")]);
+    assert!(body["plan"]["notes"].to_string().contains("whole document"));
+    let resp = reqwest::get(format!("http://{}/api/ebook?list={list}", st.addr));
+    let text = text_of(&resp.await.unwrap().bytes().await.unwrap());
+    assert!(text.contains("Bello.") && text.contains("Vero?"), "{text}");
+}
+
+#[tokio::test]
+async fn a_list_that_cannot_be_a_book_is_refused_with_the_reason() {
+    let st = boot("").await;
+    let empty = st.list("libri", json!({ "title": "Vuota" }), &[]).await;
+    for (query, status, why) in [
+        (format!("list={empty}"), 400, "Vuota"),
+        ("list=libri/l_000000000000".into(), 404, "l_000000000000"),
+        ("list=altra/l_1".into(), 404, "altra"),
+        ("list=senza-barra".into(), 400, "senza-barra"),
+        (format!("list={empty}&new=7d"), 400, "not both"),
+        (String::new(), 400, "list=<kb>/<id>"),
+        ("new=ieri".into(), 400, "ieri"),
+        ("new=0d".into(), 400, "7d"),
+        ("new=7d&kb=altra".into(), 404, "altra"),
+    ] {
+        let (got, body) = st
+            .ask("GET", &format!("ebook/plan?{query}"), Value::Null)
+            .await;
+        assert_eq!(got, status, "{query}: {body}");
+        let detail = body["detail"].as_str().unwrap();
+        assert!(detail.contains(why), "{query}: {detail}");
+    }
+}
+
+// ------------------------------------------------------------------- what is new
+
+impl Stack {
+    /// As if kb had seen the document first `days` ago.
+    fn seen_days_ago(&self, kb: &str, rel: &str, days: i64) {
+        let kb = kb_core::types::KbName::new(kb).unwrap();
+        let db = rusqlite::Connection::open(self.handles.paths.kb_sqlite(&kb)).unwrap();
+        db.busy_timeout(Duration::from_secs(10)).unwrap();
+        let then = chrono::Utc::now().timestamp() - days * 24 * 60 * 60;
+        let id = ArtifactId::from_path(rel).as_str().to_string();
+        let changed = db
+            .execute(
+                "UPDATE doc_first_seen SET first_indexed_unix = ?1 WHERE artifact_id = ?2",
+                rusqlite::params![then, id],
+            )
+            .unwrap();
+        assert_eq!(changed, 1, "{rel} was seen");
+    }
+
+    /// The plan of what is new, once it has `chapters` of them: a document is
+    /// listed a moment before kb writes down when it saw it.
+    async fn new_ones(&self, query: &str, chapters: usize) -> Value {
+        let route = format!("ebook/plan?{query}");
+        common::poll_until(query, || async {
+            let (_, body) = self.ask("GET", &route, Value::Null).await;
+            let found = body["plan"]["chapters"].as_array()?.len();
+            (found == chapters).then_some(body)
+        })
+        .await
+    }
+}
+
+#[tokio::test]
+async fn what_is_new_is_what_kb_saw_first_in_these_days() {
+    let documents = FILES.iter().filter(|(rel, _)| rel.ends_with(".md")).count();
+    let beside = [
+        WORK[0],
+        WORK[1],
+        (
+            "promemoria.md",
+            "---\nkb-category: note\n---\n# Promemoria\n\nChiamare Egon.\n",
+        ),
+        (
+            "ricordo.md",
+            "---\nkb-category: memory-fact\n---\n# Ricordo\n\nIl faro.\n",
+        ),
+    ];
+    let library = Library::default();
+    let (_dir, _file, keys) = keys(&library.open().await, TOKEN);
+    let st = boot_beside(&format!("language = \"it\"\n{keys}"), &beside).await;
+    st.new_ones("new=7d", documents + 2).await;
+    for (rel, _) in FILES.iter().filter(|(rel, _)| rel.ends_with(".md")) {
+        st.seen_days_ago("libri", rel, 30);
+    }
+    st.seen_days_ago("libri", "nord/diario.md", 2);
+    st.seen_days_ago("libri", "viaggio.md", 4);
+    st.seen_days_ago("lavoro", "piano.md", 6);
+
+    let (_, body) = st.ask("GET", "ebook/plan?new=7d", Value::Null).await;
+    assert_eq!(
+        table(&body),
+        [
+            row("lavoro", "lavoro", "piano.md"),
+            row("lavoro", "lavoro", "viaggio.md"),
+            row("libri", "libri", "viaggio.md"),
+            row("libri", "libri", "nord/diario.md"),
+        ],
+        "a part for each kb, the oldest first, no note and no memory"
+    );
+    assert_eq!(body["plan"]["series"], "Novità");
+    let title = body["plan"]["title"].as_str().unwrap();
+    assert!(title.starts_with("Novità, "), "{title}");
+    let (_, one) = st
+        .ask("GET", "ebook/plan?new=3d&kb=libri", Value::Null)
+        .await;
+    assert_eq!(table(&one), [row("", "libri", "nord/diario.md")]);
+
+    // The same days again are the same book.
+    for _ in 0..2 {
+        let (status, sent) = st.ask("POST", "ebook/send", json!({ "new": "7d" })).await;
+        assert_eq!(status, 200, "{sent}");
+    }
+    let taken = library.taken.lock().unwrap().clone();
+    assert_eq!(taken[0].key, taken[1].key);
+
+    let (status, body) = st
+        .ask("GET", "ebook/plan?new=1d&kb=libri", Value::Null)
+        .await;
+    assert_eq!(status, 404, "{body}");
+    assert_eq!(body["type"], "urn:kb:errors:nothing-new");
+    let body = json!({ "new": "1d", "kb": "libri" });
+    assert_eq!(st.ask("POST", "ebook/send", body).await.0, 404);
+    assert_eq!(library.sends(), 2, "nothing new, nothing sent");
+}
+
+#[tokio::test]
+async fn too_much_that_is_new_is_counted_and_the_newest_stay() {
+    let many: Vec<(String, String)> = (1..=43)
+        .map(|n| {
+            (
+                format!("n{n:02}.md"),
+                format!("# Pezzo {n}\n\nTesto {n}.\n"),
+            )
+        })
+        .collect();
+    let many: Vec<(&str, &str)> = many.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+    let st = boot_beside("", &many).await;
+    st.new_ones("new=7d&kb=lavoro", 40).await;
+    let old = ["n10.md", "n20.md", "n30.md"];
+    common::poll_until("all of them are new", || async {
+        let (_, body) = st
+            .ask("GET", "ebook/plan?new=7d&kb=lavoro", Value::Null)
+            .await;
+        let notes = body["plan"]["notes"].to_string();
+        notes.contains("3 more documents").then_some(())
+    })
+    .await;
+    for rel in old {
+        st.seen_days_ago("lavoro", rel, 3);
+    }
+    let body = st.new_ones("new=7d&kb=lavoro", 40).await;
+    let paths: Vec<String> = table(&body).into_iter().map(|row| row.2).collect();
+    assert!(old.iter().all(|rel| !paths.contains(&rel.to_string())));
 }

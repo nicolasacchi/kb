@@ -63,7 +63,10 @@ kb share revoke &lt;name&gt;</code></pre>
 <p><code>kb ebook</code> makes an EPUB from a document or a folder: each document is a chapter, a cover is drawn, and an <code>ebook.toml</code> beside the files sets the order, the parts and the title. With a Folio configured, one more flag puts the book on the Kindle. The web app has it as <strong>Make an ebook</strong> under More. Details: <code>docs/ebooks.md</code>.</p>
 <pre><code>kb ebook novel/ --kb books             # what the book would hold
 kb ebook novel/ --kb books -o .        # write the EPUB here
-kb ebook novel/ --kb books --kindle    # send it to Folio and on to the Kindle</code></pre>
+kb ebook novel/ --kb books --kindle    # send it to Folio and on to the Kindle
+kb ebook novel/ --kb books --keep      # send it again by itself when the text changes
+kb ebook --list "To read" --kindle     # a reading list as a book
+kb ebook --new 7d --kindle             # what is new in the last seven days</code></pre>
 </section>
 
 <section id="fleet">

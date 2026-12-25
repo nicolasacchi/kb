@@ -2,7 +2,10 @@
 //! a reader sees them.
 
 use kb_core::scrub::{CompiledRule, OutboundCache};
-use kb_ebook::{build, plan, starter, CoverSource, Doc, Ebook, Error, Input, Plan, Target};
+use kb_ebook::{
+    build, plan, starter, watched, Collection, CoverSource, Doc, Ebook, Error, Input, Item, Plan,
+    Section, Source, Target,
+};
 use pretty_assertions::assert_eq;
 use regex::Regex;
 use resvg::usvg::roxmltree;
@@ -42,6 +45,7 @@ impl Kb {
         let markdown = rel.ends_with(".md");
         if (markdown || rel.ends_with(".html")) && self.docs.iter().all(|d| d.rel != rel) {
             self.docs.push(Doc {
+                source: 0,
                 rel: rel.to_string(),
                 markdown,
             });
@@ -59,13 +63,25 @@ impl Kb {
         }
     }
 
-    fn input(&self, target: Target) -> Input<'_> {
-        Input {
-            kb: "storie",
+    /// The kb under its name, with these rules.
+    fn source<'a>(&'a self, kb: &'a str, rules: Option<&'a OutboundCache>) -> Source<'a> {
+        Source {
+            kb,
             root: self.dir.path(),
+            rules,
+        }
+    }
+
+    fn input(&self, target: Target) -> Input<'_> {
+        self.input_with(target, None)
+    }
+
+    /// The source is leaked, because an input only borrows it.
+    fn input_with<'a>(&'a self, target: Target, rules: Option<&'a OutboundCache>) -> Input<'a> {
+        Input {
+            sources: Box::leak(Box::new([self.source("storie", rules)])),
             target,
             docs: &self.docs,
-            rules: None,
             author: None,
             language: None,
         }
@@ -162,10 +178,7 @@ fn rule(pattern: &str, replacement: &str) -> OutboundCache {
 }
 
 fn with_rule<'a>(kb: &'a Kb, target: Target, rules: &'a OutboundCache) -> Input<'a> {
-    Input {
-        rules: Some(rules),
-        ..kb.input(target)
-    }
+    kb.input_with(target, Some(rules))
 }
 
 /// The only page of a book that is one HTML document.
@@ -419,7 +432,7 @@ fn a_folder_without_a_manifest_is_in_natural_order() {
     );
     assert_eq!(plan.title, "Titolo");
     assert_eq!(plan.manifest, None);
-    assert_eq!(plan.manifest_path, "due-mondi/ebook.toml");
+    assert_eq!(plan.manifest_path.as_deref(), Some("due-mondi/ebook.toml"));
     assert_eq!(plan.cover, CoverSource::Drawn);
     assert_eq!(plan.notes.len(), 1);
     assert!(
@@ -1326,4 +1339,855 @@ fn a_hundred_thousand_missing_pictures_are_noted_at_once() {
     );
     assert!(notes[0].contains("100000.png"), "{}", notes[0]);
     assert_eq!(notes[20], "And 99980 more like these.");
+}
+
+/// The documents of several kbs, as one input wants them.
+fn all_docs(kbs: &[&Kb]) -> Vec<Doc> {
+    let mut docs = Vec::new();
+    for (source, kb) in kbs.iter().enumerate() {
+        docs.extend(kb.docs.iter().cloned().map(|doc| Doc { source, ..doc }));
+    }
+    docs
+}
+
+fn item(docs: &[Doc], source: usize, rel: &str) -> Item {
+    let doc = docs
+        .iter()
+        .position(|doc| doc.source == source && doc.rel == rel);
+    Item {
+        doc: doc.unwrap_or_else(|| panic!("no {rel}")),
+        section: None,
+        part: None,
+        note: None,
+    }
+}
+
+fn collection(items: Vec<Item>) -> Collection {
+    Collection {
+        title: "Da leggere".to_string(),
+        description: None,
+        identity: "list:storie/l_1".to_string(),
+        series: None,
+        number: None,
+        items,
+    }
+}
+
+fn list_input<'a>(sources: &'a [Source<'a>], docs: &'a [Doc], collection: Collection) -> Input<'a> {
+    Input {
+        sources,
+        docs,
+        target: Target::Collection(collection),
+        author: None,
+        language: None,
+    }
+}
+
+/// The book of one section of the only document of a kb.
+fn section_of(rel: &str, text: &str, section: Section) -> Ebook {
+    let kb = Kb::new(&[(rel, text)]);
+    let one = Item {
+        section: Some(section),
+        ..item(&kb.docs, 0, rel)
+    };
+    build(&list_input(
+        &[kb.source("storie", None)],
+        &kb.docs,
+        collection(vec![one]),
+    ))
+    .unwrap()
+}
+
+fn page(book: &Ebook, chapter: usize) -> String {
+    entry(book, &format!("OEBPS/{}", book.plan.chapters[chapter].page))
+}
+
+fn assert_all_xml(book: &Ebook) {
+    for (name, text) in entries(book) {
+        if name.ends_with(".xhtml") || name.ends_with(".opf") {
+            assert_xml(&name, &text);
+        }
+    }
+}
+
+#[test]
+fn two_kbs_with_the_same_names_keep_their_own_links() {
+    let kb = |riva: &str| {
+        Kb::new(&[
+            (
+                "index.md",
+                &format!("# Indice di {riva}\n\nVai a [{riva}](riva.md#la-foce) e [altrove](altrove.md).\n"),
+            ),
+            (
+                "riva.md",
+                &format!("# {riva}\n\n<h2 id=\"la-foce\">La foce</h2>\n\n{PROSE}\n\n[Indietro](index.md)\n"),
+            ),
+        ])
+    };
+    let (storie, lavoro) = (kb("Riva nord"), kb("Riva sud"));
+    let docs = all_docs(&[&storie, &lavoro]);
+    let sources = [storie.source("storie", None), lavoro.source("lavoro", None)];
+    let items = vec![
+        item(&docs, 0, "index.md"),
+        item(&docs, 1, "index.md"),
+        item(&docs, 1, "riva.md"),
+        item(&docs, 0, "riva.md"),
+        item(&docs, 0, "index.md"),
+    ];
+    let book = build(&list_input(&sources, &docs, collection(items))).unwrap();
+    assert_all_xml(&book);
+
+    let pages: Vec<&str> = book.plan.chapters.iter().map(|c| c.page.as_str()).collect();
+    let distinct: HashSet<_> = pages.iter().collect();
+    assert_eq!(distinct.len(), 5, "{pages:?}");
+    let kbs: Vec<&str> = book.plan.chapters.iter().map(|c| c.kb.as_str()).collect();
+    assert_eq!(kbs, ["storie", "lavoro", "lavoro", "storie", "storie"]);
+    assert_eq!(book.plan.chapters[1].path, "index.md");
+
+    let to = |page: &str, name: &str| format!("<a href=\"{page}#la-foce\">{name}</a> e altrove.");
+    for (at, target, name) in [(0, 3, "Riva nord"), (1, 2, "Riva sud"), (4, 3, "Riva nord")] {
+        let page = page(&book, at);
+        assert!(page.contains(&to(pages[target], name)), "{page}");
+    }
+    assert!(page(&book, 2).contains(&format!("<a href=\"{}\">Indietro</a>", pages[1])));
+    assert!(page(&book, 3).contains(&format!("<a href=\"{}\">Indietro</a>", pages[0])));
+}
+
+#[test]
+fn the_rules_of_a_kb_hold_for_its_text_and_for_the_words_of_the_list() {
+    let text = |title: &str| format!("# {title}\n\n{PROSE}\n\n![](manca.png)\n");
+    let storie = Kb::new(&[("a.md", &text("Uno"))]);
+    let lavoro = Kb::new(&[("a.md", &text("Due"))]);
+    let docs = all_docs(&[&storie, &lavoro]);
+    let (hides_elmer, hides_egon) = (rule("Elmer", "[E.]"), rule("Egon", "[amico]"));
+    let sources = [
+        storie.source("storie", Some(&hides_elmer)),
+        lavoro.source("lavoro", Some(&hides_egon)),
+    ];
+    let words = || Collection {
+        title: "Elmer ed\nEgon".to_string(),
+        description: Some("Per Elmer e per Egon.".to_string()),
+        series: Some("Lettere a Egon".to_string()),
+        ..collection(vec![
+            Item {
+                part: Some("Con Egon".to_string()),
+                note: Some("Elmer lo sa, Egon no.".to_string()),
+                ..item(&docs, 0, "a.md")
+            },
+            Item {
+                part: Some("Con Elmer".to_string()),
+                ..item(&docs, 1, "a.md")
+            },
+        ])
+    };
+    let book = build(&list_input(&sources, &docs, words())).unwrap();
+    let plan = &book.plan;
+    assert_eq!(plan.title, "[E.] ed [amico]");
+    assert_eq!(plan.description.as_deref(), Some("Per [E.] e per [amico]."));
+    assert_eq!(plan.series.as_deref(), Some("Lettere a [amico]"));
+    let parts: Vec<_> = plan.chapters.iter().map(|c| c.part.as_deref()).collect();
+    assert_eq!(parts, [Some("Con [amico]"), Some("Con [E.]")]);
+    let (first, second) = (page(&book, 0), page(&book, 1));
+    assert!(
+        first.contains("<em>[E.] lo sa, [amico] no.</em>"),
+        "{first}"
+    );
+    assert!(first.contains("[E.] scese") && first.contains("la barca di Egon"));
+    assert!(second.contains("Elmer scese") && second.contains("la barca di [amico]"));
+    // Two documents of one name: the notes say which.
+    assert_eq!(
+        plan.notes,
+        [
+            "The picture \"manca.png\" of a.md (storie) was not found.",
+            "The picture \"manca.png\" of a.md (lavoro) was not found.",
+        ]
+    );
+
+    // A kb nothing is taken from has no say.
+    let mut only_first = words();
+    only_first.items.pop();
+    let plan = kb_ebook::plan(&list_input(&sources, &docs, only_first)).unwrap();
+    assert_eq!(plan.title, "[E.] ed Egon");
+}
+
+#[test]
+fn one_drawing_in_two_kbs_follows_the_rules_of_each() {
+    let drawing = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 40"><text x="4" y="30" font-size="24">Falco</text></svg>"#;
+    let files = [
+        ("a.md", "# Uno\n\n![](piano.svg)\n"),
+        ("piano.svg", drawing),
+    ];
+    let (storie, lavoro) = (Kb::new(&files), Kb::new(&files));
+    let docs = all_docs(&[&storie, &lavoro]);
+    let hides = rule("Falco", "x");
+    let book = |of_first, of_second| {
+        let sources = [
+            storie.source("storie", of_first),
+            lavoro.source("lavoro", of_second),
+        ];
+        let items = vec![item(&docs, 0, "a.md"), item(&docs, 1, "a.md")];
+        pictures(&build(&list_input(&sources, &docs, collection(items))).unwrap())
+    };
+    let shown = book(None, None)[0].1.clone();
+    for (first, second, hidden) in [(None, Some(&hides), 1), (Some(&hides), None, 0)] {
+        let found = book(first, second);
+        assert_eq!(found.len(), 2);
+        assert!(found[hidden].1 != shown);
+        assert!(found[1 - hidden].1 == shown);
+    }
+}
+
+const REPORT: &str = "# Il porto
+
+Prima di tutto. ![](fuori.png)
+
+## Rischi
+
+Il molo cede.[^1] Vedi [il costo](#kb-h-costi) e [la nebbia](#kb-h-nebbia).
+
+### Nebbia
+
+Non si vede la riva.
+
+| Mese | Giorni |
+|------|--------|
+| Marzo | 12 |
+
+#### Di notte
+
+Ancora meno.
+
+## Costi
+
+Molti. ![](dopo.png)[^2]
+
+### Rischi
+
+Che non bastino.
+
+[^1]: Dal 1950.
+[^2]: Stima di Serena.
+";
+
+#[test]
+fn a_section_is_its_heading_and_what_belongs_to_it() {
+    for section in [
+        Section::Heading("Il porto > Rischi".to_string()),
+        Section::Id("kb-h-rischi".to_string()),
+    ] {
+        let book = section_of("porto.md", REPORT, section);
+        assert_all_xml(&book);
+        assert_eq!(book.plan.chapters.len(), 1);
+        assert_eq!(book.plan.chapters[0].title, "Rischi");
+        // Nothing is said about the pictures of the rest.
+        assert_eq!(book.plan.notes, [""; 0]);
+        let page = page(&book, 0);
+        for there in [
+            ">Rischi</h1>",
+            "Il molo cede.",
+            "e <a href=\"porto.xhtml#kb-h-nebbia\">la nebbia</a>.",
+            "Vedi il costo",
+            ">Nebbia</h2>",
+            ">Di notte</h3>",
+            "Ancora meno.",
+            "Dal 1950.",
+        ] {
+            assert!(page.contains(there), "{there} not in {page}");
+        }
+        for elsewhere in ["Il porto", "Prima di tutto", "Molti", "bastino", "Stima"] {
+            assert!(!page.contains(elsewhere), "{elsewhere} in {page}");
+        }
+        assert!(contents(&book).contains("porto.xhtml#kb-h-nebbia\">Nebbia</a>"));
+    }
+    // The headings above tell two of one name apart.
+    let second = Section::Heading("Il porto > Costi > Rischi".to_string());
+    let page = page(&section_of("porto.md", REPORT, second), 0);
+    assert!(page.contains("Che non bastino.") && !page.contains("Il molo"));
+}
+
+#[test]
+fn of_two_headings_with_one_name_the_path_means_the_nearer_one() {
+    let text = "# Il porto\n\n## Il molo\n\n### Rischi\n\nCede.\n\n## Rischi\n\nLa nebbia.\n";
+    let look = |path: &str| {
+        let section = Section::Heading(path.to_string());
+        page(&section_of("porto.md", text, section), 0)
+    };
+    let all = look("Il porto > Rischi");
+    assert!(
+        all.contains("La nebbia.") && !all.contains("Cede."),
+        "{all}"
+    );
+    let of_one = look("Il porto > Il molo > Rischi");
+    assert!(
+        of_one.contains("Cede.") && !of_one.contains("La nebbia."),
+        "{of_one}"
+    );
+}
+
+#[test]
+fn a_section_ends_where_the_text_of_the_page_does() {
+    let html = "<html lang=\"it\"><head><title>Porti</title></head><body>\
+        <header><h1>Il porto</h1><p>Di Serena.</p></header><nav>Menu</nav>\
+        <div id=\"tutto\"><aside><p>Pubblicità.</p></aside>\
+        <main><p>Apertura.</p><h2>Costi</h2><p>Molti.</p></main>\
+        <aside><h2>Altri porti</h2><p>Riva.</p></aside></div>\
+        <footer><p>Fatto da una macchina.</p></footer></body></html>";
+    let look = |section: Section| {
+        let book = section_of("porto.html", html, section);
+        assert_all_xml(&book);
+        page(&book, 0)
+    };
+    let has = |page: &str, there: &[&str], elsewhere: &[&str]| {
+        assert!(there.iter().all(|text| page.contains(text)), "{page}");
+        assert!(!elsewhere.iter().any(|text| page.contains(text)), "{page}");
+    };
+    let frame = ["Pubblicità", "Altri porti", "Riva", "macchina"];
+    let last = look(Section::Heading("Il porto > Costi".to_string()));
+    has(&last, &["Molti."], &frame);
+    // The title stands in the header, and the text of the page is under it.
+    let title = look(Section::Heading("Il porto".to_string()));
+    has(&title, &["Di Serena.", "Apertura.", "Molti."], &frame);
+    let around = look(Section::Id("tutto".to_string()));
+    has(&around, &["Apertura.", "Molti."], &frame);
+    // What was chosen outside of the text is itself and no more.
+    let aside = look(Section::Heading("Altri porti".to_string()));
+    has(&aside, &["Riva."], &["Molti", "macchina"]);
+}
+
+#[test]
+fn a_section_brings_only_the_footnotes_it_leads_to() {
+    let drawing = |width: u32| {
+        format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 40 60\">\
+             <rect width=\"{width}\" height=\"10\"/></svg>"
+        )
+    };
+    let kb = Kb::new(&[
+        (
+            "porto.html",
+            "<main><h1>Il porto</h1>\
+             <h2>Rischi</h2><p>Il molo cede.<sup><a href=\"#fn-1\">1</a></sup></p>\
+             <h2>Costi</h2><p>Molti.<sup><a href=\"#fn-2\">2</a></sup></p>\
+             <section class=\"footnotes\"><ol>\
+             <li id=\"fn-1\"><p>Uno. <img src=\"uno.svg\"> Come <a href=\"#fn-3\">3</a>.</p></li>\
+             <li id=\"fn-2\"><p>Due. <img src=\"due.svg\"> <img src=\"manca.png\"></p></li>\
+             <li id=\"fn-3\"><p>Tre.</p></li></ol></section></main>",
+        ),
+        ("uno.svg", &drawing(10)),
+        ("due.svg", &drawing(20)),
+    ]);
+    let look = |name: &str| {
+        let one = Item {
+            section: Some(Section::Heading(name.to_string())),
+            ..item(&kb.docs, 0, "porto.html")
+        };
+        let sources = [kb.source("storie", None)];
+        build(&list_input(&sources, &kb.docs, collection(vec![one]))).unwrap()
+    };
+    let names = |book: &Ebook| -> Vec<String> {
+        let files = pictures(book);
+        let names = files
+            .iter()
+            .filter_map(|(path, _)| path.split(['/', '-']).nth(2));
+        names.map(str::to_string).collect()
+    };
+
+    let book = look("Rischi");
+    assert_all_xml(&book);
+    assert_eq!(names(&book), ["uno"]);
+    // Nothing is said about the picture that another note lacks.
+    assert_eq!(book.plan.notes, [""; 0]);
+    let text = page(&book, 0);
+    assert!(text.contains("Uno.") && text.contains("Tre."), "{text}");
+    assert!(!text.contains("Due."), "{text}");
+    // The notes keep the numbers that the text gives them.
+    assert!(text.contains("value=\"3\""), "{text}");
+
+    // The last section goes on over the notes, and still has only its own.
+    let book = look("Costi");
+    assert_eq!(names(&book), ["due"]);
+    assert_eq!(book.plan.notes.len(), 1);
+    let text = page(&book, 0);
+    assert!(
+        text.contains("Due.") && text.contains("start=\"2\""),
+        "{text}"
+    );
+    assert!(!text.contains("Uno.") && !text.contains("Tre."), "{text}");
+}
+
+/// The website numbers the headings its ids cannot spell, over the whole page.
+#[test]
+fn links_inside_a_section_find_headings_that_only_have_a_number() {
+    let text =
+        "# Порт\n\n## Берег\n\n[Дальше](#kb-h-h2) и [раньше](#kb-h-h0).\n\n### Мост\n\nДва.\n";
+    let book = section_of("porto.md", text, Section::Id("kb-h-h1".to_string()));
+    let page = page(&book, 0);
+    assert!(
+        page.contains("<a href=\"porto.xhtml#kb-h-h2\">Дальше</a> и раньше."),
+        "{page}"
+    );
+    assert!(page.contains("<h2 id=\"kb-h-h2\">Мост</h2>"), "{page}");
+}
+
+#[test]
+fn a_section_can_be_any_element_with_a_name() {
+    let html = "<html lang=\"it\"><head><title>Il porto</title></head><body><main>\
+        <h1>Il porto</h1><p>Prima.</p>\
+        <div class=\"box\"><section data-kb-id=\"rischi\"><h3>Rischi</h3><p>Il molo cede.</p>\
+        <h2>Oltre</h2><p>Ancora qui.</p></section><p>Fuori.</p></div>\
+        <aside id=\"nota\"><p>Una nota di Egon.</p><img src=\"manca.png\"></aside>\
+        <blockquote><h2 id=\"citato\">Citato</h2><p>Parole di Elmer.</p></blockquote>\
+        <p>Dopo la citazione.</p><h2>Fine</h2><p>Basta.</p></main></body></html>";
+    let look = |id: &str| {
+        let book = section_of("porto.html", html, Section::Id(id.to_string()));
+        assert_all_xml(&book);
+        let page = page(&book, 0);
+        let body = page.split("class=\"chapter\">").nth(1).unwrap();
+        let body = body.split("\n</section>").next().unwrap().trim();
+        (book.plan.chapters[0].title.clone(), body.to_string())
+    };
+    assert_eq!(
+        look("rischi"),
+        (
+            "Rischi".to_string(),
+            "<h1 id=\"kb-h-rischi\">Rischi</h1>\n<p class=\"first\">Il molo cede.</p>\n\
+             <h2 id=\"kb-h-oltre\">Oltre</h2>\n<p class=\"first\">Ancora qui.</p>"
+                .to_string()
+        )
+    );
+    // Without a heading it is called like its document.
+    let (title, body) = look("nota");
+    assert_eq!(title, "Il porto");
+    assert!(
+        body.contains("Una nota di Egon.") && !body.contains("Fuori"),
+        "{body}"
+    );
+    // The heading decides where it ends, not the element around it.
+    let (title, body) = look("citato");
+    assert_eq!(title, "Citato");
+    assert!(
+        body.contains("Parole di Elmer.") && body.contains("Dopo la citazione."),
+        "{body}"
+    );
+    assert!(!body.contains("Basta"), "{body}");
+}
+
+#[test]
+fn a_section_is_found_by_words_that_a_rule_hides() {
+    let kb = Kb::new(&[(
+        "piano.md",
+        "# Piano\n\n## Progetto Falco\n\nSi parte.\n\n## Altro\n\nNiente.\n",
+    )]);
+    let hides = rule("Falco", "[omesso]");
+    let sources = [kb.source("storie", Some(&hides))];
+    for section in [
+        Section::Heading("Piano > Progetto Falco".to_string()),
+        Section::Id("kb-h-progetto-falco".to_string()),
+    ] {
+        let one = Item {
+            section: Some(section),
+            ..item(&kb.docs, 0, "piano.md")
+        };
+        let book = build(&list_input(&sources, &kb.docs, collection(vec![one]))).unwrap();
+        assert_eq!(book.plan.chapters[0].title, "Progetto [omesso]");
+        let page = page(&book, 0);
+        assert!(
+            page.contains("Si parte.") && !page.contains("Niente"),
+            "{page}"
+        );
+    }
+}
+
+#[test]
+fn what_is_missing_is_named_and_nothing_takes_its_place() {
+    let kb = Kb::new(&[
+        ("porto.md", REPORT),
+        ("riva.md", "# La riva\n\nSabbia.\n"),
+        ("via.md", "# Via\n"),
+    ]);
+    std::fs::remove_file(kb.dir.path().join("via.md")).unwrap();
+    let sources = [kb.source("storie", None)];
+    let lost = |part: &str| Item {
+        section: Some(Section::Heading("Vele e remi".to_string())),
+        part: Some(part.to_string()),
+        ..item(&kb.docs, 0, "porto.md")
+    };
+    let riva = |part: &str| Item {
+        part: Some(part.to_string()),
+        ..item(&kb.docs, 0, "riva.md")
+    };
+    let items = vec![
+        lost("Uno"),
+        riva("Due"),
+        item(&kb.docs, 0, "via.md"),
+        riva("Due"),
+    ];
+    let book = build(&list_input(&sources, &kb.docs, collection(items))).unwrap();
+    assert_eq!(chapter_paths(&book.plan), ["riva.md", "riva.md"]);
+    assert_eq!(
+        book.plan.notes,
+        [
+            "Left out: the section \"Vele e remi\" was not found in `porto.md`.",
+            "Left out: `via.md` is not there any more.",
+        ]
+    );
+    // No page for a part that lost all it had, and none twice in a row.
+    assert_eq!(
+        spine(&book),
+        [
+            "title_page",
+            "part_01",
+            "riva",
+            &book.plan.chapters[1].page.replace(".xhtml", "")
+        ]
+    );
+    assert!(entry(&book, "OEBPS/part_01.xhtml").contains(">Due</h1>"));
+
+    for items in [vec![lost("Uno")], vec![]] {
+        let error = plan(&list_input(&sources, &kb.docs, collection(items))).unwrap_err();
+        assert!(matches!(error, Error::Refused(_)), "{error}");
+    }
+}
+
+#[test]
+fn parts_and_notes_of_a_list_stand_where_it_puts_them() {
+    let kb = Kb::new(&[
+        ("a.md", &format!("# Uno\n\n## Dentro\n\n{PROSE}\n")),
+        ("b.md", &format!("# Due\n\n{PROSE}\n")),
+    ]);
+    let of = |rel: &str, part: Option<&str>, note: Option<&str>| Item {
+        part: part.map(str::to_string),
+        note: note.map(str::to_string),
+        ..item(&kb.docs, 0, rel)
+    };
+    let list = Collection {
+        series: Some("Novità".to_string()),
+        number: Some(52.0),
+        ..collection(vec![
+            of(
+                "b.md",
+                None,
+                Some("Da <Serena> & Egon.\n\n  Leggere   piano. "),
+            ),
+            of("a.md", Some("Mare"), None),
+            of("b.md", Some("Mare"), Some(" \n")),
+            of("a.md", None, None),
+            of("b.md", Some("Mare"), None),
+        ])
+    };
+    let sources = [kb.source("storie", None)];
+    let book = build(&list_input(&sources, &kb.docs, list)).unwrap();
+    assert_all_xml(&book);
+    let parts: Vec<_> = book
+        .plan
+        .chapters
+        .iter()
+        .map(|c| c.part.as_deref())
+        .collect();
+    assert_eq!(
+        parts,
+        [None, Some("Mare"), Some("Mare"), None, Some("Mare")]
+    );
+    let opened: Vec<usize> = spine(&book)
+        .iter()
+        .enumerate()
+        .filter(|(_, name)| name.starts_with("part_"))
+        .map(|(at, _)| at)
+        .collect();
+    assert_eq!(opened, [2, 6]);
+    // One item is one chapter: its headings do not cut it.
+    assert_eq!(book.plan.chapters.len(), 5);
+
+    let first = page(&book, 0);
+    assert!(
+        first.contains(
+            ">Due</h1>\n<blockquote><p class=\"first\"><em>Da &lt;Serena&gt; &amp; Egon.</em></p>\
+             <p><em>Leggere piano.</em></p></blockquote>\n<p class=\"first\">Elmer scese"
+        ),
+        "{first}"
+    );
+    assert!(!page(&book, 2).contains("<em>"));
+    let opf = opf(&book);
+    assert!(opf.contains("calibre:series\" content=\"Novità\"") && opf.contains("content=\"52\""));
+    assert_eq!(book.plan.manifest_path, None);
+    assert_eq!(book.plan.title, "Da leggere");
+}
+
+#[test]
+fn a_list_stays_the_same_book_and_is_never_taken_for_another() {
+    let mut kb = Kb::new(&[("libro/1.md", PROSE)]);
+    let id = |kb: &Kb, list: Collection| {
+        let sources = [kb.source("storie", None)];
+        plan(&list_input(&sources, &kb.docs, list))
+            .unwrap()
+            .identifier
+    };
+    let one = |kb: &Kb| collection(vec![item(&kb.docs, 0, "libro/1.md")]);
+    let first = id(&kb, one(&kb));
+    let renamed = Collection {
+        title: "Altro titolo".to_string(),
+        ..one(&kb)
+    };
+    assert_eq!(id(&kb, renamed), first);
+    let named = |identity: &str| Collection {
+        identity: identity.to_string(),
+        ..one(&kb)
+    };
+    assert_ne!(id(&kb, named("list:storie/l_2")), first);
+
+    // Not even when it is called like a folder or like the `id` of a manifest.
+    let of_folder = plan(&kb.input(folder("libro"))).unwrap().identifier;
+    assert_ne!(id(&kb, named("storie/libro/")), of_folder);
+    let same = id(&kb, named("mare"));
+    kb.write("libro/ebook.toml", "id = \"mare\"\n");
+    assert_ne!(plan(&kb.input(folder("libro"))).unwrap().identifier, same);
+
+    let sources = [kb.source("storie", None)];
+    let error = starter(&list_input(&sources, &kb.docs, one(&kb))).unwrap_err();
+    assert!(matches!(error, Error::Refused(_)), "{error}");
+}
+
+fn touch(kb: &Kb, rel: &str) {
+    let file = std::fs::File::options()
+        .write(true)
+        .open(kb.dir.path().join(rel))
+        .unwrap();
+    file.set_modified(SystemTime::now() + Duration::from_secs(3600))
+        .unwrap();
+}
+
+#[test]
+fn the_digest_changes_with_what_a_reader_sees_and_not_with_a_date() {
+    let drawing = |width: u32| {
+        format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 40 60\">\
+             <rect width=\"{width}\" height=\"10\"/></svg>"
+        )
+    };
+    let mut kb = Kb::new(&[
+        (
+            "libro/1.md",
+            &format!("# Uno\n\n{PROSE}\n\n![](riva.svg)\n"),
+        ),
+        ("libro/riva.svg", &drawing(10)),
+        ("libro/cover.svg", &drawing(20)),
+        (
+            "libro/ebook.toml",
+            "title = \"Il mare\"\ncover = \"cover.svg\"\n",
+        ),
+    ]);
+    let before = kb.folder("libro");
+    assert_eq!(before.digest.len(), 64);
+    for rel in [
+        "libro/1.md",
+        "libro/riva.svg",
+        "libro/cover.svg",
+        "libro/ebook.toml",
+    ] {
+        touch(&kb, rel);
+    }
+    let touched = kb.folder("libro");
+    assert!(touched.bytes != before.bytes);
+    assert_eq!(touched.digest, before.digest);
+
+    let mut seen = HashSet::from([before.digest]);
+    for (rel, text) in [
+        (
+            "libro/1.md",
+            format!("# Uno\n\n{PROSE} Fine.\n\n![](riva.svg)\n"),
+        ),
+        ("libro/riva.svg", drawing(11)),
+        ("libro/cover.svg", drawing(21)),
+        (
+            "libro/ebook.toml",
+            "title = \"Il mare\"\ncover = \"cover.svg\"\nyear = 2026\n".to_string(),
+        ),
+        (
+            "libro/ebook.toml",
+            "title = \"Il mare\"\nyear = 2026\n".to_string(),
+        ),
+        // The shelf is not in the file, but Folio has to hear of it.
+        (
+            "libro/ebook.toml",
+            "title = \"Il mare\"\nyear = 2026\ncategory = \"fiction/sf\"\n".to_string(),
+        ),
+    ] {
+        kb.write(rel, &text);
+        assert!(seen.insert(kb.folder("libro").digest), "{rel}: {text}");
+    }
+}
+
+#[test]
+fn a_book_names_the_files_of_its_pictures() {
+    let drawing = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 40 60\">\
+        <rect width=\"10\" height=\"10\"/></svg>";
+    let text = "# Uno\n\n![](riva.svg) ![](img/molo.svg) ![](manca.png)\n";
+    let mut kb = Kb::new(&[
+        ("libro/1.md", text),
+        ("libro/2.md", text),
+        ("libro/riva.svg", drawing),
+        ("libro/img/molo.svg", drawing),
+        ("libro/cover.svg", drawing),
+        ("libro/ebook.toml", "cover = \"cover.svg\"\n"),
+    ]);
+    let root = kb.dir.path().canonicalize().unwrap();
+    let mut files = ["libro/img/molo.svg", "libro/riva.svg"]
+        .map(|rel| root.join(rel))
+        .to_vec();
+    // The one that is missing may still come.
+    files.push(kb.dir.path().join("libro/manca.png"));
+    files.sort();
+    assert_eq!(kb.folder("libro").pictures, files);
+    // One that is broken is out of the book until somebody mends it.
+    kb.write("libro/riva.svg", "<svg");
+    assert_eq!(kb.folder("libro").pictures, files);
+}
+
+#[test]
+fn an_item_without_a_document_is_refused() {
+    let kb = Kb::new(&[("a.md", PROSE)]);
+    let sources = [kb.source("storie", None)];
+    let of_no_kb = [Doc {
+        source: 7,
+        ..kb.docs[0].clone()
+    }];
+    let first = item(&kb.docs, 0, "a.md");
+    let beyond = Item {
+        doc: 5,
+        ..first.clone()
+    };
+    for (docs, item) in [(&kb.docs[..], beyond), (&of_no_kb[..], first)] {
+        let input = list_input(&sources, docs, collection(vec![item]));
+        assert!(matches!(plan(&input), Err(Error::Refused(_))));
+        assert!(matches!(watched(&input), Err(Error::Refused(_))));
+    }
+}
+
+#[test]
+fn a_book_is_watched_by_the_files_it_is_made_of() {
+    let mut kb = Kb::new(&[
+        ("libro/index.md", "# Il mare\n"),
+        ("libro/1.md", PROSE),
+        ("libro/bozze/2.md", PROSE),
+        ("altro.md", PROSE),
+    ]);
+    let look = |kb: &Kb, target: Target| -> Vec<(String, bool)> {
+        let root = kb.dir.path().canonicalize().unwrap();
+        watched(&kb.input(target))
+            .unwrap()
+            .into_iter()
+            .map(|(path, changed, length)| {
+                assert_eq!(changed == 0, length == 0);
+                let rel = path
+                    .strip_prefix(&root)
+                    .or(path.strip_prefix(kb.dir.path()));
+                (rel.unwrap().to_string_lossy().into_owned(), length > 0)
+            })
+            .collect()
+    };
+    let is = |files: &[(&str, bool)]| -> Vec<(String, bool)> {
+        files
+            .iter()
+            .map(|(rel, there)| (rel.to_string(), *there))
+            .collect()
+    };
+    // A manifest that is not there yet counts too.
+    assert_eq!(
+        look(&kb, folder("libro")),
+        is(&[
+            ("libro/ebook.toml", false),
+            ("libro/index.md", true),
+            ("libro/1.md", true)
+        ])
+    );
+    assert_eq!(
+        look(&kb, file("altro.md")),
+        is(&[("altro.ebook.toml", false), ("altro.md", true)])
+    );
+    let before = watched(&kb.input(folder("libro"))).unwrap();
+    assert_eq!(watched(&kb.input(folder("libro"))).unwrap(), before);
+    touch(&kb, "libro/1.md");
+    assert_ne!(watched(&kb.input(folder("libro"))).unwrap(), before);
+
+    // The index names the book from outside it, and a cover is still to come.
+    kb.write(
+        "libro/ebook.toml",
+        "chapters = [\"1.md\"]\ncover = \"cover.png\"\n",
+    );
+    assert_eq!(
+        look(&kb, folder("libro")),
+        is(&[
+            ("libro/ebook.toml", true),
+            ("libro/1.md", true),
+            ("libro/index.md", true),
+            ("libro/cover.png", false),
+        ])
+    );
+    // With a mistake in it, whatever could mend it is watched.
+    for broken in ["titel = 1\n", "chapters = [\"3.md\"]\n", "chapters = ["] {
+        kb.write("libro/ebook.toml", broken);
+        assert!(plan(&kb.input(folder("libro"))).is_err());
+        let mut found = look(&kb, folder("libro"));
+        found.sort();
+        assert_eq!(
+            found,
+            is(&[
+                ("libro/1.md", true),
+                ("libro/bozze/2.md", true),
+                ("libro/ebook.toml", true),
+                ("libro/index.md", true),
+            ]),
+            "{broken}"
+        );
+    }
+
+    // A list: each document once, also one that is gone.
+    std::fs::remove_file(kb.dir.path().join("altro.md")).unwrap();
+    let items = ["libro/1.md", "altro.md", "libro/1.md"].map(|rel| item(&kb.docs, 0, rel));
+    assert_eq!(
+        look(&kb, Target::Collection(collection(items.to_vec()))),
+        is(&[("libro/1.md", true), ("altro.md", false)])
+    );
+}
+
+#[test]
+fn a_document_that_stands_there_whole_and_in_part_is_linked_whole() {
+    let kb = Kb::new(&[
+        ("porto.md", REPORT),
+        (
+            "guida.md",
+            "# Guida\n\n[Tutto](porto.md), [i costi](porto.md#kb-h-costi), \
+             [la nebbia](porto.md#kb-h-nebbia), [perso](porto.md#mai-visto).\n",
+        ),
+    ]);
+    let sources = [kb.source("storie", None)];
+    let part = Item {
+        section: Some(Section::Id("kb-h-rischi".to_string())),
+        ..item(&kb.docs, 0, "porto.md")
+    };
+    let guide = item(&kb.docs, 0, "guida.md");
+    let look = |items: Vec<Item>| {
+        let book = build(&list_input(&sources, &kb.docs, collection(items))).unwrap();
+        let last = book.plan.chapters.len() - 1;
+        let pages: Vec<String> = book.plan.chapters.iter().map(|c| c.page.clone()).collect();
+        (page(&book, last), pages)
+    };
+    let (text, pages) = look(vec![part.clone(), guide.clone()]);
+    let there = &pages[0];
+    assert!(
+        text.contains(&format!(
+            "<a href=\"{there}\">Tutto</a>, i costi, \
+             <a href=\"{there}#kb-h-nebbia\">la nebbia</a>, perso."
+        )),
+        "{text}"
+    );
+    let (text, pages) = look(vec![part, item(&kb.docs, 0, "porto.md"), guide]);
+    let there = &pages[1];
+    assert!(
+        text.contains(&format!(
+            "<a href=\"{there}\">Tutto</a>, <a href=\"{there}#kb-h-costi\">i costi</a>, \
+             <a href=\"{there}#kb-h-nebbia\">la nebbia</a>, <a href=\"{there}\">perso</a>."
+        )),
+        "{text}"
+    );
 }

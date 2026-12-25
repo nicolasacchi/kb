@@ -199,6 +199,17 @@ fn operator_router(state: Arc<KbHandles>) -> Router {
         .route("/kb/{kb}/ebook/plan", get(routes::ebook::plan))
         .route("/kb/{kb}/ebook/manifest", get(routes::ebook::manifest))
         .route("/kb/{kb}/ebook/send", post(routes::ebook::send))
+        // The same for reading lists (`list=<kb>/<id>`) and for what is new
+        // (`new=7d`), which can come from more than one kb.
+        .route("/ebook", get(routes::ebook::get_collection))
+        .route("/ebook/plan", get(routes::ebook::plan_collection))
+        .route("/ebook/send", post(routes::ebook::send_collection))
+        // The books that were sent, and which of them are kept up to date.
+        .route("/ebooks", get(routes::ebooks::list))
+        .route(
+            "/ebooks/{key}",
+            patch(routes::ebooks::keep).delete(routes::ebooks::forget),
+        )
         // kb share — publish an artifact/folder to a gated/public static
         // host. POST runs the engine (deploy + gate); the reads + DELETE
         // (revoke) are cheap. Auth-gated with the rest of /api/*.

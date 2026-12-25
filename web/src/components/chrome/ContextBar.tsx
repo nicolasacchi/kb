@@ -455,8 +455,7 @@ export default function ContextBar({
         )}
         {ebookOpen && (
           <EbookModal
-            kb={kb}
-            target={sourceRelative}
+            source={{ kb, target: sourceRelative }}
             onClose={() => setEbookOpen(false)}
           />
         )}
@@ -736,8 +735,7 @@ export default function ContextBar({
       )}
       {ebookOpen && (
         <EbookModal
-          kb={kb}
-          target={sourceRelative}
+          source={{ kb, target: sourceRelative }}
           onClose={() => setEbookOpen(false)}
         />
       )}

@@ -1313,42 +1313,13 @@ enum Cmd {
         #[arg(long)]
         daemon: Option<String>,
     },
-    /// Make an ebook (EPUB) of a document or a folder. Without a flag it
-    /// shows what the book would hold and makes nothing; `-o` writes the
-    /// book, `--folio` sends it to the configured Folio, `--kindle` on to
-    /// the Kindle too. Sending again after an edit replaces the book.
-    Ebook {
-        /// Artifact id, source-relative path or unique file name of a
-        /// document; or a folder. A slash at the end always means the folder.
-        target: String,
-        #[arg(long)]
-        kb: Option<String>,
-        /// Write the book to this file, into this folder under the name of the
-        /// book, or to stdout with `-`.
-        #[arg(
-            short = 'o',
-            long,
-            value_name = "FILE",
-            conflicts_with_all = ["folio", "kindle", "manifest"]
-        )]
-        out: Option<PathBuf>,
-        /// Send the book to Folio (`[ebook]` in the daemon's kb.toml).
-        #[arg(long, conflicts_with = "manifest")]
-        folio: bool,
-        /// Send the book to Folio and from there to the Kindle; `--folio`
-        /// is implied.
-        #[arg(long, conflicts_with = "manifest")]
-        kindle: bool,
-        /// Print an `ebook.toml` to start from: the title, the author and the
-        /// chapters as they are now.
-        #[arg(long)]
-        manifest: bool,
-        /// Print the daemon's answer as JSON.
-        #[arg(long, conflicts_with_all = ["out", "manifest"])]
-        json: bool,
-        #[arg(long)]
-        daemon: Option<String>,
-    },
+    /// Make an ebook (EPUB) of a document, a folder, a reading list
+    /// (`--list`) or what is new (`--new 7d`). Without a flag it shows what
+    /// the book would hold and makes nothing; `-o` writes the book, `--folio`
+    /// sends it to the configured Folio, `--kindle` on to the Kindle too.
+    /// Sending again after an edit replaces the book, and `--keep` lets kb do
+    /// that by itself. `--sent` lists the books that were sent.
+    Ebook(commands::ebook::EbookArgs),
     /// Deterministic corpus graph report: hubs by in-degree,
     /// orphans (never linked AND never opened), dead-edge link-rot, and
     /// dangling/ambiguous wikilinks re-resolved over Markdown sources
@@ -8289,29 +8260,9 @@ async fn run(cli: Cli) -> Result<()> {
             )
             .await
         }
-        Cmd::Ebook {
-            target,
-            kb,
-            out,
-            folio,
-            kindle,
-            manifest,
-            json,
-            daemon,
-        } => {
+        Cmd::Ebook(args) => {
             let bearer = read_bearer();
-            commands::ebook::run(
-                &target,
-                kb.as_deref(),
-                out.as_deref(),
-                folio,
-                kindle,
-                manifest,
-                json,
-                daemon.as_deref(),
-                bearer.as_deref(),
-            )
-            .await
+            commands::ebook::run(args, bearer.as_deref()).await
         }
         Cmd::Graph {
             kb,
@@ -9275,20 +9226,11 @@ mod tests {
             .unwrap()
             .cmd
         {
-            Cmd::Ebook {
-                target,
-                kb,
-                out,
-                folio,
-                kindle,
-                manifest,
-                json,
-                ..
-            } => {
-                assert_eq!(target, "faro");
-                assert_eq!(kb, s("libri"));
-                assert_eq!(out.as_deref(), Some(std::path::Path::new("-")));
-                assert!(!folio && !kindle && !manifest && !json);
+            Cmd::Ebook(args) => {
+                assert_eq!(args.target.as_deref(), Some("faro"));
+                assert_eq!(args.kb, s("libri"));
+                assert_eq!(args.out.as_deref(), Some(std::path::Path::new("-")));
+                assert!(!args.folio && !args.kindle && !args.manifest && !args.json);
             }
             other => panic!("expected ebook, got {other:?}"),
         }
@@ -9298,6 +9240,8 @@ mod tests {
             &["--kindle"],
             &["--folio", "--kindle", "--json"],
             &["--manifest"],
+            &["--kindle", "--keep"],
+            &["--no-keep"],
         ] {
             let args = ["kb", "ebook", "faro"].iter().chain(fine);
             assert!(Cli::try_parse_from(args).is_ok(), "{fine:?}");
@@ -9310,10 +9254,25 @@ mod tests {
             &["--folio", "--manifest"],
             &["--kindle", "--manifest"],
             &["--manifest", "--json"],
+            &["--keep", "--no-keep"],
+            &["-o", "a.epub", "--keep"],
+            &["--list", "Da leggere"],
+            &["--new", "7d"],
+            &["--sent"],
         ] {
             let args = ["kb", "ebook", "faro"].iter().chain(clash);
             let err = Cli::try_parse_from(args).unwrap_err().to_string();
             assert!(err.contains("cannot be used with"), "{clash:?}: {err}");
+        }
+        // Something must say what the book is.
+        assert!(Cli::try_parse_from(["kb", "ebook", "--folio"]).is_err());
+        for enough in [
+            &["--list", "Da leggere", "--folio"][..],
+            &["--new", "7d", "--kb", "a,b", "--kindle"],
+            &["--sent", "--json"],
+        ] {
+            let args = ["kb", "ebook"].iter().chain(enough);
+            assert!(Cli::try_parse_from(args).is_ok(), "{enough:?}");
         }
     }
 

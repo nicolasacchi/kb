@@ -1439,6 +1439,10 @@ mod tests {
             b"{\"schema\":\"kb-term-looked/1\",\"rev\":1,\"looks\":[]}",
         );
         write(
+            paths.ebooks_file(),
+            b"{\"schema\":\"kb-ebooks/1\",\"books\":[]}",
+        );
+        write(
             paths.dispatch_ledger_file(),
             b"{\"seq\":1,\"id\":\"d-1\",\"at\":1,\"kind\":\"send\",\"from\":{\"kind\":\"operator\",\"strength\":\"operator\"}}\n",
         );
@@ -1492,6 +1496,7 @@ mod tests {
             "term-commands.json",
             "term-launches.json",
             "term-looked.json",
+            "ebooks.json",
             "dispatch/ledger.jsonl",
             "term-pauses/ledger.jsonl",
             "saved-queries.json",

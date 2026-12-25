@@ -6,6 +6,14 @@ export type EbookChapter = { title: string,
  */
 part: string | null, 
 /**
- * Its document, relative to the source folder.
+ * The kb of its document.
  */
-path: string, words: number, };
+kb: string, 
+/**
+ * Its document, relative to the source folder of that kb.
+ */
+path: string, 
+/**
+ * Its file in the book (`capitolo-1.xhtml`), different for every chapter.
+ */
+page: string, words: number, };

@@ -70,10 +70,15 @@ crates/
                        golden-pinned wire contract. A workspace member, so the
                        `ci-workspace` sweep builds and tests it; `kb-term attach|
                        new|ls` is a host-local tool, not a kb verb.
-  kb-ebook/        lib — EPUB from a document or a folder (`kb ebook`,
-                       `routes/ebook.rs`): manifest, text, pictures, drawn
+  kb-ebook/        lib — EPUB from a document, a folder or a chosen list of
+                       documents (`kb ebook`): manifest, text, pictures, drawn
                        cover, package. Only kb-server links it; no network and
-                       no clock, so the same input gives the same bytes; see
+                       no clock, so the same input gives the same bytes. What a
+                       book is made from, the Folio client, the list of sent
+                       books (`<state>/ebooks.json`), the task that keeps them
+                       up to date and the notes that come back are in
+                       `kb-server/src/books/`, the routes in
+                       `routes/ebook{,s}.rs`; see
                        [docs/ebooks.md](docs/ebooks.md)
   kb-embedder/     bin — embed + rerank sidecar subprocess (`--model`/`--reranker`;
                        spawned by the daemon). The ONLY crate that links ONNX

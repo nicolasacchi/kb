@@ -1,15 +1,22 @@
 # Ebooks
 
-`kb ebook` makes an EPUB from one document or from a folder of them, and can
-send it to [Folio](https://github.com/nicolasacchi/folio), which keeps it with
-the family's other books and puts it on a Kindle. The web app has the same as
-**Make an ebook** in the More menu of a document and of a folder.
+`kb ebook` makes an EPUB from one document, from a folder of them, from a
+reading list or from what is new, and can send it to
+[Folio](https://github.com/nicolasacchi/folio), which keeps it with the family's
+other books and puts it on a Kindle. kb can keep the book up to date there, and
+bring back what was underlined and written in it. The web app has the same as
+**Make an ebook** in the More menu of a document and of a folder, and on the page
+of a reading list.
 
 ```sh
 kb ebook stories/the-lighthouse.md --kb books            # what the book would hold
 kb ebook stories/the-lighthouse.md --kb books -o .       # write the file here
 kb ebook novel/ --kb books --folio                       # send it to Folio
 kb ebook novel/ --kb books --kindle                      # and on to the Kindle
+kb ebook novel/ --kb books --kindle --keep               # and again when the text changes
+kb ebook --list "To read" --kindle                       # a reading list
+kb ebook --new 7d --kindle                               # what is new in the last seven days
+kb ebook --sent                                          # the books that were sent
 ```
 
 Without a flag nothing is made: the plan names the title, the author, the
@@ -30,6 +37,7 @@ its author. A file that is already there is replaced, but only by a whole book.
 * **A folder**: the documents directly in it, one chapter each, in natural
   order (`chapter_2` before `chapter_10`), with `index` or `README` first.
   Documents in sub-folders are left out until an `ebook.toml` names them.
+* **A reading list** and **what is new**: see [below](#a-book-from-a-reading-list).
 
 Of an HTML page the book takes the `<main>`. Without one it takes the only
 `<article>`, if no text stands outside it except in a header, a navigation, an
@@ -106,6 +114,80 @@ documents in natural order, and a document that an earlier pattern took is not
 taken again, so `chapters/*` at the end means "all the others". One that matches
 nothing is an error.
 
+## A book from a reading list
+
+`kb ebook --list "To read"` makes a book of the
+[reading list](reading-lists.md) with this title: its documents in its order, one
+chapter each, with the title and the description of the list. The note of an
+entry stands under the title of its chapter. An entry that points at a section
+brings that section with everything below its heading; one that marks only a
+passage brings the whole document.
+
+Without `--kb`, all the lists with this title are one book, in the order of the
+kbs, with a part for each kb. With `--kb` it is the list of that kb alone. Each
+document stays under the `[outbound]` rules of its own kb; the title, the
+description and the notes are under those of all of them.
+
+An entry whose document is gone, or that is a recorded session, is left out. The
+notes of the plan name it. A list that gives nothing does not name the book
+either.
+
+## A book of what is new
+
+`kb ebook --new 7d` makes a book of the documents that kb saw for the first time
+in the last seven days, today included: the oldest first, a part for each kb.
+Memories, recorded sessions and [notes](web-ui.md) are not in it. It has 40
+documents at most, the newest; the notes of the plan say how many more there
+were.
+
+Without `--kb` it looks into the kbs of `[reader] corpora`, or, when there are
+none, into every kb that is not for memories or sessions. `--kb books,work` names
+others. The book is called `What's new, 19–25 December 2026`, or `Novità, 19–25
+dicembre 2026` with `[ebook] language = "it"`, and it is a volume of the series
+"What's new" with the number of the week.
+
+The days are whole, by the clock of the daemon's machine. The same days asked for
+again are the same book, which replaces the earlier one. When nothing is new
+there is no book, nothing is sent, and the exit code is 3.
+
+kb never makes such a book on its own. To have one every week, let a timer of
+the system run the command. With systemd, in `~/.config/systemd/user/`:
+
+```ini
+# kb-new-book.service
+[Unit]
+Description=What is new in kb, as a book on the Kindle
+
+[Service]
+Type=oneshot
+ExecStart=%h/.cargo/bin/kb ebook --new 7d --kindle
+# 3: nothing new this week
+SuccessExitStatus=3
+```
+
+```ini
+# kb-new-book.timer
+[Unit]
+Description=Every Sunday evening
+
+[Timer]
+OnCalendar=Sun 23:55
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+```
+
+```sh
+systemctl --user enable --now kb-new-book.timer
+loginctl enable-linger                # also when nobody is logged in
+```
+
+It runs late because the days are whole: at 23:55 on Sunday the book holds Monday
+to Sunday. What kb sees in the last five minutes of Sunday is in no book, and when
+the machine was off and the timer runs on Monday, the book holds Tuesday to
+Monday. For a daemon on another machine add `--daemon URL`.
+
 ## Folio
 
 Folio takes the books of a program that has an import token. Its admin makes one
@@ -127,5 +209,75 @@ the kb and the path of the document (with its extension) or folder, or `id`.
 `report.md` and `report.html` share `report.ebook.toml`, so an `id` in it makes
 them one book.
 
-After a replacement the Kindle opens the book at the place it had. When text was
-added or removed before that place, it is a little off.
+After a replacement Folio looks for the same sentence in the new text, for the
+place on its website and for the notes. The Kindle does the same when its sync
+program is told to (`KEEP_PLACES`, see Folio's documentation). Otherwise it opens
+the book at the place it had, a little off when text was added or removed before
+it.
+
+## A book that keeps itself up to date
+
+`--keep` with a send, or the tick **Keep it up to date** in the web app, and kb
+sends the book again by itself. It looks at the files once a minute, the pictures
+too. When one has changed, and all of them have then been left alone for 15
+minutes, it makes the book and sends it. A file that was only touched, with the same text, sends
+nothing. For a reading list, a change of its entries, their order, their notes or
+its title counts too.
+
+```sh
+kb ebook novel/ --kb books --keep       # a book that was sent before
+kb ebook novel/ --kb books --no-keep    # no longer
+kb ebook --sent                         # which are kept, when they went, what is wrong
+```
+
+* A book that was deleted in Folio is not made again: kb stops keeping it and
+  says so. Send it by hand to have it back.
+* It never asks for the Kindle. A copy that is there follows Folio; one that was
+  taken off stays off.
+* When Folio cannot be reached, kb tries again, first after two minutes and then
+  ever less often, up to once an hour.
+* When Folio refuses the book, or its `ebook.toml` is broken, kb waits for you:
+  it tries again when the files or the token file change, when you tick the book
+  again (`--keep`), and when the daemon starts. Sending it by hand works at any
+  time.
+* A folder that was moved, or a changed `id`, makes another book. kb says so
+  instead of sending a second copy. Send it once by hand. After a change of the
+  `id` the new book is kept in place of the old one; after a move, tick the new
+  one and untick the old one.
+* Nothing is sent while the source of the kb is paused, or while a document of
+  the book is known to kb and not on the disk: a disk that went away makes no
+  shorter book. After a day of that kb says so.
+
+`kb ebook --sent`, the Settings page of the web app and
+[`GET /api/ebooks`](http-api.md) show what is wrong with a book. The events
+`ebook.sent` and `ebook.failed` can go to a [webhook](configuration.md#webhooks).
+
+kb remembers the books it sent in `ebooks.json` in its state directory, which is
+in a backup. A file that cannot be read is put aside, never written over.
+
+## Your notes come back
+
+With `notes_for` in [`[ebook]`](configuration.md#ebook), what you underline and
+write in a book, on the Kindle or on Folio's website, becomes a comment on that
+sentence of the document it came from. kb looks every five minutes.
+
+```toml
+[ebook]
+notes_for = "serena"
+```
+
+It names the person whose Folio token this is, as a user of `[identity]`.
+
+* A passage with a note is an open comment: people and agents see it, as any
+  other.
+* A passage that is only underlined is a private comment, for you alone: it is in
+  the document's comments panel, with the whole passage, and not marked in the
+  page. It is no task for anybody.
+* When the sentence is no longer in the document, the comment is on the whole
+  document and quotes the passage, so nothing you wrote is lost. In a book made
+  from several kbs it names the book and the place in it instead, without the
+  passage: that may be another kb's.
+* What you do in kb wins. A comment that you edited, resolved or deleted stays as
+  you left it. One you did not touch follows the note in Folio.
+
+The rules of comments are in [`comment-workflow.md`](comment-workflow.md).

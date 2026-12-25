@@ -1123,6 +1123,9 @@ pub struct KbHandles {
     /// wide, NOT per-kb: a slate keys on a PROJECT, and a project maps to
     /// several kbs (or none). See `crate::slate_registry`.
     pub slates: Arc<crate::slate_registry::SlateRegistry>,
+
+    /// The books sent to Folio (`<state>/ebooks.json`).
+    pub books: Arc<crate::books::Ledger>,
     /// The reader surface's runtime (token store, limiters, render cache),
     /// present only when `[reader] enabled` and the section is usable. Set
     /// by [`KbHandles::with_config`]; `None` means the reader Host is just
@@ -1547,6 +1550,7 @@ impl KbHandles {
         // overrides it with the path the daemon actually resolved (which may
         // be an explicit `--config <file>`).
         let config_path = paths.config_file();
+        let books = crate::books::Ledger::shared(paths.ebooks_file());
         // Pre-warm the query-embed cache from its persisted file so hot queries
         // survive a restart (incl. the CE in-process config restart).
         // Best-effort — missing/corrupt → empty. Computed before the struct
@@ -1602,6 +1606,7 @@ impl KbHandles {
             dispatch_ledger: std::sync::OnceLock::new(),
             dispatch_start: Default::default(),
             slates: Arc::new(crate::slate_registry::SlateRegistry::new()),
+            books,
         }
     }
 

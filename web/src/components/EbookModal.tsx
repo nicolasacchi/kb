@@ -1,27 +1,20 @@
 import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import {
-  ApiError,
-  fetchEbookManifest,
-  fetchEbookPreview,
-  sendEbook,
-} from "../api/client";
+import { fetchEbookManifest, fetchEbookPreview, sendEbook } from "../api/client";
 import type { EbookChapter } from "../api/generated/EbookChapter";
 import type { EbookKindle } from "../api/generated/EbookKindle";
 import type { EbookPlan } from "../api/generated/EbookPlan";
 import type { EbookSent } from "../api/generated/EbookSent";
 import { loadEbookToKindle, saveEbookToKindle } from "../api/prefs";
+import { reasonOf, useKeepChange } from "../hooks/useEbooks";
 import { ebookDownloadUrl, triggerDownload } from "../lib/download";
+import { ebookKey, ebookPath, type EbookSource } from "../lib/ebookSource";
+import { timeAgo } from "../lib/time";
 import { toast } from "../lib/toast";
 
-// The book of one document or one folder: what it will hold, then the file or
-// the way to Folio. Same native <dialog> shell as RenameFolderModal.
-
-/// What went wrong, in the server's own words when it sent some.
-function reasonOf(e: unknown): string {
-  if (e instanceof ApiError && e.problem?.detail) return e.problem.detail;
-  return e instanceof Error ? e.message : String(e);
-}
+// The book of a document, a folder or a reading list: what it will hold, then
+// the file or the way to Folio. Same native <dialog> shell as
+// RenameFolderModal.
 
 function languageName(tag: string): string {
   try {
@@ -72,30 +65,40 @@ function kindleOutcome(kindle: EbookKindle): string {
   }
 }
 
-export default function EbookModal({
-  kb,
-  target,
-  onClose,
-}: {
-  kb: string;
-  /** A document's source-relative path, or a folder's with a trailing slash. */
-  target: string;
-  onClose: () => void;
-}) {
+type Props = { source: EbookSource; onClose: () => void };
+
+/// Keyed on its source: the routes that mount it stay mounted when Back or
+/// Forward puts another book behind it, and a tick or a "sent" message belongs
+/// to one book.
+export default function EbookModal(props: Props) {
+  return <BookDialog key={ebookPath(props.source)} {...props} />;
+}
+
+function BookDialog({ source, onClose }: Props) {
   const dlgRef = useRef<HTMLDialogElement | null>(null);
   const [kindle, setKindle] = useState(loadEbookToKindle);
   const [busy, setBusy] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
   const [sent, setSent] = useState<EbookSent | null>(null);
+  // The tick of a book that was never sent; it goes with the sending.
+  const [keepFirst, setKeepFirst] = useState(false);
+  const { changing, change } = useKeepChange();
 
   // No event says that a manifest changed, so every opening reads the plan anew.
   const preview = useQuery({
-    queryKey: ["ebook", kb, target] as const,
-    queryFn: ({ signal }) => fetchEbookPreview(kb, target, signal),
+    queryKey:
+      "list" in source
+        ? (["ebook", source.kb, "list", source.list] as const)
+        : (["ebook", source.kb, source.target] as const),
+    queryFn: ({ signal }) => fetchEbookPreview(source, signal),
     staleTime: 0,
     gcTime: 0,
+    // The dialog's own `ebook.sent` must not read every document once more.
+    enabled: !busy && !sent,
   });
   const plan = preview.data?.plan;
+  const lastSent = preview.data?.sent ?? null;
+  const keep = lastSent === null ? keepFirst : (changing ?? preview.data?.keep ?? false);
 
   useEffect(() => {
     const trigger = document.activeElement as HTMLElement | null;
@@ -109,7 +112,7 @@ export default function EbookModal({
   }, [preview.error]);
 
   const download = () => {
-    triggerDownload(ebookDownloadUrl(kb, target));
+    triggerDownload(ebookDownloadUrl(source));
     onClose();
   };
 
@@ -117,7 +120,7 @@ export default function EbookModal({
     setBusy(true);
     setSendError(null);
     try {
-      setSent(await sendEbook(kb, { target, kindle }));
+      setSent(await sendEbook(source, { kindle, keep }));
     } catch (e) {
       const why = reasonOf(e);
       setSendError(why);
@@ -125,6 +128,12 @@ export default function EbookModal({
     } finally {
       setBusy(false);
     }
+  };
+
+  const onKeep = async (next: boolean) => {
+    if (!plan || changing !== null) return;
+    if (lastSent === null) setKeepFirst(next);
+    else setSendError(await change(ebookKey(plan), next));
   };
 
   return (
@@ -147,6 +156,7 @@ export default function EbookModal({
           <div className="kb-move__body kb-ebook" role="status">
             <p className="kb-ebook__sent">{folioOutcome(sent)}</p>
             {sent.kindle && <p>{kindleOutcome(sent.kindle)}</p>}
+            {sent.keep && <p>It keeps itself up to date.</p>}
           </div>
           <footer className="kb-move__foot kb-ebook__foot">
             {/* The button that had the focus is gone, so this one takes it. */}
@@ -173,7 +183,7 @@ export default function EbookModal({
         <>
           <div className="kb-move__body kb-ebook" aria-busy={preview.isFetching}>
             {plan ? (
-              <PlanView kb={kb} target={target} plan={plan} />
+              <PlanView source={source} plan={plan} />
             ) : preview.error ? (
               <p className="kb-ebook__refusal" role="alert">
                 {reasonOf(preview.error)}
@@ -233,10 +243,36 @@ export default function EbookModal({
                 type="button"
                 className="kb-move__btn kb-move__btn--primary"
                 onClick={() => void send()}
-                disabled={busy}
+                disabled={busy || changing !== null}
               >
                 {busy ? "Sending…" : "Send to Folio"}
               </button>
+            )}
+            {preview.data?.folio && (
+              <div className="kb-ebook__keep">
+                <label>
+                  <input
+                    type="checkbox"
+                    aria-describedby="kb-ebook-keep-means"
+                    checked={keep}
+                    disabled={busy}
+                    onChange={(e) => void onKeep(e.target.checked)}
+                  />
+                  Keep it up to date
+                </label>
+                <p id="kb-ebook-keep-means">
+                  Sent again by itself once the text has changed and been left alone for a quarter
+                  of an hour.
+                  {lastSent !== null && (
+                    <>
+                      {" "}
+                      <span title={new Date(lastSent * 1000).toLocaleString()}>
+                        Last sent {timeAgo(lastSent)}.
+                      </span>
+                    </>
+                  )}
+                </p>
+              </div>
             )}
           </footer>
         </>
@@ -245,21 +281,12 @@ export default function EbookModal({
   );
 }
 
-function PlanView({
-  kb,
-  target,
-  plan,
-}: {
-  kb: string;
-  target: string;
-  plan: EbookPlan;
-}) {
+function PlanView({ source, plan }: { source: EbookSource; plan: EbookPlan }) {
   const facts = [
     countOf(plan.chapters.length, "chapter"),
     countOf(plan.words, "word"),
     languageName(plan.language),
   ];
-  const settings = target.endsWith("/") ? "title, order or cover" : "title or cover";
   return (
     <>
       <p className="kb-ebook__title">{plan.title}</p>
@@ -296,19 +323,32 @@ function PlanView({
           ))}
         </ul>
       )}
-      <p className="kb-ebook__quiet">
-        {plan.manifest ? (
-          <>
-            To change the {settings}, edit <code>{plan.manifest}</code>.
-          </>
-        ) : (
-          <>
-            To change the {settings}, create <code>{plan.manifest_path}</code>.
-          </>
-        )}{" "}
-        <CopyManifest kb={kb} target={target} />
-      </p>
+      {"list" in source ? (
+        <p className="kb-ebook__quiet">
+          Title, description, order and notes are those of the reading list.
+        </p>
+      ) : (
+        <ManifestLine kb={source.kb} target={source.target} plan={plan} />
+      )}
     </>
+  );
+}
+
+function ManifestLine({ kb, target, plan }: { kb: string; target: string; plan: EbookPlan }) {
+  const settings = target.endsWith("/") ? "title, order or cover" : "title or cover";
+  return (
+    <p className="kb-ebook__quiet">
+      {plan.manifest ? (
+        <>
+          To change the {settings}, edit <code>{plan.manifest}</code>.
+        </>
+      ) : (
+        <>
+          To change the {settings}, create <code>{plan.manifest_path}</code>.
+        </>
+      )}{" "}
+      <CopyManifest kb={kb} target={target} />
+    </p>
   );
 }
 

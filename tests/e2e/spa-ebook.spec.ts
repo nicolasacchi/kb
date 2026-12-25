@@ -2,23 +2,25 @@ import { test, expect, type APIRequestContext, type Page } from "./test";
 import { BASE } from "./helpers";
 
 // "Make an ebook": the reader's More menu makes the book of the open document,
-// the Library's folder verbs make the book of the filtered folder. The daemon
-// of this suite has no Folio, so the dialog offers the download alone.
+// the Library's folder verbs make the book of the filtered folder, a reading
+// list's page makes the book of the list. The daemon of this suite has no Folio,
+// so the dialog offers the download alone and Settings has no Ebooks tab.
 
 type Preview = {
-  plan: { title: string; file_name: string; chapters: { title: string }[] };
+  plan: { title: string; file_name: string; chapters: { title: string; path: string }[] };
   folio: boolean;
 };
 
 const DOC = "pm/00-summary.html";
 
-async function preview(request: APIRequestContext, target: string): Promise<Preview> {
-  const r = await request.get(
-    `${BASE}/api/kb/canon/ebook/plan?target=${encodeURIComponent(target)}`,
-  );
+async function read(request: APIRequestContext, path: string): Promise<Preview> {
+  const r = await request.get(`${BASE}${path}`);
   expect(r.status()).toBe(200);
   return (await r.json()) as Preview;
 }
+
+const preview = (request: APIRequestContext, target: string) =>
+  read(request, `/api/kb/canon/ebook/plan?target=${encodeURIComponent(target)}`);
 
 /** The dialog shows the book of `target`; its button saves the EPUB and closes it. */
 async function downloadsTheBook(page: Page, { plan }: Preview) {
@@ -26,6 +28,7 @@ async function downloadsTheBook(page: Page, { plan }: Preview) {
   await expect(dialog.locator(".kb-ebook__title")).toHaveText(plan.title);
   await expect(dialog.locator(".kb-ebook__chapters li")).toHaveCount(plan.chapters.length);
   await expect(dialog.getByRole("button", { name: "Send to Folio" })).toHaveCount(0);
+  await expect(dialog.getByRole("checkbox")).toHaveCount(0);
 
   const downloadPromise = page.waitForEvent("download");
   await dialog.getByRole("button", { name: "Download EPUB" }).click();
@@ -66,5 +69,56 @@ test.describe("spa ebook", () => {
     expect(await dialog.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
     await page.keyboard.press("Escape");
     await expect(dialog).toHaveCount(0);
+  });
+
+  test.describe("a reading list", () => {
+    let title = "";
+    let listId = "";
+
+    test.beforeEach(async ({ request }) => {
+      title = `RT ebook ${Date.now()}`;
+      const created = await request.post(`${BASE}/api/kb/canon/lists`, { data: { title } });
+      expect(created.status()).toBe(201);
+      listId = ((await created.json()) as { id: string }).id;
+      // Not the order of the folder: the book must keep the list's.
+      for (const path of ["pm/01-timeline.html", DOC]) {
+        const added = await request.post(`${BASE}/api/kb/canon/lists/${listId}/entries`, {
+          data: { path },
+        });
+        expect(added.status()).toBe(201);
+      }
+    });
+    test.afterEach(async ({ request }) => {
+      await request.delete(`${BASE}/api/kb/canon/lists/${listId}`);
+    });
+
+    const planOf = (request: APIRequestContext) =>
+      read(request, `/api/ebook/plan?list=${encodeURIComponent(`canon/${listId}`)}`);
+
+    test("its page makes its book, in its order", async ({ page, request }) => {
+      const book = await planOf(request);
+      expect(book.plan.title).toBe(title);
+      expect(book.plan.chapters.map((c) => c.path)).toEqual(["pm/01-timeline.html", DOC]);
+      await page.goto(`${BASE}/lists/canon/${listId}`);
+      await page.locator('[data-kb-act="list-ebook"]').click();
+      await downloadsTheBook(page, book);
+    });
+
+    test("on a phone the verb is in the More sheet", async ({ page, request }) => {
+      const book = await planOf(request);
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.goto(`${BASE}/lists/canon/${listId}`);
+      await page.getByTestId("listd-more").click();
+      await page.getByTestId("listd-ebook").click();
+      await downloadsTheBook(page, book);
+    });
+  });
+
+  test("without a Folio the Settings have no Ebooks tab", async ({ page }) => {
+    const asked = page.waitForResponse((r) => r.url().endsWith("/api/ebooks"));
+    await page.goto(`${BASE}/settings`);
+    expect(((await (await asked).json()) as { folio: boolean }).folio).toBe(false);
+    await expect(page.getByRole("tab", { name: "Shares" })).toBeVisible();
+    await expect(page.getByRole("tab", { name: "Ebooks" })).toHaveCount(0);
   });
 });

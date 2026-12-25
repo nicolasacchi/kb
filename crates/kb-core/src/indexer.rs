@@ -4695,7 +4695,7 @@ async fn finish_indexed_doc(
             // DOM-needing anchor; File anchors never parse). `scraper::Html`
             // is !Send but this loop has no `.await`, and the slot drops at
             // the end of the enclosing `if let` block before any does.
-            let mut anchor_dom: Option<scraper::Html> = None;
+            let mut anchor_dom: Option<crate::review::AnchorDom> = None;
             // M2 / memo R2 — the SAME sharing trick, for `memory-session`
             // captures: the `SessionView` built above is reused across every
             // comment on this document, so a review thread doesn't re-run the

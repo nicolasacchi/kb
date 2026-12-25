@@ -7,6 +7,7 @@
 //! boot). kb-cli's `kb daemon` subcommand + the standalone `kb-server` binary
 //! both call `serve_loop`; `serve(config)` is a single-shot convenience.
 
+pub mod books;
 pub mod client_errors;
 pub mod dispatch_delivery;
 pub mod dispatch_keys;
@@ -548,6 +549,11 @@ pub async fn serve_with_paths(
     // `remote_cmd` already WARNs at config load; do not warn again here.
     // Joined in `teardown_tasks` like the retention prune above.
     if let Some(h) = spawn_backup_schedule(handles.clone(), &config.backup) {
+        tasks.push(h);
+    }
+    // Books that are kept up to date in Folio, and the notes that come back.
+    // Nothing without a Folio in `[ebook]`.
+    if let Some(h) = books::spawn(handles.clone(), config.ebook.as_ref()) {
         tasks.push(h);
     }
     // L2 — daemon log-file retention. Always on (validated ≥ 1 day, default
@@ -1952,7 +1958,21 @@ pub async fn serve_on_random_port_with_paths_and_spa(
     paths: KbPaths,
     spa_dist: Option<std::path::PathBuf>,
 ) -> Result<(std::net::SocketAddr, tokio::task::JoinHandle<Result<()>>)> {
-    serve_fixture(config, paths, spa_dist, Vec::new()).await
+    let (addr, task, _) = serve_fixture(config, paths, spa_dist, Vec::new()).await?;
+    Ok((addr, task))
+}
+
+/// `serve_on_random_port_with_paths` that also hands out the state, for a test
+/// that runs a background task itself, at times of its own.
+pub async fn serve_on_random_port_with_handles(
+    config: KbConfig,
+    paths: KbPaths,
+) -> Result<(
+    std::net::SocketAddr,
+    tokio::task::JoinHandle<Result<()>>,
+    Arc<KbHandles>,
+)> {
+    serve_fixture(config, paths, None, Vec::new()).await
 }
 
 /// `serve_on_random_port_with_paths` that also runs the boot sweep of the
@@ -1964,7 +1984,8 @@ pub async fn serve_on_random_port_with_boot_sweep(
     paths: KbPaths,
     tries: Vec<std::time::Duration>,
 ) -> Result<(std::net::SocketAddr, tokio::task::JoinHandle<Result<()>>)> {
-    serve_fixture(config, paths, None, tries).await
+    let (addr, task, _) = serve_fixture(config, paths, None, tries).await?;
+    Ok((addr, task))
 }
 
 async fn serve_fixture(
@@ -1972,7 +1993,11 @@ async fn serve_fixture(
     paths: KbPaths,
     spa_dist: Option<std::path::PathBuf>,
     sweep_tries: Vec<std::time::Duration>,
-) -> Result<(std::net::SocketAddr, tokio::task::JoinHandle<Result<()>>)> {
+) -> Result<(
+    std::net::SocketAddr,
+    tokio::task::JoinHandle<Result<()>>,
+    Arc<KbHandles>,
+)> {
     let paths = Arc::new(paths);
     paths.ensure_dirs().context("create state dirs")?;
 
@@ -2053,7 +2078,7 @@ async fn serve_fixture(
     drop(terminal::pause_tick::spawn_tasks(handles.clone()));
     drop(terminal::when_done::spawn_task(handles.clone()));
     drop(terminal::timers::spawn_task(handles.clone()));
-    let app = build_router(handles);
+    let app = build_router(handles.clone());
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
     let task = tokio::spawn(async move {
@@ -2064,7 +2089,7 @@ async fn serve_fixture(
         .await
         .context("axum::serve")
     });
-    Ok((addr, task))
+    Ok((addr, task, handles))
 }
 
 /// `serve_on_random_port` reading paths from XDG. For binary entrypoints

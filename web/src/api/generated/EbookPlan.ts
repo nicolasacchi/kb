@@ -28,9 +28,10 @@ file_name: string, words: number, chapters: Array<EbookChapter>,
  */
 manifest: string | null, 
 /**
- * Where a manifest for this target goes.
+ * Where a manifest for this target goes. `None` for a collection, which
+ * has none.
  */
-manifest_path: string, 
+manifest_path: string | null, 
 /**
  * Things a person should know: sub-folders left out, a picture that is
  * missing. Plain sentences.

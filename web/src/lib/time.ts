@@ -110,6 +110,13 @@ export function relativeAge(
   return `${Math.floor(diff / (86400 * 365))}y`;
 }
 
+/// `relativeAge` inside a sentence: "just now", "3h ago", "" for no usable time.
+export function timeAgo(unixSeconds: number, nowMs: number = Date.now()): string {
+  const age = relativeAge(unixSeconds, nowMs);
+  if (age === "now") return "just now";
+  return age && `${age} ago`;
+}
+
 // Short absolute stamp for dense lists (folder sidebar rows): same calendar
 // year → "Jul 30"; older years → "2025-07-30". English month abbrev is
 // intentional (matches the task's compact form; not locale-switched).

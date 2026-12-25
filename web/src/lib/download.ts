@@ -4,6 +4,7 @@
 // `downloadText` pattern in CommentsPanel.tsx).
 
 import { currentDaemonBase } from "../api/base";
+import { ebookPath, type EbookSource } from "./ebookSource";
 
 /// Trigger a browser download of a same-origin URL whose response carries
 /// `Content-Disposition: attachment`. Creates a transient anchor, clicks
@@ -34,12 +35,9 @@ export function folderDownloadUrl(kb: string, folder: string): string {
   return `${currentDaemonBase()}/api/kb/${encodeURIComponent(kb)}/download${q}`;
 }
 
-/// URL for the EPUB of one document (its source-relative path) or one folder
-/// (its path with a trailing slash).
-export function ebookDownloadUrl(kb: string, target: string): string {
-  return `${currentDaemonBase()}/api/kb/${encodeURIComponent(kb)}/ebook?target=${encodeURIComponent(
-    target,
-  )}`;
+/// URL for the EPUB of a document, a folder or a reading list.
+export function ebookDownloadUrl(source: EbookSource): string {
+  return `${currentDaemonBase()}${ebookPath(source)}`;
 }
 
 /// URL for a session's portable `.kbsession.zip` (manifest + transcript) for

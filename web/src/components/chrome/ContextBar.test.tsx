@@ -29,8 +29,8 @@ vi.mock("../ShareModal", () => ({
   default: () => <div data-testid="share-modal" />,
 }));
 vi.mock("../EbookModal", () => ({
-  default: ({ kb, target }: { kb: string; target: string }) => (
-    <div data-testid="ebook-modal">{`${kb} ${target}`}</div>
+  default: ({ source }: { source: { kb: string; target: string } }) => (
+    <div data-testid="ebook-modal">{`${source.kb} ${source.target}`}</div>
   ),
 }));
 const confirmMock = vi.hoisted(() => vi.fn());

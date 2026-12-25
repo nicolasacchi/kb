@@ -1202,6 +1202,7 @@ but not sent. Guide: [`ebooks.md`](ebooks.md).
 | `language` | string | none | Language (`it`, `en`) of a text whose language cannot be told. |
 | `folio_url` | string | none | Address of the Folio that receives the books, `http://` or `https://`. Redirects are not followed. |
 | `folio_token_file` | path | none | File whose first line is Folio's import token, made on its Users page. It is read at each send, so a new token needs no restart. The token is never shown or logged. |
+| `notes_for` | string | none | Whose Folio token this is: a user of `[identity]` (`operator` or one of `users`). What this person underlines and writes in a book comes back as their comments on the documents, every five minutes. Another name is an error, and the daemon does not start with it. Blank or absent: no notes come back. Without a Folio it does nothing, with a warning. |
 
 A send needs both `folio_url` and `folio_token_file`; `kb config validate`
 warns when only one is set. The `[kb.<name>.outbound]` rules apply to every
@@ -1303,7 +1304,7 @@ unusual.
   tarball packs is newer than that kb's newest tarball: `index.db` (and
   its WAL), `lance/`, `.review/`, `.attachments/`, `.proposals/`. The
   daemon-wide state (`slates/`, `term-prompts/`, `term-commands.json`,
-  `term-launches.json`, `term-looked.json`, `dispatch/`, `guest/` (the guest acts ledger and drops),
+  `term-launches.json`, `term-looked.json`, `ebooks.json`, `dispatch/`, `guest/` (the guest acts ledger and drops),
   `saved-queries.json`, `memory-policy.json`, `tombstone-era.json`; not `term-push.json`, a secret:
   after a restore each device turns its messages on again, nor `term-open.json`, which says what runs on this machine) is packed into **one** kb's tarball — the first
   kb in name order — and only that kb's skip check watches it, so a slate

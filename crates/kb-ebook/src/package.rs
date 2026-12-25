@@ -9,6 +9,7 @@ use crate::cover::Cover;
 use crate::language;
 use crate::pictures::Picture;
 use crate::Error;
+use sha2::{Digest as _, Sha256};
 use std::fmt::Write as _;
 use std::io::{Cursor, Write as _};
 use zip::write::{SimpleFileOptions, ZipWriter};
@@ -20,6 +21,7 @@ pub(crate) const TITLE_PAGE: &str = "title_page";
 /// Item ids of the package that a page may not take.
 pub(crate) const RESERVED: [&str; 3] = ["nav", "cover", "style"];
 
+#[derive(Clone, Copy)]
 pub(crate) struct Package<'a> {
     /// `urn:uuid:` and the uuid.
     pub identifier: &'a str,
@@ -30,6 +32,9 @@ pub(crate) struct Package<'a> {
     pub year: Option<u16>,
     pub series: Option<&'a str>,
     pub number: Option<f32>,
+    /// Folio's shelf. It goes there beside the file and is not written into
+    /// it, but a book on another shelf is a changed book.
+    pub category: Option<&'a str>,
     /// `2026-01-31T08:00:00Z`
     pub modified: &'a str,
     /// A novel's styles, or those of a document.
@@ -74,11 +79,19 @@ impl Page {
     }
 }
 
-pub(crate) fn epub(book: &Package<'_>) -> Result<Vec<u8>, Error> {
+/// The file, and the digest of the shelf and of all in the file but the date.
+pub(crate) fn epub(book: &Package<'_>) -> Result<(Vec<u8>, String), Error> {
     let mut out = Container::new();
+    if let Some(category) = book.category {
+        out.count("category", &[category.as_bytes()]);
+    }
     out.stored("mimetype", b"application/epub+zip")?;
     out.text("META-INF/container.xml", &[CONTAINER])?;
-    out.text("OEBPS/book.opf", &[&package_document(book)])?;
+    let dateless = package_document(&Package {
+        modified: "",
+        ..*book
+    });
+    out.dated("OEBPS/book.opf", &package_document(book), &dateless)?;
     out.text("OEBPS/nav.xhtml", &[&navigation(book)])?;
     let styles = if book.prose { PROSE } else { DOCUMENT };
     out.text("OEBPS/style.css", &[COMMON, styles])?;
@@ -126,6 +139,7 @@ pub(crate) fn epub(book: &Package<'_>) -> Result<Vec<u8>, Error> {
 struct Container {
     zip: ZipWriter<Cursor<Vec<u8>>>,
     options: SimpleFileOptions,
+    digest: Sha256,
 }
 
 impl Container {
@@ -136,6 +150,19 @@ impl Container {
                 .compression_method(CompressionMethod::Deflated)
                 .last_modified_time(zip::DateTime::default())
                 .unix_permissions(0o644),
+            digest: Sha256::new(),
+        }
+    }
+
+    /// The lengths keep the end of one file apart from the beginning of the
+    /// next.
+    fn count(&mut self, path: &str, pieces: &[&[u8]]) {
+        let length: usize = pieces.iter().map(|piece| piece.len()).sum();
+        self.digest.update((path.len() as u64).to_le_bytes());
+        self.digest.update(path);
+        self.digest.update((length as u64).to_le_bytes());
+        for piece in pieces {
+            self.digest.update(piece);
         }
     }
 
@@ -147,21 +174,32 @@ impl Container {
     }
 
     fn bytes(&mut self, path: &str, bytes: &[u8]) -> Result<(), Error> {
+        self.count(path, &[bytes]);
         self.zip.start_file(path, self.options).map_err(failed)?;
         self.zip.write_all(bytes).map_err(failed)
     }
 
     /// A text file, given in pieces.
     fn text(&mut self, path: &str, pieces: &[&str]) -> Result<(), Error> {
+        let pieces: Vec<&[u8]> = pieces.iter().map(|piece| piece.as_bytes()).collect();
+        self.count(path, &pieces);
         self.zip.start_file(path, self.options).map_err(failed)?;
         for piece in pieces {
-            self.zip.write_all(piece.as_bytes()).map_err(failed)?;
+            self.zip.write_all(piece).map_err(failed)?;
         }
         Ok(())
     }
 
-    fn finish(self) -> Result<Vec<u8>, Error> {
-        Ok(self.zip.finish().map_err(failed)?.into_inner())
+    /// A text file with a date in it; the digest takes the text without one.
+    fn dated(&mut self, path: &str, text: &str, dateless: &str) -> Result<(), Error> {
+        self.count(path, &[dateless.as_bytes()]);
+        self.zip.start_file(path, self.options).map_err(failed)?;
+        self.zip.write_all(text.as_bytes()).map_err(failed)
+    }
+
+    fn finish(self) -> Result<(Vec<u8>, String), Error> {
+        let bytes = self.zip.finish().map_err(failed)?.into_inner();
+        Ok((bytes, hex::encode(self.digest.finalize())))
     }
 }
 

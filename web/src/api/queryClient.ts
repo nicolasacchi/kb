@@ -92,7 +92,9 @@ export const queryClient = new QueryClient({
 //                                  the SAME ["doc", kb] prefix, so the
 //                                  existing artifact.* invalidation covers it
 //                                  with no new plumbing.
-//   ["review", kb, artifactId]     kb-comments document
+//   ["review", kb, artifactId]     kb-comments document. A write of private
+//                                  comments alone has no event, so the
+//                                  comments panel also reads it when it opens
 //   ["edges", kb]                  corpus-wide link-edge list (reader rail)
 //   ["proposals", ...params]       W2.15b — the tribal-knowledge proposal
 //                                  inbox (`GET /api/proposals?kb=`), fleet-
@@ -530,11 +532,20 @@ export const queryClient = new QueryClient({
 //                                  — no dedicated event, same reasoning as
 //                                  `["atlasSimilar", kb, id]` above.
 //   ["ebook", kb, target]          what the book of a document or a folder
-//                                  would hold (`GET /api/kb/{kb}/ebook/plan`,
-//                                  `components/EbookModal.tsx`). NOT bridged:
-//                                  no event says that an `ebook.toml` changed.
-//                                  staleTime 0 and gcTime 0, so every opening
-//                                  of the dialog reads it anew.
+//   ["ebook", kb, "list", listId]  (of a reading list) would hold, and what kb
+//                                  remembers of its last sending (`GET
+//                                  …/ebook/plan`, `components/EbookModal.tsx`).
+//                                  No event says that an `ebook.toml` changed,
+//                                  so staleTime 0 and gcTime 0: every opening
+//                                  of the dialog reads it anew. `ebook.sent` /
+//                                  `ebook.failed` reach one that is open.
+//   ["ebooks"]                     the books that were sent to Folio (`GET
+//                                  /api/ebooks`, `hooks/useEbooks.ts`): the
+//                                  Settings page and its Ebooks tab. Bridged
+//                                  on `ebook.sent` / `ebook.failed`, one per
+//                                  sending, so no burst gate; the tab also
+//                                  reads it when it opens, because the count
+//                                  of notes that came back has no event.
 //   ["sessionCard", "code", sid, repo]  A5 — kb-code's
 //                                  `kbc-session-card/1` for one session
 //                                  (`hooks/useCodeLane.ts`). Joins the
@@ -779,6 +790,12 @@ export function startSseInvalidationBridge(): () => void {
   // enough (no burst risk — mirrors board.updated above).
   for (const t of ["proposal.created", "proposal.resolved"]) {
     on(t, () => invalidate(["proposals"]));
+  }
+  for (const t of ["ebook.sent", "ebook.failed"]) {
+    on(t, () => {
+      invalidate(["ebooks"]);
+      invalidate(["ebook"]);
+    });
   }
   // BPH-B2 -- spa.error is already thinned server-side (new fingerprint or a
   // count step), so no burst gate. The Settings line's query is the only holder.

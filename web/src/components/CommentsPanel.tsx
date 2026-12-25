@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type {
   ClipboardEvent as RClipboardEvent,
   DragEvent as RDragEvent,
@@ -522,6 +522,9 @@ export default function CommentsPanel({
   // the parent's call). `file`/`loading`/`error`/the other mutations still
   // come from the parent as props, unchanged.
   const { setVerdict, refetch } = useReview(kb, artifactId);
+  // A write of private comments alone (underlines that came back from a book)
+  // has no event, so every opening of the panel reads the file again.
+  useEffect(() => refetch(), [refetch]);
   function handleSetVerdict(v: { state: VerdictState; note?: string } | null) {
     void setVerdict(v).catch(() => toast.err("Couldn't save verdict"));
   }
@@ -1170,7 +1173,11 @@ export default function CommentsPanel({
                 comment={c}
                 stale={staleCommentIds.has(c.id)}
                 active={c.id === activeCommentId}
-                onJump={onRequestFlash ? () => onRequestFlash(c.id) : undefined}
+                // The page never gets a private comment (`publicView`), so there
+                // is no mark on it to jump to.
+                onJump={
+                  onRequestFlash && c.private !== true ? () => onRequestFlash(c.id) : undefined
+                }
                 onHover={(on) => onHoverComment?.(on ? c.id : null)}
                 onToggleResolved={() => toggleResolved(c.id, c.status)}
                 onTogglePrivate={() => setPrivate(c.id, c.private !== true)}
@@ -1587,6 +1594,46 @@ function KeepCommentButton({
   );
 }
 
+/// The passage a private comment opens with, and what is said about it. Such a
+/// comment is on no page, so its row is the only place where the passage is
+/// seen.
+const PASSAGE = /^(>[^\n]*)\n\n([\s\S]*)$/;
+
+/// A long passage shows its first lines, and the rest on demand.
+function Passage({ children }: { children: ReactNode }) {
+  const box = useRef<HTMLDivElement | null>(null);
+  const [long, setLong] = useState(false);
+  const [all, setAll] = useState(false);
+  useLayoutEffect(() => {
+    const el = box.current;
+    // Unfolded, nothing is cut off, which says nothing about its length.
+    if (!el || all) return;
+    const read = () => setLong(el.scrollHeight - el.clientHeight > 1);
+    read();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(read);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [all]);
+  return (
+    <>
+      <div ref={box} className={`cp__passage${all ? "" : " cp__passage--folded"}`}>
+        {children}
+      </div>
+      {long && (
+        <button
+          type="button"
+          className="cp__passage-btn"
+          aria-expanded={all}
+          onClick={() => setAll(!all)}
+        >
+          {all ? "Show less" : "Show all"}
+        </button>
+      )}
+    </>
+  );
+}
+
 function CommentRow({
   kb,
   artifactId,
@@ -1643,6 +1690,7 @@ function CommentRow({
   // load-bearing, not defensive padding.
   const tags = comment.tags ?? [];
   const isPrivate = comment.private === true;
+  const [, passage, said] = (isPrivate && PASSAGE.exec(comment.body)) || [];
   // PH2-TOOLS-B - phone only: the action strip is Reply / Resolve / Jump / More, and the
   // rarer verbs sit in the More sheet. Every verb stays reachable; desktop keeps its row.
   const isMobile = useIsMobile();
@@ -1765,7 +1813,10 @@ function CommentRow({
             <Icon.Check aria-hidden="true" /> resolved
           </span>
         )}
-        <span className="cp__row-anchor">{anchorLabel(comment)}</span>
+        {/* The label of a selection is the first words of the passage below. */}
+        {!(passage && comment.anchor.kind === "selection") && (
+          <span className="cp__row-anchor">{anchorLabel(comment)}</span>
+        )}
         {stale && (
           <span
             className="cp__row-stale"
@@ -1792,8 +1843,13 @@ function CommentRow({
           ))}
         </div>
       )}
+      {passage && (
+        <Passage>
+          <CommentBody body={passage} kb={kb} id={artifactId} onOpenImage={onOpenImage} />
+        </Passage>
+      )}
       <CommentBody
-        body={comment.body}
+        body={said ?? comment.body}
         kb={kb}
         id={artifactId}
         onOpenImage={onOpenImage}
