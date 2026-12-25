@@ -13,7 +13,8 @@ import { StateCard } from "@kb/ui/StateCard";
 import { Icon } from "@kb/ui/icons";
 import { IconBtn } from "@kb/ui/IconBtn";
 import { MoreSheet, type MoreRow } from "@kb/ui/MoreSheet";
-import { StateMark, type StateMarkState } from "@kb/ui/StateMark";
+import { STATE_MARK_LABELS, StateMark, type StateMarkState } from "@kb/ui/StateMark";
+import { LoadingRows } from "@kb/ui/LoadingRows";
 import { useIsMobile } from "../hooks/useIsMobile";
 import { useNowTick } from "../hooks/useNowTick";
 import { useSessionCard } from "../hooks/useSessionCard";
@@ -31,20 +32,23 @@ import { CodeLaneSection } from "../components/sessions/CodeLaneSection";
 import { ChecksSection, CommitsSection, ResumeCommand } from "./sessions";
 import { HandoffPanel } from "../components/HandoffPanel";
 import { ControlBanner } from "../components/dispatch/ControlBanner";
+import CommentBody from "../components/CommentBody";
 import { SessionSnooze, useSnoozeMoreRows } from "../components/SnoozeControl";
 import { ResumeInTerminal } from "../components/ResumeInTerminal";
 import { sessionDisplayName } from "../lib/sessionDisplayName";
 import {
   formatActiveDuration,
   harnessGlyph,
-  outcomeLine,
   substanceBadge,
 } from "../lib/sessionChips";
+import { SessionProse } from "../components/sessions/SessionProse";
+import { apartHints } from "../lib/sessionApart";
 import { replayUrl, turnOfHash } from "../lib/sessionsUrl";
 import { artifactHref } from "../lib/artifactHref";
 import { relativeAge } from "../lib/time";
 import { unsavedNote } from "../lib/unsaved";
 import { ImagesSection } from "../terminal/ImagesSection";
+import { useSessionImageRefs } from "../terminal/sessionImages";
 
 function fmtDate(unixSeconds: number): string {
   if (!unixSeconds) return "";
@@ -75,9 +79,25 @@ function Section({
       open={open}
       className="kb-sp__sec"
     >
-      <summary className="kb-sp__sum">{title}</summary>
+      <summary className="kb-sp__sum">
+        <h2>{title}</h2>
+      </summary>
       <div className="kb-sp__body">{children}</div>
     </details>
+  );
+}
+
+/// The state of the session, as a shape and its word (never the shape alone).
+function StateChip({ live }: { live: LiveLane }) {
+  const mark = pageMark(live);
+  const own = live.available && !live.blocked ? live.state : undefined;
+  // "cold" is a wait of more than a working day: the ball is still with the reader.
+  const word = own === "cold" ? "waiting" : (own?.replace(/_/g, " ") ?? STATE_MARK_LABELS[mark]);
+  return (
+    <span className="kb-sp__chip" data-testid="session-live-state">
+      <StateMark state={mark} decorative /> {word}
+      {live.available && live.since_secs != null ? ` · ${formatActiveDuration(live.since_secs)} ago` : ""}
+    </span>
   );
 }
 
@@ -115,7 +135,7 @@ function PhoneTitleBar({
       <Link to={backTo} className="kb-sp__bar-btn" data-testid="session-back" aria-label="back" title="back">
         <Icon.ArrowLeft aria-hidden="true" />
       </Link>
-      <h1 className="kb-sp__title kb-sp__bar-title">{title}</h1>
+      <h1 className="kb-sp__title kb-sp__bar-title" title={title}>{title}</h1>
       <StateMark state={mark} />
       <IconBtn
         label={copied ? "copied" : "copy resume command"}
@@ -194,6 +214,11 @@ export function ChildrenSection({
     () => (q.data?.pages ?? []).flatMap((p) => p.items),
     [q.data],
   );
+  // Subagents of one session are often started with the same first words.
+  const apart = useMemo(
+    () => apartHints(items.map((c) => ({ id: c.session_id, name: c.display_name || c.session_id }))),
+    [items],
+  );
 
   return (
     <Section name="children" title={`Subagents · ${lane.total}`} open={open}>
@@ -205,12 +230,13 @@ export function ChildrenSection({
             {lane.total} total
           </p>
           <ul className="kb-sp__list">
-            {items.map((c) => (
+            {items.map((c, i) => (
               <li key={c.session_id} data-testid="session-child-row">
                 <Link
                   to={`/sessions/${encodeURIComponent(c.session_id)}`}
                   data-testid="session-child-link"
                 >
+                  {apart[i] && <strong>{apart[i]} </strong>}
                   {c.display_name || c.session_id}
                 </Link>
                 <span className="kb-sp__meta">
@@ -295,7 +321,7 @@ function LiveOnlyPage({
   const sum = card.summary;
   const live = card.live;
   return (
-    <main className="kb-sp" data-testid="session-page">
+    <div className="kb-sp" data-testid="session-page">
       <header className="kb-sp__head">
         {phone ? (
           <PhoneTitleBar
@@ -325,15 +351,7 @@ function LiveOnlyPage({
           <span className="kb-sp__chip">
             {harnessGlyph(sum.harness)} {sum.harness}
           </span>
-          {live.available && live.state && (
-            <span className="kb-sp__chip" data-testid="session-live-state">
-              {live.state}
-              {live.blocked ? " · needs you" : ""}
-              {live.since_secs != null
-                ? ` · ${formatActiveDuration(live.since_secs)} ago`
-                : ""}
-            </span>
-          )}
+          {live.available && live.state && <StateChip live={live} />}
         </p>
         <UnsavedLine live={live} />
         <p className="kb-sp__caption" data-testid="session-capture-pending">
@@ -354,7 +372,9 @@ function LiveOnlyPage({
           open={terminalOpen}
           className="kb-sp__sec"
         >
-          <summary className="kb-sp__sum">Terminal</summary>
+          <summary className="kb-sp__sum">
+            <h2>Terminal</h2>
+          </summary>
           <div className="kb-sp__body">
             <TerminalSlot
               sid={sid}
@@ -370,7 +390,7 @@ function LiveOnlyPage({
       <Section name="resume" title="Resume" open={open}>
         <ResumeCommand sessionId={sid} resume={sum.resume} />
       </Section>
-    </main>
+    </div>
   );
 }
 
@@ -396,7 +416,7 @@ export default function SessionPage() {
   const now = useNowTick(30_000);
   // PH2-SES-A - the phone title bar's More sheet.
   const [moreOpen, setMoreOpen] = useState(false);
-  const { card, loading, error } = useSessionCard(sid ?? "");
+  const { card, loading, error, retry } = useSessionCard(sid ?? "");
   // SNOOZE: the phone page offers it from the More sheet (the header is a capped title bar).
   const snoozeRows = useSnoozeMoreRows(sid ?? "");
   // The outcome section reuses the inspector's ChecksSection, which needs
@@ -407,18 +427,23 @@ export default function SessionPage() {
   // capture lands (the bridge's session.captured handler then invalidates
   // both keys). Not gated on the card's arrival, so the common page keeps
   // fetching card and detail in parallel.
-  const { detail, loading: detailLoading } = useSessionDetail(
+  const { detail, memories, loading: detailLoading } = useSessionDetail(
     card?.capture_pending ? null : (sid ?? null),
   );
+  // The Images section reads the same cached references. On a phone they are read when the section is opened.
+  const images = useSessionImageRefs(sid ?? "", !isMobile && !!card && !card.capture_pending);
   // FUWEBOPEN — landing on `#sec-terminal` (the Now band's "Open terminal"
   // link) must open that section and scroll to it, also on mobile where
   // sections start collapsed.
-  const wantsTerminal = location.hash === "#sec-terminal";
-  const terminalShown = !!card && shouldRenderTerminal(card.terminal);
+  // The same for the other sections: the list's "+3 subagents" links to
+  // `#sec-children`, and the browser's own jump runs before the card is here.
+  const wanted = /^#sec-[a-z]+$/.test(location.hash) ? location.hash.slice(1) : null;
+  const wantsTerminal = wanted === "sec-terminal";
+  const wantedShown = !!card && (!wantsTerminal || shouldRenderTerminal(card.terminal));
   useEffect(() => {
-    if (!wantsTerminal || !terminalShown) return;
-    document.getElementById("sec-terminal")?.scrollIntoView?.({ block: "start" });
-  }, [wantsTerminal, terminalShown]);
+    if (wanted === null || !wantedShown) return;
+    document.getElementById(wanted)?.scrollIntoView?.({ block: "start" });
+  }, [wanted, wantedShown]);
 
   if (!sid) {
     return (
@@ -431,15 +456,23 @@ export default function SessionPage() {
   }
   if (loading) {
     return (
-      <StateCard kind="loading" title="Loading session" reason={`… ${sid}`} />
+      <div className="kb-sp" data-testid="session-page-loading">
+        <LoadingRows rows={8} rowHeight="var(--row-h, 44px)" label="Loading session" />
+      </div>
     );
   }
-  if (error || !card) {
+  // A failed re-read of a card that is already here keeps the page.
+  if (!card) {
     return (
       <StateCard
         kind="degraded"
         title="Could not load session"
         reason={error ?? `session ${sid} not found`}
+        actions={[
+          { label: "Try again", onClick: retry, key: "session-retry" },
+          { label: "All sessions", href: "/sessions" },
+        ]}
+        renderLink={(href, children) => <Link to={href}>{children}</Link>}
       />
     );
   }
@@ -460,13 +493,45 @@ export default function SessionPage() {
   const sum = card.summary;
   const title = detail ? sessionDisplayName(detail) : sum.display_name;
   const outcomeText = card.outcome.last_assistant_text ?? "";
-  const lead = outcomeLine(outcomeText, detail?.first_user_prompt);
+  // The request the session started from. Left out when the title already is that request.
+  const asked = detail?.first_user_prompt?.replace(/\s+/g, " ").trim() ?? "";
+  const titleStart = title.replace(/\s+/g, " ").replace(/…$/, "").trim();
+  const showAsked = asked !== "" && !asked.startsWith(titleStart);
   const husk = substanceBadge(sum.substance);
   const treeTarget = sum.root_session_id ?? sum.parent_session_id;
   const from = (location.state as { from?: string } | null)?.from;
   const open = !isMobile;
   const notCommitted = card.outcome.not_committed;
   const notCommittedFiles = new Set(notCommitted?.files ?? []);
+  const memoryById = new Map(memories.map((m) => [m.id, m] as const));
+  const recalled = card.memory.available ? card.memory.recalled : [];
+  // A section with nothing in it is not drawn: one line at the end of the page names them all. A lane that could
+  // not be read keeps its section, because it has a reason to give.
+  const has = {
+    children: !card.children.available || card.children.total > 0,
+    files: !card.files.available || card.files.total > 0,
+    decisions: !card.decisions.available || card.decisions.total > 0,
+    commits: !card.commits.available || card.commits.commits.length > 0,
+    memory: !card.memory.available || card.memory.produced_total > 0 || recalled.length > 0,
+    slate: !card.slate.available || card.slate.slug != null,
+    comments:
+      !card.comments.available ||
+      card.comments.open_count > 0 ||
+      card.comments.raised_count > 0 ||
+      !card.readings.available ||
+      card.readings.total > 0,
+    images: isMobile || images.error !== null || images.refs.length > 0,
+  };
+  const nothing = [
+    has.children ? null : "subagents",
+    has.files ? null : "files",
+    has.decisions ? null : "decisions",
+    has.commits ? null : "commits",
+    has.memory ? null : "memories",
+    has.slate ? null : "slate",
+    has.comments ? null : "comments and readings",
+    has.images || images.loading ? null : "images",
+  ].filter((s) => s !== null);
   const transcriptHref =
     detail?.source_relative != null
       ? artifactHref(card.kb, detail.source_relative)
@@ -557,22 +622,39 @@ export default function SessionPage() {
         <span className="kb-sp__chip">
           active {formatActiveDuration(sum.active_secs)}
         </span>
+        {/* An ended session says so once, with its date. */}
+        {pageMark(card.live) !== "ended" && <StateChip live={card.live} />}
         <span className="kb-sp__chip">
           started {fmtDate(sum.started_at)} · {relativeAge(sum.started_at, now)} ago
         </span>
         {sum.ended_at > 0 && (
           <span className="kb-sp__chip">
-            ended {fmtDate(sum.ended_at)} · {relativeAge(sum.ended_at, now)} ago
+            {pageMark(card.live) === "ended" ? (
+              <>
+                <StateMark state="ended" decorative /> ended
+              </>
+            ) : (
+              "last saved"
+            )}{" "}
+            {fmtDate(sum.ended_at)} · {relativeAge(sum.ended_at, now)} ago
           </span>
         )}
       </p>
       <UnsavedLine live={card.live} />
-      {lead && <p className="kb-sp__lead">{lead.text}</p>}
+      {/* Drawn beside the sections only (the CSS hides it below 1200px): above them it would push them down when it
+          arrives. */}
+      {!isMobile && showAsked && (
+        <p className="kb-sp__asked" data-testid="session-page-asked" title={asked}>
+          <span className="kb-sp__asked-label">Asked: </span>
+          {asked}
+        </p>
+      )}
     </>
   );
 
+  // Not `<main>`: the app shell already is the page's one main landmark.
   return (
-    <main className="kb-sp" data-testid="session-page">
+    <div className="kb-sp" data-testid="session-page">
       <header className="kb-sp__head">
         {isMobile ? (
           <PhoneTitleBar
@@ -636,7 +718,9 @@ export default function SessionPage() {
           open={open || wantsTerminal}
           className="kb-sp__sec"
         >
-          <summary className="kb-sp__sum">Terminal</summary>
+          <summary className="kb-sp__sum">
+            <h2>Terminal</h2>
+          </summary>
           <div className="kb-sp__body">
             <TerminalSlot
               sid={sid}
@@ -658,22 +742,38 @@ export default function SessionPage() {
         ) : (
           <>
             {outcomeText && (
-              <p className="kb-sp__outcome-text" data-testid="session-page-outcome-text">
-                {outcomeText}
-              </p>
+              <SessionProse
+                text={outcomeText}
+                className="kb-sp__outcome-text"
+                kb={card.kb}
+                fullHref={
+                  detail?.source_relative != null
+                    ? artifactHref(card.kb, detail.source_relative, { turn: "end" })
+                    : null
+                }
+                testId="session-page-outcome-text"
+              />
             )}
-            {detail && <ChecksSection row={detail} detail={detail} />}
+            {/* What the card already knows comes first; the checks arrive with the second read, in kept room. */}
             {notCommitted &&
               (notCommitted.files.length > 0 || notCommitted.caption) && (
               <div className="kb-sp__notcommitted" data-testid="session-page-notcommitted">
+                {/* Folded: the Files section marks the same files one by one. */}
                 {notCommitted.files.length > 0 && (
-                  <ul className="kb-sp__list">
-                    {notCommitted.files.map((f) => (
-                      <li key={f}>
-                        <code>{f}</code>
-                      </li>
-                    ))}
-                  </ul>
+                  <details className="kb-sp__files-fold">
+                    <summary>
+                      {notCommitted.files.length === 1
+                        ? "1 edited file is not in a commit"
+                        : `${notCommitted.files.length} edited files are not in a commit`}
+                    </summary>
+                    <ul className="kb-sp__list">
+                      {notCommitted.files.map((f) => (
+                        <li key={f}>
+                          <code>{f}</code>
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
                 )}
                 {notCommitted.caption && (
                   <p className="kb-sp__caption" data-testid="session-page-notcommitted-caption">
@@ -681,6 +781,11 @@ export default function SessionPage() {
                   </p>
                 )}
               </div>
+            )}
+            {detail ? (
+              <ChecksSection row={detail} detail={detail} />
+            ) : (
+              detailLoading && <LoadingRows rows={4} rowHeight="var(--row-h, 44px)" label="Loading the checks" />
             )}
           </>
         )}
@@ -717,10 +822,11 @@ export default function SessionPage() {
       </Section>
       )}
 
-      <ImagesSection sid={sid} open={open} />
+      {has.children && (
+        <ChildrenSection sid={sid} lane={card.children} open={open || wanted === "sec-children"} />
+      )}
 
-      <ChildrenSection sid={sid} lane={card.children} open={open} />
-
+      {has.files && (
       <Section name="files" title={`Files · ${card.files.available ? card.files.total : 0}`} open={open}>
         {!card.files.available ? (
           <Unavailable reason={card.files.reason} />
@@ -753,7 +859,9 @@ export default function SessionPage() {
           </>
         )}
       </Section>
+      )}
 
+      {has.decisions && (
       <Section
         name="decisions"
         title={`Decisions · ${card.decisions.available ? card.decisions.total : 0}`}
@@ -763,10 +871,9 @@ export default function SessionPage() {
           <Unavailable reason={card.decisions.reason} />
         ) : (
           <>
-            <p className="kb-sp__total">{card.decisions.total} total</p>
             {card.decisions.decisions.map((d, i) => (
               <div key={i} className="kb-sp__entry">
-                <p className="kb-sp__entry-kind">{d.kind}</p>
+                <p className="kb-sp__entry-kind">{d.kind.replace(/_/g, " ")}</p>
                 <p>{d.prompt}</p>
                 {d.answer && <p>{d.answer}</p>}
               </div>
@@ -774,7 +881,9 @@ export default function SessionPage() {
           </>
         )}
       </Section>
+      )}
 
+      {has.commits && (
       <Section
         name="commits"
         title={`Commits · ${card.commits.available ? card.commits.total : 0}`}
@@ -782,14 +891,11 @@ export default function SessionPage() {
       >
         {!card.commits.available ? (
           <Unavailable reason={card.commits.reason} />
-        ) : card.commits.commits.length === 0 ? (
-          <p className="kb-sp__empty" data-testid="session-commits-empty">
-            no commits
-          </p>
         ) : (
-          <CommitsSection commits={card.commits.commits} loading={false} />
+          <CommitsSection commits={card.commits.commits} loading={false} heading={false} />
         )}
       </Section>
+      )}
 
       {/* A5 — the code-side lane (`kbc-session-card/1`), fetched
           cross-origin through the doclens client. Renders nothing when
@@ -806,24 +912,32 @@ export default function SessionPage() {
           `sec-research`/`sec-live` testid exists by design; the page test
           pins the omission. Later units may add a seam here. */}
 
+      {has.memory && (
       <Section name="memory" title="Memory" open={open}>
         {!card.memory.available ? (
           <Unavailable reason={card.memory.reason} />
         ) : (
           <>
-            <p className="kb-sp__total" data-testid="session-memory-produced-total">
-              {card.memory.produced_total} produced
-            </p>
+            {card.memory.produced_total > 0 && (
+              <p className="kb-sp__total" data-testid="session-memory-produced-total">
+                {card.memory.produced_total} produced
+              </p>
+            )}
             <ul className="kb-sp__list">
-              {card.memory.produced.map((id) => (
-                <li key={id}>
-                  <code>{id}</code>
-                </li>
-              ))}
+              {card.memory.produced.map((id) => {
+                const m = memoryById.get(id);
+                return (
+                  <li key={id}>
+                    {m ? <Link to={artifactHref(m.kb, m.source_relative)}>{m.title || id}</Link> : <code>{id}</code>}
+                  </li>
+                );
+              })}
             </ul>
-            <p className="kb-sp__total" data-testid="session-memory-recalled-total">
-              {card.memory.recalled.length} recalled
-            </p>
+            {card.memory.recalled.length > 0 && (
+              <p className="kb-sp__total" data-testid="session-memory-recalled-total">
+                {card.memory.recalled.length} recalled
+              </p>
+            )}
             <ul className="kb-sp__list">
               {card.memory.recalled.map((r, i) => (
                 <li key={`${r.kb}:${r.id}:${i}`}>
@@ -850,17 +964,17 @@ export default function SessionPage() {
           </>
         )}
       </Section>
+      )}
 
+      {has.slate && (
       <Section name="slate" title="Slate" open={open}>
         {!card.slate.available ? (
           <Unavailable reason={card.slate.reason} />
-        ) : card.slate.slug == null ? (
-          <p className="kb-sp__empty">no slate named</p>
         ) : (
           <>
             <p>
               <Link
-                to={`/slates/${encodeURIComponent(card.slate.slug)}`}
+                to={`/slates/${encodeURIComponent(card.slate.slug ?? "")}`}
                 data-testid="session-slate-link"
               >
                 {card.slate.slug}
@@ -880,13 +994,13 @@ export default function SessionPage() {
           </>
         )}
       </Section>
+      )}
 
+      {has.comments && (
       <Section name="comments" title="Comments" open={open}>
         {!card.comments.available ? (
           <Unavailable reason={card.comments.reason} />
-        ) : card.comments.open_count === 0 && card.comments.raised_count === 0 ? (
-          <p className="kb-sp__empty">no comments</p>
-        ) : (
+        ) : card.comments.open_count === 0 && card.comments.raised_count === 0 ? null : (
           <>
             <p className="kb-sp__total">
               {card.comments.open_count} open · {card.comments.raised_count} raised
@@ -895,10 +1009,10 @@ export default function SessionPage() {
               {[...card.comments.open, ...card.comments.raised].map((c) => (
                 <li key={c.comment_id}>
                   <span className="kb-sp__entry-kind">{c.author}</span>{" "}
-                  {c.body}
                   {c.file_label && (
-                    <span className="kb-sp__meta"> {c.file_label}</span>
+                    <span className="kb-sp__meta">{c.file_label}</span>
                   )}
+                  <CommentBody body={c.body} className="kb-sp__comment" kb={c.kb} id={c.artifact_id} />
                 </li>
               ))}
             </ul>
@@ -906,7 +1020,7 @@ export default function SessionPage() {
         )}
         {!card.readings.available ? (
           <Unavailable reason={card.readings.reason} />
-        ) : (
+        ) : card.readings.total === 0 ? null : (
           <>
             <p className="kb-sp__total">{card.readings.total} readings</p>
             <ul className="kb-sp__list">
@@ -928,6 +1042,7 @@ export default function SessionPage() {
           </>
         )}
       </Section>
+      )}
 
       {sum.segment_chain.length >= 2 && (
         <Section name="segments" title="Segments" open={open}>
@@ -935,7 +1050,9 @@ export default function SessionPage() {
             {sum.segment_chain.map((id, i) => (
               <span key={`${id}:${i}`}>
                 {i > 0 && <Icon.Arrow aria-hidden="true" />}
-                <Link to={leaf(id)}>{id}</Link>
+                <Link to={leaf(id)} title={id} aria-current={id === sid ? "page" : undefined}>
+                  part {i + 1}
+                </Link>
               </span>
             ))}
           </p>
@@ -959,6 +1076,15 @@ export default function SessionPage() {
           hasLiveTerminal={card.terminal.available}
         />
       </Section>
+
+      {/* Last on purpose: how many pictures there are is known only after a read of the whole transcript, and a
+          section that appears or not at the end moves nothing. */}
+      {has.images && <ImagesSection sid={sid} open={open} />}
+      {nothing.length > 0 && (
+        <p className="kb-sp__nothing" data-testid="session-nothing-recorded">
+          Nothing recorded for: {nothing.join(", ")}.
+        </p>
+      )}
       </SpCols>
       {isMobile && (
         <MoreSheet
@@ -969,6 +1095,6 @@ export default function SessionPage() {
           rows={moreRows}
         />
       )}
-    </main>
+    </div>
   );
 }

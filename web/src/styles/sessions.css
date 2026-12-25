@@ -54,9 +54,6 @@
   color: var(--ink-mute);
   font-size: var(--fs-sm);
 }
-.kb-ses__empty--err {
-  color: var(--warn);
-}
 
 /* LSC-4 — the "Now" band: three live lanes rendered above the day-buckets
    (design §7 "the human interface"). Each lane collapses entirely when
@@ -71,6 +68,16 @@
   gap: 12px;
   padding: 10px 16px 14px;
   border-bottom: 1px solid var(--rule);
+}
+/* The band's place in the page outline; its groups and lanes are h3. Not painted: the band names itself. */
+.kb-now__heading {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 .kb-now__lane {
   min-width: 0;
@@ -122,7 +129,6 @@
 }
 .kb-now__lane-count {
   font: 500 var(--fs-xs)/1 var(--font-mono, ui-monospace);
-  opacity: 0.75;
 }
 /* DK-SESS-A: a phone keeps the type this rule had before the desktop ramp (the phone has its own overrides). */
 @media (max-width: 860px) {
@@ -352,7 +358,6 @@
 .kb-ses__bucket-count {
   font: 500 var(--fs-xs)/1 var(--font-mono, ui-monospace);
   color: var(--ink-mute);
-  opacity: 0.7;
 }
 /* DK-SESS-A: a phone keeps the type this rule had before the desktop ramp (the phone has its own overrides). */
 @media (max-width: 860px) {
@@ -444,6 +449,41 @@
 }
 .kb-ses__row-name--prompt {
   font-weight: 400;
+}
+/* What tells a row apart from others that start with the same words: first on
+   the line and bold; the shared words step back behind it. */
+.kb-ses__row-hint {
+  flex: none;
+  max-width: 50%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 600 var(--fs-lg)/1.3 var(--font-sans, system-ui);
+}
+.kb-ses__row-hint + .kb-ses__row-name {
+  font-weight: 400;
+  color: var(--ink-mute);
+}
+.kb-ses__row-presence-mark {
+  gap: var(--pad-1);
+}
+.kb-ses__row-state {
+  font: 500 var(--fs-xs)/1.2 var(--font-sans, system-ui);
+  color: var(--ink-mute);
+}
+.kb-ses__row-verdict svg {
+  margin-right: 3px;
+  vertical-align: -2px;
+}
+.kb-ses__strip,
+.kb-ses__strip-mark {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--pad-1);
+}
+.kb-ses__countline .kb-ses__strip-mark {
+  margin-right: var(--pad-1);
+  vertical-align: -2px;
 }
 
 .kb-ses__row-preview {
@@ -1233,6 +1273,24 @@
   font: 600 14px/1.3 var(--font-sans, system-ui);
   margin: 0 0 4px;
 }
+/* The closing answer as Markdown (SessionProse); the block rhythm is CommentBody's `.cp__md`. */
+.kb-ses__prose {
+  font: 400 var(--fs-sm)/1.5 var(--font-sans, system-ui);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.kb-ses__whole {
+  margin: var(--pad-1) 0 0;
+  font-size: var(--fs-sm);
+}
+.kb-ses__whole a {
+  color: var(--accent);
+}
+.kb-ses__ins-nothing {
+  margin: var(--pad-3) 0 0;
+  color: var(--ink-mute);
+  font-size: var(--fs-xs);
+}
 .kb-ses__ins-sub,
 .kb-ses__ins-sid,
 .kb-ses__ins-subagents {
@@ -1286,7 +1344,6 @@
     font: 600 11px/1.2 var(--font-mono, ui-monospace);
   }
 }
-.kb-ses__ins-loading,
 .kb-ses__ins-empty,
 .kb-ses__ins-note {
   font-size: var(--fs-xs);
@@ -1676,15 +1733,12 @@
     font: 600 11px/1 var(--font-mono, ui-monospace);
   }
 }
-.kb-ses__row-husk-badge {
-  opacity: 0.6;
-}
 /* R4/S7 — a trivial-husk row stays visible (never hidden by default) but
    reads as visually secondary, same "dimmed, badged, never gone" contract
-   as the S7 gallery card. */
-.kb-ses__row--husk .kb-ses__row-name,
-.kb-ses__row--husk .kb-ses__row-preview {
-  opacity: 0.55;
+   as the S7 gallery card. Muted ink, not an opacity: it must stay readable. */
+.kb-ses__row--husk .kb-ses__row-name {
+  color: var(--ink-mute);
+  font-weight: 400;
 }
 .kb-ses__row-outcome-mark {
   color: var(--accent);
@@ -1768,9 +1822,16 @@
 }
 .kb-ses__project-card-harness {
   display: flex;
-  gap: 8px;
-  font: 500 var(--fs-xs)/1 var(--font-mono, ui-monospace);
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  font: 500 var(--fs-xs)/1.4 var(--font-mono, ui-monospace);
   color: var(--ink-mute);
+}
+.kb-ses__project-card-errors {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--pad-1);
+  color: var(--warn);
 }
 /* DK-SESS-A: a phone keeps the type this rule had before the desktop ramp (the phone has its own overrides). */
 @media (max-width: 860px) {
@@ -1786,6 +1847,9 @@
   padding-top: 6px;
 }
 .kb-ses__project-ledger-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--pad-1);
   appearance: none;
   border: none;
   background: none;
@@ -1801,6 +1865,9 @@
   }
 }
 .kb-ses__project-ledger-toggle:hover { color: var(--accent); }
+.kb-ses__project-ledger-toggle[aria-expanded="true"] .kb-ses__project-ledger-chev {
+  transform: rotate(90deg);
+}
 .kb-ses__project-ledger-body {
   margin-top: 6px;
   font-size: var(--fs-xs);
@@ -1982,10 +2049,21 @@
     font: 600 11px/1.4 var(--font-mono, ui-monospace);
   }
 }
-.kb-sp__lead {
-  margin: 0;
-  color: var(--ink);
-  font-size: var(--fs-md);
+/* The request the session started from; beside the sections only (desk/sessions.css draws it from 1200px). */
+.kb-sp__asked {
+  display: none;
+  margin: var(--pad-2) 0 0;
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.kb-sp__asked-label {
+  color: var(--ink-mute);
+}
+.kb-sp__sub code,
+.kb-sp__list code {
+  font: 400 var(--fs-xs)/1.5 var(--font-mono, ui-monospace);
+  overflow-wrap: anywhere;
 }
 .kb-sp__sec {
   border-top: 1px solid var(--rule);
@@ -2038,6 +2116,39 @@
   font-weight: 600;
   font-size: var(--fs-md);
   padding: 2px 0;
+}
+/* A heading for the outline, drawn as the summary line it sits in. */
+.kb-sp__sum h2 {
+  display: inline;
+  margin: 0;
+  font: inherit;
+}
+.kb-sp__links,
+.kb-sp__chain {
+  margin: 0;
+}
+.kb-sp__chain a[aria-current] {
+  color: var(--ink);
+  font-weight: 600;
+}
+.kb-sp__files-fold > summary {
+  cursor: pointer;
+  font-size: var(--fs-sm);
+}
+.kb-sp__files-fold > .kb-sp__list {
+  margin-top: var(--pad-1);
+}
+.kb-sp__comment {
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.kb-sp__nothing {
+  margin: 0;
+  padding: var(--pad-2) 0;
+  border-top: 1px solid var(--rule);
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
 }
 .kb-sp__body {
   padding: 6px 0 2px;
@@ -2101,8 +2212,10 @@
   cursor: pointer;
 }
 .kb-sp__outcome-text {
-  margin: 0;
-  white-space: pre-wrap;
+  max-width: 76ch;
+  font-size: var(--fs-md);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
 }
 
 /* HUBHOST - the compact Terminals link and the row's Continue door. */

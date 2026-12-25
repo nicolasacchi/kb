@@ -26,8 +26,8 @@ export type RowEvidence = {
 };
 
 /** The words a worklog row carries after its facts, or null when it carries
- *  none (no evidence, `no_edits`, `not_extracted`). Words only — no glyph, no
- *  colour: the row stays quiet. */
+ *  none (no evidence, `no_edits`, `not_extracted`). The row draws a small shape
+ *  before them in the ink of the line, never a colour: the row stays quiet. */
 export function rowEvidence(ev: SessionEvidenceOut | null | undefined): RowEvidence | null {
   if (!ev || !ROW_VERDICTS.has(ev.verdict)) return null;
   const phrase = ev.phrase?.trim();
