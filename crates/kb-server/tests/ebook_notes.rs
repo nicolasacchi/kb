@@ -834,3 +834,63 @@ async fn notes_with_one_time_find_their_own_comments_again() {
     assert_eq!(typed.len(), 1);
     assert_eq!(anchor_of(typed[0]).1, "Serena counted the gulls");
 }
+
+/// The book was taken off the list and sent again, and meanwhile a paragraph
+/// was added above everything.
+#[tokio::test]
+async fn a_book_that_is_sent_again_finds_all_its_comments() {
+    let st = boot().await;
+    let notes = vec![
+        note("n1", 1, "Elmer left the harbour", Some("When?")),
+        note("n2", 2, "Nobody waved", Some("Why?")),
+        note("n3", 3, "Serena counted the gulls", Some("How many?")),
+        note("n4", 4, "The sea was calm.", None),
+        note("n5", 5, "words of no document", Some("Where?")),
+        // One time and one text for two, as an import can have them.
+        note("n6", 6, "at dawn", Some("?")),
+        note("n7", 6, "until there were none", Some("?")),
+    ];
+    st.read(notes.clone()).await;
+    let made = st.comments(DEPARTURE);
+    assert_eq!(made.len(), 7, "{made:?}");
+    let at = format!("review/{}/comments", id(DEPARTURE));
+    st.ask("POST", &format!("{at}/{}/resolve", made[1].id), json!({}))
+        .await;
+    let better = json!({ "body": "How many were there?" });
+    st.ask("PATCH", &format!("{at}/{}", made[2].id), better)
+        .await;
+    let left = std::fs::read(st.file(&id(DEPARTURE))).unwrap();
+
+    let path = st.state.kbs[&libri()].source_path.join(DEPARTURE);
+    let text = std::fs::read_to_string(&path).unwrap();
+    let text = text.replacen("\n\n", "\n\nThis was long ago.\n\n", 1);
+    std::fs::write(&path, text).unwrap();
+    let forget = |book: &mut kb_server::books::SentBook| book.notes.clear();
+    st.state.books.update(&st.key(), forget).await.unwrap();
+    let mut again = notes;
+    again.reverse();
+    assert!(st.read(again.clone()).await.is_empty());
+    assert_eq!(std::fs::read(st.file(&id(DEPARTURE))).unwrap(), left);
+
+    // Each note has its own comment again.
+    again[0]["note"] = json!("None at all?");
+    st.read(again).await;
+    let now = st.comments(DEPARTURE);
+    assert_eq!(now.len(), 7);
+    let changed: Vec<&Comment> = now.iter().filter(|c| c.body == "None at all?").collect();
+    assert_eq!(changed.len(), 1, "{now:?}");
+    assert_eq!(changed[0].id, made[6].id);
+}
+
+#[tokio::test]
+async fn a_withheld_note_that_comes_under_another_id_keeps_its_comment() {
+    let st = boot().await;
+    st.read(vec![note("5", 1, "Nobody waved", None)]).await;
+    let before = st.only(DEPARTURE);
+    st.shelf.lock().unwrap().withheld = Some(vec!["5"]);
+    st.read(vec![note("7", 1, "Nobody waved", None)]).await;
+    assert_eq!(st.only(DEPARTURE).id, before.id);
+    let book = st.state.books.get(&st.key()).expect("the book is known");
+    let known: Vec<&str> = book.notes.keys().map(String::as_str).collect();
+    assert_eq!(known, ["7"], "one comment belongs to one note");
+}

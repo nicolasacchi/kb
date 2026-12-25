@@ -92,7 +92,7 @@ pub struct NoteLink {
     pub hash: String,
 }
 
-type Books = BTreeMap<String, SentBook>;
+pub(super) type Books = BTreeMap<String, SentBook>;
 
 #[derive(Deserialize)]
 struct File {
@@ -200,14 +200,14 @@ impl Ledger {
     }
 
     /// Put in what `change` makes of the book `key`, or of nothing when kb does
-    /// not know it. `None` leaves it out.
+    /// not know it. `None` leaves it out. `change` also sees the other books.
     pub(super) async fn record(
         &self,
         key: String,
-        change: impl FnOnce(Option<SentBook>) -> Option<SentBook> + Send + 'static,
+        change: impl FnOnce(Option<SentBook>, &mut Books) -> Option<SentBook> + Send + 'static,
     ) -> Result<Option<SentBook>, BookError> {
         self.write(move |books| {
-            let book = change(books.remove(&key))?;
+            let book = change(books.remove(&key), books)?;
             books.insert(key, book.clone());
             Some(book)
         })
@@ -350,7 +350,7 @@ mod tests {
         let file = tmp.path().join("ebooks.json");
         let ledger = Ledger::open(file.clone());
         ledger
-            .record("k".into(), |_| Some(book("k")))
+            .record("k".into(), |_, _| Some(book("k")))
             .await
             .unwrap();
         ledger.update("k", |b| b.last_sent = 9).await.unwrap();
@@ -369,8 +369,12 @@ mod tests {
         let file = tmp.path().join("ebooks.json");
         let old = Ledger::shared(file.clone());
         let new = Ledger::shared(file.clone());
-        new.record("a".into(), |_| Some(book("a"))).await.unwrap();
-        old.record("b".into(), |_| Some(book("b"))).await.unwrap();
+        new.record("a".into(), |_, _| Some(book("a")))
+            .await
+            .unwrap();
+        old.record("b".into(), |_, _| Some(book("b")))
+            .await
+            .unwrap();
         new.update("a", |b| b.last_sent = 9).await.unwrap();
         assert_eq!(new.all().len(), 2);
         drop((old, new));
@@ -385,7 +389,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let ledger = Arc::new(Ledger::open(tmp.path().join("ebooks.json")));
         ledger
-            .record("k".into(), |_| Some(book("k")))
+            .record("k".into(), |_, _| Some(book("k")))
             .await
             .unwrap();
         let all = (0..20).map(|_| {
@@ -418,7 +422,7 @@ mod tests {
             assert_eq!(std::fs::read_to_string(&aside).unwrap(), broken);
             // The new list works.
             ledger
-                .record("k".into(), |_| Some(book("k")))
+                .record("k".into(), |_, _| Some(book("k")))
                 .await
                 .unwrap();
             assert_eq!(Ledger::open(file.clone()).all().len(), 1);
@@ -435,7 +439,7 @@ mod tests {
         let ledger = Ledger::open(file.clone());
         assert!(ledger.lost().is_some());
         assert!(ledger
-            .record("k".into(), |_| Some(book("k")))
+            .record("k".into(), |_, _| Some(book("k")))
             .await
             .is_err());
         assert!(file.is_dir() && ledger.all().is_empty());

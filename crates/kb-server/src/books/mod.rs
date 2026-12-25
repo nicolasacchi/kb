@@ -35,6 +35,7 @@ use axum::{
 use kb_core::events::EventBus;
 use kb_core::ids::ArtifactId;
 use kb_ebook::{Ebook, Plan};
+use ledger::Books;
 use serde::{Deserialize, Serialize};
 use source::Job;
 use std::sync::Arc;
@@ -245,11 +246,11 @@ pub async fn send(
         // Before the book is made: without a Folio the work would be for
         // nothing.
         let folio = Folio::configured(&state).await?;
-        let made = job.build(Vec::new()).await?;
         let desk = Desk::of(&state);
-        // The upload may outlast a restart in the process. It must not hold
-        // the old daemon's stores open.
+        // The rest may outlast a restart in the process. It must not hold the
+        // old daemon's stores open.
         drop(state);
+        let made = job.build(Vec::new()).await?;
         desk.hand_over(&folio, made, kindle, keep, None).await
     };
     match tokio::spawn(work.in_current_span()).await {
@@ -337,12 +338,23 @@ impl Desk {
         let (digest, pictures) = (book.digest, book.pictures);
         let record = {
             let (key, title, url) = (key.clone(), title.clone(), url.clone());
-            move |before: Option<SentBook>| {
+            move |before: Option<SentBook>, others: &mut Books| {
+                // The same documents under another key: they were another book
+                // before their `id` changed. The wish to keep them up to date
+                // goes over to this one.
+                let mut kept_as_other = false;
+                if !by_itself {
+                    for other in others.values_mut().filter(|b| b.source == source) {
+                        kept_as_other |= other.keep;
+                        other.keep = false;
+                        other.problem = None;
+                    }
+                }
                 let (first_sent, kept, notes_rev, notes) = match before {
-                    Some(b) => (b.first_sent, b.keep, b.notes_rev, b.notes),
+                    Some(b) => (b.first_sent, b.keep || kept_as_other, b.notes_rev, b.notes),
                     // Forgotten during the upload: it stays forgotten.
                     None if by_itself => return None,
-                    None => (now, false, None, Default::default()),
+                    None => (now, kept_as_other, None, Default::default()),
                 };
                 Some(SentBook {
                     key,

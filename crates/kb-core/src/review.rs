@@ -41,7 +41,7 @@ use sha2::{Digest, Sha256};
 use std::path::Path;
 
 mod quote;
-pub use quote::{letters_of, locate_quote, Lookup, QuotePage};
+pub use quote::{letters_of, locate_quote, Around, Lookup, QuotePage};
 
 /// Schema discriminator value embedded in every file. Bump when the
 /// shape changes incompatibly so old SPAs can refuse-with-a-message.

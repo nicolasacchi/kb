@@ -959,6 +959,28 @@ async fn a_new_picture_alone_is_a_change_and_one_away_for_a_moment_is_not() {
     assert_eq!(library.sends(), 2);
 }
 
+/// From a camera whose clock is wrong.
+#[tokio::test]
+async fn a_picture_dated_tomorrow_does_not_make_the_book_again_and_again() {
+    let library = Library::default();
+    let (_dir, _file, keys) = keys(&library.open().await, TOKEN);
+    let st = boot(&keys).await;
+    st.write("faro/02-ritorno.md", PAGE_WITH_PICTURE);
+    st.write("faro/luce.svg", &light(10));
+    let picture = st.tmp.path().join("corpus/faro/luce.svg");
+    let picture = std::fs::File::options().write(true).open(picture).unwrap();
+    picture
+        .set_modified(std::time::SystemTime::now() + Duration::from_secs(24 * 60 * 60))
+        .unwrap();
+    let (status, body) = st.send(json!({ "target": "faro", "keep": true })).await;
+    assert_eq!(status, 200, "{body}");
+    let mut clock = Clock::new();
+    for minute in [0, 15, 30, 45] {
+        clock.at(&st, minute).await;
+    }
+    assert_eq!(library.asked(), 1, "only the send by hand");
+}
+
 #[tokio::test]
 async fn a_new_chapter_in_the_folder_is_a_change_too() {
     let (st, library, _dir) = keeping().await;
@@ -1100,6 +1122,62 @@ async fn ticking_a_refused_book_again_tries_it_again() {
     assert_eq!(st.kept().await["problem"], Value::Null);
 }
 
+/// Unticked while Folio had the book in its hands: nobody hears of the refusal,
+/// so it must not count either.
+#[tokio::test]
+async fn a_refusal_that_nobody_could_read_is_not_remembered() {
+    let (st, library, _dir) = keeping().await;
+    let route = format!("ebooks/{}", st.kept().await["key"].as_str().unwrap());
+    *library.refuses.lock().unwrap() = Some(409);
+    st.write("faro/02-ritorno.md", EDITED);
+    let mut clock = Clock::new();
+    clock.at(&st, 0).await;
+    let gate = library.hold();
+    let untick = async {
+        library.at_the_door().await;
+        let (status, _) = st.ask("PATCH", &route, json!({ "keep": false })).await;
+        gate.add_permits(1);
+        status
+    };
+    let ((), status) = tokio::join!(clock.at(&st, 15), untick);
+    assert_eq!(status, 200);
+    *library.refuses.lock().unwrap() = None;
+    st.ask("PATCH", &route, json!({ "keep": true })).await;
+    assert_eq!(st.kept().await["problem"], Value::Null);
+    clock.at(&st, 16).await;
+    clock.at(&st, 31).await;
+    assert_eq!(library.sends(), 2);
+}
+
+#[tokio::test]
+async fn a_new_id_makes_another_book_that_is_kept_in_place_of_the_old_one() {
+    let (st, library, _dir) = keeping().await;
+    let old = st.kept().await["key"].clone();
+    let file = st.tmp.path().join("corpus/faro/ebook.toml");
+    let manifest = std::fs::read_to_string(file).unwrap();
+    st.write(
+        "faro/ebook.toml",
+        &format!("{manifest}id = \"altro-faro\"\n"),
+    );
+    let mut clock = Clock::new();
+    clock.at(&st, 0).await;
+    clock.at(&st, 15).await;
+    assert_eq!(library.sends(), 1, "no second copy by itself");
+    let problem = st.kept().await["problem"].clone();
+    let why = problem["text"].as_str().unwrap();
+    assert!(why.contains("by hand") && why.contains("untick"), "{why}");
+
+    let (status, body) = st.send(json!({ "target": "faro" })).await;
+    assert_eq!((status, &body["keep"]), (200, &json!(true)), "{body}");
+    let (_, all) = st.ask("GET", "ebooks", Value::Null).await;
+    let books = all["books"].as_array().unwrap();
+    assert_eq!(books.len(), 2);
+    for book in books {
+        assert_eq!(book["problem"], Value::Null, "{book}");
+        assert_eq!(book["keep"], json!(book["key"] != old), "{book}");
+    }
+}
+
 #[tokio::test]
 async fn a_broken_manifest_is_said_and_mending_it_is_enough() {
     let (st, library, _dir) = keeping().await;
@@ -1131,10 +1209,20 @@ async fn nothing_is_sent_while_the_source_is_paused() {
     clock.at(&st, 0).await;
     clock.at(&st, 60).await;
     assert_eq!(library.sends(), 1);
+    assert_eq!(st.kept().await["problem"], Value::Null);
+    // Somebody may have forgotten it.
+    let day = 24 * 60;
+    clock.at(&st, day + 1).await;
+    let problem = st.kept().await["problem"].clone();
+    assert_eq!(problem["person"], true, "{problem}");
+    let why = problem["text"].as_str().unwrap();
+    assert!(why.contains("libri is paused"), "{why}");
+
     gate.set_paused(false);
-    clock.at(&st, 61).await;
-    clock.at(&st, 76).await;
+    clock.at(&st, day + 2).await;
+    clock.at(&st, day + 17).await;
     assert_eq!(library.sends(), 2);
+    assert_eq!(st.kept().await["problem"], Value::Null);
 }
 
 // ----------------------------------------------------------------- reading lists

@@ -134,20 +134,32 @@ struct Stretch {
     whole: bool,
 }
 
-/// What a page says about a passage. `sure`: the surroundings agree, or the
-/// passage is long enough to be no other. Without it, the same words in
-/// another document can be the right ones.
+/// What a page says about a passage. `long`: so many words are hardly another
+/// passage.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Lookup {
     Found {
         anchor: Anchor,
-        sure: bool,
+        long: bool,
+        around: Around,
     },
     /// Its words stand there more than once, and nothing says which are meant.
     Repeated {
-        sure: bool,
+        long: bool,
+        around: Around,
     },
     Missing,
+}
+
+/// What the page has around the words of a passage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Around {
+    /// What was read there.
+    Agrees,
+    /// Something else.
+    Differs,
+    /// Too little of it is known to tell.
+    Unknown,
 }
 
 /// The anchor of `quote` in the page a browser is served (for Markdown, that
@@ -157,8 +169,12 @@ pub enum Lookup {
 /// between others than `before` and `after`.
 pub fn locate_quote(html: &str, quote: &str, before: &str, after: &str) -> Option<Anchor> {
     match QuotePage::new(html).locate(quote, before, after) {
-        Lookup::Found { anchor, .. } => Some(anchor),
-        Lookup::Repeated { .. } | Lookup::Missing => None,
+        Lookup::Found {
+            anchor,
+            long,
+            around,
+        } if long || around != Around::Differs => Some(anchor),
+        _ => None,
     }
 }
 
@@ -393,15 +409,20 @@ impl QuotePage {
         let Some(most) = hits.iter().map(|h| h.context).max() else {
             return Lookup::Missing;
         };
+        // Even a few letters choose between two places in one page.
         let agrees = around > 0 && most >= around.min(CONTEXT_LETTERS);
-        let telling = words.chars().count() >= TELLING_LETTERS;
-        if !agrees && !telling && around >= CONTEXT_LETTERS {
-            return Lookup::Missing;
-        }
-        let sure = telling || most >= CONTEXT_LETTERS;
+        let long = words.chars().count() >= TELLING_LETTERS;
+        let around = if most >= CONTEXT_LETTERS {
+            Around::Agrees
+        } else if around >= CONTEXT_LETTERS {
+            Around::Differs
+        } else {
+            Around::Unknown
+        };
         let found = |hit: &Hit| Lookup::Found {
             anchor: self.anchor(self.with_marks(hit.span.clone(), quote)),
-            sure,
+            long,
+            around,
         };
         if agrees {
             let mut best = hits.iter().filter(|h| h.context == most);
@@ -415,7 +436,7 @@ impl QuotePage {
             .filter(|h| h.whole_words && (!agrees || h.context == most));
         match (whole.next(), whole.next()) {
             (Some(hit), None) => found(hit),
-            (Some(_), Some(_)) => Lookup::Repeated { sure },
+            (Some(_), Some(_)) => Lookup::Repeated { long, around },
             (None, _) => Lookup::Missing,
         }
     }
@@ -858,34 +879,35 @@ mod tests {
     }
 
     #[test]
-    fn only_surroundings_or_length_make_a_hit_sure() {
+    fn a_hit_says_what_speaks_for_it() {
         let page = QuotePage::new("<body><p>Elmer rowed out and Egon stayed.</p></body>");
-        let sure = |quote, before| match page.locate(quote, before, "") {
-            Lookup::Found { sure, .. } => sure,
+        let around = |quote, before| match page.locate(quote, before, "") {
+            Lookup::Found { around, .. } => around,
             other => panic!("{quote}: {other:?}"),
         };
-        assert!(!sure("Egon", ""));
-        assert!(sure("Egon", "rowed out and "));
+        assert_eq!(around("Egon", ""), Around::Unknown);
+        assert_eq!(around("Egon", "and "), Around::Unknown);
+        assert_eq!(around("Egon", "rowed out and "), Around::Agrees);
+        assert_eq!(around("Egon", "a letter for "), Around::Differs);
         let long = "He read the letter twice, and then he put it into the stove with the others.";
         let page = QuotePage::new(&format!("<body><p>{long}</p></body>"));
         assert!(matches!(
             page.locate(long, "", ""),
-            Lookup::Found { sure: true, .. }
+            Lookup::Found { long: true, .. }
         ));
     }
 
     #[test]
     fn a_few_words_between_others_than_were_read_are_not_the_passage() {
-        let page = QuotePage::new(
-            "<body><p>Elmer rowed out and Egon stayed.</p><p>Then he read the whole letter \
-             that Serena had left for him on the kitchen table, slowly.</p></body>",
-        );
+        let html = "<body><p>Elmer rowed out and Egon stayed.</p><p>Then he read the whole \
+            letter that Serena had left for him on the kitchen table, slowly.</p></body>";
+        let page = QuotePage::new(html);
         let around = "Serena had written a letter for ";
-        assert_eq!(page.locate("Egon", around, ""), Lookup::Missing);
+        assert_eq!(locate_quote(html, "Egon", around, ""), None);
         assert!(!page.surrounds(around, "and then she went to bed early"));
         let long = "the whole letter that Serena had left for him on the kitchen table";
         assert!(
-            matches!(page.locate(long, around, ""), Lookup::Found { .. }),
+            locate_quote(html, long, around, "").is_some(),
             "so many words are no other passage, whatever is around them now"
         );
         // The passage was rewritten; what stood before it did not change.

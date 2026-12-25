@@ -149,9 +149,8 @@ pub(super) struct Job {
     notes: Vec<String>,
     /// The settings that change the book, for its stamp.
     settings: String,
-    /// A kb of the book does not follow its files at the moment: its source is
-    /// paused, or files are missing and the index waits to be sure.
-    asleep: bool,
+    /// Why a kb of the book does not follow its files at the moment.
+    asleep: Option<String>,
 }
 
 impl Job {
@@ -177,11 +176,17 @@ impl Job {
             }
         };
         let mut shelves = Vec::with_capacity(picked.kbs.len());
-        let mut asleep = false;
+        let mut asleep = None;
         let mut names = Vec::with_capacity(picked.kbs.len());
         for name in &picked.kbs {
             let (name, ctx) = corpus(state, name)?;
-            asleep |= ctx.ingest.gate().paused() || state.paths.kb_deletes_held_file(name).exists();
+            if ctx.ingest.gate().paused() {
+                asleep = Some(format!("the source of {name} is paused"));
+            } else if state.paths.kb_deletes_held_file(name).exists() {
+                asleep = Some(format!(
+                    "many files of {name} are missing, and kb waits to be sure that they are gone"
+                ));
+            }
             names.push(name);
             shelves.push(Shelf {
                 kb: name.as_str().to_string(),
@@ -232,14 +237,15 @@ impl Job {
     /// stamped as if it had changed since.
     pub async fn build(self, known: Vec<PathBuf>) -> Result<Made, BookError> {
         self.run(move |job| {
-            let documents = job.documents(&job.docs());
+            let (documents, _) = job.documents(&job.docs());
             let seen = with_pictures(&documents, &known, None);
-            let begun = SystemTime::now().checked_sub(UNSURE);
+            let begun = SystemTime::now() - UNSURE;
             let mut book = job.read(kb_ebook::build)?;
             // The ledger is JSON: a path that is not text has no place in it.
             book.pictures.retain(|path| path.to_str().is_some());
-            let stamp = with_pictures(&documents, &book.pictures, begun);
-            let after = with_pictures(&job.documents(&job.docs()), &known, None);
+            let stamp = with_pictures(&documents, &book.pictures, Some(begun));
+            let (documents, _) = job.documents(&job.docs());
+            let after = with_pictures(&documents, &known, None);
             Ok(Made {
                 book,
                 source: job.source,
@@ -251,24 +257,24 @@ impl Job {
     }
 
     /// The job again, and its stamp: another one as soon as a file, an entry
-    /// or a setting of the book changed. No document is read for it. `None`
-    /// while the files cannot be trusted: the source is paused, or a document
-    /// of the index is not on the disk, which may be one that went away.
-    pub async fn look(self, pictures: Vec<PathBuf>) -> Result<(Self, Option<String>), BookError> {
-        if self.asleep {
-            return Ok((self, None));
+    /// or a setting of the book changed. No document is read for it. Instead of
+    /// the stamp the reason to wait while the files cannot be trusted: the
+    /// source is paused, or a document of the book is in the index and not on
+    /// the disk, which may be one that went away.
+    pub async fn look(
+        self,
+        pictures: Vec<PathBuf>,
+    ) -> Result<(Self, Result<String, String>), BookError> {
+        if let Some(why) = &self.asleep {
+            let why = why.clone();
+            return Ok((self, Err(why)));
         }
         tokio::task::spawn_blocking(move || {
-            let docs = self.docs();
-            let there = |doc: &Doc| {
-                let file = self.shelves[doc.source].root.join(&doc.rel);
-                file.try_exists().unwrap_or(false)
+            let (documents, missing) = self.documents(&self.docs());
+            let stamp = match missing {
+                Some(why) => Err(why),
+                None => Ok(with_pictures(&documents, &pictures, None)),
             };
-            let stamp = docs
-                .iter()
-                .all(there)
-                .then(|| with_pictures(&self.documents(&docs), &pictures, None));
-            drop(docs);
             (self, stamp)
         })
         .await
@@ -324,8 +330,11 @@ impl Job {
         })?)
     }
 
-    /// Everything the book is made of but its pictures, as they are now.
-    fn documents(&self, docs: &[Doc]) -> String {
+    /// Everything the book is made of but its pictures, as it is now, and which
+    /// of its documents is not on the disk. A file that cannot be asked about is
+    /// not a missing one: it is part of the stamp, and making the book says
+    /// what is wrong with it.
+    fn documents(&self, docs: &[Doc]) -> (String, Option<String>) {
         let mut hash = Sha256::new();
         hash.update(&self.settings);
         if let Target::Collection(collection) = &self.target {
@@ -338,16 +347,32 @@ impl Job {
                 hash.update([0]);
             }
         }
+        let mut missing = None;
         match self.read_of(docs, kb_ebook::watched) {
             Ok(mut files) => {
                 files.sort();
                 for (path, changed, length) in files {
                     hash_file(&mut hash, &path, changed, length);
+                    // Zeros also stand for a manifest that is not there.
+                    if (changed, length) == (0, 0) && missing.is_none() {
+                        missing = self.missing(docs, &path);
+                    }
                 }
             }
             Err(e) => hash.update(e.detail),
         }
-        hex::encode(hash.finalize())
+        (hex::encode(hash.finalize()), missing)
+    }
+
+    /// The reason to wait when `path` is one of `docs` and not on the disk.
+    fn missing(&self, docs: &[Doc], path: &Path) -> Option<String> {
+        let doc = docs
+            .iter()
+            .find(|doc| self.shelves[doc.source].root.join(&doc.rel) == path)?;
+        matches!(path.try_exists(), Ok(false)).then(|| {
+            let kb = &self.shelves[doc.source].kb;
+            format!("{} is in the index of {kb}, but not on the disk", doc.rel)
+        })
     }
 
     /// The documents `kb_ebook` may choose from: those the target names whose
@@ -377,8 +402,9 @@ impl Job {
 }
 
 /// The stamp of a book: its documents, and the pictures in them. One that
-/// changed after `since` counts as changed again.
-fn with_pictures(documents: &str, pictures: &[PathBuf], since: Option<SystemTime>) -> String {
+/// changed between `begun` and now counts as changed again. A date to come says
+/// nothing about that: it is taken as it is.
+fn with_pictures(documents: &str, pictures: &[PathBuf], begun: Option<SystemTime>) -> String {
     let mut hash = Sha256::new();
     hash.update(documents);
     let mut pictures: Vec<&PathBuf> = pictures.iter().collect();
@@ -387,7 +413,7 @@ fn with_pictures(documents: &str, pictures: &[PathBuf], since: Option<SystemTime
         // Zeros for one that is not there, as `kb_ebook::watched` has it.
         let (changed, length) = std::fs::metadata(path).map_or((0, 0), |file| {
             let changed = file.modified().unwrap_or(UNIX_EPOCH);
-            if since.is_some_and(|since| changed >= since) {
+            if begun.is_some_and(|begun| begun <= changed && changed <= SystemTime::now()) {
                 return (u64::MAX, u64::MAX);
             }
             let nanos = changed.duration_since(UNIX_EPOCH).unwrap_or_default();
@@ -898,10 +924,10 @@ async fn of_new(
         kbs: stock.kbs,
         stock: Stock::Chosen(stock.docs),
         target: Target::Collection(Collection {
-            title: format!("{}, {}", words.new(), period(from, to, words)),
+            title: format!("{}, {}", words.whats_new(), period(from, to, words)),
             description: None,
             identity: format!("new:{}:{from}/{to}", identity.join("+")),
-            series: Some(words.new().to_string()),
+            series: Some(words.whats_new().to_string()),
             number: Some(to.iso_week().week() as f32),
             items,
         }),
@@ -969,7 +995,7 @@ impl Words {
         }
     }
 
-    fn new(self) -> &'static str {
+    fn whats_new(self) -> &'static str {
         match self {
             Self::English => "What's new",
             Self::Italian => "Novità",
@@ -1102,7 +1128,7 @@ mod tests {
             language: None,
             notes: Vec::new(),
             settings: String::new(),
-            asleep: false,
+            asleep: None,
         }
     }
 
@@ -1119,11 +1145,42 @@ mod tests {
             async move { job.look(Vec::new()).await.unwrap().1 }
         };
         let stamp = look(&["a.md", "b.md"]).await;
-        assert!(stamp.is_some());
+        assert!(stamp.is_ok());
         assert_eq!(look(&["a.md", "b.md"]).await, stamp);
         assert_ne!(look(&["b.md", "a.md"]).await, stamp);
         std::fs::remove_file(tmp.path().join("b.md")).unwrap();
-        assert_eq!(look(&["a.md", "b.md"]).await, None);
+        let why = look(&["a.md", "b.md"]).await.unwrap_err();
+        assert!(why.contains("b.md") && why.contains("libri"), "{why}");
+    }
+
+    #[tokio::test]
+    async fn a_missing_document_that_the_book_leaves_out_holds_nothing_up() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        std::fs::create_dir(root.join("novella")).unwrap();
+        std::fs::write(root.join("novella/a.md"), "# Uno\n\nTesto.\n").unwrap();
+        let row = |folder: &str, name: &str| DocRow {
+            doc: DocSummary {
+                path: root.join(folder).join(name).to_string_lossy().into_owned(),
+                ..Default::default()
+            },
+            folder: folder.into(),
+        };
+        let look = || {
+            let rows = vec![row("novella", "a.md"), row("novella/privato", "b.md")];
+            let job = Job {
+                stock: Stock::All {
+                    rows: Arc::new(rows),
+                    ext_map: ExtensionMap::default(),
+                },
+                target: Target::Folder("novella".into()),
+                ..list_of(&root, &[])
+            };
+            async move { job.look(Vec::new()).await.unwrap().1 }
+        };
+        assert!(look().await.is_ok());
+        std::fs::remove_file(root.join("novella/a.md")).unwrap();
+        assert!(look().await.unwrap_err().contains("novella/a.md"));
     }
 
     #[test]

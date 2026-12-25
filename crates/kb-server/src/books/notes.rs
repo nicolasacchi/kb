@@ -17,7 +17,7 @@ use crate::routes::{boundary, comments};
 use crate::state::KbHandles;
 use chrono::{DateTime, Utc};
 use kb_core::review::{
-    self, letters_of, Anchor, Author, Comment, Lookup, NewComment, QuotePage, ReviewFile,
+    self, letters_of, Anchor, Around, Author, Comment, Lookup, NewComment, QuotePage, ReviewFile,
 };
 use kb_core::types::KbName;
 use sha2::{Digest, Sha256};
@@ -101,6 +101,8 @@ async fn read_all(state: &KbHandles, user: &str, sent: Vec<SentBook>) -> Result<
 struct Wanted {
     note: String,
     made: DateTime<Utc>,
+    /// No other note of the book was made then.
+    own_time: bool,
     /// What the comment says: the note, or that this was underlined.
     said: String,
     quote: String,
@@ -117,7 +119,7 @@ struct Wanted {
 }
 
 impl Wanted {
-    fn new(note: &FolioNote, book: &SentBook) -> Self {
+    fn new(note: &FolioNote, book: &SentBook, own_time: bool) -> Self {
         let typed = clean_text(note.note.as_deref().unwrap_or_default());
         let private = typed.is_empty();
         let said = match note.place {
@@ -144,6 +146,7 @@ impl Wanted {
         Self {
             note: note.id.clone(),
             made,
+            own_time,
             said,
             quote: clean_quote(&note.text),
             place,
@@ -241,6 +244,9 @@ enum Act {
     Remove(String, NoteLink),
 }
 
+/// An act, and the document it is done to.
+type Placed = ((KbName, String), Act);
+
 /// The links of some notes after a write. `None` forgets one.
 type Links = BTreeMap<String, Option<NoteLink>>;
 
@@ -256,8 +262,12 @@ async fn bring(
     let mut unplaced = Vec::new();
     // Whether every note was dealt with. If not, the next pass reads them again.
     let mut complete = true;
+    let mut times: BTreeMap<&str, usize> = BTreeMap::new();
     for note in &notes {
-        let wanted = Wanted::new(note, book);
+        *times.entry(note.made_at.as_str()).or_default() += 1;
+    }
+    for note in &notes {
+        let wanted = Wanted::new(note, book, times[note.made_at.as_str()] == 1);
         let Some(link) = book.notes.get(&note.id) else {
             unplaced.push((note.clone(), wanted, None));
             continue;
@@ -314,10 +324,16 @@ async fn bring(
         );
     }
 
-    let mut taken: HashSet<String> = book
-        .notes
-        .values()
-        .filter_map(|link| link.comment.clone())
+    // Folio can give the passage of a note it withholds under another id. That
+    // one takes the comment over. The comments of the other books are theirs: a
+    // document can be in several.
+    let withheld: HashSet<&String> = there.withheld.iter().flatten().collect();
+    let sent = state.books.all();
+    let mut taken: HashSet<String> = sent
+        .iter()
+        .flat_map(|b| b.notes.iter().map(|(note, link)| (&b.key, note, link)))
+        .filter(|(key, note, _)| **key != book.key || !withheld.contains(note))
+        .filter_map(|(_, _, link)| link.comment.clone())
         .collect();
     let mut links = Links::new();
     for ((kb, doc), acts) in acts {
@@ -332,6 +348,17 @@ async fn bring(
                 let trouble = format!("comments of {kb}/{doc} not written: {e}");
                 say_once(&about, &book.title, &trouble);
             }
+        }
+    }
+    let now_of: HashSet<String> = links
+        .values()
+        .flatten()
+        .filter_map(|link| link.comment.clone())
+        .collect();
+    for (note, link) in &book.notes {
+        let lost = link.comment.as_ref().is_some_and(|c| now_of.contains(c));
+        if lost && withheld.contains(note) {
+            links.insert(note.clone(), None);
         }
     }
     let change = move |book: &mut SentBook| {
@@ -456,8 +483,29 @@ struct Done {
     moved: Vec<String>,
 }
 
+/// How well `c` fits a note made in the same second that belongs at `anchor`
+/// and reads `body`: less is better. A path in the page changes with every
+/// paragraph above it, and many comments stand on the whole document.
+fn fit(c: &Comment, anchor: &Anchor, body: &str) -> Option<u8> {
+    let same_body = c.body == body;
+    let same_words = match (&c.anchor, anchor) {
+        (Anchor::Selection { snippet: a, .. }, Anchor::Selection { snippet: b, .. }) => a == b,
+        _ => false,
+    };
+    let same_place = same_words && c.anchor == *anchor;
+    match (same_place, same_words, same_body) {
+        (true, _, true) => Some(0),
+        (true, _, false) => Some(1),
+        (_, true, true) => Some(2),
+        (_, true, false) => Some(3),
+        (_, _, true) => Some(4),
+        _ => None,
+    }
+}
+
 /// The comment of a note that has none yet. One that is there already is taken
-/// over: it was written when the ledger was not, or the ledger was lost.
+/// over: the book was forgotten and sent again, or the ledger was lost or not
+/// written.
 fn add(
     file: &mut ReviewFile,
     doc: &str,
@@ -469,22 +517,32 @@ fn add(
     let anchor = wanted.anchor.clone().unwrap_or(Anchor::File);
     let quotable = wanted.quotable.unwrap_or_default();
     let body = wanted.body(&anchor, wanted.private, quotable);
-    let mark = wanted.mark(&body, wanted.private, quotable);
-    let on_document = anchor == Anchor::File;
-    let mut there = file.comments.iter().filter(|c| {
-        c.user.as_deref() == Some(user)
-            && c.author == Author::You
-            && c.created_at == wanted.made
-            && c.anchor == anchor
-            // Many comments stand on the whole document, and an import gives
-            // one time to all the notes that come without. The text holds the
-            // passage or the place in the book.
-            && (!on_document || c.body == body)
-            && !taken.contains(&c.id)
-    });
-    let same_words = there.clone().find(|c| c.body == body);
-    if let Some(there) = same_words.or_else(|| there.next()) {
-        return (there.id.clone(), mark);
+    let mut mark = wanted.mark(&body, wanted.private, quotable);
+    let free: Vec<&Comment> = file
+        .comments
+        .iter()
+        .filter(|c| {
+            c.user.as_deref() == Some(user)
+                && c.author == Author::You
+                && c.created_at == wanted.made
+                && !taken.contains(&c.id)
+        })
+        .collect();
+    let there = free
+        .iter()
+        .filter_map(|c| Some((fit(c, &anchor, &body)?, *c)))
+        .min_by_key(|(fit, _)| *fit)
+        .map(|(_, c)| c)
+        // It was edited, or names a place in the book that is another now.
+        .or_else(|| (wanted.own_time && free.len() == 1).then(|| free[0]));
+    if let Some(c) = there {
+        // An older text of this note that nobody touched goes on following it.
+        let now = mark_of(c);
+        let as_made = comment_mark(&c.body, wanted.private, None, true, &[], 0);
+        if now == as_made {
+            mark.comment = now;
+        }
+        return (c.id.clone(), mark);
     }
     let id = file
         .add_comment(NewComment {
@@ -666,7 +724,7 @@ impl Shelf {
     /// What to do with each note, and whether that is all of them: one whose
     /// document cannot be read now is left out. Blocking: it reads and parses
     /// the documents.
-    fn place(mut self, notes: Vec<Unplaced>) -> (Vec<((KbName, String), Act)>, bool) {
+    fn place(mut self, notes: Vec<Unplaced>) -> (Vec<Placed>, bool) {
         let mut placed = Vec::new();
         let mut all = true;
         for (note, mut wanted, old) in notes {
@@ -693,8 +751,14 @@ impl Shelf {
                     continue;
                 };
                 match page.locate(&note.text, &note.before, &note.after) {
-                    Lookup::Found { anchor, .. } => {
-                        wanted.anchor = Some(anchor);
+                    Lookup::Found {
+                        anchor,
+                        long,
+                        around,
+                    } => {
+                        if long || around != Around::Differs {
+                            wanted.anchor = Some(anchor);
+                        }
                         quotable = true;
                     }
                     Lookup::Repeated { .. } => quotable = true,
@@ -722,47 +786,75 @@ impl Shelf {
             order.sort_by(|a, b| other(a).cmp(&other(b)).then_with(|| near(a, b)));
             its_kb = Some(kb.clone());
         }
+        // Without a share, one document alone is still the nearest.
+        let nearest = order
+            .first()
+            .copied()
+            .filter(|_| note.share.is_some() || order.len() == 1);
         let mut unread = false;
         let mut likely: Option<(usize, Anchor)> = None;
         let mut neighbours = None;
+        let mut weak = None;
         for &doc in &order {
             let volume = &mut self.docs[doc];
             let Some(page) = volume.page() else {
                 unread = true;
                 continue;
             };
-            let anchor = match page.locate(&note.text, &note.before, &note.after) {
-                Lookup::Found { anchor, sure: true } => return Some((doc, anchor, true)),
-                Lookup::Repeated { sure: true } => return Some((doc, Anchor::File, true)),
-                Lookup::Found { anchor, .. } => anchor,
-                Lookup::Repeated { .. } => Anchor::File,
-                Lookup::Missing => {
+            let found = match page.locate(&note.text, &note.before, &note.after) {
+                Lookup::Found {
+                    anchor,
+                    long,
+                    around,
+                } => Some((anchor, long, around)),
+                Lookup::Repeated { long, around } => Some((Anchor::File, long, around)),
+                Lookup::Missing => None,
+            };
+            match found {
+                Some((anchor, _, Around::Agrees)) | Some((anchor, true, Around::Unknown)) => {
+                    return Some((doc, anchor, true));
+                }
+                // The same sentence can stand in another document too, with the
+                // right words around it.
+                Some((anchor, true, Around::Differs)) => {
+                    if likely.is_none() {
+                        likely = Some((doc, anchor));
+                    }
+                }
+                Some((anchor, false, Around::Unknown)) => {
+                    // A few words that nothing confirms say nothing about
+                    // another kb.
+                    if its_kb.as_ref().is_some_and(|kb| *kb != volume.kb) {
+                        continue;
+                    }
+                    likely = match likely {
+                        None => Some((doc, anchor)),
+                        // Two documents have them, and nothing says how far
+                        // into the book it was.
+                        Some((first, _)) if note.share.is_none() => Some((first, Anchor::File)),
+                        first => first,
+                    };
+                }
+                few => {
                     if neighbours.is_none() && page.surrounds(&note.before, &note.after) {
                         neighbours = Some(doc);
                     }
-                    continue;
+                    if let Some((anchor, ..)) = few.filter(|_| nearest == Some(doc)) {
+                        weak = Some((doc, anchor));
+                    }
                 }
-            };
-            // A few words that nothing confirms say nothing about another kb.
-            if its_kb.as_ref().is_some_and(|kb| *kb != volume.kb) {
-                continue;
             }
-            likely = match likely {
-                None => Some((doc, anchor)),
-                // Two documents have them, and nothing says how far into the
-                // book it was.
-                Some((first, _)) if note.share.is_none() => Some((first, Anchor::File)),
-                first => first,
-            };
         }
         if unread {
             return None;
         }
-        if let Some((doc, anchor)) = likely {
+        // Around the cell of a table the book has the names of its columns, so
+        // a few words with others around them can still be the passage.
+        let place = likely
+            .or_else(|| neighbours.map(|doc| (doc, Anchor::File)))
+            .or(weak);
+        if let Some((doc, anchor)) = place {
             return Some((doc, anchor, true));
-        }
-        if let Some(doc) = neighbours {
-            return Some((doc, Anchor::File, true));
         }
         Some((*order.first()?, Anchor::File, self.one_kb))
     }
@@ -774,10 +866,12 @@ impl Volume {
         self.parts.iter().map(away).fold(f64::INFINITY, f64::min)
     }
 
-    /// `None` when it cannot be read now.
+    /// `None` when it cannot be read now. One in another encoding is read as
+    /// `kb_ebook` reads it for the book.
     fn page(&mut self) -> Option<&QuotePage> {
         let page = self.page.get_or_insert_with(|| {
-            let text = std::fs::read_to_string(&self.path).ok()?;
+            let bytes = std::fs::read(&self.path).ok()?;
+            let text = String::from_utf8_lossy(&bytes);
             Some(if self.markdown {
                 QuotePage::new(&kb_core::markdown::render_page(&text))
             } else {
@@ -792,43 +886,58 @@ impl Volume {
 mod tests {
     use super::*;
 
-    fn note(text: &str) -> FolioNote {
+    const LONG: &str = "Serena keeps the old map in a drawer that nobody has opened for years.";
+
+    /// A note near the end of the book, with what was around the passage.
+    fn note(text: &str, before: &str, after: &str) -> FolioNote {
         serde_json::from_value(serde_json::json!({
             "id": "n1", "kind": "note", "text": text, "note": "Why?",
+            "before": before, "after": after,
             "made_at": "2026-12-01T10:00:00Z", "share": 0.9, "where": "kindle",
         }))
         .unwrap()
+    }
+
+    /// A book of these documents, all of one length. `None` has no file.
+    fn shelf(dir: &tempfile::TempDir, docs: &[Option<&[u8]>]) -> Shelf {
+        let part = 1.0 / docs.len() as f64;
+        let volume = |(n, page): (usize, &Option<&[u8]>)| {
+            let id = format!("{n}.html");
+            let path = dir.path().join(&id);
+            if let Some(page) = page {
+                std::fs::write(&path, page).unwrap();
+            }
+            Volume {
+                kb: KbName::new("libri").unwrap(),
+                id,
+                path,
+                markdown: false,
+                parts: vec![(n as f64 * part, (n + 1) as f64 * part)],
+                page: None,
+            }
+        };
+        Shelf {
+            docs: docs.iter().enumerate().map(volume).collect(),
+            one_kb: true,
+        }
+    }
+
+    /// The document a new note goes to, and whether it stands on a sentence.
+    fn found(docs: &[Option<&[u8]>], note: &FolioNote) -> Option<(usize, bool)> {
+        let dir = tempfile::tempdir().unwrap();
+        let (doc, anchor, _) = shelf(&dir, docs).find(note)?;
+        Some((doc, anchor != Anchor::File))
     }
 
     /// A note waits for a document that cannot be read now, unless it stands
     /// for sure in another one.
     #[test]
     fn a_document_that_cannot_be_read_is_not_one_without_the_words() {
-        let long = "Serena keeps the old map in a drawer that nobody has opened for years.";
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("there.html"), format!("<p>{long}</p>")).unwrap();
-        let shelf = || {
-            let volume = |id: &str, parts| Volume {
-                kb: KbName::new("libri").unwrap(),
-                id: id.to_string(),
-                path: dir.path().join(id),
-                markdown: false,
-                parts: vec![parts],
-                page: None,
-            };
-            Shelf {
-                docs: vec![
-                    volume("there.html", (0.0, 0.5)),
-                    volume("gone.html", (0.5, 1.0)),
-                ],
-                one_kb: true,
-            }
-        };
-        assert_eq!(shelf().find(&note("the old map")), None);
-        assert_eq!(shelf().find(&note("words of no document")), None);
-        let (doc, anchor, _) = shelf().find(&note(long)).expect("there for sure");
-        assert_eq!(doc, 0);
-        assert_ne!(anchor, Anchor::File);
+        let page = format!("<p>{LONG}</p>");
+        let docs = [Some(page.as_bytes()), None];
+        assert_eq!(found(&docs, &note("the old map", "", "")), None);
+        assert_eq!(found(&docs, &note("words of no document", "", "")), None);
+        assert_eq!(found(&docs, &note(LONG, "", "")), Some((0, true)));
 
         // Neither is a comment changed whose document cannot be read.
         let book: SentBook = serde_json::from_value(serde_json::json!({
@@ -838,14 +947,69 @@ mod tests {
         .unwrap();
         let link = NoteLink {
             kb: "libri".into(),
-            doc: "gone.html".into(),
+            doc: "1.html".into(),
             comment: Some("c_1".into()),
             hash: String::new(),
         };
         let at = (KbName::new("libri").unwrap(), link.doc.clone());
-        let note = note(long);
-        let wanted = Wanted::new(&note, &book);
-        let (placed, all) = shelf().place(vec![(note, wanted, Some((at, link)))]);
+        let note = note(LONG, "", "");
+        let wanted = Wanted::new(&note, &book, true);
+        let dir = tempfile::tempdir().unwrap();
+        let (placed, all) = shelf(&dir, &docs).place(vec![(note, wanted, Some((at, link)))]);
         assert!(placed.is_empty() && !all);
+    }
+
+    #[test]
+    fn a_document_in_another_encoding_is_read_all_the_same() {
+        let old = b"<p>The caf\xe9 was closed.</p><p>Elmer waited by the door.</p>";
+        let docs = [Some(&old[..])];
+        assert_eq!(found(&docs, &note("Elmer waited", "", "")), Some((0, true)));
+        // And its notes do not wait when the words are not there.
+        assert_eq!(
+            found(&docs, &note("words of no document", "", "")),
+            Some((0, false))
+        );
+    }
+
+    #[test]
+    fn a_long_sentence_of_two_documents_goes_where_its_surroundings_are() {
+        let monday = format!("<p>On Monday it rained all day. {LONG}</p>");
+        let friday = format!("<p>On Friday the sun came out. {LONG}</p>");
+        let docs = [Some(monday.as_bytes()), Some(friday.as_bytes())];
+        let read_after = |before| found(&docs, &note(LONG, before, ""));
+        assert_eq!(
+            read_after("On Monday it rained all day. "),
+            Some((0, true)),
+            "although the place in the book is nearer to the other"
+        );
+        assert_eq!(read_after("Nothing like this is there. "), Some((1, true)));
+        assert_eq!(read_after(""), Some((1, true)));
+    }
+
+    /// The book has the names of the columns around a cell.
+    #[test]
+    fn a_cell_of_a_table_is_found_between_other_words() {
+        let table = "<table><tr><th>Harbour</th><th>Keeper</th></tr>\
+            <tr><td>North pier</td><td>Elmer Bianchi</td></tr></table>";
+        let other = "<p>Elmer Bianchi was born by the sea.</p>";
+        let cell = note(
+            "Elmer Bianchi",
+            "Harbour: North pier Keeper: ",
+            "Lamps: twelve",
+        );
+        let docs = [Some(other.as_bytes()), Some(table.as_bytes())];
+        assert_eq!(found(&docs, &cell), Some((1, true)));
+        // Not in a document that is only somewhere in the book.
+        let docs = [Some(table.as_bytes()), Some(&b"<p>Nothing.</p>"[..])];
+        assert_eq!(found(&docs, &cell), Some((1, false)));
+        // Nor when another one has the text that was around it.
+        let around = "<p>He asked for the keeper of the northern lamp.</p>";
+        let docs = [Some(around.as_bytes()), Some(table.as_bytes())];
+        let moved = note(
+            "Elmer Bianchi",
+            "He asked for the keeper of the northern lamp. ",
+            "",
+        );
+        assert_eq!(found(&docs, &moved), Some((0, false)));
     }
 }

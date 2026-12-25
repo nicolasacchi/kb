@@ -241,9 +241,12 @@ kb ebook --sent                         # which are kept, when they went, what i
   again (`--keep`), and when the daemon starts. Sending it by hand works at any
   time.
 * A folder that was moved, or a changed `id`, makes another book. kb says so
-  instead of sending a second copy.
-* Nothing is sent while the source of the kb is paused, or while a document that
-  kb knows is not on the disk: a disk that went away makes no shorter book.
+  instead of sending a second copy. Send it once by hand. After a change of the
+  `id` the new book is kept in place of the old one; after a move, tick the new
+  one and untick the old one.
+* Nothing is sent while the source of the kb is paused, or while a document of
+  the book is known to kb and not on the disk: a disk that went away makes no
+  shorter book. After a day of that kb says so.
 
 `kb ebook --sent`, the Settings page of the web app and
 [`GET /api/ebooks`](http-api.md) show what is wrong with a book. The events

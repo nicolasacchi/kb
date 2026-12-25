@@ -645,7 +645,8 @@ kb looks a passage up by its letters and digits, so other quotes, dashes, white
 space or hyphens in the book do not matter. When the words stand in the text
 more than once, what comes before and after them decides, and between two
 documents also how far into the book you were. A few words that now stand
-between others than you read are not taken for your passage.
+between others than you read are taken for your passage only at that place in the
+book, and only when no document has the text that was around it.
 
 When the sentence cannot be told (it stands there twice and nothing decides, an
 `[outbound]` rule replaced a word of it, or the document has changed since), the

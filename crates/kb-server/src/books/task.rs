@@ -29,6 +29,8 @@ pub struct Rhythm {
     /// Before the next try when Folio is away. Doubled each time.
     pub rest: Duration,
     pub longest_rest: Duration,
+    /// How long a book may wait for its files before a person hears of it.
+    pub patience: Duration,
     /// Between two readings of the notes.
     pub notes: Duration,
 }
@@ -41,6 +43,7 @@ impl Default for Rhythm {
             quiet: minutes(15),
             rest: minutes(2),
             longest_rest: minutes(60),
+            patience: minutes(24 * 60),
             notes: minutes(5),
         }
     }
@@ -85,6 +88,8 @@ pub async fn run(state: Arc<KbHandles>, rhythm: Rhythm) {
 pub struct Keeper {
     rhythm: Rhythm,
     books: HashMap<String, Memory>,
+    /// Since when the files of a book cannot be trusted.
+    waiting: HashMap<String, Instant>,
 }
 
 /// One book whose files are not those of its last send.
@@ -96,9 +101,6 @@ struct Memory {
     rest: Option<(Instant, Duration)>,
     /// A person must act: with these files and this token it failed for good.
     refused: Option<Token>,
-    /// The trouble is in the ledger. Once it is gone from there, somebody
-    /// ticked the book again, and that is a wish to try now.
-    told: bool,
 }
 
 /// The token file as it was: a new token is a reason to try again.
@@ -112,6 +114,7 @@ impl Keeper {
         Self {
             rhythm,
             books: HashMap::new(),
+            waiting: HashMap::new(),
         }
     }
 
@@ -119,8 +122,9 @@ impl Keeper {
     pub async fn tick(&mut self, state: &KbHandles, now: Instant) {
         let mut kept = state.books.all();
         kept.retain(|book| book.keep);
-        self.books
-            .retain(|key, _| kept.iter().any(|book| book.key == *key));
+        let is_kept = |key: &String| kept.iter().any(|book| book.key == *key);
+        self.books.retain(|key, _| is_kept(key));
+        self.waiting.retain(|key, _| is_kept(key));
         let mut library = None;
         for book in kept {
             self.look(state, &book, &mut library, now).await;
@@ -135,13 +139,17 @@ impl Keeper {
         now: Instant,
     ) {
         let (job, stamp) = match open(state, book).await {
-            Ok((job, Some(stamp))) => (job, stamp),
-            Ok((_, None)) => return,
+            Ok((job, Ok(stamp))) => (job, stamp),
+            Ok((_, Err(why))) => {
+                self.wait(state, book, &why, now).await;
+                return;
+            }
             Err(e) => {
                 tracing::warn!(title = %book.title, error = %e, "ebook: cannot look at the files");
                 return;
             }
         };
+        self.waiting.remove(&book.key);
         if stamp == book.stamp {
             self.books.remove(&book.key);
             if book.problem.is_some() {
@@ -158,8 +166,10 @@ impl Keeper {
                 }
             })
             .or_insert_with(|| Memory::new(stamp.clone(), now));
-        if memory.told && book.problem.is_none() {
-            (memory.rest, memory.refused, memory.told) = (None, None, false);
+        // What went wrong is always in the ledger too. Once it is gone from
+        // there, somebody ticked the book again: a wish to try now.
+        if book.problem.is_none() {
+            (memory.rest, memory.refused) = (None, None);
         }
         let resting = memory.rest.is_some_and(|(until, _)| now < until);
         if resting || now.duration_since(memory.since) < self.rhythm.quiet {
@@ -177,18 +187,37 @@ impl Keeper {
             Ok(()) => {
                 self.books.remove(&book.key);
             }
-            Err(e) if passes(e.kind) => {
-                let length = memory.rest.map_or(self.rhythm.rest, |(_, last)| {
-                    (last * 2).min(self.rhythm.longest_rest)
-                });
-                memory.rest = Some((now + length, length));
-                memory.told = trouble(state, book, e.detail, false).await;
-            }
             Err(e) => {
-                memory.refused = Some(token);
-                memory.told = trouble(state, book, e.detail, true).await;
+                let person = !passes(e.kind);
+                if person {
+                    memory.refused = Some(token);
+                } else {
+                    let length = memory.rest.map_or(self.rhythm.rest, |(_, last)| {
+                        (last * 2).min(self.rhythm.longest_rest)
+                    });
+                    memory.rest = Some((now + length, length));
+                }
+                // Not written, so nobody can see it: it starts from anew.
+                if !trouble(state, book, e.detail, person).await {
+                    self.books.remove(&book.key);
+                }
             }
         }
+    }
+
+    /// The files cannot be trusted now. That passes by itself, as a rule.
+    async fn wait(&mut self, state: &KbHandles, book: &SentBook, why: &str, now: Instant) {
+        let since = *self.waiting.entry(book.key.clone()).or_insert(now);
+        if now.duration_since(since) <= self.rhythm.patience {
+            return;
+        }
+        // What was wrong before is no longer in the ledger after this.
+        self.books.remove(&book.key);
+        let text = format!(
+            "It has not been kept up to date for more than a day: {why}. It goes on by itself \
+             once that is over."
+        );
+        trouble(state, book, text, true).await;
     }
 }
 
@@ -199,7 +228,6 @@ impl Memory {
             since,
             rest: None,
             refused: None,
-            told: false,
         }
     }
 }
@@ -209,14 +237,14 @@ fn passes(kind: BookErrorKind) -> bool {
     matches!(kind, BookErrorKind::FolioAway | BookErrorKind::Internal)
 }
 
-/// The book's input and its stamp, none while its files cannot be trusted. A
+/// The book's input and its stamp, or why its files cannot be trusted now. A
 /// source that is gone or refused has a stamp too, so it gets the same quiet
 /// time before anybody hears of it: a list may be half rewritten, a folder
 /// half moved.
 async fn open(
     state: &KbHandles,
     book: &SentBook,
-) -> Result<(Result<Job, BookError>, Option<String>), BookError> {
+) -> Result<(Result<Job, BookError>, Result<String, String>), BookError> {
     match Job::open(state, &book.source).await {
         Ok(job) => {
             let (job, stamp) = job.look(book.pictures.clone()).await?;
@@ -225,7 +253,7 @@ async fn open(
         Err(e) if passes(e.kind) => Err(e),
         Err(e) => {
             let stamp = format!("none: {}", e.detail);
-            Ok((Err(e), Some(stamp)))
+            Ok((Err(e), Ok(stamp)))
         }
     }
 }
@@ -279,7 +307,8 @@ async fn renew(
         return Err(BookError::new(
             BookErrorKind::Conflict,
             "It is another book now: it was moved, or the `id` in its ebook.toml changed. \
-             Send it once by hand; the copy in Folio stays as it is.",
+             Send it once by hand; the copy in Folio stays as it is. If this one is then \
+             still kept up to date, untick it, or let kb forget it.",
         ));
     }
     if made.book.digest == book.digest {
