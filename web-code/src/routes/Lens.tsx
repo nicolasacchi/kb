@@ -9,6 +9,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate, useParams } from "react-router";
 import CodeView, { type GotoSel } from "../components/CodeView";
+import FileState from "../components/FileState";
 import GroupRail from "../components/lens/GroupRail";
 import type { GroupSelection } from "../components/lens/GroupRail";
 import RefRow, { refTier } from "../components/lens/RefRow";
@@ -29,13 +30,10 @@ import "../styles/doclens.css";
 function LensCodeView({ repo, path, gotoSel }: { repo: string; path: string; gotoSel: GotoSel | null }) {
   const file = useFile(repo, path, undefined);
   if (file.isLoading) return <StateCard size="inline" kind="loading" title="Loading…" />;
-  if (file.error) {
-    return <div className="kbc-reader__hint kbc-reader__hint--error">{(file.error as Error).message}</div>;
-  }
+  const retry = () => void file.refetch();
+  if (file.error) return <FileState repo={repo} path={path} error={file.error} onRetry={retry} />;
   if (!file.data) return null;
-  if (file.data.encoding !== "utf8") {
-    return <div className="kbc-reader__hint">Binary file — preview not supported</div>;
-  }
+  if (file.data.encoding !== "utf8") return <FileState repo={repo} path={path} onRetry={retry} />;
   // Read-only, deliberately thin: no `vim` callbacks (every buffer action
   // key is inert), no annotation/outline/history chrome — "the lens is an
   // index, not a reader" (the base plan's own words).

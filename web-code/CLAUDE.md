@@ -464,6 +464,18 @@ be before, which is what makes a double-click reset exactly reproducible. A
 human drag marks the desk dirty; a preset never silently overrides a dirty
 desk.
 
+**A narrow window shows one side at a time, and saves none of it**
+(`desk/room.ts`). Below 1180 px the rail gives way to the code, below 960 px
+the dock does too; opening one puts the other away. That is a view of the
+desk, not a change to it: `DeskState` keeps what was saved, and a wide window
+brings it back. So never read `regions.dock.collapsed` or
+`regions.rail.collapsed` to learn what is on screen; ask
+`desk.isCollapsed(region)`, and open or close with `showRegion` /
+`hideRegion`. A side dragged to nothing is hidden and keeps its width. The
+rail keeps its room while a file loads and gives it back only once there is
+nothing to inspect (`railUnavailable`). The desk's own controls (save the
+workspace, the layout menu) stand in the drawer's strip, never over it.
+
 Two e2e goldens gate any shell change (`e2e/desk-landmarks.spec.ts`,
 `e2e/desk-viewport.spec.ts`): the **landmark golden** (region identity,
 order and `data-region` addressing are identical across every center mode —
@@ -2272,9 +2284,10 @@ fetched 3 s or more after it, and then frozen (`freezeTouches`), so a later
 session can never relabel it. A touch on the file already open is seen as it
 lands. A single frame naming more than 20 paths is a checkout, rebase or mass
 rewrite: it is never marked per path, and the tree shows one muted line for two
-minutes (an ordinary touch replaces it sooner). The `repo.head_moved` banner is
+minutes (an ordinary touch replaces it sooner). The lane's lines stand under the
+tree's list, so they never push its rows. The `repo.head_moved` banner is
 separate and appears only if HEAD actually moved. Row text for assistive tech is
-a visually hidden span (`PresenceGlyph`), since tree rows carry no role.
+a visually hidden span (`PresenceGlyph`): a `treeitem` is named by its text.
 
 Polling exception (#23-style): kb has no event that reaches this daemon, so
 `usePresence` carries a finite `staleTime`, a 10 s `refetchInterval`, no
