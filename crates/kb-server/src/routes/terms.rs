@@ -879,6 +879,7 @@ pub async fn list(
                         dropped_rows = Some(dropped as u64);
                     }
                     facts = Some(cap_facts(&items, cap));
+                    crate::terminal::open_terms::note_items(&state, &items, &row_facts, now_unix);
                     refresh_directory(&state, &data, now_unix);
                     enrich_terms(&state, &mut items, now_unix);
                     attach_session_hints(&state, &mut items, now_unix).await;
@@ -1880,8 +1881,19 @@ pub async fn kill(
             chrono::Utc::now().timestamp(),
         );
         row.by = Some(kb_core::terminal_pause::wire::TermEndedBy::Operator);
-        if let Err(e) = crate::terminal::pause::append(&state, row).await {
-            tracing::warn!(error = %e, term = %id, "pause ledger remove row not written");
+        match crate::terminal::pause::append(&state, row).await {
+            Err(e) => {
+                tracing::warn!(error = %e, term = %id, "pause ledger remove row not written");
+            }
+            // Only the ledger knew it (a restart of the machine took its
+            // holder): the row was all there was to remove, and it is gone.
+            Ok(_) if matches!(reply, RunnerReply::Err { .. }) => {
+                crate::terminal::events::emit_row_changed(&state, &id);
+                return relay(RunnerReply::Ok {
+                    data: serde_json::json!({}),
+                });
+            }
+            Ok(_) => {}
         }
     }
     if reap_only {

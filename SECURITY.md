@@ -11,8 +11,11 @@ no long-term-support branch; upgrade to the latest tag to pick up a fix.
 
 A fix is released as a new `v*` tag within 72 hours of landing on `main`
 (the cadence is recorded in [packaging/README.md](packaging/README.md)).
-Release tarballs and container images carry build-provenance attestations;
-see [Verifying a release](docs/packaging.md#verifying-a-release).
+Release tarballs and container images carry build-provenance attestations.
+Check the signing workflow and the tag, not only the repository: see
+[Verifying a release](docs/packaging.md#verifying-a-release). The release job
+that signs and publishes compiles nothing, and the jobs that compile hold no
+write token.
 
 ## Reporting a vulnerability
 

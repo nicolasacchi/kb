@@ -15,9 +15,8 @@
 # (docker leg). Provenance/attestation checks are install.sh's and unchanged.
 #
 # WHY `workflow_run` AND NOT a release-published trigger: the release is
-# created by release.yml with the default GITHUB_TOKEN, and events created with
-# that token never start other workflows. It is also created BEFORE the
-# per-target tarballs are uploaded, so such a trigger would race the assets.
+# published by release.yml with the default GITHUB_TOKEN, and events created
+# with that token never start other workflows.
 # `workflow_run` fires when release.yml has finished (tarballs, images and the
 # channels-exist probe done). It only runs from the default branch's copy of
 # this file, so the first release after merging is the first automatic run;

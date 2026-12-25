@@ -1,17 +1,20 @@
-# syntax=docker/dockerfile:1.7
-#
 # REFERENCE image for kb-lip + rust-analyzer (design-lip.md's "can also live
 # in a different docker image; the end user must not have to look
 # elsewhere"). Mirrors Dockerfile.ruby's shape — see that file's own
 # top-of-file comment for the full rationale. As with Dockerfile.ruby:
 # NOTHING in CI builds this file (see justfile — no `ci-*` recipe references
-# it), so it is not covered by the pinned-digest discipline the root
-# Dockerfile documents. An operator adopting this for real should apply the
-# same digest-pinning to both FROM lines below before running it unattended,
-# and should re-check `RUST_ANALYZER_VERSION` below against
-# https://github.com/rust-lang/rust-analyzer/releases (date-tagged
-# releases; the value here was current when this file was written and WILL
-# go stale).
+# it).
+#
+# Pinned: both base images by the digests the root Dockerfile uses, and
+# rust-analyzer by version and sha256. Re-check `RUST_ANALYZER_VERSION` below
+# against https://github.com/rust-lang/rust-analyzer/releases (date-tagged
+# releases; the value here was current when this file was written and WILL go
+# stale) and change the sha256 with it.
+#
+# For another version print the value, compare it with the digest the release
+# page shows for the file, and write it into RUST_ANALYZER_SHA256 below:
+#
+#   curl -fsSL https://github.com/rust-lang/rust-analyzer/releases/download/2026-08-24/rust-analyzer-x86_64-unknown-linux-gnu.gz | sha256sum
 #
 # Build (from the repo root, so the builder stage can see the whole
 # workspace — kb-lip is a Cargo workspace member, so `cargo build -p kb-lip`
@@ -21,21 +24,20 @@
 #   docker build -f Dockerfile.rust -t kb-lip-rust .
 #
 # Run (mount the target Rust repo read-only, point workspace_root at the
-# in-container mount path, publish the lip/1 port to loopback only — see
-# providers/README.md for the "how do I know it's actually protected"
-# discussion):
+# in-container mount path, publish the lip/1 port to the host's loopback only;
+# Dockerfile.ruby says what `--listen` opens and when to add `--user`):
 #
 #   docker run --rm \
 #     -v /path/to/my-rust-app:/workspace:ro \
 #     -p 127.0.0.1:4845:4845 \
-#     kb-lip-rust
+#     kb-lip-rust --listen 0.0.0.0
 #
 # The container's own providers/rust-analyzer.toml (baked in below,
 # workspace_root rewritten to /workspace) is the config ENTRYPOINT runs
 # with — override by bind-mounting a different config over /app/config.toml.
 
 # --- Builder: compile kb-lip -------------------------------------------
-FROM rust:1.96-trixie AS builder
+FROM rust:1.96-trixie@sha256:1f0dbad1df66647807e6952d1db85d0b2bda7606cb2139d82517e4f009967376 AS builder
 
 WORKDIR /build
 COPY . .
@@ -52,15 +54,20 @@ RUN cargo build --release -p kb-lip
 # right call on a real dev box that already has rustup; inside a
 # single-purpose container it would mean shipping the entire rustup+cargo
 # toolchain for nothing.
-FROM debian:trixie-slim AS runtime
+FROM debian:trixie-slim@sha256:3a39a0592364683e6bab97937b72cad5a8fa6dcbbee90edb3bb48c7f8e94f258 AS runtime
 
-ARG RUST_ANALYZER_VERSION=2026-08-25
+ARG RUST_ANALYZER_VERSION=2026-08-24
+ARG RUST_ANALYZER_SHA256="c4d409690b98d84ce98174829362a59214825d72304fe2504f4b906a116b51fe"
+RUN test -n "$RUST_ANALYZER_SHA256" \
+    || { echo "RUST_ANALYZER_SHA256 is empty: the top of this file says how to get the value"; exit 1; }
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates \
         curl \
+    && useradd --create-home --uid 1000 lsp \
     && curl -fsSL -o /tmp/rust-analyzer.gz \
         "https://github.com/rust-lang/rust-analyzer/releases/download/${RUST_ANALYZER_VERSION}/rust-analyzer-x86_64-unknown-linux-gnu.gz" \
+    && echo "${RUST_ANALYZER_SHA256}  /tmp/rust-analyzer.gz" | sha256sum -c - \
     && gunzip -c /tmp/rust-analyzer.gz > /usr/local/bin/rust-analyzer \
     && chmod +x /usr/local/bin/rust-analyzer \
     && rm -f /tmp/rust-analyzer.gz \
@@ -76,6 +83,9 @@ COPY providers/rust-analyzer.toml /app/config.toml
 # to the container's expected mount point, /workspace, so the shipped
 # default just works against `docker run -v <repo>:/workspace:ro`.
 RUN sed -i 's|^workspace_root = .*|workspace_root = "/workspace"|' /app/config.toml
+
+# The language server runs code from the mounted repo: never as root.
+USER 1000
 
 EXPOSE 4845
 

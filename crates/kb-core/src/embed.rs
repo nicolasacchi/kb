@@ -32,6 +32,8 @@
 //! (`index.embedding` event before `index.file`) so the TUI / SPA show
 //! granular state during the long pass.
 
+#[cfg(feature = "local-embedder")]
+use crate::embed_digests::{self, PinnedModel};
 use crate::{Error, Result};
 // fastembed / ONNX Runtime is compiled in ONLY under the `local-embedder`
 // feature, which only `kb-embedder` enables. The daemon, CLI and TUI build
@@ -276,6 +278,100 @@ fn build_text_init_options(
     Ok(opts)
 }
 
+/// What fastembed opens beside a model file, for every text model.
+#[cfg(feature = "local-embedder")]
+const TOKENIZER_FILES: [&str; 4] = [
+    "tokenizer.json",
+    "config.json",
+    "special_tokens_map.json",
+    "tokenizer_config.json",
+];
+
+/// Every file fastembed opens for a model, as paths inside its repository.
+#[cfg(feature = "local-embedder")]
+fn files_to_open<'a>(model_file: &'a str, additional: &'a [String]) -> Vec<&'a str> {
+    std::iter::once(model_file)
+        .chain(additional.iter().map(String::as_str))
+        .chain(TOKENIZER_FILES)
+        .collect()
+}
+
+/// Fetch a model's files and compare them with the committed table, before
+/// fastembed hands the first one to ONNX Runtime. A model without an entry
+/// loads as it always did, with a warning: fastembed downloads it.
+#[cfg(feature = "local-embedder")]
+fn check_model_files(name: &str, repo: &str, files: &[&str], cache_dir: &Path) -> Result<()> {
+    let Some(pinned) = embed_digests::pinned(name) else {
+        tracing::warn!("{}", embed_digests::unverified_note(name));
+        return Ok(());
+    };
+    if pinned.repo != repo {
+        return Err(Error::Storage(format!(
+            "refusing to load {name}: its committed sha256 values are for {}, but this build \
+             loads {repo}. This build of kb is inconsistent, please report it",
+            pinned.repo
+        )));
+    }
+    // fastembed's own rule: HF_HOME wins over the directory it is given.
+    match std::env::var("HF_HOME") {
+        Ok(home) => fetch_and_verify(pinned, files, Path::new(&home)),
+        Err(_) => fetch_and_verify(pinned, files, cache_dir),
+    }
+}
+
+/// Files that are already in the cache are compared as they are, whatever
+/// revision they came from. If one is missing, all are taken from the pinned
+/// revision, and only after they matched does the cache's `main`, the one
+/// reference fastembed follows, point there.
+#[cfg(feature = "local-embedder")]
+fn fetch_and_verify(pinned: &PinnedModel, files: &[&str], root: &Path) -> Result<()> {
+    use hf_hub::api::sync::{ApiBuilder, ApiError};
+    use hf_hub::{Cache, Repo, RepoType};
+
+    let main = Repo::model(pinned.repo.clone());
+    let folder = root.join(main.folder_name());
+    let cached = Cache::new(root.to_path_buf()).repo(main);
+    let on_disk = |paths: Vec<PathBuf>| files.iter().copied().zip(paths).collect::<Vec<_>>();
+
+    let present: Option<Vec<PathBuf>> = files.iter().map(|file| cached.get(file)).collect();
+    if let Some(paths) = present {
+        return embed_digests::verify(pinned, &folder, &on_disk(paths));
+    }
+
+    let failed = |e: ApiError| {
+        Error::Storage(format!(
+            "download {} at revision {}: {e}",
+            pinned.repo, pinned.revision
+        ))
+    };
+    let mut api = ApiBuilder::new().with_cache_dir(root.to_path_buf());
+    if let Ok(endpoint) = std::env::var("HF_ENDPOINT") {
+        api = api.with_endpoint(endpoint);
+    }
+    let wanted = Repo::with_revision(
+        pinned.repo.clone(),
+        RepoType::Model,
+        pinned.revision.clone(),
+    );
+    let source = api.build().map_err(failed)?.repo(wanted);
+    let mut paths = Vec::with_capacity(files.len());
+    for file in files {
+        paths.push(source.get(file).map_err(failed)?);
+    }
+    embed_digests::verify(pinned, &folder, &on_disk(paths))?;
+
+    cached.create_ref(&pinned.revision)?;
+    // Were a file not reachable through `main` now, fastembed would download
+    // it again, and that copy nobody would have compared.
+    if files.iter().any(|file| cached.get(file).is_none()) {
+        return Err(Error::Storage(format!(
+            "refusing to load {}: the download source did not answer with revision {}",
+            pinned.name, pinned.revision
+        )));
+    }
+    Ok(())
+}
+
 /// Wrapper around `fastembed::TextEmbedding`. Constructed once per kb at
 /// daemon startup; held inside `Arc<Mutex<Embedder>>` so the indexer (one
 /// task per kb) and the search route (per-request) can serialise access.
@@ -338,6 +434,15 @@ impl Embedder {
     #[cfg(feature = "local-embedder")]
     pub fn with_info(info: &'static ModelInfo, cache_dir: PathBuf) -> Result<Self> {
         std::fs::create_dir_all(&cache_dir)?;
+        let model = fastembed_model(info.name)?;
+        let upstream = TextEmbedding::get_model_info(&model)
+            .map_err(|e| Error::Storage(format!("fastembed model {}: {e}", info.name)))?;
+        check_model_files(
+            info.name,
+            &upstream.model_code,
+            &files_to_open(&upstream.model_file, &upstream.additional_files),
+            &cache_dir,
+        )?;
         let opts = build_text_init_options(info, cache_dir)?;
         let inner = TextEmbedding::try_new(opts)
             .map_err(|e| Error::Storage(format!("fastembed init {}: {e}", info.name)))?;
@@ -574,7 +679,15 @@ impl Reranker {
             ))
         })?;
         std::fs::create_dir_all(&cache_dir)?;
-        let opts = RerankInitOptions::new(fastembed_reranker(info.name)?).with_cache_dir(cache_dir);
+        let model = fastembed_reranker(info.name)?;
+        let upstream = TextRerank::get_model_info(&model);
+        check_model_files(
+            info.name,
+            &upstream.model_code,
+            &files_to_open(&upstream.model_file, &upstream.additional_files),
+            &cache_dir,
+        )?;
+        let opts = RerankInitOptions::new(model).with_cache_dir(cache_dir);
         let inner = TextRerank::try_new(opts)
             .map_err(|e| Error::Storage(format!("fastembed reranker init {}: {e}", info.name)))?;
         Ok(Self { inner, info })
@@ -845,6 +958,86 @@ mod tests {
                 "reranker {} unmapped",
                 r.name
             );
+        }
+    }
+
+    /// The table must cover what fastembed opens, or a model with an entry
+    /// would refuse to load for everybody.
+    #[cfg(feature = "local-embedder")]
+    #[test]
+    fn every_pinned_model_lists_the_files_fastembed_opens() {
+        let check = |name: &str, repo: &str, files: Vec<&str>| {
+            let Some(pinned) = embed_digests::pinned(name) else {
+                return;
+            };
+            assert_eq!(pinned.repo, repo, "{name}");
+            for file in files {
+                assert!(pinned.files.contains_key(file), "{name}: no {file}");
+            }
+        };
+        for m in SUPPORTED_MODELS {
+            let model = fastembed_model(m.name).unwrap();
+            let up = TextEmbedding::get_model_info(&model).unwrap();
+            check(
+                m.name,
+                &up.model_code,
+                files_to_open(&up.model_file, &up.additional_files),
+            );
+        }
+        for r in SUPPORTED_RERANKERS {
+            let up = TextRerank::get_model_info(&fastembed_reranker(r.name).unwrap());
+            check(
+                r.name,
+                &up.model_code,
+                files_to_open(&up.model_file, &up.additional_files),
+            );
+        }
+    }
+
+    /// A cache as hf-hub leaves it, with made-up files. Everything is there,
+    /// so neither case touches the network.
+    #[cfg(feature = "local-embedder")]
+    #[test]
+    fn a_cached_model_is_compared_with_the_table_before_it_is_loaded() {
+        use sha2::{Digest, Sha256};
+        let revision = "0123456789abcdef0123456789abcdef01234567";
+        let files = files_to_open("onnx/model.onnx", &[]);
+        let pinned = PinnedModel {
+            name: "made-up".into(),
+            repo: "nobody/made-up".into(),
+            revision: revision.into(),
+            files: files
+                .iter()
+                .map(|f| (f.to_string(), hex::encode(Sha256::digest(f.as_bytes()))))
+                .collect(),
+        };
+        let cache = |changed: Option<&str>| {
+            let root = tempfile::tempdir().unwrap();
+            let folder = root.path().join("models--nobody--made-up");
+            std::fs::create_dir_all(folder.join("refs")).unwrap();
+            std::fs::write(folder.join("refs/main"), revision).unwrap();
+            for file in &files {
+                let path = folder.join("snapshots").join(revision).join(file);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                let content = if changed == Some(*file) {
+                    "changed"
+                } else {
+                    *file
+                };
+                std::fs::write(path, content).unwrap();
+            }
+            root
+        };
+
+        let good = cache(None);
+        fetch_and_verify(&pinned, &files, good.path()).unwrap();
+        for file in &files {
+            let bad = cache(Some(file));
+            let err = fetch_and_verify(&pinned, &files, bad.path())
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("refusing to load made-up"), "{err}");
+            assert!(err.contains(file), "{file} is not in: {err}");
         }
     }
 

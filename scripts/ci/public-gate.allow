@@ -1,8 +1,11 @@
 # Blobs whose bytes can match a leak pattern by accident. One git pathspec per line.
+# A pull request is checked against the list of its base branch: merge a new
+# entry before the file that needs it.
 web/package-lock.json
 web-code/package-lock.json
 web-code/e2e/package-lock.json
 tests/e2e/package-lock.json
+crates/kb-term/tap/bun.lock
 Cargo.lock
 # Embedded base64 screenshots.
 docs/research/sessions-and-share-feature-tour.html

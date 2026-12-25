@@ -20,6 +20,8 @@ pub enum TermEndReason {
     OomKill,
     Signal,
     Failed,
+    // The machine restarted while the terminal was running.
+    HostRestart,
     Unknown,
 }
 
@@ -33,6 +35,7 @@ impl TermEndReason {
             Self::OomKill => "oom_kill",
             Self::Signal => "signal",
             Self::Failed => "failed",
+            Self::HostRestart => "host_restart",
             Self::Unknown => "unknown",
         }
     }
@@ -46,6 +49,7 @@ impl TermEndReason {
             "oom_kill" => Self::OomKill,
             "signal" => Self::Signal,
             "failed" => Self::Failed,
+            "host_restart" => Self::HostRestart,
             _ => Self::Unknown,
         }
     }
@@ -369,6 +373,7 @@ mod tests {
             TermEndReason::OomKill,
             TermEndReason::Signal,
             TermEndReason::Failed,
+            TermEndReason::HostRestart,
             TermEndReason::Unknown,
         ] {
             let s = serde_json::to_string(&r).unwrap();
@@ -405,6 +410,7 @@ mod tests {
         assert!(TermEndReason::PausedManual.is_pause());
         assert!(!TermEndReason::OomKill.is_pause());
         assert!(!TermEndReason::Exited.is_pause());
+        assert!(!TermEndReason::HostRestart.is_pause());
         assert!(!TermEndReason::Unknown.is_pause());
     }
 

@@ -25,7 +25,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use kb_core::terminal_pause::ledger::{Folded, Kind, Phase, Row, TermPauseLedger};
+use kb_core::terminal_pause::ledger::{Folded, Kind, Phase, Row, TermPauseLedger, TermRecord};
 use kb_core::terminal_pause::policy::{Monitor, Sample};
 use kb_core::terminal_pause::wire::{
     TermEndReason, TermEndedBy, TermMemoryFacts, TermMemoryState, TermResumeUnavailable,
@@ -103,6 +103,8 @@ pub(crate) struct PauseState {
     pub(crate) nothing_idle: std::sync::atomic::AtomicBool,
     /// The newest candidate list the tick computed (for `GET /terms/memory`).
     pub(crate) candidates: Mutex<Vec<kb_core::terminal_pause::wire::TermPauseCandidate>>,
+    /// The note of what runs, for a restart of the machine.
+    pub(crate) open: crate::terminal::open_terms::OpenState,
 }
 
 impl std::fmt::Debug for PauseState {
@@ -123,6 +125,7 @@ impl Default for PauseState {
             announced: Mutex::new(None),
             nothing_idle: std::sync::atomic::AtomicBool::new(false),
             candidates: Mutex::new(Vec::new()),
+            open: Default::default(),
         }
     }
 }
@@ -715,6 +718,7 @@ pub(crate) async fn begin_pause(
     planned.session_id = Some(live_row.session_id.clone());
     planned.renderer = item.renderer.clone();
     planned.started_unix = item.started_unix;
+    (planned.label, planned.pinned) = crate::terminal::open_terms::meta_of(&item);
     planned.idle_secs = idle_secs;
     planned.deadline_unix = Some(deadline_unix);
     trigger.stamp(&mut planned);
@@ -944,6 +948,7 @@ pub(crate) async fn do_resume(state: &Arc<KbHandles>, id: &str) -> Result<Resume
             let mut row = Row::new(Kind::Resume, id, now_unix());
             row.by = Some(TermEndedBy::Operator);
             append(state, row).await.map_err(ResumeFail::Ledger)?;
+            restore_meta(state, &rec).await;
             events::ended_forget(state, id);
             events::emit_created(state, id, &r.harness, 120, 40);
             events::emit_state(state, id, true, None, None, None);
@@ -975,6 +980,20 @@ pub(crate) async fn do_resume(state: &Arc<KbHandles>, id: &str) -> Result<Resume
             }
         }
         Err(other) => Err(ResumeFail::Runner(other)),
+    }
+}
+
+/// Write the label and the pin back: they are options of the holder that went.
+/// Best effort, the terminal runs either way.
+async fn restore_meta(state: &Arc<KbHandles>, rec: &TermRecord) {
+    let label = rec.label.clone().filter(|l| !l.is_empty());
+    let pinned = rec.pinned.filter(|&p| p);
+    if label.is_none() && pinned.is_none() {
+        return;
+    }
+    let id = rec.term.clone();
+    if let Err(e) = run(state, &RunnerRequest::SetMeta { id, label, pinned }).await {
+        tracing::debug!(term = %rec.term, error = ?e, "label and pin were not written back");
     }
 }
 
