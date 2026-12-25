@@ -52,6 +52,7 @@ use crate::terminal::launch_guard::{
     runner_predates_renderer, Outcome,
 };
 use crate::terminal::runner_client::{RunnerError, UnixRunner};
+use crate::terminal::when_done::starts_no_turn;
 use crate::terminal::wire::{ExistsData, Harness, Renderer, RunnerReply, RunnerRequest};
 use axum::Extension;
 
@@ -215,6 +216,15 @@ pub(crate) struct TermItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub(crate) grid_browser: Option<GridBrowser>,
+    // How many messages are marked "send when done" for it, whatever became of
+    // them; absent for none. What they say is on `GET /api/term-prompts`.
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub(crate) when_done: Option<u32>,
     // A newer runner's fields stay additive-readable on the wire but are
     // not part of the generated type.
     #[serde(flatten)]
@@ -554,14 +564,17 @@ const SPA_VIEWER: &str = "spa";
 /// error of its own — if the open fails (e.g. no session), the input
 /// call's own error is the honest one to surface.
 async fn ensure_spa_viewer(state: &Arc<KbHandles>, id: &str) {
-    let _ = call(
-        state,
-        &RunnerRequest::ViewerOpen {
-            id: id.to_string(),
-            viewer: SPA_VIEWER.to_string(),
-        },
-    )
-    .await;
+    let _ = spa_viewer_opens(state, id).await;
+}
+
+/// [`ensure_spa_viewer`] for a writer that must not start on a terminal it
+/// cannot reach: whether the client is open.
+pub(crate) async fn spa_viewer_opens(state: &Arc<KbHandles>, id: &str) -> bool {
+    let req = RunnerRequest::ViewerOpen {
+        id: id.to_string(),
+        viewer: SPA_VIEWER.to_string(),
+    };
+    matches!(call(state, &req).await, Ok(RunnerReply::Ok { .. }))
 }
 
 /// T18 — the optional drive `viewer` of a request body, validated against
@@ -606,11 +619,18 @@ async fn notify_typed(state: &Arc<KbHandles>, id: &str, viewer: Option<&str>, re
 
 /// DRAFTQ: the human composer's paste, Enter and keys are operator input
 /// (the daemon's own dispatch never goes through these routes).
-fn stamp_operator_input(state: &Arc<KbHandles>, id: &str) {
-    state
-        .terminals
-        .operator_input
-        .stamp(id, chrono::Utc::now().timestamp());
+fn stamp_operator_input(state: &KbHandles, id: &str, req: &RunnerRequest) {
+    use crate::terminal::operator_input::{note, Typed};
+    let what = match req {
+        RunnerRequest::Paste { .. } => Typed::Text,
+        RunnerRequest::Enter { .. } => Typed::Enter,
+        RunnerRequest::Keys {
+            input: crate::terminal::wire::KeyInput::Named { named },
+            ..
+        } => Typed::of_keys(named),
+        _ => Typed::Nothing,
+    };
+    note(state, id, what);
 }
 
 /// DRAFTQ: the ONE call for the composer's paste, Enter and keys: the
@@ -624,7 +644,7 @@ async fn call_operator_input(
 ) -> Result<RunnerReply, Response<Body>> {
     let reply = call(state, req).await?;
     if matches!(reply, RunnerReply::Ok { .. }) {
-        stamp_operator_input(state, id);
+        stamp_operator_input(state, id, req);
     }
     Ok(reply)
 }
@@ -691,6 +711,7 @@ fn enrich_terms(state: &KbHandles, items: &mut [TermItem], now_unix: i64) {
         item.grid_browser = (item.grid_owner.as_deref() == Some(WEB_GRID_OWNER))
             .then(|| state.terminals.grid_browsers.holder(&item.id, now))
             .flatten();
+        item.when_done = Some(state.terminals.when_done.marks_of(&item.id)).filter(|n| *n > 0);
     }
 }
 
@@ -1256,32 +1277,107 @@ struct PasteBody {
 const LINE_HELD: Duration =
     Duration::from_secs(crate::dispatch_delivery::OPERATOR_QUIET_SECS as u64);
 
-/// Why a text must not go into terminal `id` unseen, as the refusal: whether
-/// its session asks something is not known, it does ask, or a text may stand in
-/// its input line, to which this one would be added.
-fn not_free(state: &KbHandles, id: &str) -> Option<Response<Body>> {
+/// Why a text must not go into a terminal nobody looks at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NotFree {
+    /// Whether its session asks something is not known.
+    Unbound,
+    /// It asks something.
+    Blocked,
+    /// A text may stand in its input line, to which this one would be added.
+    JustTyped,
+}
+
+/// Whether terminal `id` takes a text unseen now; `None` when it does.
+pub(crate) fn why_not_free(state: &KbHandles, id: &str) -> Option<NotFree> {
     let term_gate = state
         .live_registry
         .term_gate(id, chrono::Utc::now().timestamp());
     if term_gate.bound.is_none() {
-        return Some(not_sent(
+        Some(NotFree::Unbound)
+    } else if term_gate.blocked {
+        Some(NotFree::Blocked)
+    } else if state.terminals.operator_input.may_hold_text(id, LINE_HELD) {
+        Some(NotFree::JustTyped)
+    } else {
+        None
+    }
+}
+
+/// [`why_not_free`] as the refusal.
+fn not_free(state: &KbHandles, id: &str) -> Option<Response<Body>> {
+    let (urn, detail) = match why_not_free(state, id)? {
+        NotFree::Unbound => (
             crate::terminal::gate::ERR_TERM_UNBOUND,
             "no session is bound to this terminal: nothing was written",
-        ));
-    }
-    if term_gate.blocked {
-        return Some(not_sent(
+        ),
+        NotFree::Blocked => (
             crate::terminal::gate::ERR_TERM_BLOCKED,
             "the bound session is blocked: nothing was written",
-        ));
-    }
-    if state.terminals.operator_input.may_hold_text(id, LINE_HELD) {
-        return Some(not_sent(
+        ),
+        NotFree::JustTyped => (
             crate::terminal::gate::ERR_TERM_JUST_TYPED,
             "somebody just typed in the terminal: nothing was written",
-        ));
+        ),
+    };
+    Some(not_sent(urn, detail))
+}
+
+/// What came of a text the daemon wrote by itself ([`send_unseen`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unseen {
+    /// The text and its Enter went.
+    Sent,
+    /// The text stands in the input line; its Enter was refused.
+    Written,
+    /// No clear answer: it may have been sent, or stand in the input line.
+    Unsure,
+    /// The runner refused the text, so nothing was written. `gone`: it does not
+    /// know the terminal any more.
+    Refused { gone: bool },
+}
+
+/// The paste and the Enter of a `paste` with `enter` and `if_free`, for the
+/// daemon's own sending ([`crate::terminal::when_done`]). The caller has waited
+/// for `turn`, opened the hidden client and asked [`why_not_free`].
+pub(crate) async fn send_unseen(
+    state: &Arc<KbHandles>,
+    id: &str,
+    text: String,
+    turn: tokio::sync::OwnedMutexGuard<()>,
+) -> Unseen {
+    let how = EnterHow {
+        if_free: true,
+        command: text.starts_with('/'),
+        no_turn: starts_no_turn(state, id, &text),
+    };
+    let req = RunnerRequest::Paste {
+        id: id.to_string(),
+        viewer: SPA_VIEWER.to_string(),
+        text,
+    };
+    let pasted = call_operator_input(state, id, &req).await;
+    drop(turn);
+    let data = match pasted {
+        Err(_) => return Unseen::Unsure,
+        Ok(RunnerReply::Err { code, message }) => {
+            // A refusal comes before anything is written; a failure on the
+            // host may come after.
+            if !runner_err_parts(&code, &message).0.is_client_error() {
+                return Unseen::Unsure;
+            }
+            return Unseen::Refused {
+                gone: matches!(code.as_str(), "not-found" | "no-session"),
+            };
+        }
+        Ok(RunnerReply::Ok { data }) => data,
+    };
+    let reply = paste_then_enter(state, id, data, how).await;
+    match reply.enter_error {
+        None => Unseen::Sent,
+        Some(e) if e.status == StatusCode::CONFLICT.as_u16() => Unseen::Written,
+        Some(_) => Unseen::Unsure,
     }
-    None
 }
 
 /// The answer to a paste that asked for Enter: the runner's paste data
@@ -1343,7 +1439,11 @@ pub async fn paste(
             return refusal;
         }
     }
-    let command = parsed.text.starts_with('/');
+    let how = EnterHow {
+        if_free: parsed.if_free,
+        command: parsed.text.starts_with('/'),
+        no_turn: starts_no_turn(&state, &id, &parsed.text),
+    };
     let req = RunnerRequest::Paste {
         id: id.clone(),
         viewer: SPA_VIEWER.to_string(),
@@ -1357,10 +1457,6 @@ pub async fn paste(
             notify_typed(&state, &id, typed_by.as_deref(), &reply).await;
             match reply {
                 RunnerReply::Ok { data } if parsed.enter => {
-                    let how = EnterHow {
-                        if_free: parsed.if_free,
-                        command,
-                    };
                     let reply = paste_then_enter(&state, &id, data, how).await;
                     no_store(axum::Json(reply).into_response())
                 }
@@ -1376,6 +1472,8 @@ struct EnterHow {
     if_free: bool,
     /// The text is a `/` command.
     command: bool,
+    /// One that no turn follows.
+    no_turn: bool,
 }
 
 /// The Enter half of a paste-with-enter: the same gates as `POST …/enter`
@@ -1441,6 +1539,15 @@ async fn paste_then_enter(
     match reply {
         Ok(RunnerReply::Ok { .. }) => {
             state.terminals.operator_input.entered(id, began);
+            if let Some(svc) = state.dispatch_start.current() {
+                svc.line_entered(id);
+            }
+            // Its turn begins before any beat says so: a message that waits
+            // for the end of a turn must not follow right behind it.
+            let now = chrono::Utc::now().timestamp();
+            if let Some(sid) = state.live_registry.term_gate(id, now).bound {
+                state.terminals.when_done.sending_into(&sid, how.no_turn);
+            }
             PasteEnterReply {
                 paste: paste.clone(),
                 entered: true,
@@ -2535,6 +2642,27 @@ mod tests {
         assert_eq!(rig.say("and use the CI").await.0, StatusCode::OK);
         assert_eq!(rig.press("Down", None).await.0, StatusCode::OK);
         rig.keeps_out("term-just-typed").await;
+    }
+
+    /// A text without its Enter stands in the input line, also when it did not
+    /// come from the keyboard of a browser.
+    #[tokio::test]
+    async fn what_the_composer_leaves_in_the_line_is_known() {
+        let rig = rig().await;
+        works(&rig.state, chrono::Utc::now().timestamp());
+        let typed = &rig.state.terminals.operator_input;
+        assert_eq!(rig.say("start it in parallel").await.0, StatusCode::OK);
+        assert!(!typed.holds_line("abcd1234"), "its Enter went too");
+        assert_eq!(rig.press("Down", None).await.0, StatusCode::OK);
+        assert!(!typed.holds_line("abcd1234"));
+        assert_eq!(rig.press("Slash", None).await.0, StatusCode::OK);
+        assert!(typed.holds_line("abcd1234"));
+        assert_eq!(rig.press("Enter", None).await.0, StatusCode::OK);
+        assert!(!typed.holds_line("abcd1234"));
+        // Of a dialog, the key that answers it is not text.
+        reports(&rig.state, "claude", chrono::Utc::now().timestamp());
+        assert_eq!(rig.press("1", None).await.0, StatusCode::OK);
+        assert!(!typed.holds_line("abcd1234"));
     }
 
     /// The runner gives no Enter to a screen that keeps moving, and the text

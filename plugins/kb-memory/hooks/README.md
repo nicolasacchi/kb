@@ -848,7 +848,8 @@ merged code (names and shapes only; none of it has been confirmed on a real omp
   `KB_BEAT_CONTENT`, `KB_BEAT_PATHS`, `KB_BEAT_BACKGROUND` and `KB_BEAT_STATUS`.
   `detail.background` on omp is the extension's own in-flight SUBAGENT count
   (`SubagentTracker` in `kb-omp.ts`: a subagent is in flight from its first event
-  to its own `session_stop`/`session_shutdown`; the main agent writes the number on
+  to the `agent_end` of its run without `willContinue`, or its own
+  `session_stop`/`session_shutdown`; the main agent writes the number on
   `turn_end` as `background_agents`, `kb-beat.sh` turns a positive integer into
   `{agent: N}` capped at 99; zero sends no count; `background_known: true` (strict boolean, omp `turn_end` only) rides beside it whenever the count is trustworthy, 0 included, so a known zero differs from unknown; BPH-S4, pinned
   by `test-omp-beats.sh` and `test-beat.sh`). The shell and other buckets stay Claude
@@ -1115,7 +1116,7 @@ the wiring here is one in-repo module plus an installer:
   | omp event | ≈ Claude Code hook | What runs |
   |---|---|---|
   | `before_agent_start` (`event.prompt`) | `UserPromptSubmit` | once-per-session `kb-wake.sh` (protocol + recent-memories index + distill-pending surface-and-consume) + per-prompt `kb-recall.sh`; both outputs' `hookSpecificOutput.additionalContext` are joined and injected as a hidden custom message (`customType: "kb-memory-context"`, `display: false`) |
-  | `session_stop` | `Stop` | `kb-capture-omp.sh` on the session JSONL named by `.session_file` / `ctx.sessionManager.getSessionFile()` (started; awaited only when headless), beside `kb-distill-nudge-omp.sh` (its stdout surfaces via `ctx.ui.notify`), plus a `kb-beat.sh omp turn_end` and a `kb-beat.sh omp status` (see "Status line tee (claude)") |
+  | `session_stop` | `Stop` | `kb-capture-omp.sh` on the session JSONL named by `.session_file` / `ctx.sessionManager.getSessionFile()` (started; awaited only when headless), beside `kb-distill-nudge-omp.sh` (its stdout surfaces via `ctx.ui.notify`), plus a `kb-beat.sh omp turn_end` (not when the nudge continues the turn: the next stop sends it) and a `kb-beat.sh omp status` (see "Status line tee (claude)") |
   | `session.compacting` | `PreCompact` | freshness capture (started, not awaited), plus the recalled-memories block AND the slate hybrid block spliced into the summarization prompt as `context` lines ("the slate surface" below) |
   | `session_shutdown` | `SessionEnd` | final capture + `kb-beat.sh omp end` + the slate push child is killed |
   | `session_start` | `SessionStart` | `kb-beat.sh omp start` + the slate push child is started (D26) |

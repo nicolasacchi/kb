@@ -21,7 +21,8 @@ import { byId, click, maybeById, mount, press, rigFetch, settle, typeInto, type 
 
 const confirmMock = vi.fn<ConfirmFn>(async () => true);
 vi.mock("../../components/ConfirmProvider", () => ({ useConfirm: () => confirmMock }));
-vi.mock("../../hooks/useLiveSessions", () => ({ useLiveSessions: () => ({ rows: [], loading: false }) }));
+const live = vi.hoisted(() => ({ rows: [] as unknown[] }));
+vi.mock("../../hooks/useLiveSessions", () => ({ useLiveSessions: () => ({ rows: live.rows, loading: false }) }));
 
 let m: Mounted | null = null;
 let rig: FetchRig;
@@ -38,6 +39,7 @@ beforeEach(() => {
 afterEach(() => {
   m?.unmount();
   m = null;
+  live.rows = [];
   vi.unstubAllGlobals();
 });
 
@@ -94,6 +96,30 @@ const fit = async (): Promise<void> => {
 };
 /** The More sheet's "Release grid" row (null when it is not offered). */
 const releaseAction = (): (() => void) | null => more.get().grid?.release ?? null;
+
+describe("DriveDock: Send when done", () => {
+  const isLive = (state: string): void => {
+    live.rows = [{ session_id: "sid-1", term: "abcd1234", state, blocked: false }];
+  };
+
+  it("is offered while the agent works, and keeps the message for this terminal", async () => {
+    isLive("working");
+    rig.reply(201, { project: "demo", rev: 1, items: [] });
+    dock(row({ cwd: "/w/demo" }));
+    typeInto(byId(m!.host, "kb-drive-input") as HTMLTextAreaElement, "then run the tests");
+    click(byId(m!.host, "kb-drive-when-done"));
+    await settle();
+    expect(rig.urls()).toEqual(["/api/term-prompts/demo"]);
+    expect(rig.calls[0].json).toEqual({ text: "then run the tests", arm: "abcd1234" });
+  });
+
+  it("is not offered when the agent is free", () => {
+    isLive("waiting");
+    dock(row({ cwd: "/w/demo" }));
+    expect(maybeById(m!.host, "kb-drive-when-done")).toBeNull();
+    expect(maybeById(m!.host, "kb-drive-send")).not.toBeNull();
+  });
+});
 
 describe("DriveDock: Fit to phone", () => {
   it("sends exactly one take-size with the measured cols and rows and the viewer", async () => {

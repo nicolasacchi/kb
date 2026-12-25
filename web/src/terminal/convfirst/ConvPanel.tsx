@@ -59,6 +59,8 @@ import { leaveInPrompt, openedWith, sendFailed } from "../phone/openWith";
 import { LISTED, LISTED_WORD } from "../phone/PhoneTitleBar";
 import { useSheetHistory } from "../phone/useSheetHistory";
 import { useVisualHeight } from "../phone/useVisualHeight";
+import { useHoldUntilDone } from "../prompts/whenDone";
+import { WhenDoneBar } from "../prompts/WhenDoneBar";
 import "../phone/phone.css";
 import "../phone/drive.css";
 import { ConvRunContext, convRunState, useConvRunHost } from "../convview/ConvRun";
@@ -226,6 +228,7 @@ export function ConvPanel(props: ConvPanelProps): ReactElement {
   useCoveredNeeds(true, liveRows, setAnnounce);
 
   const drive = useMemo<Drive>(() => ({ termId, harness, viewer: null, confirm }), [termId, harness, confirm]);
+  const hold = useHoldUntilDone({ termId, harness, cwd: row.cwd, live, bracketPaste: row.bracket_paste_flag });
   const composer = useRef<ComposerHandle | null>(null);
   const [caption, setCaption] = useState<string | null>(null);
   const terminal = useRef(props.onTerminal);
@@ -326,6 +329,7 @@ export function ConvPanel(props: ConvPanelProps): ReactElement {
   const dock = alive ? (
     <div className="kb-drive kb-convpanel__dock" data-testid="kb-drive">
       {blocked && hubRow ? <Ask row={hubRow} harness={harness} onTerminal={showTerminal} /> : null}
+      <WhenDoneBar termId={termId} count={row.when_done} place="foot" />
       <Composer
         drive={drive}
         bracketPaste={row.bracket_paste_flag}
@@ -335,6 +339,7 @@ export function ConvPanel(props: ConvPanelProps): ReactElement {
         onCaption={setCaption}
         openWith={openWith}
         enterSends={!phone}
+        hold={hold}
         handleRef={composer}
       />
       <div className="kb-convpanel__row" role="group" aria-label="Agent">

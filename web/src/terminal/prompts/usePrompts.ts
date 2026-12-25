@@ -5,6 +5,7 @@
 import { useMemo } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { addPrompt, deletePrompt, fetchPrompts, patchPrompt, termPromptsKey, type PromptList, type PromptPatch } from "./promptsApi";
+import { tookList } from "./whenDone";
 
 export function useTermPrompts(project: string | null) {
   return useQuery({
@@ -32,7 +33,7 @@ export function usePromptActions(project: string): PromptActions {
     const key = termPromptsKey(project);
     const current = () => qc.getQueryData<PromptList>(key);
     const put = (l: PromptList): PromptList => {
-      qc.setQueryData(key, l);
+      tookList(qc, project, l);
       return l;
     };
     return {

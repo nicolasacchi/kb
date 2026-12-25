@@ -25,10 +25,13 @@
 //                                    session JSONL named by .session_file;
 //                                    started, not awaited), distill nudge
 //                                    (ui.notify + a ONCE-per-session model-
-//                                    visible continuation), turn_end beat. Also
+//                                    visible continuation), and the turn_end beat
+//                                    unless that continuation follows. Also
 //                                    the one look per turn whether omp still
 //                                    writes the session file; while it does not,
 //                                    kb keeps a copy, captures from it and says so.
+//   agent_end (subagents only)     ≈ (no Claude analogue) — a finished subagent
+//                                    is no longer counted as running.
 //   session.compacting             ≈ PreCompact — freshness capture (started,
 //                                    not awaited) + the session's recalled
 //                                    memories AND the slate's hybrid block
@@ -201,9 +204,11 @@ const SUB_TOMBSTONES = 512;
  *
  * omp runs `task` / `eval agent()` / `/tan` / advisor agents inside the same
  * process, each with its own `ctx.agent` (`kind: "sub"`, a stable `id`). A sub
- * is IN FLIGHT from the first event it fires until its own `session_stop` or
- * `session_shutdown`. Subagents never write a beat (the existing guard), they
- * only register here: ids, never names, prompts or any text.
+ * is IN FLIGHT from the first event it fires until its run is over (an
+ * `agent_end` that nothing follows) or its own `session_stop` or
+ * `session_shutdown`. omp keeps a finished sub for a while so that it can be
+ * asked again, and only then shuts it down. Subagents never write a beat (the
+ * existing guard), they only register here: ids, never names, prompts or any text.
  *
  * Fail-safe direction: a positive count vetoes the automatic pause. When the
  * count cannot be trusted (a sub with no usable id) the tracker LATCHES to
@@ -240,6 +245,14 @@ export class SubagentTracker {
       return;
     }
     if (!this.done.has(id)) this.live.add(id);
+  }
+
+  /** A run of this event's subagent is over. Asked again, its next event counts it again. */
+  rested(ctx: { agent?: { kind?: unknown; id?: unknown } } | undefined): void {
+    try {
+      const agent = ctx?.agent;
+      if (agent?.kind === "sub" && typeof agent.id === "string") this.live.delete(agent.id);
+    } catch {}
   }
 
   /** In-flight subagents (capped), or undefined when the count is unknown. */
@@ -2043,6 +2056,8 @@ export default function kbMemoryOmp(pi: {
   // Same shape, for the session_stop distill continuation: at most ONE
   // model-visible continuation per session id per process.
   const distilled = new Set<string>();
+  // Prompts per main session, to see whether one came while a turn was ending.
+  const prompts = new Map<string, number>();
   // The most recent recall injection per session, kept so compaction can
   // carry the memories forward instead of re-deriving them (no re-run of
   // kb-recall.sh, no ranking, no new storage).
@@ -4202,6 +4217,7 @@ export default function kbMemoryOmp(pi: {
     const info = await sessionInfo(ctx);
     if (info.isSub) return; // sub's transcript still lands through the capture lane
     if (!info.sid) return;
+    prompts.set(info.sid, (prompts.get(info.sid) ?? 0) + 1);
 
     // A turn that starts under an open plan review leaves the row blocked.
     if (!planBlockOpen(info.sid, ctx, false)) beat("prompt", info);
@@ -4643,6 +4659,12 @@ export default function kbMemoryOmp(pi: {
     return undefined;
   });
 
+  // `willContinue`: a retry, a follow-up or a background job goes on with it. An
+  // omp without that word counts the subagent again at its next event.
+  pi.on("agent_end", async (event, ctx) => {
+    if (event?.willContinue !== true) subs.rested(ctx);
+  });
+
   pi.on("session_stop", async (event, ctx) => {
     subs.seen(ctx, true);
     try {
@@ -4662,7 +4684,8 @@ export default function kbMemoryOmp(pi: {
           answer = capAnswer(assistantText(event?.last_assistant_message));
         }
       } catch {}
-      if (!planOpen) {
+      const turnEnd = () => {
+        if (planOpen) return;
         // BPH-S4: subagents still running at the turn end ride as a count
         // (kb-beat.sh turns it into detail.background.agent). Nothing when
         // there are none; `background_known: true` marks a trustworthy count
@@ -4675,7 +4698,8 @@ export default function kbMemoryOmp(pi: {
           // so the daemon can tell "0 in flight" from "never counted".
           ...(bg !== undefined ? { background_known: true } : {}),
         });
-      }
+      };
+      const begun = prompts.get(info.sid);
       // While the session is said to be behind, its status waits for this turn's
       // look at the file, which may take that back.
       const said = unsaved.get(info.sid)?.said === true;
@@ -4701,6 +4725,15 @@ export default function kbMemoryOmp(pi: {
             timeoutMs: 10_000,
           }).catch(() => null)
         : null;
+      const line = (nudge?.stdout ?? "").trim();
+      // At most ONCE per session the nudge becomes a turn of its own. Then this
+      // is not the end of the work, and that turn tells its own end: a daemon
+      // that sends a message at the end of a turn must not send it in between.
+      // omp drops the continuation of a stop it aborted.
+      const goesOn = line !== "" && !distilled.has(info.sid) && event?.signal?.aborted !== true;
+      // A prompt that came while the nudge ran has begun the next turn, and an
+      // end told now would be taken for the end of that one.
+      if (!goesOn && prompts.get(info.sid) === begun) turnEnd();
       if (waitForCapture) {
         await Promise.race([
           capturing,
@@ -4713,8 +4746,6 @@ export default function kbMemoryOmp(pi: {
 
       // Distill nudge — stdout is the one-line suggestion (empty when
       // nothing to say); surface it where the user can see it.
-      if (!info.file) return;
-      const line = (nudge?.stdout ?? "").trim();
       if (!line) return;
       if (ctx?.hasUI) await ctx.ui.notify(line, "info");
 
@@ -4722,7 +4753,7 @@ export default function kbMemoryOmp(pi: {
       // a no-op (headless `-p`): a model-visible, user-hidden continuation
       // turn. Never fires on an empty nudge, never for subagents (omp does
       // not emit session_stop for them), capped at 8 upstream regardless.
-      if (distilled.has(info.sid)) return;
+      if (!goesOn) return;
       distilled.add(info.sid);
       const additionalContext = [
         line,
@@ -4833,6 +4864,7 @@ export default function kbMemoryOmp(pi: {
       if (info.sid) {
         lastRecall.delete(info.sid);
         distilled.delete(info.sid);
+        prompts.delete(info.sid);
         waked.delete(info.sid);
         liveCapturedAt.delete(info.sid);
         statusSent.delete(info.sid);

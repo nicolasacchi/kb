@@ -1,0 +1,139 @@
+/* The messages marked "Send when done" (WhenDoneBar.tsx). Tokens only. */
+.kb-whendone__box {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--pad-2);
+  min-width: 0;
+  box-sizing: border-box;
+  padding: var(--pad-1) var(--pad-2);
+  border: 1px solid var(--rule-hi);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel-2);
+  color: var(--ink);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-tight);
+}
+.kb-whendone__icon {
+  flex: none;
+  margin-top: var(--pad-1);
+}
+.kb-whendone__list {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: var(--pad-2);
+  min-width: 0;
+  max-height: 40dvh;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+.kb-whendone__item {
+  min-width: 0;
+}
+.kb-whendone__text {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kb-whendone__mark {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--pad-1) var(--pad-2);
+  min-width: 0;
+}
+.kb-whendone__note {
+  flex: 1 1 12em;
+  min-width: 0;
+  margin: 0;
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+}
+.kb-whendone__btn {
+  flex: none;
+  min-height: var(--ctl-h);
+  padding: 0 var(--pad-2);
+  border: 1px solid var(--rule-hi);
+  border-radius: var(--radius-sm);
+  background: var(--bg-card);
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--fs-sm);
+  cursor: pointer;
+}
+.kb-whendone__btn:hover:not([aria-disabled="true"]) {
+  border-color: var(--accent);
+}
+.kb-whendone__btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.kb-whendone__btn[aria-disabled="true"] {
+  color: var(--ink-mute);
+  cursor: default;
+}
+
+/* Above a composer: one more row of the dock. */
+.kb-whendone--foot {
+  padding: var(--pad-1) 0;
+}
+
+/* Over the pane's top right corner, like the status sentence (terminal.css): a zero-height anchor that gives its
+ * gap back, so the terminal keeps its size when a message comes or goes. It starts below that sentence, and below
+ * the bar of a conversation that lies over the terminal. */
+.kb-whendone--over {
+  position: relative;
+  z-index: var(--z-bar);
+  flex: none;
+  height: 0;
+  margin-bottom: calc(-1 * var(--pad-2));
+}
+.kb-whendone--over > .kb-whendone__box {
+  position: absolute;
+  top: calc(var(--ctl-h) + var(--pad-2) * 2);
+  right: var(--pad-2);
+  max-width: min(36rem, calc(100% - var(--pad-2) * 2));
+}
+.kb-term:has(.kb-term__pane .kb-convview) > .kb-whendone--over > .kb-whendone__box {
+  top: calc(var(--ctl-h) * 2 + var(--pad-2) * 3);
+}
+
+.kb-whendone--page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-2);
+  padding: var(--pad-3);
+  border: 1px solid var(--warn);
+  border-radius: var(--radius-md);
+}
+.kb-whendone--page > .kb-whendone__list {
+  max-height: none;
+}
+.kb-whendone--page .kb-whendone__text {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.kb-whendone__head {
+  margin: 0;
+  font-size: var(--fs-md);
+}
+
+@media (pointer: coarse) {
+  .kb-whendone__btn {
+    min-height: var(--touch-min);
+    min-width: var(--touch-min);
+  }
+  .kb-term:has(.kb-term__pane .kb-convview) > .kb-whendone--over > .kb-whendone__box {
+    top: calc(var(--touch-min) + var(--ctl-h) + var(--pad-2) * 3);
+  }
+}
+
+/* A landscape phone with the keyboard up has room for the message and a line of what is above it. */
+@media (pointer: coarse) and (orientation: landscape) and (max-height: 599px) {
+  body:has(.kb-termshell__sheet[data-kb-keyboard]) .kb-whendone--foot {
+    display: none;
+  }
+}

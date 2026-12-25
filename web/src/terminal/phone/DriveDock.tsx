@@ -28,6 +28,8 @@ import { LongMessageSheet } from "./LongMessageSheet";
 import { useRegisterGridActions } from "./moreActions";
 import { LANDSCAPE_PHONE_QUERY } from "./queries";
 import { useLandscapePhone } from "./useLandscapePhone";
+import { useHoldUntilDone } from "../prompts/whenDone";
+import { WhenDoneBar } from "../prompts/WhenDoneBar";
 import "./drive.css";
 
 export { LANDSCAPE_PHONE_QUERY };
@@ -136,6 +138,7 @@ export function DriveDock(props: DriveDockProps) {
   const liveRow = live.find((r) => r.term === termId);
   const bound = (row?.session_id ?? null) !== null || liveRow !== undefined;
   const blocked = liveRow?.blocked === true;
+  const hold = useHoldUntilDone({ termId, harness, cwd: row?.cwd, live: liveRow, bracketPaste: row?.bracket_paste_flag ?? null });
   // The owner the runner/list can vouch for; unknown (undefined) while the row is
   // behind the live grid. Release needs a vouched web owner; the chip says "checking".
   const vouched: string | null | undefined = ownerHint ? ownerHint.owner : trustedOwner(row, liveGrid);
@@ -232,6 +235,7 @@ export function DriveDock(props: DriveDockProps) {
       repliesHost={host}
       repliesInKeys={landscape}
       guardHost={host === null || landscape ? null : guardSlot}
+      hold={hold}
     />
   );
 
@@ -253,6 +257,7 @@ export function DriveDock(props: DriveDockProps) {
         Fit to phone
       </button>
       <ChoiceBar drive={drive} onTyped={onTyped} />
+      <WhenDoneBar termId={termId} count={row?.when_done} place="foot" />
       <div className="kb-drive__guard-slot" ref={setGuardSlot} />
       {directEffective && !longOpen && caption !== null ? (
         // Direct typing has no composer to show a key's answer ("hold Ctrl-C", a refused Enter): the dock does.

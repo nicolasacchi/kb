@@ -64,7 +64,8 @@ re-checks the host-side half at the moment of the pause):
 3. No pending question, approval or plan review.
 4. **The harness reports its in-flight background work, and the total is zero.**
    See the table below.
-5. No dispatch act in flight to or from the terminal and no queued draft.
+5. No dispatch act in flight to or from the terminal and no queued draft. A message
+   that waits to be [sent when done](kb-term.md#send-when-done) counts as one.
 6. It is not pinned (Keep running), was not resumed in the last hour, and has
    been up at least 10 minutes.
 7. Resume is provable (a harness with resume arguments, a verified session id,
@@ -89,8 +90,11 @@ A harness joins the automatic list only when it reports an equivalent signal.
 
 omp runs `task` agents, `eval` `agent()`, `/tan` and advisor agents inside one
 process. The extension notes the agent id of every subagent from its first
-event until that subagent's own stop or shutdown event, and the main agent
-writes the count on its turn-end beat. Subagents never write a beat.
+event until its run is over (`agent_end` with nothing to follow) or it is shut
+down, and the main agent writes the count on its turn-end beat. omp keeps a
+finished subagent for some minutes so that it can be asked again: it is not
+counted then, and is counted again from its next event. Subagents never write a
+beat.
 
 - 0 in flight, count trusted: no `background`, but `detail.background_known: true`. That is a KNOWN zero; the policy treats it as "0 in flight". An omp turn with no marker is not zero, it is unknown.
 - 4 or 9 in flight (the shapes of the two incident sessions): the beat carries

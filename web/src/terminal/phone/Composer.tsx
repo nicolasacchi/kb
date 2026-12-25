@@ -18,6 +18,7 @@ import { agentName, isPlainCommand } from "../harnessCaps";
 import { DriveError, sendKeys, sendText, type Drive, type SendTextResult } from "./driveApi";
 import { UPLOAD_TYPES, pastedPictureFiles, uploadImage, uploadRefusal } from "../upload";
 import { CAPTION, planSend } from "./planSend";
+import { WHEN_DONE_LABEL, WHEN_DONE_TITLE } from "../prompts/whenDone";
 import { IconBtn } from "./IconBtn";
 import { QuickReplies } from "./QuickReplies";
 
@@ -130,6 +131,11 @@ export interface ComposerProps {
   openWith?: (text: string) => void;
   /** Enter sends and Shift+Enter makes a new line, as in the terminal itself (a desktop keyboard). */
   enterSends?: boolean;
+  /**
+   * While the agent works: "Send when done" beside Send. Keeps the message until then; resolves to null once it is
+   * kept, else to why it cannot wait (`prompts/whenDone.ts`). Absent: not offered.
+   */
+  hold?: (text: string) => Promise<string | null>;
   handleRef?: Ref<ComposerHandle>;
 }
 
@@ -146,7 +152,7 @@ export function imageChip(sha256: string, mime: string): string {
 }
 
 export function Composer(props: ComposerProps) {
-  const { drive, bracketPaste, blocked, bound, caption, onCaption, onTyped, onSent, onFailed, repliesHost = null, repliesInKeys = false, guardHost = null, openWith, enterSends = false } = props;
+  const { drive, bracketPaste, blocked, bound, caption, onCaption, onTyped, onSent, onFailed, repliesHost = null, repliesInKeys = false, guardHost = null, openWith, enterSends = false, hold } = props;
   const hintId = useId();
   const taRef = useRef<HTMLTextAreaElement | null>(null);
   const [text, setText] = useState(() => loadDraft(drive.termId));
@@ -284,6 +290,27 @@ export function Composer(props: ComposerProps) {
         if (onFailed !== undefined) onFailed(why);
         else if (tellOnce(e)) toast.err(why);
       }
+    } finally {
+      sending.current = false;
+      setBusy(false);
+    }
+  };
+
+  const holdBack = async (): Promise<void> => {
+    if (hold === undefined || sending.current || text.trim() === "") return;
+    sending.current = true;
+    setBusy(true);
+    onCaption(null);
+    try {
+      const why = await hold(text);
+      if (why !== null) {
+        onCaption(why);
+        return;
+      }
+      dropDraft();
+      // A picture's path stands in the prompt already: the message comes behind it.
+      setChip(null);
+      onSent?.(false);
     } finally {
       sending.current = false;
       setBusy(false);
@@ -445,6 +472,18 @@ export function Composer(props: ComposerProps) {
         <span id={hintId} className="kb-drive__sr">
           {enterSends ? "Enter sends. Shift and Enter add a new line." : "Enter adds a new line. Use Send to send."}
         </span>
+        {hold !== undefined ? (
+          <IconBtn
+            className="kb-drive__key"
+            testId="kb-drive-when-done"
+            label={WHEN_DONE_LABEL}
+            titleText={WHEN_DONE_TITLE}
+            icon={<Icon.Clock aria-hidden="true" />}
+            disabled={busy}
+            {...keepFocus}
+            onClick={() => void holdBack()}
+          />
+        ) : null}
         <IconBtn
           type="submit"
           className="kb-drive__send"

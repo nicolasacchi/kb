@@ -8,15 +8,20 @@
 // JSON body: never in a URL, a log line or an error message built here.
 
 import { currentDaemonBase } from "../../api/base";
+import type { MarkedPrompt } from "../../api/generated/MarkedPrompt";
+import type { MarkedPrompts } from "../../api/generated/MarkedPrompts";
 import type { PromptList } from "../../api/generated/PromptList";
 import type { PromptPatch } from "../../api/generated/PromptPatch";
 import { TERMINAL_INTENT_HEADER, TERMINAL_INTENT_VALUE } from "../../api/terms";
 
-export type { PromptList, PromptPatch };
+export type { MarkedPrompt, MarkedPrompts, PromptList, PromptPatch };
 export type { PromptItem } from "../../api/generated/PromptItem";
 
 /** Query key of one project's queue; `["term","prompts"]` is the SSE prefix. */
 export const termPromptsKey = (project: string) => ["term", "prompts", project] as const;
+
+/** Query key of the messages marked "send when done", of all projects. */
+export const WHEN_DONE_KEY = ["term", "when-done"] as const;
 
 export const PROMPTS_STALE_TYPE = "urn:kb:errors:prompts-stale";
 
@@ -57,7 +62,8 @@ async function failure(res: Response): Promise<PromptsApiError> {
   return new PromptsApiError(res.status, type, detail, rev);
 }
 
-const base = (project: string) => `${currentDaemonBase()}/api/term-prompts/${encodeURIComponent(project)}`;
+const root = () => `${currentDaemonBase()}/api/term-prompts`;
+const base = (project: string) => `${root()}/${encodeURIComponent(project)}`;
 const itemUrl = (project: string, id: string) => `${base(project)}/${encodeURIComponent(id)}`;
 
 function headers(extra?: Record<string, string>): Record<string, string> {
@@ -85,7 +91,31 @@ export async function addPrompt(project: string, text: string, signal?: AbortSig
   );
 }
 
-/** Edit, mark done/open or move one item. `rev` is the revision the caller saw. */
+/** Append `text` for terminal `termId`: the daemon sends it there, once, when the agent is done. */
+export async function armPrompt(project: string, text: string, termId: string): Promise<PromptList> {
+  return answer(
+    await fetch(base(project), {
+      method: "POST",
+      headers: headers({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ text, arm: termId }),
+    }),
+  );
+}
+
+/** Every marked message, whatever became of it. */
+export async function fetchMarked(signal?: AbortSignal): Promise<MarkedPrompts> {
+  const res = await fetch(root(), { headers: headers(), signal });
+  if (!res.ok) throw await failure(res);
+  const body = (await res.json()) as { items?: unknown };
+  return { items: Array.isArray(body.items) ? (body.items as MarkedPrompt[]) : [] };
+}
+
+/** Send a marked item without waiting for the end of the turn. */
+export async function sendMarkedNow(project: string, id: string): Promise<PromptList> {
+  return answer(await fetch(`${itemUrl(project, id)}/send`, { method: "POST", headers: headers() }));
+}
+
+/** Edit, mark done/open or move one item, or mark it "send when done" (`arm`, `disarm`). `rev` is the revision the caller saw. */
 export async function patchPrompt(
   project: string,
   id: string,

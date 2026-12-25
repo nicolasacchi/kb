@@ -921,6 +921,13 @@ impl LiveRegistry {
         ended
     }
 
+    /// Whether `sid` is known to have ended. A session nobody has heard of has
+    /// not.
+    pub fn has_ended(&self, sid: &str) -> bool {
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.get(sid).is_some_and(|r| r.holder == Holder::Ended)
+    }
+
     /// T13 — the composer gate state for `term` (§6).
     ///
     /// `blocked` is the row's sticky blocked flag AND a live hook row.

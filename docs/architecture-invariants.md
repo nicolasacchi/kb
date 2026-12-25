@@ -373,7 +373,7 @@ kbt2 route is a terminal-tier route like the rest: gate in the handler, no
 loopback bypass, token callers refused, no CLI verb (a recorded parity
 exemption), absent from the public-mirror allowlist. GETs use `gate_read`
 (`/ls`, `/file`, `/kept/{artifact_id}`, `GET /api/terms/commands`,
-`GET /api/term-prompts/{project}`, `GET /api/term-launches`,
+`GET /api/term-prompts`, `GET /api/term-prompts/{project}`, `GET /api/term-launches`,
 `GET /api/term-push`); mutations use
 `gate` (`/files`, `/files/keep`, `PUT`/`DELETE /api/terms/commands`, the POST,
 PATCH and DELETE of the prompt queue and of the saved launches, the POSTs and the
@@ -398,8 +398,20 @@ runner (Claude and omp only, never with a handoff into Claude), never a free-for
 env or setting: the profile owns `CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN`,
 `CLAUDE_CODE_NO_FLICKER` and the omp overlay. Prompt text and catalogue text
 are never logged, evented or indexed; `term.prompts` (`{project, rev}`) and
-`term.commands` (`{rev}`) carry no text, and the server never sends a queued
-prompt to a terminal.
+`term.commands` (`{rev}`) carry no text. The server never sends a queued prompt
+to a terminal, with one exception, *Send when done* (2026-12): a message the
+operator wrote AND marked for it goes once, at the end of a turn, into the same
+terminal and the same verified session it was marked for. Nothing else is ever
+sent by itself: no text the daemon made, no unmarked item, no second try, nothing
+while the session asks something or somebody just typed, and nothing into a line
+that may hold another text. For the last the relay sorts each browser `input`
+frame into "nothing that prints, one character, more, an Enter" and drops it: the
+daemon keeps one word per terminal, in memory (`terminal::operator_input`), never
+the keys. Dispatch and this sender never write into one terminal at the same time:
+each says that it is on its way before it looks for the other
+(`TargetFacts::operator_sending`, `DeliveryService::has_text_in`). The mark is set only
+through the gated routes of the queue, so no token caller, hook or agent can
+set it (`terminal::when_done`).
 
 *KBT2 addendum (2026-11-30): later routes, same gate.* `GET /api/terms/files/kept`
 (the kept-files list) and `GET /api/terms/{id}/diff?path=` (a per-file diff of the
@@ -786,6 +798,18 @@ reader search. On the way in, a guest drop whose parsed text carries raw HTML
   as a reload). A file with an unknown schema or corrupt JSON is refused with a
   typed 500 and left untouched. Caps: 8192 bytes per prompt, 100 items per
   project, 64 projects, 16 KiB prompt bodies; 64 KiB catalogue bodies.
+  *Addendum (2026-12-25): send when done.* An item of the queue may carry a
+  `when_done` mark (terminal, session, time, state, reason). A file without a mark
+  is written byte for byte as before; one with a mark is stamped
+  `kb-term-prompts/2`, derived from the content at save time, and is a `/1` again
+  when the last mark goes. An additive field alone would not do, for the reason
+  the notes had: an older daemon would read the file and write it back without the
+  marks, and so lose the record that a message may already have been sent. It
+  refuses the `/2` file instead and leaves it untouched. The item is saved as
+  `sending` BEFORE the first byte goes to the terminal and moved on after the
+  Enter; a daemon that finds one `sending` without sending it itself makes it
+  `unsure` and never sends it again. The terminal and session ids are stored only
+  to compare them with the live binding: they never bind anything.
   *Addendum (2026-12-23): the saved launches.* `<state>/term-launches.json`
   (`kb-term-launches/1`, one daemon-wide list of name, harness, folder, renderer
   and first prompt) follows the prompt queue's rules and shares its file and HTTP
@@ -2563,7 +2587,10 @@ reconnects with its resume offset.
 `[terminal] max_terms` is read per request, so a config edit applies to the next
 launch without anything else; the launch lock and the prompt-ledger lock are
 in-memory and come back empty after the in-process restart, while the prompt and
-command-catalogue files on disk are untouched by it.
+command-catalogue files on disk are untouched by it. The task that sends the
+messages marked "send when done" watches the shutdown signal and is joined in
+`teardown_tasks`; the marks are on disk and go on waiting. Which turns are over is
+memory, so after a restart a mark waits for the next end of a turn it hears of.
 
 *GUEST amendment (2026-12): runtime, tickers and ledgers across a restart.* The
 guest runtime (`guest_runtime.rs`) is built once per boot by
@@ -3159,6 +3186,8 @@ configuration or derived reads, not terminal bytes. `["term","commands"]` is
 SSE-invalidated by `term.commands` and written from the PUT response, an open
 editor draft lives in component state outside TanStack; `["term","prompts",
 project]` is invalidated by `term.prompts` (any `rev` change is a reload), and
+`["term","when-done"]` (the marked messages of all projects) by the same event,
+which also comes, with an unchanged `rev`, when one waits for another reason;
 `["term","launches"]` (the saved launches) by `term.launches`;
 `["term","files",termId,root,path]` is a no-SSE-tie exception with a finite
 `staleTime` (30 s) and a manual refresh, no polling, and uploads and downloads

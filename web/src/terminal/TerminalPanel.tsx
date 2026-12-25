@@ -102,6 +102,7 @@ import { initialInputDelivered, initialInputText, markInitialInputDelivered } fr
 import type { TerminalPanelProps } from "./TerminalPanel.lazy";
 import { PhoneTerminal, attachTerm, type PhoneMode } from "./phone/PhoneTerminal";
 import { DriveDock } from "./phone/DriveDock";
+import { WhenDoneBar } from "./prompts/WhenDoneBar";
 import { terminalOwnsEscape } from "./phone/escape";
 import { readScreenReader, writeScreenReader } from "./screenReaderPref";
 import { createPortal } from "react-dom";
@@ -1231,6 +1232,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
           </p>
         </div>
       ) : null}
+      <WhenDoneBar termId={props.termId} count={termRow?.when_done} place="over" />
       <div className="kb-term__announce" role="status" aria-live="polite" data-testid="kb-term-announce">
         {announce}
       </div>

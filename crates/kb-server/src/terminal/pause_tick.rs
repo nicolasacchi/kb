@@ -438,7 +438,9 @@ async fn build_facts(
             blocked,
             background,
             dispatch_in_flight: busy_dispatch,
-            draft_queued: draft,
+            // A message that goes by itself when the agent is done is a draft
+            // too, and a pause would end it unsent.
+            draft_queued: draft || state.terminals.when_done.waits_for(&t.id),
             keep_running: v.is_kept(&t.id),
             paused_or_pausing: planned.contains(&t.id)
                 || pause::is_busy(state, &t.id)
@@ -575,6 +577,8 @@ async fn policy_tick(state: &Arc<KbHandles>, now: i64, p: &Params) {
             .is_some_and(|(r, _, _)| r.last_activity_unix > pl.planned_at)
         {
             Some("activity")
+        } else if state.terminals.when_done.waits_for(&id) {
+            Some("a message waits")
         } else {
             None
         };
@@ -715,5 +719,48 @@ async fn policy_tick(state: &Arc<KbHandles>, now: i64, p: &Params) {
             );
         }
         PauseMode::Off => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::terminal::prompts::{change, Op, Step, Target, WhenDoneState};
+    use kb_core::slate::SlateSlug;
+
+    /// A pause would end a message that is to go when the agent is done. One
+    /// that only waits to be looked at holds no terminal awake.
+    #[tokio::test]
+    async fn a_terminal_a_message_waits_for_is_not_paused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Arc::new(kb_core::paths::KbPaths::rooted_at(tmp.path(), "tveto"));
+        let state = Arc::new(KbHandles::new("tveto".into(), paths, chrono::Utc::now()));
+        let reply = serde_json::json!({"terms": [{"id": "abcd1234"}, {"id": "feed0002"}]});
+        let mem: MemoryReply = serde_json::from_value(reply).unwrap();
+        let params = Params::default();
+        let slug = SlateSlug::new("proj").unwrap();
+        let target = Target {
+            term_id: "abcd1234".into(),
+            session_id: "s1".into(),
+            harness: "claude".into(),
+        };
+        let add = Op::Add {
+            text: "go on".into(),
+            arm: Some(target),
+        };
+        let list = change(&state, &slug, None, add).await.unwrap().list;
+        let vetoes =
+            |facts: Vec<Facts>| -> Vec<bool> { facts.iter().map(|f| f.draft_queued).collect() };
+        let facts = build_facts(&state, &mem, now_unix(), &params).await;
+        assert_eq!(vetoes(facts), [true, false]);
+
+        let written = Op::Step {
+            id: list.items[0].id.clone(),
+            from: WhenDoneState::Armed,
+            to: Step::Stands(WhenDoneState::Written, None),
+        };
+        change(&state, &slug, None, written).await.unwrap();
+        let facts = build_facts(&state, &mem, now_unix(), &params).await;
+        assert_eq!(vetoes(facts), [false, false]);
     }
 }

@@ -92,12 +92,39 @@ fn spawn_fake(dir: &std::path::Path, replies: HashMap<String, String>) -> FakeRu
     FakeRunner { reqs, socket: sock }
 }
 
+/// The fixtures' times are fixed dates, and the daemon forgets a paused or
+/// ended terminal after two weeks: its first sweep would race the request.
+/// Every time moves by the same amount, so the rows still compare.
+fn recent(v: serde_json::Value) -> serde_json::Value {
+    static MOVE: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+    let by = *MOVE.get_or_init(|| {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        now - 1_766_500_000
+    });
+    match v {
+        serde_json::Value::Number(n) => match n.as_i64() {
+            Some(at) if (1_766_000_000..1_767_000_000).contains(&at) => serde_json::json!(at + by),
+            _ => serde_json::Value::Number(n),
+        },
+        serde_json::Value::Array(a) => a.into_iter().map(recent).collect(),
+        serde_json::Value::Object(o) => o.into_iter().map(|(k, v)| (k, recent(v))).collect(),
+        other => other,
+    }
+}
+
 fn runner_doc() -> serde_json::Value {
-    serde_json::from_str(include_str!("../../../tests/fixtures/runner-pause-v1.json")).unwrap()
+    recent(
+        serde_json::from_str(include_str!("../../../tests/fixtures/runner-pause-v1.json")).unwrap(),
+    )
 }
 
 fn terms_doc() -> serde_json::Value {
-    serde_json::from_str(include_str!("../../../tests/fixtures/terms-pause-v1.json")).unwrap()
+    recent(
+        serde_json::from_str(include_str!("../../../tests/fixtures/terms-pause-v1.json")).unwrap(),
+    )
 }
 
 fn runner_row(name: &str) -> serde_json::Value {
@@ -171,7 +198,8 @@ fn seed_ledger(rows: &[serde_json::Value]) -> impl FnOnce(&KbPaths) + '_ {
             let mut r = r.clone();
             let o = r.as_object_mut().unwrap();
             o.entry("seq").or_insert(serde_json::json!(0));
-            o.entry("at").or_insert(serde_json::json!(1_766_498_000));
+            o.entry("at")
+                .or_insert_with(|| recent(serde_json::json!(1_766_498_000)));
             let row: Row = serde_json::from_value(r).expect("ledger row");
             ledger.append(row).unwrap();
         }

@@ -18,6 +18,8 @@ import { chooseView } from "../openAs";
 import { Composer } from "../phone/Composer";
 import type { Drive } from "../phone/driveApi";
 import { leaveInPrompt, openedWith } from "../phone/openWith";
+import { useHoldUntilDone } from "../prompts/whenDone";
+import { WhenDoneBar } from "../prompts/WhenDoneBar";
 import { ReviewAnswer, type ReviewAnswerProps } from "./ReviewAnswer";
 import type { ReviewItem } from "./reviewModel";
 import "../phone/drive.css";
@@ -39,6 +41,7 @@ export function ReviewCard({ item, look, now, phone, load, onNear, onRead, onFol
   const navigate = useNavigate();
   const confirm = useConfirm();
   const drive = useMemo<Drive>(() => ({ termId: id, harness, viewer: null, confirm }), [id, harness, confirm]);
+  const hold = useHoldUntilDone({ termId: id, harness, cwd: term.cwd, live: row.live, bracketPaste: term.bracket_paste_flag });
   const [caption, setCaption] = useState<string | null>(null);
   const age = relativeAge(finished, now);
   // A card with the keyboard in it stays while its agent goes on: nobody is typed away from.
@@ -99,6 +102,7 @@ export function ReviewCard({ item, look, now, phone, load, onNear, onRead, onFol
         onFold={onFold}
       />
       <div className="kb-drive kb-review__reply">
+        <WhenDoneBar termId={id} count={term.when_done} place="foot" />
         <Composer
           drive={drive}
           bracketPaste={term.bracket_paste_flag}
@@ -113,6 +117,7 @@ export function ReviewCard({ item, look, now, phone, load, onNear, onRead, onFol
           }}
           openWith={openWith}
           enterSends={!phone}
+          hold={hold}
           label={`Reply to ${agentName(harness)} in ${title}`}
         />
       </div>

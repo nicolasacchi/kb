@@ -25,6 +25,7 @@ import { buildHubUrl, FROM_HUB_STATE, type HubRow } from "../hub/termHub";
 import { useSwitchRows } from "../hub/useSwitchRows";
 import { readMark, restoreMark, useLookedMarks, writeMark } from "../looked";
 import { readFont } from "../phone/fontSteps";
+import { WhenDoneNotSent } from "../prompts/WhenDoneBar";
 import { useTermFont } from "../termFont";
 import { useTerms } from "../useTerms";
 import { useKeepPlace } from "./keepPlace";
@@ -248,6 +249,7 @@ export function ReviewPage(): ReactElement {
           </button>
         ) : null}
       </header>
+      <WhenDoneNotSent />
       {state}
       {state === null && asking > 0 ? (
         <Link className="kb-review__asks" to={buildHubUrl({ filter: { needs: true } })} data-testid="review-asks">

@@ -20,6 +20,7 @@ import { NowQueueSeam, STALE_CAPTION } from "./NowQueueSeam";
 import { TermRailContext } from "../context";
 import { termPromptsKey } from "../../prompts/promptsApi";
 import { clearDrafts } from "../../drafts";
+import type { WhenDone } from "../../../api/generated/WhenDone";
 
 interface Item {
   id: string;
@@ -27,6 +28,7 @@ interface Item {
   created_at: number;
   done_at: number | null;
   order: number;
+  when_done?: WhenDone;
 }
 interface Server {
   rev: number;
@@ -73,6 +75,8 @@ function installFetch() {
         const it = srv.items[idx];
         if (typeof body?.text === "string") it.text = body.text;
         if (typeof body?.done === "boolean") it.done_at = body.done ? 9 : null;
+        if (typeof body?.arm === "string") it.when_done = { term_id: body.arm, session_id: "sid-1", armed_at: 1, state: "armed" };
+        if (body?.disarm === true) delete it.when_done;
         if (typeof body?.position === "number") {
           srv.items.splice(idx, 1);
           srv.items.splice(body.position, 0, it);
@@ -412,6 +416,30 @@ describe("NowQueueSeam", () => {
   it("shows the empty state for a project with no prompts", async () => {
     render(mount());
     expect(await screen.findByText("No saved prompts")).toBeTruthy();
+  });
+});
+
+describe("Send when done", () => {
+  it("marks the item while the agent works; a marked one can be cancelled but not sent by hand", async () => {
+    live.rows = [{ session_id: "sid-1", term: "t1", state: "working", blocked: false }];
+    seed("a");
+    render(mount());
+    fireEvent.click(await screen.findByTestId("queue-when-done"));
+    expect((await screen.findByTestId("when-done-note")).textContent).toBe("Goes when the agent is done.");
+    expect(apiCalls("term-prompts").find((c) => c.method === "PATCH")?.body).toEqual({ arm: "t1" });
+    expect(screen.queryByTestId("queue-send")).toBeNull();
+    fireEvent.click(screen.getByTestId("when-done-keep"));
+    expect(await screen.findByTestId("queue-send")).toBeTruthy();
+    expect(texts()).toEqual(["a"]);
+    expect(apiCalls("/paste")).toHaveLength(0);
+  });
+
+  it("is not offered when the agent is free", async () => {
+    live.rows = [{ session_id: "sid-1", term: "t1", state: "waiting", blocked: false }];
+    seed("a");
+    render(mount());
+    expect(await screen.findByTestId("queue-send")).toBeTruthy();
+    expect(screen.queryByTestId("queue-when-done")).toBeNull();
   });
 });
 
