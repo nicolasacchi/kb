@@ -2839,42 +2839,53 @@ impl Db {
     /// Record one page turn of the reader surface: the visit, its time and
     /// sections, and the place, in one transaction. Repeating a turn (a double
     /// tap, a resent form) finds the person already there and changes nothing.
+    ///
+    /// A turn reported late ([`ReadingTurn::at`]) belongs to the visit of its
+    /// own time, a new row dated then when there is none, and never takes a
+    /// visit or a place back from something newer.
     pub fn reading_turn(&mut self, turn: &ReadingTurn) -> Result<ReadingPlace> {
         use crate::reading::{turn_dwell, VISIT_GAP_SECS};
         let (words_done, words_total) = (i64::from(turn.words_done), i64::from(turn.words_total));
+        let when = turn.when();
         let tx = self.conn.transaction()?;
         let old = stored_place(&tx, &turn.artifact_id, &turn.user)?.unwrap_or_default();
-        let visit: Option<(i64, i64, i64)> = tx
+        let visit: Option<(i64, i64, i64, i64)> = tx
             .query_row(
-                "SELECT id, scroll_y, scroll_max FROM history
+                "SELECT id, scroll_y, scroll_max, updated_at FROM history
                  WHERE kind = 'open' AND artifact_id = ?1 AND \"user\" = ?2
                    AND source = 'reader' AND updated_at > ?3
+                   AND (?4 IS NULL OR started_at <= ?4)
                  ORDER BY started_at DESC, id DESC LIMIT 1",
                 params![
                     turn.artifact_id,
                     turn.user,
-                    turn.now.saturating_sub(VISIT_GAP_SECS)
+                    when.saturating_sub(VISIT_GAP_SECS),
+                    turn.at
                 ],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()?;
         let new = turn.place_after(&old);
-        if let Some((_, done, total)) = visit {
+        if let Some((_, done, total, _)) = visit {
             if (done, total) == (words_done, words_total)
                 && old.mark == new.mark
                 && old.pct == new.pct
+                && old.max_pct == new.max_pct
                 && old.section_id == new.section_id
             {
-                return Ok(old);
+                return Ok(old.visible());
             }
         }
+        // The visit went on after this turn: it keeps where it stopped.
+        let went_on =
+            turn.at.is_some() && visit.is_some_and(|(_, _, _, updated_at)| updated_at > when);
         let visit_id = match visit {
-            Some((id, _, _)) => id,
+            Some((id, ..)) => id,
             None => {
                 tx.execute(
                     "INSERT INTO history (kind, artifact_id, scroll_y, scroll_max, started_at, updated_at, source, \"user\")
                      VALUES ('open', ?1, 0, 0, ?2, ?2, 'reader', ?3)",
-                    params![turn.artifact_id, turn.now, turn.user],
+                    params![turn.artifact_id, when, turn.user],
                 )?;
                 tx.last_insert_rowid()
             }
@@ -2889,19 +2900,22 @@ impl Db {
             .map(|s| s.section_id.as_str())
             .or(turn.section_id.as_deref());
         tx.execute(
-            "UPDATE history SET scroll_y = ?1, scroll_max = ?2,
+            "UPDATE history SET scroll_y = CASE WHEN ?7 THEN scroll_y ELSE ?1 END,
+                                scroll_max = ?2,
                                 scroll_y_max = max(scroll_y_max, ?1),
                                 active_ms = active_ms + ?3,
-                                last_section = COALESCE(?4, last_section),
-                                updated_at = ?5
+                                last_section = CASE WHEN ?7 THEN last_section
+                                                    ELSE COALESCE(?4, last_section) END,
+                                updated_at = CASE WHEN ?7 THEN updated_at ELSE ?5 END
              WHERE id = ?6",
             params![
                 words_done,
                 words_total,
                 page_ms,
                 last_section,
-                turn.now,
-                visit_id
+                when,
+                visit_id,
+                went_on
             ],
         )?;
         // The page's time is shared out by section length.
@@ -2930,7 +2944,7 @@ impl Db {
                    words        = excluded.words,
                    dwell_ms     = excluded.dwell_ms,
                    enters       = excluded.enters,
-                   last_at      = excluded.last_at",
+                   last_at      = max(last_at, excluded.last_at)",
                 params![
                     visit_id,
                     turn.artifact_id,
@@ -2941,13 +2955,22 @@ impl Db {
                     s.words,
                     turn_dwell(dwell, enters, share, s.words, s.ended),
                     enters + 1,
-                    turn.now,
+                    when,
                 ],
             )?;
         }
-        store_place(&tx, &turn.artifact_id, &turn.user, &new, "reader", turn.now)?;
+        if turn.overtaken(&old) {
+            // `source` and `moved_at` name the last move, which is another.
+            tx.execute(
+                "UPDATE reading_places SET max_pct = ?3
+                 WHERE artifact_id = ?1 AND \"user\" = ?2",
+                params![turn.artifact_id, turn.user, new.max_pct],
+            )?;
+        } else {
+            store_place(&tx, &turn.artifact_id, &turn.user, &new, "reader", when)?;
+        }
         tx.commit()?;
-        Ok(new)
+        Ok(new.visible())
     }
 
     /// Move the place after a website beacon was stored for `visit_id`
@@ -3058,6 +3081,35 @@ impl Db {
             params![artifact_id, user, mark.map(ReadMark::as_str), now_unix],
         )?;
         Ok(self.reading_place(artifact_id, user)?.unwrap_or_default())
+    }
+
+    /// Set a mark that was made at `at` and is reported only now, unless
+    /// something newer decides (`ReadingPlace::takes_late_mark`).
+    pub fn reading_mark_late(
+        &mut self,
+        artifact_id: &str,
+        user: &str,
+        mark: ReadMark,
+        at: i64,
+    ) -> Result<ReadingPlace> {
+        let Some(old) = stored_place(&self.conn, artifact_id, user)? else {
+            return self.reading_mark(artifact_id, user, Some(mark), at);
+        };
+        let moved_at: i64 = self.conn.query_row(
+            "SELECT moved_at FROM reading_places WHERE artifact_id = ?1 AND \"user\" = ?2",
+            params![artifact_id, user],
+            |r| r.get(0),
+        )?;
+        if !old.takes_late_mark(mark, at, moved_at) {
+            return Ok(old.visible());
+        }
+        // A newer move keeps its date.
+        let dated = if old.newer_than(at) {
+            old.updated_at
+        } else {
+            at
+        };
+        self.reading_mark(artifact_id, user, Some(mark), dated)
     }
 
     /// Note that the person has seen the replies in these documents up to
@@ -19111,11 +19163,21 @@ mod tests {
                 .collect(),
             page_ms: 1_000,
             now,
+            at: None,
         }
     }
 
     fn at(p: &ReadingPlace) -> (Option<&str>, u8, u8) {
         (p.section_id.as_deref(), p.pct, p.max_pct)
+    }
+
+    /// A turn made at `at` whose form arrives a day later.
+    fn late(turn: ReadingTurn, at: i64) -> ReadingTurn {
+        ReadingTurn {
+            now: at + 86_400,
+            at: Some(at),
+            ..turn
+        }
     }
 
     /// V0052 on a volume with visits: every person gets the furthest point of
@@ -19251,6 +19313,112 @@ mod tests {
         let p = db.reading_turn(&turn).unwrap();
         assert_eq!((p.mark, at(&p)), (None, (Some("b"), 20, 20)));
         assert_eq!(state(&db), (ReadState::InProgress, 20));
+    }
+
+    // invariant:19 the newest real time wins, not the last arrival
+    #[test]
+    fn a_late_turn_adds_only_to_the_furthest_point_once_something_newer_happened() {
+        let mut db = db();
+        db.reading_turn(&turn_to("b", 300, &[("a", 0, 200, true)], 5_000))
+            .unwrap();
+        // Read further before that, on a device without a network.
+        let turn = late(turn_to("b", 600, &[("b", 1, 800, false)], 0), 4_000);
+        let p = db.reading_turn(&turn).unwrap();
+        assert_eq!((at(&p), p.updated_at), ((Some("b"), 30, 60), 5_000));
+        // It is a visit of its own time.
+        let shown = |db: &Db| -> Vec<(i64, i64, i64)> {
+            db.history_list(10, None, Some("open"), None)
+                .unwrap()
+                .iter()
+                .map(|v| (v.started_at_unix, v.updated_at_unix, v.scroll_y))
+                .collect()
+        };
+        assert_eq!(shown(&db), [(5_000, 5_000, 300), (4_000, 4_000, 600)]);
+        // One that belongs to a visit that went on does not set it back.
+        db.reading_turn(&turn_to("b", 400, &[("b", 1, 800, false)], 5_300))
+            .unwrap();
+        let turn = late(turn_to("a", 100, &[("a", 0, 200, false)], 0), 5_200);
+        let p = db.reading_turn(&turn).unwrap();
+        assert_eq!(at(&p), (Some("b"), 40, 60));
+        assert_eq!(shown(&db), [(5_000, 5_300, 400), (4_000, 4_000, 600)]);
+
+        // A mark is newer too, and the document stays unread.
+        db.reading_mark("art", "alice", Some(ReadMark::Unread), 6_000)
+            .unwrap();
+        let turn = late(turn_to("b", 800, &[("b", 1, 800, false)], 0), 5_500);
+        let p = db.reading_turn(&turn).unwrap();
+        assert_eq!((p.mark, at(&p)), (Some(ReadMark::Unread), (None, 0, 0)));
+        let p = db.reading_mark("art", "alice", None, 6_010).unwrap();
+        assert_eq!(at(&p), (Some("b"), 40, 80), "the mark taken back");
+    }
+
+    #[test]
+    fn a_late_turn_that_is_the_newest_moves_the_place_and_is_dated_when_it_was_made() {
+        let mut db = db();
+        db.reading_open("art", "alice", 1_000).unwrap();
+        db.reading_turn(&turn_to("a", 100, &[("a", 0, 200, false)], 1_010))
+            .unwrap();
+        let turn = late(turn_to("b", 600, &[("b", 1, 800, false)], 0), 9_000);
+        let p = db.reading_turn(&turn).unwrap();
+        assert_eq!((at(&p), p.updated_at), ((Some("b"), 60, 60), 9_000));
+        let visits = db.history_list(10, None, Some("open"), None).unwrap();
+        assert_eq!(visits.len(), 2, "the first visit was long over");
+        assert_eq!(
+            (visits[0].started_at_unix, visits[0].updated_at_unix),
+            (9_000, 9_000)
+        );
+        // Sent again, it changes nothing.
+        assert_eq!(db.reading_turn(&turn).unwrap(), p);
+        assert_eq!(
+            db.history_list(10, None, Some("open"), None).unwrap().len(),
+            2
+        );
+        // Having looked at the answers is no reading: a turn from before that
+        // still moves the place.
+        db.reading_answers_seen(&["other".to_string()], "alice", 20_000)
+            .unwrap();
+        let turn = ReadingTurn {
+            artifact_id: "other".into(),
+            ..turn
+        };
+        assert_eq!(at(&db.reading_turn(&turn).unwrap()), (Some("b"), 60, 60));
+    }
+
+    #[test]
+    fn a_late_mark_gives_way_to_a_newer_mark_and_reading_on_keeps_only_a_read_one() {
+        let mut db = db();
+        let turn = turn_to("b", 300, &[("a", 0, 200, true)], 5_000);
+        db.reading_turn(&turn).unwrap();
+        // Marked as unread, then read on.
+        let p = db
+            .reading_mark_late("art", "alice", ReadMark::Unread, 4_000)
+            .unwrap();
+        assert_eq!((p.mark, at(&p)), (None, (Some("b"), 30, 30)));
+        // Marked as read, then read on in it.
+        let p = db
+            .reading_mark_late("art", "alice", ReadMark::Read, 4_000)
+            .unwrap();
+        assert_eq!(
+            (p.mark, at(&p)),
+            (Some(ReadMark::Read), (Some("b"), 30, 30))
+        );
+        assert_eq!(p.updated_at, 5_000, "the place keeps its date");
+
+        db.reading_mark("art", "alice", Some(ReadMark::Unread), 6_000)
+            .unwrap();
+        let p = db
+            .reading_mark_late("art", "alice", ReadMark::Read, 5_500)
+            .unwrap();
+        assert_eq!((p.mark, p.updated_at), (Some(ReadMark::Unread), 6_000));
+        let p = db
+            .reading_mark_late("art", "alice", ReadMark::Read, 7_000)
+            .unwrap();
+        assert_eq!((p.mark, p.updated_at), (Some(ReadMark::Read), 7_000));
+        // No row yet.
+        let p = db
+            .reading_mark_late("other", "alice", ReadMark::Read, 7_000)
+            .unwrap();
+        assert_eq!((p.mark, p.updated_at), (Some(ReadMark::Read), 7_000));
     }
 
     #[test]

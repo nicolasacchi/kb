@@ -120,6 +120,21 @@ impl ReadingPlace {
         }
     }
 
+    /// Was the place moved, or a mark set, after `at`? Not so for a row that
+    /// only says that answers were seen.
+    pub(crate) fn newer_than(&self, at: i64) -> bool {
+        (self.started() || self.mark.is_some()) && self.updated_at > at
+    }
+
+    /// Does a mark that was made at `at`, and is reported only now, still
+    /// hold? The newest real time wins. Reading on keeps a read mark and
+    /// clears an unread one, so of the marks from before the last move
+    /// (`moved_at`) only "read" does.
+    pub(crate) fn takes_late_mark(&self, mark: ReadMark, at: i64, moved_at: i64) -> bool {
+        !self.newer_than(at)
+            || (mark == ReadMark::Read && self.mark.is_none() && moved_at >= self.updated_at)
+    }
+
     /// The row a new move starts from. Reading on under an unread mark is a
     /// fresh start: the mark and the hidden values go.
     fn for_move(&self) -> Self {
@@ -151,6 +166,9 @@ pub struct ReadingTurn {
     /// How long that page was open.
     pub page_ms: i64,
     pub now: i64,
+    /// When the page was turned, for a turn that is reported later. `None`
+    /// is `now`.
+    pub at: Option<i64>,
 }
 
 #[derive(Debug, Clone)]
@@ -167,17 +185,34 @@ pub struct TurnSection {
 }
 
 impl ReadingTurn {
+    /// When the page was turned.
+    pub fn when(&self) -> i64 {
+        self.at.unwrap_or(self.now)
+    }
+
+    /// Reported late, and the person has moved or marked the document since.
+    pub fn overtaken(&self, old: &ReadingPlace) -> bool {
+        self.at.is_some_and(|at| old.newer_than(at))
+    }
+
     /// The place after this turn: it follows the person, also after going
     /// back; the furthest point only grows; an unread mark is cleared, a read
-    /// mark stays (reading a document again does not un-read it).
+    /// mark stays (reading a document again does not un-read it). A turn that
+    /// was overtaken adds only to the furthest point.
     pub fn place_after(&self, old: &ReadingPlace) -> ReadingPlace {
-        let base = old.for_move();
         let pct = self.pct.min(100);
+        if self.overtaken(old) {
+            return ReadingPlace {
+                max_pct: old.max_pct.max(pct),
+                ..old.clone()
+            };
+        }
+        let base = old.for_move();
         ReadingPlace {
             section_id: self.section_id.clone(),
             pct,
             max_pct: base.max_pct.max(pct),
-            updated_at: self.now,
+            updated_at: self.when(),
             ..base
         }
     }
