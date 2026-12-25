@@ -33,6 +33,8 @@ import { chipText, trustedOwner } from "../gridOwner";
 import { agentName } from "../harnessCaps";
 import { useSwitchRows } from "../hub/useSwitchRows";
 import type { HubRow } from "../hub/termHub";
+import { withLimitChip } from "../limits/limitsModel";
+import { useLimitChip } from "../limits/useUsageLimits";
 import { useLooking } from "../looked";
 import { END_VERB, SPLIT_GROUP, VERBS_GROUP, VIEW_GROUP, endLabel, type MoreVerb } from "../moreVerbs";
 import { useCoveredNeeds } from "../needs/useCoveredNeeds";
@@ -213,7 +215,8 @@ export function ConvPanel(props: ConvPanelProps): ReactElement {
   const running = live?.state === "working" || live?.state === "stalled";
   const working = alive && live?.state === "working";
   const status = liveRows.find((r) => r.session_id === sid)?.status;
-  const chips = useMemo(() => statusChips(status), [status]);
+  const limit = useLimitChip(harness, status?.provider);
+  const chips = useMemo(() => withLimitChip(statusChips(status), limit), [status, limit]);
   const pct = status?.context_pct;
   const contextPct = typeof pct === "number" && Number.isFinite(pct) && pct >= 0 && pct <= 100 ? pct : null;
   const grid = row.cols !== null && row.rows !== null && row.cols > 0 && row.rows > 0 ? { cols: row.cols, rows: row.rows } : null;

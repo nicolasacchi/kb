@@ -608,6 +608,10 @@ test("session_stop emits one omp status with the model; a sub emits none", async
   const own = await statusLines("omp-stat-1");
   expect(own.length).toBe(1);
   expect(own[0].status.model).toBe("synthetic-model-1");
+  // A model that does not say who serves it names nobody.
+  expect("provider" in own[0].status).toBe(false);
+  await h.get("session_stop")({ session_file: "" }, modelCtx("omp-stat-2", { model: { id: "m", provider: "openai-codex" } }));
+  expect((await statusLines("omp-stat-2"))[0].status.provider).toBe("openai-codex");
   expect("context_pct" in own[0].status).toBe(false);
   expect((await statusLines("omp-stat-sub")).length).toBe(0);
 });

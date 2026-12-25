@@ -40,6 +40,15 @@ describe("PhoneTitleBar name", () => {
     expect(text(container, "kb-term-phone-line")).toBe("opus");
   });
 
+  it("a plan that is nearly or wholly used says so there too, after a session that is not saved", () => {
+    const limit = { id: "limit" as const, level: "used-up" as const, label: "Claude limit used up, resets at 14:30", title: "synthetic" };
+    const { container, rerender } = render(<PhoneTitleBar {...base} harness="claude" project="demo" chips={[limit, ...chips]} />);
+    expect(text(container, "kb-term-phone-line")).toBe("claude \u00b7 Claude limit used up, resets at 14:30");
+    const unsaved = statusChips({ save: { state: "behind", copy: true } });
+    rerender(<PhoneTitleBar {...base} harness="claude" project="demo" chips={[...unsaved, limit]} />);
+    expect(text(container, "kb-term-phone-line")).toBe("claude \u00b7 Not saved");
+  });
+
   it("a session that is not saved says so on the second line, in the model's place", () => {
     const warned = statusChips({ model: "opus", save: { state: "behind", copy: true } });
     const { container } = render(<PhoneTitleBar {...base} harness="omp" project="demo" chips={warned} />);

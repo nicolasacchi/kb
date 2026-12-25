@@ -43,6 +43,7 @@ pub mod search;
 pub mod share_file;
 pub mod ticket;
 pub mod upload;
+pub mod usage_limits;
 pub mod wire;
 pub mod ws;
 
@@ -117,4 +118,7 @@ pub struct TerminalState {
     /// Held by whoever answers an agent's question with a key, around its
     /// read, its compare and its write. In memory only (LF-7); see [`ask`].
     pub(crate) answers: ask::AnswerLocks,
+    /// What Claude Code's status line last said about its plan. In memory
+    /// only (LF-7); see [`usage_limits`].
+    pub(crate) claude_windows: usage_limits::ClaudeWindows,
 }
