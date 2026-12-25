@@ -975,6 +975,8 @@ export function startSseInvalidationBridge(): () => void {
     // mounted view (an active observer) refetches.
     invalidateSession(["sessions", "files"], sid);
     invalidateSession(["sessions", "commits"], sid);
+    // The pull requests an agent opened are read from its captures.
+    invalidate(["term", "pulls"]);
     markStale(["sessions"], (q) => {
       const family = q.queryKey[1];
       // Which capture is a session's newest changes for its older ones too.

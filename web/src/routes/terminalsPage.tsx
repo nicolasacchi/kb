@@ -68,6 +68,7 @@ import { RestartedGroup } from "../terminal/pause/RestartedGroup";
 import { HubFab, HubMenuSheet } from "../terminal/hub/HubPhone";
 import { CompareDoor } from "../terminal/compare/CompareDoor";
 import { forgetQuestion } from "../terminal/compare/lastQuestion";
+import { PullsProvider } from "../terminal/pulls/Pulls";
 import { ReviewDoor } from "../terminal/review/ReviewDoor";
 import { ManyBar, ManyDoor } from "../terminal/many/ManyBar";
 import { canChoose } from "../terminal/many/manyModel";
@@ -597,5 +598,9 @@ export default function TerminalsPageRoute(): ReactElement {
       </div>
     );
   }
-  return <HubList />;
+  return (
+    <PullsProvider>
+      <HubList />
+    </PullsProvider>
+  );
 }
