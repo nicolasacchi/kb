@@ -184,6 +184,12 @@ kind = "cfg-test"
 reason = "include_str! inside `#[cfg(test)] mod tests`: not in the kb-server binary"
 
 [[lane.e2e.ignore]]
+file = "crates/kb-server/src/terminal/usage_limits.rs"
+path = "crates/kb-term/tests/golden/"
+kind = "cfg-test"
+reason = "include_str! inside `#[cfg(test)] mod tests`: not in the kb-server binary"
+
+[[lane.e2e.ignore]]
 file = "crates/kb-server/src/terminal/keys_allow.rs"
 path = "crates/kb-term/src/runner/keys.rs"
 kind = "cfg-test"
