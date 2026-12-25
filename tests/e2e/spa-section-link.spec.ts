@@ -65,6 +65,29 @@ test("?sec= scrolls the section into view and wins over scroll-resume", async ({
     .toBeGreaterThan(50);
 });
 
+test("?sec= lands on a page that is slow to draw", async ({ page }) => {
+  const ids = await discoverHeadingIds(page, 4);
+  const target = ids[ids.length - 1];
+  // The document gets its heading ids in its first frame or at `load`,
+  // whichever is first. Both come after the pane asked for the section.
+  await page.addInitScript(() => {
+    if (window === window.top) return;
+    const late = (run: () => void) => void window.setTimeout(run, 500);
+    const draw = window.requestAnimationFrame.bind(window);
+    window.requestAnimationFrame = (cb) => {
+      late(() => draw(cb));
+      return 0;
+    };
+    const listen = window.addEventListener.bind(window);
+    window.addEventListener = (type: string, cb: EventListener) =>
+      listen(type, type === "load" ? (ev) => late(() => cb(ev)) : cb);
+  });
+  await page.goto(`${BASE}/a/canon/kitchen-sink.html?sec=${target}`);
+  await expect(
+    page.frameLocator(".detail__frame").locator(`#${target}`),
+  ).toBeInViewport({ timeout: 10_000 });
+});
+
 test("TocSpy row copies a ?sec= permalink", async ({ page, context }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"], {
     origin: BASE,

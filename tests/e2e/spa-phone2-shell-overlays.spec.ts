@@ -80,19 +80,29 @@ test.describe("phone overlays", () => {
       const j = (await res.json()) as Record<string, unknown>;
       await route.fulfill({ response: res, json: { ...j, build_sha: NEW_SHA } });
     });
-    // Direct SSE transport so page.route sees the stream: the first connect answers (so the banner's
-    // "have been connected" latch sets) and ends, later ones are refused until `up` flips.
-    await page.addInitScript(() => localStorage.setItem("kb:sse:transport", "direct"));
-    let served = false;
-    let up = false;
-    await page.route("**/api/events**", async (route) => {
-      if (up) return route.continue();
-      if (!served) {
+    // Direct SSE transport so the page itself opens the stream. The first connect stays open for half a
+    // second, as a daemon's does before it goes away: a stream that ends in the moment it opens is over
+    // before the page has drawn itself connected, and the banner is for a page that was connected.
+    // Later connects are refused until `up` flips.
+    await page.addInitScript(() => {
+      localStorage.setItem("kb:sse:transport", "direct");
+      const real = window.fetch.bind(window);
+      let served = false;
+      window.fetch = (input, init) => {
+        const url = input instanceof Request ? input.url : String(input);
+        if (served || !url.includes("/api/events")) return real(input, init);
         served = true;
-        return route.fulfill({ status: 200, contentType: "text/event-stream", body: ": open\n\n" });
-      }
-      return route.abort("connectionrefused");
+        const body = new ReadableStream({
+          start(stream) {
+            stream.enqueue(new TextEncoder().encode(": open\n\n"));
+            setTimeout(() => stream.close(), 500);
+          },
+        });
+        return Promise.resolve(new Response(body, { headers: { "content-type": "text/event-stream" } }));
+      };
     });
+    let up = false;
+    await page.route("**/api/events**", (route) => (up ? route.continue() : route.abort("connectionrefused")));
     await home(page);
     await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
     await expect(page.locator(".kb-daemon-down")).toBeVisible({ timeout: 20_000 });

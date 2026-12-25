@@ -314,7 +314,15 @@ fn runtime_js(target_origin: &str) -> String {
       }} catch (e) {{}}
     }}
   }}
+  // The heading the parent asked for, until it is reached: the request can be
+  // here before buildToc gave the headings their ids.
+  let wanted = null, loaded = false;
+  function goToWanted() {{
+    const el = wanted && document.getElementById(wanted.id);
+    if (el) {{ jumpTo(el, wanted); wanted = null; }}
+  }}
   function onScroll() {{
+    wanted = null;
     if (hoverA) clearHover();
     rResume();
     if (timer) clearTimeout(timer);
@@ -444,15 +452,52 @@ fn runtime_js(target_origin: &str) -> String {
   // have settled. A second emit on `load` covers late layout.
   if (document.readyState === 'loading') {{
     document.addEventListener('DOMContentLoaded', function() {{
-      requestAnimationFrame(function() {{ buildToc(); emitActive(); }});
+      requestAnimationFrame(function() {{ buildToc(); emitActive(); goToWanted(); }});
     }});
   }} else {{
-    requestAnimationFrame(function() {{ buildToc(); emitActive(); }});
+    requestAnimationFrame(function() {{ buildToc(); emitActive(); goToWanted(); }});
   }}
   window.addEventListener('load', function() {{
-    buildToc(); emitActive();
+    buildToc(); emitActive(); goToWanted();
+    loaded = true;
+    wanted = null;
     if (!toc.length) rResume();        // no section starts the clock
   }});
+
+  function jumpTo(el, to) {{
+    requestAnimationFrame(function() {{
+      if (to.resume) {{
+        if (window.scrollY > 1 || el.getBoundingClientRect().top < window.innerHeight / 2) return;
+        el.scrollIntoView({{ behavior: 'instant', block: 'start' }});
+        eY = window.scrollY; eBase = rActiveMs;
+        window.parent.postMessage({{ kind: 'kb:resumed', id: to.id }}, SEND);
+        return;
+      }}
+      try {{
+        el.scrollIntoView({{ behavior: 'smooth', block: 'start' }});
+      }} catch (e) {{
+        window.scrollTo(0, el.offsetTop || 0);
+      }}
+      // RLs1 — arrival flash (`?sec=` links, reading-list hops): an amber
+      // wash and a left bar, held 600 ms, then faded. It leaves no CSS and
+      // no DOM state behind.
+      if (to.flash && el.animate) {{
+        try {{
+          el.animate(
+            [
+              {{ backgroundColor: 'rgba(255, 200, 87, 0.30)',
+                 boxShadow: '-4px 0 0 0 rgba(255, 200, 87, 0.9)' }},
+              {{ backgroundColor: 'rgba(255, 200, 87, 0.30)',
+                 boxShadow: '-4px 0 0 0 rgba(255, 200, 87, 0.9)',
+                 offset: 0.35 }},
+              {{ backgroundColor: 'transparent', boxShadow: 'none' }}
+            ],
+            {{ duration: 1800, easing: 'ease-out' }}
+          );
+        }} catch (e) {{ /* Web Animations unavailable — scroll alone is fine */ }}
+      }}
+    }});
+  }}
 
   // Listen for parent's scroll-to resume message. requestAnimationFrame
   // defers one frame so layout has settled before scrollTo (the iframe
@@ -469,45 +514,9 @@ fn runtime_js(target_origin: &str) -> String {
       return;
     }}
     if (data.kind === 'kb:scroll-to-id') {{
-      const id = String(data.id || '');
-      if (!id) return;
-      const el = document.getElementById(id);
-      if (!el) return;
-      requestAnimationFrame(function() {{
-        if (data.resume) {{
-          if (window.scrollY > 1 || el.getBoundingClientRect().top < window.innerHeight / 2) return;
-          el.scrollIntoView({{ behavior: 'instant', block: 'start' }});
-          eY = window.scrollY; eBase = rActiveMs;
-          window.parent.postMessage({{ kind: 'kb:resumed', id: id }}, SEND);
-          return;
-        }}
-        try {{
-          el.scrollIntoView({{ behavior: 'smooth', block: 'start' }});
-        }} catch (e) {{
-          window.scrollTo(0, el.offsetTop || 0);
-        }}
-        // RLs1 — section-permalink arrival flash (`?sec=` deep links and
-        // reading-list trail hops set `flash: true`): one ~1.8s amber
-        // wash + left-edge bar that holds ~600ms then fades. Web
-        // Animations API only — no CSS injection, no persistent DOM
-        // state, one flash per message (except the parent-requested
-        // kb:read layer, /_kb/reading.css).
-        if (data.flash && el.animate) {{
-          try {{
-            el.animate(
-              [
-                {{ backgroundColor: 'rgba(255, 200, 87, 0.30)',
-                   boxShadow: '-4px 0 0 0 rgba(255, 200, 87, 0.9)' }},
-                {{ backgroundColor: 'rgba(255, 200, 87, 0.30)',
-                   boxShadow: '-4px 0 0 0 rgba(255, 200, 87, 0.9)',
-                   offset: 0.35 }},
-                {{ backgroundColor: 'transparent', boxShadow: 'none' }}
-              ],
-              {{ duration: 1800, easing: 'ease-out' }}
-            );
-          }} catch (e) {{ /* Web Animations unavailable — scroll alone is fine */ }}
-        }}
-      }});
+      wanted = {{ id: String(data.id || ''), resume: data.resume, flash: data.flash }};
+      goToWanted();
+      if (loaded) wanted = null;
       return;
     }}
     // RP-track seed-on-open (F6): restore the visit's prior cumulative
