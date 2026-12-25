@@ -24,7 +24,9 @@ use kb_core::sessions::recover_jsonl_from_capture;
 use kb_core::sessions::HARNESS_DEFAULT;
 use kb_core::timeparse::parse_compact_utc;
 
-use super::import::{expand_tilde, meta_session, sanitize_sid};
+use super::import::{expand_tilde, legacy_lossy_sid, meta_session, sanitize_sid};
+use super::sessions::append_chain_body;
+use super::sessions_capture::{embedded_session_id, head_session_id};
 
 /// The harness-aware resume hint. The table lives in one place:
 /// [`kb_core::sessions::resume_command`] (AH3).
@@ -242,82 +244,276 @@ pub(crate) fn resolve_from(from: Option<PathBuf>) -> Result<PathBuf> {
     }
 }
 
-/// A capture file that belongs to the requested session.
+/// One capture file, known from its name alone.
+#[derive(Debug, Clone)]
 pub(crate) struct CaptureHit {
     pub(crate) path: PathBuf,
     pub(crate) filename: String,
+    /// The session key in the name ([`sanitize_sid`] of the id, or one of the
+    /// older forms).
+    key: String,
     /// The 16-char `YYYYMMDDTHHMMSSZ` filename stamp (chronological string key).
     ts: String,
     /// `ts` as unix seconds (the manifest's `started_at`).
     pub(crate) started_at: i64,
 }
 
-/// The NEWEST capture of `session_id` in `dir` (invariant #11: a session
-/// accrues one capture per Stop; the latest is the transcript superset). Match
-/// on the filename sid (the fast path — a UUID sanitises to itself), falling
-/// back to the embedded JSONL `sessionId` / `kb-session` meta for legacy
-/// captures whose filename was truncated. "Newest" = the greatest filename
-/// timestamp.
-pub(crate) fn find_newest_capture(dir: &Path, session_id: &str) -> Result<Option<CaptureHit>> {
-    if !dir.exists() {
-        bail!("sessions dir {} does not exist", dir.display());
+/// A session's transcript as kb captured it, every part joined.
+pub(crate) struct CaptureTranscript {
+    pub(crate) jsonl: String,
+    /// The harness, as something other than the transcript names it.
+    pub(crate) known_harness: Option<String>,
+    /// Where it came from, for the reader.
+    pub(crate) source: String,
+    pub(crate) notes: Vec<String>,
+}
+
+/// How many files a search by content may look into. Every capture kb writes
+/// has the session id in its name, so this only serves a file somebody
+/// renamed; without a bound it would read the whole corpus.
+const CONTENT_SCAN_MAX: usize = 200;
+
+/// Highest part number a chain is searched for.
+const CHAIN_PARTS_MAX: u32 = 999;
+
+/// The session a part id belongs to: `<id>-p07` is part 7 of `<id>`. Any
+/// other id is its own.
+pub(crate) fn whole_session_id(id: &str) -> &str {
+    match id.rsplit_once("-p") {
+        Some((whole, n))
+            if !whole.is_empty() && n.len() >= 2 && n.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            whole
+        }
+        _ => id,
     }
-    let target_sid = sanitize_sid(session_id);
-    let mut best: Option<CaptureHit> = None;
-    for entry in walkdir::WalkDir::new(dir)
-        .into_iter()
-        .filter_map(|e| e.ok())
-    {
-        if !entry.file_type().is_file() {
-            continue;
+}
+
+/// The parts of a long session joined into one transcript, exactly as `kb
+/// sessions recover --chain` joins them, holding one part at a time.
+#[derive(Default)]
+pub(crate) struct JoinedTranscript {
+    text: String,
+    parts: usize,
+}
+
+impl JoinedTranscript {
+    pub(crate) fn push(&mut self, body: String) {
+        if self.parts == 0 {
+            self.text = body;
+        } else {
+            if !self.text.is_empty() && !self.text.ends_with('\n') {
+                self.text.push('\n');
+            }
+            append_chain_body(&mut self.text, &body, true);
         }
-        let path = entry.path();
-        if path.extension().and_then(|x| x.to_str()) != Some("html") {
-            continue;
+        self.parts += 1;
+    }
+
+    pub(crate) fn into_text(self) -> String {
+        self.text
+    }
+}
+
+/// The id a capture's transcript carries. The head of the file nearly always
+/// tells; the whole file is read only when it does not.
+fn embedded_id(path: &Path) -> Option<String> {
+    head_session_id(path).or_else(|| embedded_session_id(&std::fs::read_to_string(path).ok()?))
+}
+
+/// Is `path` a capture of `session_id`? The transcript decides; the
+/// `kb-session` tag only speaks for one that carries no id.
+fn holds_session(path: &Path, session_id: &str) -> bool {
+    match embedded_id(path) {
+        Some(found) => found == session_id,
+        None => std::fs::read_to_string(path)
+            .is_ok_and(|html| meta_session(&html).is_some_and(|m| m == session_id)),
+    }
+}
+
+/// The first of `files` (newest first) named after `session_id`. Only files
+/// whose name fits are opened, to rule out another session's: before the hashed
+/// keys two ids could share one name.
+fn newest_named<'a>(
+    mut files: impl Iterator<Item = &'a CaptureHit>,
+    session_id: &str,
+) -> Option<&'a CaptureHit> {
+    let key = sanitize_sid(session_id);
+    // Older names: the id with every odd character made a dash, and the same
+    // cut at 24 characters by an early capture hook.
+    let lossy = legacy_lossy_sid(session_id);
+    let cut: String = lossy.chars().take(24).collect();
+    files.find(|f| {
+        // One more early hook left a dash behind the id.
+        let named = |want: &str| f.key == want || f.key.strip_suffix('-') == Some(want);
+        if named(&key) {
+            embedded_id(&f.path).is_none_or(|id| id == session_id)
+        } else {
+            (named(&lossy) || named(&cut)) && holds_session(&f.path, session_id)
         }
-        let Some(fname) = path.file_name().and_then(|x| x.to_str()) else {
-            continue;
-        };
-        let Some((ts, fsid)) = parse_capture_filename(fname) else {
-            continue;
-        };
-        // Filename sid matches (verified against the embedded id) or, when it
-        // does not, the embedded id / meta decides (legacy truncated-filename
-        // robustness, mirrors `import::scan_existing_ids`).
-        let mut is_match = fsid == target_sid;
-        if is_match {
-            // v0.45 N4: a pre-v0.45 lossy name was shared by distinct ids, so
-            // a name match is vetoed by a DIFFERENT embedded JSONL id.
-            if let Ok(html) = std::fs::read_to_string(path) {
-                if let Some(id) = recover_jsonl_from_capture(&html)
-                    .and_then(|j| first_transcript_field(&j, "sessionId"))
-                {
-                    is_match = id == session_id;
+    })
+}
+
+/// The transcript of one capture file and the harness its envelope names.
+fn read_capture_file(path: &Path) -> Result<(String, Option<String>)> {
+    let html = std::fs::read_to_string(path)
+        .map_err(|e| anyhow!("the capture {} cannot be read: {e}", path.display()))?;
+    let jsonl = recover_jsonl_from_capture(&html)
+        .ok_or_else(|| anyhow!("the capture {} holds no transcript", path.display()))?;
+    Ok((jsonl, kb_core::sessions::meta_harness(&html)))
+}
+
+/// Does the transcript open with the header of a continuation part of `whole`?
+fn is_part_of(jsonl: &str, whole: &str) -> bool {
+    jsonl
+        .lines()
+        .next()
+        .and_then(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .is_some_and(|v| v["type"] == "adapter-meta" && v["segmentOf"].as_str() == Some(whole))
+}
+
+/// The capture files under one sessions dir, newest first. Listing them opens
+/// none.
+pub(crate) struct CaptureCorpus {
+    files: Vec<CaptureHit>,
+}
+
+impl CaptureCorpus {
+    pub(crate) fn open(dir: &Path) -> Result<Self> {
+        if !dir.is_dir() {
+            bail!("sessions dir {} does not exist", dir.display());
+        }
+        let mut files: Vec<CaptureHit> = walkdir::WalkDir::new(dir)
+            .into_iter()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_type().is_file())
+            .filter_map(|e| {
+                let filename = e.file_name().to_str()?.to_string();
+                let (ts, key) = parse_capture_filename(&filename)?;
+                Some(CaptureHit {
+                    path: e.into_path(),
+                    filename,
+                    key,
+                    started_at: parse_compact_utc(&ts).unwrap_or(0),
+                    ts,
+                })
+            })
+            .collect();
+        files.sort_by(|a, b| b.ts.cmp(&a.ts).then_with(|| a.path.cmp(&b.path)));
+        Ok(Self { files })
+    }
+
+    fn newest_by_name(&self, session_id: &str) -> Option<&CaptureHit> {
+        newest_named(self.files.iter(), session_id)
+    }
+
+    fn newest_by_content(&self, session_id: &str) -> Option<&CaptureHit> {
+        self.files
+            .iter()
+            .take(CONTENT_SCAN_MAX)
+            .find(|f| holds_session(&f.path, session_id))
+    }
+
+    /// The whole session `session_id` belongs to (its own id, or the id of one
+    /// of its parts), or `None` when the corpus has no capture of it.
+    pub(crate) fn read_session(&self, session_id: &str) -> Result<Option<CaptureTranscript>> {
+        let whole = whole_session_id(session_id);
+        if whole != session_id {
+            if let Some(hit) = self.newest_by_name(session_id) {
+                let (jsonl, known_harness) = read_capture_file(&hit.path)?;
+                if !is_part_of(&jsonl, whole) {
+                    // A session whose own id happens to end like a part's.
+                    return Ok(Some(CaptureTranscript {
+                        jsonl,
+                        known_harness,
+                        source: hit.path.to_string_lossy().into_owned(),
+                        notes: Vec::new(),
+                    }));
                 }
             }
-        } else if let Ok(html) = std::fs::read_to_string(path) {
-            is_match = recover_jsonl_from_capture(&html)
-                .and_then(|j| first_transcript_field(&j, "sessionId"))
-                .map(|s| s == session_id)
-                .unwrap_or(false)
-                || meta_session(&html)
-                    .map(|m| m == session_id)
-                    .unwrap_or(false);
         }
-        if !is_match {
-            continue;
+
+        let mut joined = JoinedTranscript::default();
+        let mut known_harness: Option<String> = None;
+        let mut source: Option<&CaptureHit> = None;
+        let mut have: Vec<u32> = Vec::new();
+        if let Some(first) = self.newest_by_name(whole) {
+            let (jsonl, tag) = read_capture_file(&first.path)?;
+            joined.push(jsonl);
+            known_harness = tag;
+            source = Some(first);
+            have.push(1);
         }
-        let newer = best.as_ref().map(|b| ts > b.ts).unwrap_or(true);
-        if newer {
-            best = Some(CaptureHit {
-                path: path.to_path_buf(),
-                filename: fname.to_string(),
-                started_at: parse_compact_utc(&ts).unwrap_or(0),
-                ts,
-            });
+        // Every key of a part starts like the key of the whole, so the search
+        // for each number only has to look at these.
+        let stem: String = legacy_lossy_sid(whole).chars().take(48).collect();
+        let near: Vec<&CaptureHit> = self
+            .files
+            .iter()
+            .filter(|f| f.key.len() > stem.len() && f.key.starts_with(&stem))
+            .collect();
+        if !near.is_empty() {
+            for k in 2..=CHAIN_PARTS_MAX {
+                let part = format!("{whole}-p{k:02}");
+                let key = sanitize_sid(&part);
+                let named = near.iter().copied().filter(|f| f.key == key);
+                let Some(hit) = newest_named(named, &part) else {
+                    continue;
+                };
+                let (jsonl, tag) = read_capture_file(&hit.path)?;
+                if !is_part_of(&jsonl, whole) {
+                    continue;
+                }
+                joined.push(jsonl);
+                known_harness = known_harness.or(tag);
+                source = Some(hit);
+                have.push(k);
+            }
         }
+        if source.is_none() {
+            if let Some(hit) = self.newest_by_content(whole) {
+                let (jsonl, tag) = read_capture_file(&hit.path)?;
+                joined.push(jsonl);
+                known_harness = tag;
+                source = Some(hit);
+                have.push(1);
+            }
+        }
+        let Some(source) = source else {
+            return Ok(None);
+        };
+        let missing: Vec<String> = (1..have.last().copied().unwrap_or(1))
+            .filter(|k| !have.contains(k))
+            .map(|k| k.to_string())
+            .collect();
+        let notes = if missing.is_empty() {
+            Vec::new()
+        } else {
+            vec![format!(
+                "kb has no capture of part {} of this session",
+                missing.join(", ")
+            )]
+        };
+        Ok(Some(CaptureTranscript {
+            jsonl: joined.into_text(),
+            known_harness,
+            source: source.path.to_string_lossy().into_owned(),
+            notes,
+        }))
     }
-    Ok(best)
+}
+
+/// The NEWEST capture of `session_id` in `dir` (invariant #11: a session
+/// accrues one capture per Stop; the latest is the transcript superset). The
+/// file name decides, and only when no name fits are the newest
+/// [`CONTENT_SCAN_MAX`] files looked into. "Newest" = the greatest filename
+/// timestamp.
+pub(crate) fn find_newest_capture(dir: &Path, session_id: &str) -> Result<Option<CaptureHit>> {
+    let corpus = CaptureCorpus::open(dir)?;
+    Ok(corpus
+        .newest_by_name(session_id)
+        .or_else(|| corpus.newest_by_content(session_id))
+        .cloned())
 }
 
 /// `session-<YYYYMMDDTHHMMSSZ>-<sid>.html` → `(ts, sid)`. Mirrors
@@ -931,6 +1127,153 @@ mod tests {
         .unwrap();
         let hit = find_newest_capture(dir, full).unwrap();
         assert!(hit.is_some(), "matched via embedded sessionId");
+    }
+
+    /// One record of session `sid`, for a transcript made of whole lines.
+    fn line(sid: &str, text: &str) -> String {
+        format!("{{\"sessionId\":\"{sid}\",\"t\":\"{text}\"}}\n")
+    }
+
+    /// The header line of continuation part `k` of `whole`.
+    fn part_header(whole: &str, k: u32) -> String {
+        format!(
+            "{{\"sessionId\":\"{whole}-p{k:02}\",\"type\":\"adapter-meta\",\"segmentOf\":\"{whole}\",\"segmentIdx\":{k}}}\n"
+        )
+    }
+
+    fn put(dir: &Path, stamp: &str, key: &str, sid: &str, jsonl: &str) {
+        std::fs::write(
+            dir.join(format!("session-{stamp}-{key}.html")),
+            capture_html(sid, jsonl),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_name_that_fits_is_enough_and_no_other_file_is_consulted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sid = "11111111-2222-3333-4444-555555555555";
+        put(tmp.path(), "20260101T101010Z", sid, sid, &line(sid, "own"));
+        // Newer, and by its content the same session: a search that looked
+        // into files whose name says otherwise would pick it.
+        put(
+            tmp.path(),
+            "20260909T101010Z",
+            "someone-else",
+            sid,
+            &line(sid, "other"),
+        );
+        let hit = find_newest_capture(tmp.path(), sid).unwrap().unwrap();
+        assert!(hit.filename.ends_with(&format!("{sid}.html")));
+        // Only without such a name does the content decide.
+        std::fs::remove_file(&hit.path).unwrap();
+        let hit = find_newest_capture(tmp.path(), sid).unwrap().unwrap();
+        assert!(hit.filename.ends_with("someone-else.html"));
+    }
+
+    #[test]
+    fn a_search_by_content_is_bounded() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sid = "11111111-2222-3333-4444-555555555555";
+        put(
+            tmp.path(),
+            "20250101T000000Z",
+            "renamed",
+            sid,
+            &line(sid, "x"),
+        );
+        for i in 0..CONTENT_SCAN_MAX {
+            let other = format!("other-{i}");
+            put(
+                tmp.path(),
+                "20260101T000000Z",
+                &other,
+                &other,
+                &line(&other, "x"),
+            );
+        }
+        assert!(find_newest_capture(tmp.path(), sid).unwrap().is_none());
+        std::fs::remove_file(tmp.path().join("session-20260101T000000Z-other-0.html")).unwrap();
+        assert!(find_newest_capture(tmp.path(), sid).unwrap().is_some());
+    }
+
+    #[test]
+    fn any_part_id_means_the_whole_session_joined_in_order() {
+        // A plain id, and one whose file names are hashed keys.
+        for sid in ["11111111-2222-3333-4444-555555555555", "ses_long_one"] {
+            let tmp = tempfile::tempdir().unwrap();
+            let bodies = [line(sid, "a < b"), line(sid, "two"), line(sid, "three")];
+            put(
+                tmp.path(),
+                "20260101T000000Z",
+                &sanitize_sid(sid),
+                sid,
+                &bodies[0],
+            );
+            // The parts carry later or earlier stamps than their neighbours;
+            // the number in the id orders them.
+            for (k, stamp) in [(3, "20260102T000000Z"), (2, "20260103T000000Z")] {
+                let part = format!("{sid}-p{k:02}");
+                put(
+                    tmp.path(),
+                    stamp,
+                    &sanitize_sid(&part),
+                    &part,
+                    &format!("{}{}", part_header(sid, k), bodies[k as usize - 1]),
+                );
+            }
+            let corpus = CaptureCorpus::open(tmp.path()).unwrap();
+            for id in [
+                sid.to_string(),
+                format!("{sid}-p01"),
+                format!("{sid}-p02"),
+                format!("{sid}-p03"),
+            ] {
+                let found = corpus.read_session(&id).unwrap().expect("captured");
+                assert_eq!(found.jsonl, bodies.concat(), "{id}");
+                assert!(found.notes.is_empty(), "{:?}", found.notes);
+            }
+        }
+    }
+
+    #[test]
+    fn a_missing_part_is_said() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sid = "s-1";
+        put(tmp.path(), "20260101T000000Z", sid, sid, &line(sid, "one"));
+        let body = format!("{}{}", part_header(sid, 4), line(sid, "four"));
+        put(tmp.path(), "20260102T000000Z", "s-1-p04", "s-1-p04", &body);
+        let corpus = CaptureCorpus::open(tmp.path()).unwrap();
+        let found = corpus.read_session(sid).unwrap().unwrap();
+        assert_eq!(
+            found.jsonl,
+            format!("{}{}", line(sid, "one"), line(sid, "four"))
+        );
+        assert_eq!(
+            found.notes,
+            ["kb has no capture of part 2, 3 of this session"]
+        );
+        assert!(corpus.read_session("s-2").unwrap().is_none());
+    }
+
+    #[test]
+    fn an_id_that_only_ends_like_a_part_is_its_own_session() {
+        let tmp = tempfile::tempdir().unwrap();
+        put(
+            tmp.path(),
+            "20260101T000000Z",
+            "demo",
+            "demo",
+            &line("demo", "one"),
+        );
+        let own = line("demo-p02", "mine");
+        put(tmp.path(), "20260102T000000Z", "demo-p02", "demo-p02", &own);
+        let corpus = CaptureCorpus::open(tmp.path()).unwrap();
+        let found = corpus.read_session("demo-p02").unwrap().unwrap();
+        assert_eq!(found.jsonl, own);
+        // And it is no part of the session whose id it extends.
+        let found = corpus.read_session("demo").unwrap().unwrap();
+        assert_eq!(found.jsonl, line("demo", "one"));
     }
 
     #[test]

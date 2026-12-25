@@ -1697,8 +1697,10 @@ GET  /api/sessions/{session_id}/handoff    Cross-harness handoff BRIEF
                                             text a NEW session of the target
                                             harness takes as its first prompt,
                                             rendered from the NEWEST capture
-                                            (#11). `to` defaults to the other
-                                            harness of the session's source (a
+                                            (#11), whatever harness it is
+                                            from. `to` defaults to the other
+                                            harness of the session's source,
+                                            `claude` when that is neither (a
                                             bad value → 400); `budget` is the
                                             brief size in chars (default 8000,
                                             clamped 1000..=32000); `tail` is

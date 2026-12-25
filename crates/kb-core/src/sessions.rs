@@ -795,7 +795,7 @@ fn parse_session_activity_lines<S: AsRef<str>>(
     // capped and marker-stripped) off the first real prompt candidate in
     // file order, independent of which record wins `first_user_prompt`.
     let mut marker_candidate_seen = false;
-    let mut handoff_marker: Option<(handoff::Harness, String)> = None;
+    let mut handoff_marker: Option<(handoff::SourceHarness, String)> = None;
     let mut count: u32 = 0;
     let mut skipped_lines: u32 = 0;
     // Sidecar agent id — first non-empty top-level `"agentId"` wins (same
@@ -1293,7 +1293,7 @@ fn modal_tie_break(counts: &[(String, u32)]) -> Option<String> {
 /// style — cheap, no full HTML parse), since only the codex/opencode adapters
 /// emit this tag today and only when rung 1 (the `adapter-meta` JSONL line,
 /// [`SessionActivity::harness`]) is, for some reason, absent.
-pub(crate) fn meta_harness(html: &str) -> Option<String> {
+pub fn meta_harness(html: &str) -> Option<String> {
     let marker = r#"<meta name="kb-harness" content=""#;
     let start = html.find(marker)? + marker.len();
     let end = html[start..].find('"')? + start;
