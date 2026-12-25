@@ -139,7 +139,7 @@ fn generate_api_route_table() {
             out.push_str(&format!("| {method} | `{path}` | `{handler}` |\n"));
         }
     }
-    out.push_str(&format!("\n_{route_count} routes._\n"));
+    // No total at the end: every change that adds a route would touch that line.
 
     std::fs::write(&out_path, out).expect("write docs/api-routes.md");
     eprintln!(

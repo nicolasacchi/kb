@@ -133,6 +133,10 @@ mod tests {
             auth: AUTH.into(),
             finished: false,
             created_unix: 1,
+            zone: None,
+            always: false,
+            quiet_until: None,
+            held: Vec::new(),
         }
     }
 

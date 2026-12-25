@@ -31,6 +31,7 @@ import { publishSplit } from "../split/splitPage";
 import { NOTIFY_KEY } from "./notifyPref";
 import { LABELS_KEY, setLabel } from "../hub/termPrefs";
 import { __resetNotifySupport } from "./notifySupport";
+import { keepAlways, setQuiet } from "../push/quietHours";
 import { resetAttentionForTest } from "../../hooks/useDocumentTitle";
 import { makeSnooze } from "../../lib/snooze";
 import { __resetSnoozes, addSnooze, removeSnooze } from "../../lib/snoozeStore";
@@ -409,6 +410,38 @@ describe("NotifyHost browser Notification", () => {
     expect(Fake.made[0].opts.tag).toBe("kb-term-b");
     expect(Fake.made[0].opts.body).toBe("Title b (proj) needs you");
     expect(JSON.stringify(Fake.made)).not.toContain("SECRET");
+  });
+  it("in the quiet hours the toast alone, unless questions ring or this device always does", () => {
+    const night = { rev: 1, on: true, from: 1380, to: 420, questions: false };
+    localStorage.setItem(NOTIFY_KEY, "1");
+    setHidden(true);
+    vi.setSystemTime(new Date(2026, 11, 25, 3, 0));
+    const again = (): void => {
+      cleanup();
+      __resetMarks();
+      state.live = [lv("a"), lv("b")];
+      fire();
+    };
+    try {
+      setQuiet(night);
+      fire();
+      expect(toastInfo).toHaveBeenCalledTimes(1);
+      expect(Fake.made).toHaveLength(0);
+      setQuiet({ ...night, questions: true });
+      again();
+      expect(Fake.made).toHaveLength(1);
+      setQuiet(night);
+      keepAlways(true);
+      again();
+      expect(Fake.made).toHaveLength(2);
+      keepAlways(false);
+      vi.setSystemTime(new Date(2026, 11, 25, 7, 0));
+      again();
+      expect(Fake.made).toHaveLength(3);
+    } finally {
+      setQuiet(null);
+      vi.useRealTimers();
+    }
   });
   it("hidden + default/denied -> never, and the host never requests permission", () => {
     localStorage.setItem(NOTIFY_KEY, "1");

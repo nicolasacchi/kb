@@ -284,6 +284,9 @@ const V0_0_1_TYPES: &[&str] = &[
     // A session was looked at on some device (one event per durable change,
     // payload `{rev}` only). Emitter: `terminal::looked`.
     "term.looked",
+    // The quiet hours of the push devices changed (one event per durable
+    // change, payload `{rev}` only). Emitter: `terminal::push`.
+    "term.quiet",
 ];
 
 #[derive(Debug, Serialize)]
@@ -509,6 +512,7 @@ pub async fn per_type(Path((kind, version)): Path<(String, String)>) -> Response
         "term.commands" => json!({"type": kind, "payload": TERM_COMMANDS_KEYS}),
         "term.launches" => json!({"type": kind, "payload": TERM_LAUNCHES_KEYS}),
         "term.looked" => json!({"type": kind, "payload": TERM_LOOKED_KEYS}),
+        "term.quiet" => json!({"type": kind, "payload": TERM_QUIET_KEYS}),
         _ => unreachable!("contains-check above"),
     };
     Json(schema).into_response()
@@ -588,6 +592,9 @@ pub const TERM_LAUNCHES_KEYS: [&str; 1] = ["rev"];
 /// The declared payload keys of `term.looked`: the new revision, nothing else.
 /// Which session it was is in the list; a client refetches.
 pub const TERM_LOOKED_KEYS: [&str; 1] = ["rev"];
+
+/// The declared payload keys of `term.quiet`: the new revision, nothing else.
+pub const TERM_QUIET_KEYS: [&str; 1] = ["rev"];
 
 /// The declared payload keys of `maintenance.backup.written`.
 pub const BACKUP_WRITTEN_KEYS: [&str; 3] = ["kb", "path", "remote"];

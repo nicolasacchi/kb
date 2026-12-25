@@ -1,13 +1,16 @@
-// The client of `/api/term-push[/{id}[/test]]`, the devices that get push messages (server side:
-// crates/kb-server/src/terminal/push/). Same gate as every terminal route.
+// The client of `/api/term-push[/{id}[/test]]`, the devices that get push messages, and `/api/term-push/quiet`, their
+// quiet hours (server side: crates/kb-server/src/terminal/push/). Same gate as every terminal route.
 
 import { currentDaemonBase } from "../../api/base";
 import type { TermPush } from "../../api/generated/TermPush";
 import type { TermPushAdd } from "../../api/generated/TermPushAdd";
 import type { TermPushAdded } from "../../api/generated/TermPushAdded";
+import type { TermPushQuiet } from "../../api/generated/TermPushQuiet";
+import type { TermPushQuietWrite } from "../../api/generated/TermPushQuietWrite";
 import type { TermPushTest } from "../../api/generated/TermPushTest";
 import { TERMINAL_INTENT_HEADER, TERMINAL_INTENT_VALUE, TermsApiError, termsError } from "../../api/terms";
 
+/** The query key; the `term.quiet` SSE event invalidates it. */
 export const TERM_PUSH_KEY = ["term", "push"] as const;
 
 const base = (): string => `${currentDaemonBase()}/api/term-push`;
@@ -37,6 +40,13 @@ export async function registerPush(device: TermPushAdd): Promise<string> {
 export async function removePush(id: string): Promise<void> {
   const res = await fetch(itemUrl(id), { method: "DELETE", headers: HEADERS });
   if (!res.ok && res.status !== 404) throw await termsError(res);
+}
+
+/** Set the quiet hours of every device. `rev` is the revision the caller saw. */
+export async function putQuiet(quiet: TermPushQuietWrite, rev: number): Promise<TermPushQuiet> {
+  const headers = { ...JSON_HEADERS, "If-Match": `"${rev}"` };
+  const res = await fetch(`${base()}/quiet`, { method: "PUT", headers, body: JSON.stringify(quiet) });
+  return answer<TermPushQuiet>(res, (v) => typeof v.rev === "number");
 }
 
 export async function testPush(id: string): Promise<TermPushTest> {
