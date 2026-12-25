@@ -126,8 +126,11 @@ export KB_CODE_OMP_TS="$(cd "$SCRIPT_DIR/../../../kb-code/hooks" && pwd)/kb-code
 export KB_CODE_ANN_TS="$(cd "$SCRIPT_DIR/../../../kb-code/hooks" && pwd)/kb-code-annotations-omp.ts"
 
 cat >"$TMPROOT/omp-beats.test.ts" <<'TS'
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
+
+// Several tests wait eight times for the log to settle: close to the default 5 s on an idle machine.
+setDefaultTimeout(30_000);
 
 const M: any = await import(process.env.KB_OMP_TS!);
 const CALLS = process.env.KB_BEAT_CALLS!;
