@@ -13,6 +13,7 @@ import {
   useSessionThreads,
   useSessionWork,
 } from "../hooks/useSessions";
+import { useFirstDraw } from "../hooks/useFirstDraw";
 import { useLiveSessions } from "../hooks/useLiveSessions";
 import { StateCard } from "@kb/ui/StateCard";
 import LiveSessionsNowBand from "../components/LiveSessionsNowBand";
@@ -290,7 +291,8 @@ export default function SessionsRoute() {
   // point is that the operator doesn't have to switch view/filters to see
   // it, and it's the SAME cached query the Header's WaitingChip reads (one
   // shared poll, not two).
-  const { rows: liveRows, error: liveError } = useLiveSessions();
+  const { rows: liveRows, loading: liveLoading, error: liveError } = useLiveSessions();
+  const holding = useFirstDraw(loading, liveLoading);
   // The Header's "N waiting" chip deep-links to
   // `/sessions#kb-now-waiting`. A hash on its own only auto-scrolls on a
   // fresh full navigation; an in-app SPA nav (or an already-open /sessions
@@ -966,14 +968,17 @@ export default function SessionsRoute() {
                 day-buckets below. Independent of `rows`/`loading` (a live
                 signal, not a page over history) — it renders nothing on its
                 own when the fleet is quiet, per design §7. */}
-            <LiveSessionsNowBand
-              rows={liveRows}
-              now={now}
-              terminalAdmitted={identity?.terminal_admitted === true}
-              fetchError={liveError}
-            />
-            {loading && <LoadingRows rows={8} rowHeight={isMobile ? "56px" : "80px"} label="Loading sessions" />}
+            {!holding && (
+              <LiveSessionsNowBand
+                rows={liveRows}
+                now={now}
+                terminalAdmitted={identity?.terminal_admitted === true}
+                fetchError={liveError}
+              />
+            )}
+            {(loading || holding) && <LoadingRows rows={8} rowHeight={isMobile ? "56px" : "80px"} label="Loading sessions" />}
             {!loading &&
+              !holding &&
               !error &&
               rows.length === 0 &&
               (query || folder || project || harness || hideTrivial ? (
@@ -990,7 +995,7 @@ export default function SessionsRoute() {
                   hint="Sessions appear once a transcript lands in a memory-scope corpus (the kb-capture Stop hook)."
                 />
               ))}
-            {!loading && rows.length > 0 && (
+            {!loading && !holding && rows.length > 0 && (
               <SessionBuckets
                 groups={bucketed}
                 apart={apart}
