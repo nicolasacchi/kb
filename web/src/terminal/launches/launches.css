@@ -173,8 +173,6 @@
 }
 .kb-timernews li > svg {
   flex: none;
-  align-self: flex-start;
-  margin-top: 2px;
   color: var(--warn);
 }
 .kb-timernews__text {
