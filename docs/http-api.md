@@ -551,6 +551,30 @@ GET  /api/queries/zero-hit[?min_count=N&limit=M]
 #                                 `?sent=<cid>`, `?replied=<cid>` show the notice
 #                                 after a comment or a reply was saved
 #
+# Copies for a device that also works without a network (GET, HEAD), under
+# /r/{token}, as application/json with `schema` = `kb-reader-keep/1`. They
+# record nothing: no visit, and nothing becomes started, seen or unchanged.
+# Everything a page withholds is withheld here:
+#   /keep                         {schema, docs: [{kb, id, title, rev, pages,
+#                                 page, read, bytes}]}: with the reading grant
+#                                 the 10 documents read last and not finished,
+#                                 then 5 of "New since your last visit"; without
+#                                 it the 10 newest. A document the reader does
+#                                 not show is left out. `rev` changes when a
+#                                 kept copy would look different: with the text,
+#                                 the title, the redaction rules, the comments
+#                                 counted on its pages, the page layout and the
+#                                 grants of the link; not when the file is only
+#                                 touched, and not with what has been read.
+#                                 `page` (from 1) is where the document opens,
+#                                 `bytes` about the size of all its pages
+#   /k/{kb}/d/{doc-id}/keep       {schema, kb, id, title, rev, v, page, contents,
+#                                 html}: `html[n]` is the page `?p=<n+1>` and
+#                                 `contents` the page `.../contents` as a GET
+#                                 shows them now, with links for those URLs; `v`
+#                                 is the version its forms carry. More than 8 MB
+#                                 is an empty 413
+#
 # Forms (POST, application/x-www-form-urlencoded), under /r/{token}:
 #   /k/{kb}/d/{doc-id}/turn       (READING) `from` = the page that was read, `v` =
 #                                 the file version its page carried. Marks that
@@ -558,7 +582,8 @@ GET  /api/queries/zero-hit[?min_count=N&limit=M]
 #                                 on the last page the document is finished.
 #                                 Sending it twice changes nothing more. `v` of
 #                                 another version: nothing is marked, 303 to the
-#                                 place with `&n=changed`
+#                                 place with `&n=changed`. `v` follows the text
+#                                 of the document, not the date of its file
 #   /k/{kb}/d/{doc-id}/mark       (READING) `to` = read|unread, `from` = the page
 #                                 to return to; 303
 #   /k/{kb}/d/{doc-id}/comment    (COMMENTS) `text` up to 4000 characters, `quote`
@@ -575,9 +600,25 @@ GET  /api/queries/zero-hit[?min_count=N&limit=M]
 #   /comments/seen                (both, in at least one corpus) every answer up
 #                                 to now counts as seen; 303
 #
+# A form that is sent later than it was filled in: `turn`, `mark`, `comment` and
+# `reply` take two more fields. A field of another shape is ignored.
+#   at    unix seconds when it really happened. In the future = now; more than
+#         60 days ago = as if absent. The newest real time wins: when the place
+#         was moved or a mark set after `at`, a turn adds only to the furthest
+#         point, and a mark is dropped. One exception: `read` still holds when
+#         the document was only read on since, because reading on never un-reads.
+#         Otherwise the form works as usual and is dated `at`; a comment or a
+#         reply always is
+#   ref   [a-z0-9]{8,40}, a name for this one action. The same `ref` of the same
+#         token again gets the first answer (303) and changes nothing. The daemon
+#         remembers the last 500 of a token for 60 days, also over a restart; a
+#         form that was refused is not remembered. A comment on a section of a
+#         document that has changed goes on the whole document instead of the 409
+#
 # With the reading grant, a GET of a document page records the visit (source
 # `reader`), and a GET of its comments marks its answers as seen; only the forms
-# move the place, the percentage or the mark. A HEAD records nothing.
+# move the place, the percentage or the mark. A HEAD records nothing, and
+# neither do the two `keep` routes.
 #
 # Query parameters on every page: `fs=1..5` (text size), `am=0|1` (article view,
 # document page), `at=end`; a valid one answers 303 to the clean URL with a
@@ -591,8 +632,9 @@ GET  /api/queries/zero-hit[?min_count=N&limit=M]
 # path, a missing grant, somebody else's comment, a foreign `Origin`, any other
 # path on that Host including /healthz) is the same empty 404.
 # The other statuses are 303 (as above, and a preference change), 429 (a
-# budget; Retry-After) and a bare 500 when a corpus listing or a store fails,
-# and, only to a token that holds the grant of the form, a bare empty 408 (the
+# budget; Retry-After), a bare 413 (a document too large to keep) and a bare 500
+# when a corpus listing or a store fails, and, only to a
+# token that holds the grant of the form, a bare empty 408 (the
 # body did not arrive in time; no page) and the 409/413/422/429/500 pages of the
 # comment and reply forms, which keep the typed text (413 cannot). 409 means
 # one of three things: the document already has 100 open comments from reader

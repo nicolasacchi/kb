@@ -824,7 +824,8 @@ document opened at its place or at the heading a link names, and every form
 that worked), 429, and a bare 500 when a corpus listing or a store fails; and,
 ONLY to a token that holds the grant of the form, a bare empty 408 (a body that
 did not arrive in time; no page) and the 409, 413, 422 and 429/500 pages of the
-comment forms. A slash-less `/r/<token>` page links relatively and so
+comment forms. A document too large to keep (below) is an empty 413. A
+slash-less `/r/<token>` page links relatively and so
 carries the token in its own link targets; that is by design and the token
 never appears in a response header.
 
@@ -885,6 +886,25 @@ The percentages count words, up to the furthest point. The time a page was open
 is stored too, at most 15 minutes per page. The username is never on a page, but
 anyone who holds the link sees and changes this state, so give `--reads-as` to a
 link only its user carries.
+
+**Without a network.** An e-reader's own software can keep copies: `/keep` lists
+what is worth keeping (what she is reading and what is new, or the newest
+documents for a link without the reading grant), and `/k/<kb>/d/<id>/keep` is one
+document with all its pages, at most 8 MB. Both are for software, not for a
+browser, and need no setting: a link gives the same text here as on its pages.
+They count against `rate_per_minute` like a page, one request each. Fetching a
+copy is not reading, so nothing is recorded.
+
+What she does without a network is sent later with the time it happened. The
+newest real time wins, not the last arrival: a page turned on the train does not
+take back the place she reached at home in the evening, it only adds to the
+furthest point. A comment carries the date it was written. A form that is sent
+again because the answer was lost is done once; for that the daemon keeps the
+names of the last 500 such forms per link, for 60 days, in
+`reader-answered.json` in its state directory.
+
+Revoking a link stops new copies and everything the device would still send. It
+cannot take back a copy that is already on a device.
 
 **Search.** A reader search answers only from text the link may read. A
 document is listed only when EVERY word of the query is in its title or body

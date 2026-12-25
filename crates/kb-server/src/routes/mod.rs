@@ -197,6 +197,7 @@ pub mod proposals;
 pub mod quarantine;
 pub mod reader;
 pub mod reader_comments;
+pub mod reader_keep;
 pub mod reader_render;
 pub mod reindex;
 pub mod relocate;
