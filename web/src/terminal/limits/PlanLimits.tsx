@@ -6,13 +6,15 @@
 // one fixed height and keeps its place while the first answer is on its way (from the second visit
 // on: until then nobody knows whether this daemon has anything to say), so the list under it stays.
 
-import { useEffect, useId, useState, type ReactElement } from "react";
+import { useEffect, useId, useRef, useState, type ReactElement } from "react";
 import { Icon } from "@kb/ui/icons";
 import type { UsageLimitsReply } from "../../api/generated/UsageLimitsReply";
 import type { UsageWindow } from "../../api/generated/UsageWindow";
+import { useIsMobile } from "../../hooks/useIsMobile";
 import { useNowTick } from "../../hooks/useNowTick";
 import { Meter, type Tone } from "../charts";
 import { planProvider } from "../harnessCaps";
+import type { HubRow } from "../hub/termHub";
 import {
   REASON_WORDS,
   asOfWords,
@@ -27,7 +29,9 @@ import {
   usedWords,
   type LimitLevel,
 } from "./limitsModel";
+import { RefreshButton } from "./RefreshButton";
 import { useUsageLimits } from "./useUsageLimits";
+import { WhoUsed } from "./WhoUsed";
 import "./planLimits.css";
 
 const TONE: Readonly<Record<LimitLevel, Tone>> = { ok: "accent", nearly: "warn", "used-up": "err" };
@@ -72,24 +76,28 @@ function rememberShown(shown: boolean): void {
   }
 }
 
-function RefreshButton({ busy, onClick }: { busy: boolean; onClick: () => void }): ReactElement {
-  return (
-    // Not `disabled` while it reads: it keeps the focus it has.
-    <button type="button" className="kb-limits__btn" data-testid="plan-limits-refresh" aria-disabled={busy || undefined} onClick={busy ? undefined : onClick}>
-      <Icon.Refresh aria-hidden="true" width={14} height={14} />
-      <span>{busy ? "Reading" : "Refresh"}</span>
-    </button>
-  );
-}
+/** Open "Who used it" for one plan, or for all (null). */
+type AskWho = (provider: string | null, opener: HTMLElement) => void;
 
-function AllPlans({ reply, now }: { reply: UsageLimitsReply; now: number }): ReactElement {
+function AllPlans({ reply, now, onWho }: { reply: UsageLimitsReply; now: number; onWho: AskWho }): ReactElement {
   return (
     <>
       {reply.plans.map((plan, i) => {
         const windows = liveWindows(plan, now);
         return windows.length === 0 ? null : (
           <div key={`${plan.provider}:${i}`} data-testid="plan-limits-plan" data-provider={plan.provider}>
-            <h2 className="kb-limits__plan">{planName(plan)}</h2>
+            <div className="kb-limits__planrow">
+              <h2 className="kb-limits__plan">{planName(plan)}</h2>
+              <button
+                type="button"
+                className="kb-limits__btn"
+                data-testid="plan-limits-who-plan"
+                aria-label={`Who used it: ${planName(plan)}`}
+                onClick={(e) => onWho(plan.provider, e.currentTarget)}
+              >
+                Who used it
+              </button>
+            </div>
             <ul className="kb-limits__windows">
               {windows.map((w, n) => (
                 <li key={`${w.window}:${n}`}>
@@ -104,12 +112,27 @@ function AllPlans({ reply, now }: { reply: UsageLimitsReply; now: number }): Rea
   );
 }
 
-/** The Terminals page's strip. `now` is the page's own clock, in milliseconds. */
-export function PlanLimitsStrip({ now: nowMs }: { now: number }): ReactElement | null {
+const NO_ROWS: readonly HubRow[] = [];
+
+/** The Terminals page's strip. `now` is the page's own clock, in milliseconds; `rows` are its terminals. */
+export function PlanLimitsStrip({ now: nowMs, rows = NO_ROWS }: { now: number; rows?: readonly HubRow[] }): ReactElement | null {
   const { reply, failed, busy, refresh } = useUsageLimits({ poll: true });
   const [open, setOpen] = useState(false);
   const [keepPlace] = useState(lastTimeShown);
+  const [who, setWho] = useState<{ provider: string | null } | null>(null);
+  const whoOpener = useRef<HTMLElement | null>(null);
+  const phone = useIsMobile();
   const regionId = useId();
+  const whoId = useId();
+  const askWho: AskWho = (provider, opener) => {
+    whoOpener.current = opener;
+    setWho({ provider });
+  };
+  const closeWho = (): void => {
+    setWho(null);
+    // The sheet gives the focus back itself; the panel's Close button goes with the panel.
+    if (!phone) whoOpener.current?.focus();
+  };
   const shown = reply === undefined ? null : hasSomething(reply);
   useEffect(() => {
     if (shown !== null) rememberShown(shown);
@@ -139,11 +162,12 @@ export function PlanLimitsStrip({ now: nowMs }: { now: number }): ReactElement |
       <section className="kb-limits" data-testid="plan-limits" data-state="unavailable" aria-label="Plan limits">
         <div className="kb-limits__row">
           <span className="kb-limits__note">Plan limits not available. {why}</span>
-          <RefreshButton busy={busy} onClick={refresh} />
+          <RefreshButton busy={busy} onClick={refresh} testId="plan-limits-refresh" />
         </div>
       </section>
     );
   }
+  const providers = [...new Set(reply.plans.map((p) => p.provider))];
   return (
     <section className="kb-limits" data-testid="plan-limits" data-state="ready" aria-label="Plan limits">
       <div className="kb-limits__row">
@@ -158,6 +182,17 @@ export function PlanLimitsStrip({ now: nowMs }: { now: number }): ReactElement |
         <button
           type="button"
           className="kb-limits__btn"
+          data-testid="plan-limits-who"
+          aria-expanded={who !== null}
+          aria-controls={who !== null && !phone ? whoId : undefined}
+          // With one plan in the strip it is the one meant; with several, all of them.
+          onClick={(e) => (who !== null ? closeWho() : askWho(providers.length === 1 ? providers[0] : null, e.currentTarget))}
+        >
+          Who used it
+        </button>
+        <button
+          type="button"
+          className="kb-limits__btn"
           data-testid="plan-limits-toggle"
           aria-expanded={open}
           aria-controls={open ? regionId : undefined}
@@ -169,9 +204,9 @@ export function PlanLimitsStrip({ now: nowMs }: { now: number }): ReactElement |
       </div>
       {open ? (
         <div className="kb-limits__all" id={regionId} data-testid="plan-limits-all">
-          <AllPlans reply={reply} now={now} />
+          <AllPlans reply={reply} now={now} onWho={askWho} />
           <div className="kb-limits__foot">
-            <RefreshButton busy={busy} onClick={refresh} />
+            <RefreshButton busy={busy} onClick={refresh} testId="plan-limits-refresh" />
             <span className="kb-limits__note">
               {failed ? "The last read failed. " : ""}
               {reply.reason !== null ? `Not all are up to date. ${REASON_WORDS[reply.reason]} ` : ""}
@@ -179,6 +214,10 @@ export function PlanLimitsStrip({ now: nowMs }: { now: number }): ReactElement |
             </span>
           </div>
         </div>
+      ) : null}
+      {who !== null ? (
+        // Asked again for another plan, it starts from that plan.
+        <WhoUsed key={who.provider ?? ""} first={who.provider} strip={providers} rows={rows} phone={phone} id={whoId} onClose={closeWho} />
       ) : null}
     </section>
   );

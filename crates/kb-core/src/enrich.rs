@@ -413,6 +413,29 @@ impl EnrichmentHook for SessionCaptureHook {
             }
             let mut failed: Vec<String> = Vec::new();
 
+            // V0053 — the same tokens by the time of the messages, subagents
+            // included, for "who used the plan in the last hours".
+            let usage = crate::sessions::usage_time::with_subagents(
+                act.usage.clone(),
+                ctx.html,
+                subagents_block.as_ref(),
+            );
+            if let Some(column) = usage.to_column() {
+                if let Err(e) = ctx
+                    .storage
+                    .sessions_set_usage(artifact_id.clone(), column, false)
+                    .await
+                {
+                    tracing::warn!(
+                        kb = %ctx.kb_name,
+                        session_id = %facts.session_id,
+                        error = %e,
+                        "sessions_set_usage failed",
+                    );
+                    failed.push(format!("sessions_set_usage: {e}"));
+                }
+            }
+
             // V0017 / S3 — persist the session->file edges, resolving each
             // touched path against the daemon's corpus mount table so an
             // in-corpus file links to its artifact (A4/A7); out-of-corpus
@@ -1841,6 +1864,80 @@ mod tests {
         assert_eq!(row.subagent_tool_calls, 0);
         assert_eq!(row.subagent_files_edited, 0);
         assert_eq!(row.subagent_launched_unstatted, 0);
+        // Counted by time too: its one answer names no usage and no time.
+        let usage = storage.sessions_usage_since(0, 10).await.unwrap();
+        assert_eq!(
+            usage[0].usage_json.as_deref(),
+            Some(r#"[1,{"models":[],"unplaced":1}]"#)
+        );
+    }
+
+    /// V0053 — a capture stores its subagents' tokens beside its own, by the
+    /// time of the messages, and what it stores is what the background count
+    /// reads from the file.
+    #[tokio::test]
+    async fn session_capture_hook_stores_usage_by_time_subagents_included() {
+        let tmp = tempfile::tempdir().unwrap();
+        let storage = crate::storage::StorageActor::spawn(
+            tmp.path().join("lance"),
+            tmp.path().join("index.db"),
+            None,
+        )
+        .await
+        .unwrap();
+        let bus = EventBus::default();
+        let kb_name = KbName::new("smoke").unwrap();
+        let source_slug = SourceSlug::from_path(tmp.path());
+        let path = tmp.path().join("sess.html");
+        let artifact_id = ArtifactId::from_path("sess.html");
+
+        let main = r#"{"sessionId":"sess-use-1","type":"assistant","timestamp":"2026-01-01T00:00:01Z","message":{"id":"a","role":"assistant","model":"m","content":[],"usage":{"input_tokens":1,"output_tokens":2}}}"#;
+        let child = main
+            .replace(r#""id":"a""#, r#""id":"b""#)
+            .replace("00:00:01Z", "00:10:01Z");
+        let agent = crate::sessions::parse_subagent_jsonl(&child, "a1");
+        let block = crate::sessions::render_subagents_block(&[agent]);
+        let html = format!(
+            "<html><head><meta name=\"kb-category\" content=\"memory-session\"></head>\
+             <body><pre>{main}\n</pre>\n{block}\n</body></html>"
+        );
+        let ctx = EnrichCtx {
+            kb_name: &kb_name,
+            source_slug: &source_slug,
+            storage: &storage,
+            bus: &bus,
+            quarantine_dir: tmp.path(),
+            source_root: tmp.path(),
+            path: &path,
+            artifact_id: &artifact_id,
+            rel_path: "sess.html",
+            html: &html,
+            artifact_host_suffix: crate::iframe::DEFAULT_HOST_SUFFIX,
+            kb_category: Some("memory-session"),
+            mtime_unix: 1_700_000_000,
+            now_unix: 1_700_000_500,
+            seed_global: false,
+            seed_linked_kbs: &[],
+            content_hash: "deadbeef0003",
+            raw_source: &html,
+            versions_mode: crate::vcs::VersionsMode::Off,
+            session_parse: None,
+            session_view: None,
+            link_names: None,
+        };
+        SessionCaptureHook.enrich(&ctx).await.unwrap();
+
+        let rows = storage.sessions_usage_since(0, 10).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        let stored = rows[0].usage_json.as_deref();
+        assert_eq!(
+            stored,
+            Some(
+                r#"[1,{"models":[{"model":"m","slots":[[1767225600,1,2,0,0,null],[1767226200,1,2,0,0,null]]}],"unplaced":0}]"#
+            )
+        );
+        let from_file = crate::sessions::usage_time::usage_of_capture(&html).unwrap();
+        assert_eq!(from_file.to_column().as_deref(), stored);
     }
 
     /// W0.4 — a capture artifact carrying the additive commits block must
@@ -2212,6 +2309,7 @@ mod tests {
                 tokens: 900, // deliberately != the parent's 500, to prove the block wins
                 tool_calls: 20,
                 errors: 0,
+                usage: None,
             },
             crate::sessions::SubagentDigest {
                 agent_id: "a2".to_string(),
@@ -2228,6 +2326,7 @@ mod tests {
                 tokens: 300, // the async stub's real numbers, invisible to the parent
                 tool_calls: 8,
                 errors: 1,
+                usage: None,
             },
         ];
         let subagents_block = crate::sessions::render_subagents_block(&agents);
@@ -2320,6 +2419,7 @@ mod tests {
             tokens: 100,
             tool_calls: 5,
             errors: 0,
+            usage: None,
         }];
         let subagents_block = crate::sessions::render_subagents_block(&agents);
         let html = format!(
@@ -2408,6 +2508,7 @@ mod tests {
             tokens: 10,
             tool_calls: 2,
             errors: 0,
+            usage: None,
         }];
         let subagents_block = crate::sessions::render_subagents_block(&agents);
         let html = format!(

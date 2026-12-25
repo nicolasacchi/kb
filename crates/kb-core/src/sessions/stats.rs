@@ -63,6 +63,14 @@ pub(crate) fn harness_schema_unknown(v: &Value) -> bool {
         .is_some_and(|h| h.is_object() && !harness_schema_ok(h))
 }
 
+/// True for an assistant record the harness made up itself (an API error
+/// message, `model:"<synthetic>"`): no model answered, so nothing was used.
+pub(crate) fn is_synthetic(v: &Value) -> bool {
+    let model = v.get("message").and_then(|m| m.get("model"));
+    v.get("isApiErrorMessage").and_then(|x| x.as_bool()) == Some(true)
+        || model.and_then(|x| x.as_str()) == Some("<synthetic>")
+}
+
 /// Extract the usage reading from an assistant record, or `None` when the
 /// record carries no usage or is harness-synthesised (`isApiErrorMessage`,
 /// `model:"<synthetic>"`).
@@ -73,9 +81,7 @@ pub(crate) fn harness_schema_unknown(v: &Value) -> bool {
 /// any other schema is NOT read (see [`harness_schema_unknown`]).
 pub(crate) fn usage_reading(v: &Value) -> Option<UsageReading> {
     let msg = v.get("message")?;
-    if v.get("isApiErrorMessage").and_then(|x| x.as_bool()) == Some(true)
-        || msg.get("model").and_then(|x| x.as_str()) == Some("<synthetic>")
-    {
+    if is_synthetic(v) {
         return None;
     }
     let fallback_key = || {
@@ -149,7 +155,7 @@ pub(crate) fn reported_claude_cost(v: &Value) -> Option<f64> {
 
 /// STATSX4: the harness-reported cost a record carries
 /// (`harness_usage.cost.total`), omp only. Claude records carry none.
-fn reported_cost(v: &Value) -> Option<f64> {
+pub(crate) fn reported_cost(v: &Value) -> Option<f64> {
     let h = v
         .get("message")?
         .get("harness_usage")
@@ -210,22 +216,25 @@ impl UsageLedger {
         self.add(usage);
     }
 
-    /// Convenience: extract and record in one step.
-    pub fn record_record(&mut self, v: &Value) {
+    /// Convenience: extract and record in one step. Answers what the record
+    /// carried (its usage, and the cost it reports), for a caller that counts
+    /// the same record another way too.
+    pub fn record_record(&mut self, v: &Value) -> Option<(UsageReading, Option<f64>)> {
         if harness_schema_unknown(v) {
             self.schema_unknown = self.schema_unknown.saturating_add(1);
         }
-        if let Some(r) = usage_reading(v) {
-            self.record(r.key.as_deref(), r.usage);
-            if v.get("isSidechain").and_then(|x| x.as_bool()) != Some(true) {
-                if let Some(c) = context_reading(v, &r.usage) {
-                    self.context = Some(c);
-                }
-            }
-            if let Some(c) = reported_cost(v) {
-                self.record_cost(r.key.as_deref(), c);
+        let r = usage_reading(v)?;
+        self.record(r.key.as_deref(), r.usage);
+        if v.get("isSidechain").and_then(|x| x.as_bool()) != Some(true) {
+            if let Some(c) = context_reading(v, &r.usage) {
+                self.context = Some(c);
             }
         }
+        let cost = reported_cost(v);
+        if let Some(c) = cost {
+            self.record_cost(r.key.as_deref(), c);
+        }
+        Some((r, cost))
     }
 
     fn record_cost(&mut self, key: Option<&str>, cost: f64) {

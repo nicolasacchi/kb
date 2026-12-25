@@ -1,0 +1,20 @@
+-- The tokens of a capture, cut by the time of its messages.
+--
+-- sessions.token_total is the sum over a whole session, so it cannot say what
+-- was used in the last five hours. usage_json holds the same messages summed
+-- in steps of ten minutes, per model and provider, the subagents of the
+-- session included (kb_core::sessions::usage_time). Steps more than eight days
+-- before the newest one of the capture are left out: nothing asks for them.
+--
+-- NULL = not counted yet (a capture from before this column). It is written at
+-- capture, and once in the background for the captures of the last eight days.
+-- Older rows stay NULL.
+--
+-- Shown, never scored: no index, and no reader sorts, filters or ranks
+-- sessions by it. A column and not a table, so the row's own lifecycle
+-- (cascade, sweep, relocate) moves and deletes it.
+--
+-- Rollback caveat: this bumps the refinery epoch, so an older binary refuses
+-- to boot on a migrated volume (`refuse_if_volume_ahead`); see
+-- docs/self-host.md "Rolling back across V0053".
+ALTER TABLE sessions ADD COLUMN usage_json TEXT;

@@ -1922,6 +1922,7 @@ mod tests {
             tokens: 0,
             tool_calls: 0,
             errors: 0,
+            usage: None,
         }]);
         let with_digest = base.replacen("</body>", &format!("{digest}</body>"), 1);
 

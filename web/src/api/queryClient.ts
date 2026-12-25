@@ -265,6 +265,11 @@ export const queryClient = new QueryClient({
 //                                   plan is known is mounted (TanStack stops
 //                                   it while the page is hidden),
 //                                   refetchOnWindowFocus and a Refresh button.
+//   ["term", "who-used", span, provider]  whose tokens the last hours were
+//                                   (`GET /api/usage-by-session`,
+//                                   `terminal/limits/useUsageBySession.ts`). Read
+//                                   only while "Who used it" is open: finite
+//                                   staleTime (1 min), no poll, a Refresh button.
 //   ["sessions", "card", sid]      A4 — one session's `kb-session-card/1`
 //                                   (`GET /api/sessions/{sid}/card`,
 //                                   `hooks/useSessionCard.ts`). Finite

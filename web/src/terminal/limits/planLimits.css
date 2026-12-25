@@ -69,8 +69,15 @@
   border-top: 1px solid var(--rule);
 }
 .kb-limits__plan {
-  margin: 0 0 var(--pad-1);
+  margin: 0;
   font-size: var(--fs-sm);
+}
+.kb-limits__planrow,
+.kb-who__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--pad-2);
 }
 .kb-limits__windows {
   display: flex;
@@ -88,6 +95,91 @@
 }
 .kb-limits__windows .kb-limit {
   flex-wrap: wrap;
+}
+
+/* "Who used it": a panel under the strip, or the body of a sheet on a phone. */
+.kb-who--sheet {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-3);
+  padding: 0 var(--pad-3) var(--pad-3);
+  font-size: var(--fs-sm);
+}
+#kb-who-used-sheet.kb-sheet {
+  height: auto;
+  max-height: min(85vh, 85dvh);
+}
+.kb-who p {
+  margin: 0;
+}
+.kb-who__switches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--pad-2) var(--pad-3);
+}
+.kb-who__switch {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--pad-1);
+}
+.kb-who__pick {
+  min-height: 32px;
+  padding: 0 var(--pad-2);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+}
+.kb-who__pick[aria-pressed="true"] {
+  border-color: var(--ink);
+  font-weight: 600;
+}
+.kb-who__answer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-2);
+}
+.kb-who__rows,
+.kb-who__left {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-2h);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.kb-who__left {
+  gap: var(--pad-1);
+  color: var(--ink-mute);
+}
+.kb-who__row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 2px var(--pad-2);
+}
+.kb-who__name {
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kb-who__words {
+  font-variant-numeric: tabular-nums;
+}
+.kb-who__apart {
+  margin-inline-start: var(--pad-1);
+  color: var(--ink-mute);
+  font-weight: 400;
+}
+.kb-who__bar,
+.kb-who__more {
+  grid-column: 1 / -1;
+}
+.kb-who__more {
+  color: var(--ink-mute);
+  overflow-wrap: anywhere;
 }
 
 .kb-limit {
@@ -135,6 +227,14 @@
   .kb-limits__btn {
     min-width: var(--touch-min);
     min-height: var(--touch-min);
+  }
+  .kb-who__pick,
+  .kb-who__name a {
+    min-height: var(--touch-min);
+  }
+  .kb-who__name a {
+    display: inline-flex;
+    align-items: center;
   }
   .kb-limits__launch {
     min-height: calc(var(--fs-sm) * var(--lh-tight) * 2);

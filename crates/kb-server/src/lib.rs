@@ -567,6 +567,12 @@ pub async fn serve_with_paths(
     // Inert unless `[terminal]` is enabled; watches the shutdown signal and
     // is joined in `teardown_tasks` (#13).
     tasks.push(terminal::rebind::spawn_boot_sweep(handles.clone()));
+    // Captures of the last days that were stored before captures counted
+    // their tokens by time are counted once, slowly. Inert unless `[terminal]`
+    // is enabled.
+    tasks.push(terminal::usage_by_session::spawn_count_missing(
+        handles.clone(),
+    ));
     // GHOST1 — the guest surface's token-store diff (5 s) and access-log
     // fsync (1 s). Starts nothing when `[guest]` is not mounted; both exit
     // on the shutdown watch and are joined in `teardown_tasks` (#13).

@@ -54,7 +54,7 @@
 #     cacheRead,cacheWrite} → usage{input_tokens,output_tokens} per line.
 #     STATSX3: a sibling message.harness_usage{schema:"omp-usage/1",
 #     response_id,input,output,cache_read,cache_write,cost{…},duration_ms,
-#     ttft_ms,completed_at,stop_reason,context{…}} rides beside the UNCHANGED
+#     ttft_ms,completed_at,stop_reason,provider,context{…}} rides beside the UNCHANGED
 #     usage (raw, cache not folded), once per responseId (first leaf-chain
 #     entry wins); present only when the message carries one of those fields.
 #     OMP-CAP-A: the omp `ask` tool becomes `AskUserQuestion` (the only extra
@@ -387,6 +387,9 @@ TRANSLATE='
            + hopt("duration_ms"; $m.duration) + hopt("ttft_ms"; $m.ttft)
            + hopt("completed_at"; $m.completedAt)
            + (if ($m.stopReason | type) == "string" then {stop_reason: $m.stopReason} else {} end)
+           + (if ($m.provider | type) == "string" and ($m.provider | length) > 0
+                 and ($m.provider | length) <= 40
+              then {provider: $m.provider} else {} end)
            + (if $ctx != {} then {context: $ctx} else {} end))
         else null end) as $hu |
        ({role: "assistant", model: ($m.model // $dmodel), content: $blocks}

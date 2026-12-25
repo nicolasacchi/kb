@@ -1329,6 +1329,25 @@ the backup. Token records need no change: an older daemon ignores `reads_as` in
 a record and `reading_users` in the config, and such a link is then an ordinary
 one.
 
+## Rolling back across V0053 (tokens by time)
+
+V0053 adds one nullable column to `sessions`, `usage_json`: the tokens of a
+capture in steps of ten minutes, for "Who used it" on the Terminals page. No row
+is changed by the migration. With the terminal tier on, the captures of the last
+eight days are counted once in the background after the first start; older ones are
+never read.
+
+Like every schema migration, it raises the volume's **refinery epoch**, so an
+older daemon **refuses to boot** on a migrated `index.db` (the
+`refuse_if_volume_ahead` guard names both epochs). To roll back:
+
+1. Stop the daemon.
+2. Restore each kb's `index.db` from the `kb backup` taken before the upgrade
+   (`kb restore <archive> --kb <name>`).
+3. Start the older binary.
+
+Take the backup BEFORE upgrading; there is no in-place down-migration.
+
 ## Backup & restore (B1)
 
 `kb backup <kb>` writes a **consistent** `tar.gz` of a kb's persistent

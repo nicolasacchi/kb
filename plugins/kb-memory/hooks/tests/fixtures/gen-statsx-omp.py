@@ -26,7 +26,7 @@ asst("r1", "u1", 2,
       "cost": {"input": 0.001, "output": 0.01, "cacheRead": 0.0009,
                "cacheWrite": 0.0004, "total": 0.0123}},
      responseId="R1", duration=4200, ttft=310, completedAt=1793527320000,
-     stopReason="toolUse",
+     stopReason="toolUse", provider="prov-x",
      contextSnapshot={"promptTokens": 1040, "nonMessageTokens": 200,
                       "toolSchemaTokens": 150, "compactionEpoch": 2})
 # R2: duplicate responseId R1 later on the live chain
@@ -45,7 +45,7 @@ asst("r4", "r3", 6,
      {"input": 3, "output": None, "cacheRead": 0, "cacheWrite": -5,
       "cost": "free"},
      content="junk", responseId="R4", duration="slow", ttft=-1,
-     contextSnapshot="none")
+     contextSnapshot="none", provider=7)
 # live entry sharing the abandoned branch's responseId R6
 asst("r5", "r4", 7, {"input": 20, "output": 7, "cacheRead": 5, "cacheWrite": 0,
                       "cost": {"total": 0.002}},

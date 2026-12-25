@@ -34,8 +34,8 @@ use std::path::{Path, PathBuf};
 use kb_core::session_scrub::{scrub_transcript, ScrubOptions};
 use kb_core::sessions::{CapturedCommit, SubagentDigest};
 
-/// Scrub the one subagents-digest lane of a fresh capture: the agent id and
-/// every file path the digest carries. Returns the redacted digests and the
+/// Scrub the one subagents-digest lane of a fresh capture: the agent id, every
+/// file path and every model name the digest carries. Returns the redacted digests and the
 /// redaction count (folded into the caller's `secrets_redacted`).
 pub(crate) fn scrub_subagents(agents: Vec<SubagentDigest>) -> (Vec<SubagentDigest>, u32) {
     let opts = ScrubOptions::secrets_only();
@@ -51,6 +51,9 @@ pub(crate) fn scrub_subagents(agents: Vec<SubagentDigest>) -> (Vec<SubagentDiges
             a.agent_id = one(&a.agent_id);
             for f in &mut a.files {
                 f.path = one(&f.path);
+            }
+            for m in a.usage.iter_mut().flat_map(|u| &mut u.models) {
+                m.model = m.model.take().map(|name| one(&name));
             }
             a
         })

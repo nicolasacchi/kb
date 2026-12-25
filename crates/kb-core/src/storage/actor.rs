@@ -52,8 +52,8 @@ use crate::storage::sqlite::{
     MemoryRecalledByRow, MoveRow, NewAtlasFrame, OpenResult, ProjectHarnessRow, ProjectStatsRow,
     ReadingResume, RecallCoverageRow, ResearchRollupRow, RunRow, SectionDwell, SegmentPart,
     ServedRecallRow, SessionCommitMatch, SessionCommitRow, SessionDecisionRow, SessionFileRow,
-    SessionIdPrefixRow, SessionResearchRow, SessionRow, ShareRow, SloSnapshotRow, SnapshotMeta,
-    SourceRow, SweepOutcome,
+    SessionIdPrefixRow, SessionResearchRow, SessionRow, SessionUsageRow, ShareRow, SloSnapshotRow,
+    SnapshotMeta, SourceRow, SweepOutcome,
 };
 use crate::{Error, Result};
 use futures::FutureExt;
@@ -1536,6 +1536,25 @@ pub enum StorageMsg {
         limit: u32,
         reply: oneshot::Sender<Result<Vec<SessionRow>>>,
     },
+    /// V0053 — store one capture's usage by time (`Db::sessions_set_usage`).
+    SessionsSetUsage {
+        artifact_id: String,
+        usage_json: String,
+        only_missing: bool,
+        reply: oneshot::Sender<Result<usize>>,
+    },
+    /// V0053 — the usage of the sessions active since an instant (read lane).
+    SessionsUsageSince {
+        since_unix: i64,
+        limit: u32,
+        reply: oneshot::Sender<Result<Vec<SessionUsageRow>>>,
+    },
+    /// V0053 — which of them were never counted (read lane).
+    SessionsUsageMissing {
+        since_unix: i64,
+        limit: u32,
+        reply: oneshot::Sender<Result<Vec<(String, String)>>>,
+    },
     /// R4 — session research: replace one session's research signals.
     SessionResearchReplace {
         artifact_id_session: String,
@@ -1937,6 +1956,8 @@ fn is_read_lane(msg: &StorageMsg) -> bool {
             | StorageMsg::SessionCommitsBySha { .. }
             | StorageMsg::SessionCommitsPage { .. }
             | StorageMsg::SessionsActiveSince { .. }
+            | StorageMsg::SessionsUsageSince { .. }
+            | StorageMsg::SessionsUsageMissing { .. }
             | StorageMsg::SessionResearchForSession { .. }
             | StorageMsg::SessionResearchForSessions { .. }
             | StorageMsg::SessionResearchByJob { .. }
@@ -2443,6 +2464,8 @@ impl MessageClass {
             | StorageMsg::SessionResearchForSessions { .. }
             | StorageMsg::SessionResearchByJob { .. }
             | StorageMsg::SessionsActiveSince { .. }
+            | StorageMsg::SessionsUsageSince { .. }
+            | StorageMsg::SessionsUsageMissing { .. }
             | StorageMsg::MemoryRecallsCountsForIds { .. }
             | StorageMsg::MemoryRecallsWeeklyForIds { .. }
             | StorageMsg::MemoryRecallsServedToSession { .. }
@@ -4843,6 +4866,31 @@ impl StorageActor {
                 reply,
             } => {
                 let _ = reply.send(self.db.sessions_active_since(since_unix, limit));
+            }
+            StorageMsg::SessionsSetUsage {
+                artifact_id,
+                usage_json,
+                only_missing,
+                reply,
+            } => {
+                let result = self
+                    .db
+                    .sessions_set_usage(&artifact_id, &usage_json, only_missing);
+                let _ = reply.send(result);
+            }
+            StorageMsg::SessionsUsageSince {
+                since_unix,
+                limit,
+                reply,
+            } => {
+                let _ = reply.send(self.db.sessions_usage_since(since_unix, limit));
+            }
+            StorageMsg::SessionsUsageMissing {
+                since_unix,
+                limit,
+                reply,
+            } => {
+                let _ = reply.send(self.db.sessions_usage_missing(since_unix, limit));
             }
             StorageMsg::SessionResearchReplace {
                 artifact_id_session,
@@ -7419,6 +7467,52 @@ impl StorageHandle {
         limit: u32,
     ) -> Result<Vec<SessionRow>> {
         self.send_and_await(|reply| StorageMsg::SessionsActiveSince {
+            since_unix,
+            limit,
+            reply,
+        })
+        .await
+    }
+
+    /// V0053 — store one capture's usage by time; `only_missing` leaves a row
+    /// that has it alone. Returns the rows written.
+    pub async fn sessions_set_usage(
+        &self,
+        artifact_id: String,
+        usage_json: String,
+        only_missing: bool,
+    ) -> Result<usize> {
+        self.send_and_await(|reply| StorageMsg::SessionsSetUsage {
+            artifact_id,
+            usage_json,
+            only_missing,
+            reply,
+        })
+        .await
+    }
+
+    /// V0053 — the newest captures active at or after `since_unix` with their
+    /// usage by time, latest activity first.
+    pub async fn sessions_usage_since(
+        &self,
+        since_unix: i64,
+        limit: u32,
+    ) -> Result<Vec<SessionUsageRow>> {
+        self.send_and_await(|reply| StorageMsg::SessionsUsageSince {
+            since_unix,
+            limit,
+            reply,
+        })
+        .await
+    }
+
+    /// V0053 — `(artifact_id, source_relative)` of those never counted.
+    pub async fn sessions_usage_missing(
+        &self,
+        since_unix: i64,
+        limit: u32,
+    ) -> Result<Vec<(String, String)>> {
+        self.send_and_await(|reply| StorageMsg::SessionsUsageMissing {
             since_unix,
             limit,
             reply,
