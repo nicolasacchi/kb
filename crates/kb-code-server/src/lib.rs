@@ -644,7 +644,7 @@ pub fn fuzzy_ready() -> bool {
 /// `serve_on_random_port_with_paths` is the test entrypoint.
 pub async fn serve(config: KbCodeConfig) -> Result<()> {
     let paths = KbPaths::new("kb-code").context("resolve kb-code XDG paths")?;
-    let (_, task) = bind_and_spawn(config, paths).await?;
+    let (_, task, _) = start(config, paths).await?;
     task.await.context("kb-code-server task panicked")?
 }
 
@@ -685,12 +685,27 @@ pub async fn serve_on_random_port_with_paths(
 /// every configured repo BEFORE the fail-closed auth check — cheap, and
 /// keeps the store-open failure mode (e.g. a permissions error) reported
 /// the same way regardless of bind address. Applies the invariant-#4
-/// fail-closed check, builds the router, and spawns the serve task;
-/// returns before any request is handled.
+/// fail-closed check, builds the router, and spawns the serve task.
+///
+/// Returns when every repo is watched: a test may change a file at once.
+/// [`serve`] does not wait for that.
 pub async fn bind_and_spawn(
     config: KbCodeConfig,
     paths: KbPaths,
 ) -> Result<(SocketAddr, tokio::task::JoinHandle<Result<()>>)> {
+    let (addr, task, watcher) = start(config, paths).await?;
+    exec::spawn_blocking(move || watcher.wait_armed()).await?;
+    Ok((addr, task))
+}
+
+async fn start(
+    config: KbCodeConfig,
+    paths: KbPaths,
+) -> Result<(
+    SocketAddr,
+    tokio::task::JoinHandle<Result<()>>,
+    Arc<mirror::MirrorWatcher>,
+)> {
     // First of all: the workers started below run git, and what runs before
     // the gate is set would get the default limits for good.
     let git_gate = Arc::new(exec::Gate::from_config(&config.server));
@@ -957,8 +972,10 @@ pub async fn bind_and_spawn(
             .collect(),
     )
     .with_mode(watch_mode);
-    let watcher = mirror::MirrorWatcher::start(mirror_config, Arc::new(index_sink))
-        .context("start kb-code live-mirror watcher")?;
+    let watcher = Arc::new(
+        mirror::MirrorWatcher::start(mirror_config, Arc::new(index_sink))
+            .context("start kb-code live-mirror watcher")?,
+    );
 
     // W2.5 — the raw-transcripts lane's own tail indexer + live watcher,
     // over a COMPLETELY separate directory tree (`[transcripts] root`, not
@@ -1235,7 +1252,7 @@ pub async fn bind_and_spawn(
         rekey: rekey_state,
         bus,
         watch_mode: watch_mode_label,
-        watcher: Arc::new(watcher),
+        watcher: watcher.clone(),
         // V77-P2 — the sink worker's in-memory `catching_up`/`settled_at`
         // registry (see `sink`'s module doc); `routes::repos` is the only
         // reader.
@@ -1392,7 +1409,7 @@ pub async fn bind_and_spawn(
         }
     });
 
-    Ok((local_addr, task))
+    Ok((local_addr, task, watcher))
 }
 
 /// TEST-ONLY: builds a full [`state::SharedState`] the way [`bind_and_spawn`]
@@ -1522,6 +1539,7 @@ pub(crate) async fn build_state_for_test(
     .with_mode(watch_mode);
     let watcher = mirror::MirrorWatcher::start(mirror_config, Arc::new(index_sink))
         .context("start kb-code live-mirror watcher")?;
+    watcher.wait_armed();
 
     let transcripts_root = config.transcripts.resolved_root();
     let transcripts_watcher = if config.transcripts.enabled {

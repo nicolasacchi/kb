@@ -459,6 +459,15 @@ impl Embedder {
     /// startup so the indexer + search query embedding both run at
     /// the configured nice level without affecting HTTP latency.
     pub fn spawn_ipc(model_name: &str, cache_dir: PathBuf, nice: i32) -> Result<Self> {
+        let mut embedder = Self::deferred_ipc(model_name, cache_dir, nice)?;
+        embedder.start()?;
+        Ok(embedder)
+    }
+
+    /// [`Self::spawn_ipc`] without the subprocess: [`Self::start`] brings it
+    /// up. Loading a large model takes a minute when the disk is busy, and
+    /// the daemon answers meanwhile.
+    pub fn deferred_ipc(model_name: &str, cache_dir: PathBuf, nice: i32) -> Result<Self> {
         let info = model_info(model_name).ok_or_else(|| {
             Error::BadRequest(format!(
                 "unknown embedding model: {model_name:?}; \
@@ -470,11 +479,21 @@ impl Embedder {
                     .join(", ")
             ))
         })?;
-        let ipc = crate::embed_ipc::IpcBackend::spawn(info.name, &cache_dir, nice)?;
         Ok(Self {
-            backend: EmbedderBackend::Ipc(ipc),
+            backend: EmbedderBackend::Ipc(crate::embed_ipc::IpcBackend::deferred(
+                info.name, &cache_dir, nice,
+            )),
             info,
         })
+    }
+
+    /// Load the model unless it is loaded. Blocks until it answers.
+    pub fn start(&mut self) -> Result<()> {
+        match &mut self.backend {
+            #[cfg(feature = "local-embedder")]
+            EmbedderBackend::Local(_) => Ok(()),
+            EmbedderBackend::Ipc(ipc) => ipc.start(),
+        }
     }
 
     /// Embedding dimension for this model.
