@@ -7,13 +7,13 @@ import {
   useRef,
   useState,
 } from "react";
-import { useWindowVirtualizer } from "@tanstack/react-virtual";
 import { Menu, type MenuItem } from "@kb/ui/Menu";
 import { Icon } from "@kb/ui/icons";
 import ListRow from "./ListRow";
 import type { DocSummary } from "../api/client";
 import { useUrl } from "../hooks/useUrl";
 import { useIsMobile } from "../hooks/useIsMobile";
+import { usePageVirtualizer } from "../hooks/usePageVirtualizer";
 import { useCodeRefCounts } from "../hooks/useCodeRefs";
 import { galleryRefCount } from "../lib/codeRefCounts";
 import { parseSortParams } from "../lib/sort";
@@ -29,8 +29,8 @@ import {
   type ListColumnId,
 } from "../lib/listColumns";
 
-// S-milestone S5 — virtualised list rendering. Mirrors VirtualGrid:
-// window-scroll virtualisation so the SPA scroll model is preserved.
+// S-milestone S5 — virtualised list rendering. Mirrors VirtualGrid: it scrolls
+// with the page (hooks/usePageVirtualizer.ts).
 //
 // W2.6a — same roving-cursor plumbing as VirtualGrid (`focusedIndex` +
 // imperative `scrollToIndex`), minus the column math (a list is always 1
@@ -83,29 +83,12 @@ const VirtualList = forwardRef<VirtualListHandle, Props>(function VirtualList(
   // The shared coderef feed walk only runs while the Refs column is visible.
   const showRefs = columns.includes("refs");
   const refCounts = useCodeRefCounts(showRefs ? kb : null);
-  const [scrollMargin, setScrollMargin] = useState(0);
 
-  useEffect(() => {
-    const el = parentRef.current;
-    if (!el) return;
-    const update = () => {
-      setScrollMargin(el.getBoundingClientRect().top + window.scrollY);
-    };
-    update();
-    const ro = new ResizeObserver(update);
-    ro.observe(el);
-    window.addEventListener("resize", update);
-    return () => {
-      ro.disconnect();
-      window.removeEventListener("resize", update);
-    };
-  }, []);
-
-  const rowVirtualizer = useWindowVirtualizer({
+  const { virtualizer: rowVirtualizer, scrollMargin } = usePageVirtualizer({
     count: docs.length,
     estimateSize: () => (isMobile ? PHONE_LIST_ROW_ESTIMATE : ESTIMATED_ROW_HEIGHT),
     overscan: 12,
-    scrollMargin,
+    listRef: parentRef,
   });
 
   useImperativeHandle(

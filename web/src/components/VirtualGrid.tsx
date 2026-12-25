@@ -8,18 +8,16 @@ import {
   useRef,
   useState,
 } from "react";
-import { useWindowVirtualizer } from "@tanstack/react-virtual";
 import { useIsMobile } from "../hooks/useIsMobile";
+import { usePageVirtualizer } from "../hooks/usePageVirtualizer";
 import Card from "./Card";
 import type { DocSummary } from "../api/client";
 import type { Progress } from "../hooks/useReadingProgress";
 import type { SessionRow } from "../api/sessions";
 
 // S-milestone S5 — virtualised card grid for the gallery's
-// scale-mode path. Uses window-scroll virtualisation so the existing
-// SPA scroll model is preserved (the legacy `.grid` also scrolls the
-// document; we don't introduce an inner overflow container that
-// would change scroll bar / mouse-wheel ergonomics).
+// scale-mode path. It scrolls with the page (hooks/usePageVirtualizer.ts), so
+// there is no second scroll bar inside the Library.
 //
 // Computes columns from the parent width to match the legacy
 // `repeat(auto-fill, minmax(280px, 1fr))` grid behaviour. `onEnd` is
@@ -85,24 +83,16 @@ const VirtualGrid = forwardRef<VirtualGridHandle, Props>(function VirtualGrid(
   const parentRef = useRef<HTMLDivElement>(null);
   const isMobile = useIsMobile();
   const [cols, setCols] = useState(1);
-  const [scrollMargin, setScrollMargin] = useState(0);
 
   useEffect(() => {
     const el = parentRef.current;
     if (!el) return;
-    const update = () => {
-      const w = el.clientWidth;
-      setCols(Math.max(1, Math.floor((w + ROW_GAP) / (CARD_MIN_WIDTH + ROW_GAP))));
-      setScrollMargin(el.getBoundingClientRect().top + window.scrollY);
-    };
+    const update = () =>
+      setCols(Math.max(1, Math.floor((el.clientWidth + ROW_GAP) / (CARD_MIN_WIDTH + ROW_GAP))));
     update();
     const ro = new ResizeObserver(update);
     ro.observe(el);
-    window.addEventListener("resize", update);
-    return () => {
-      ro.disconnect();
-      window.removeEventListener("resize", update);
-    };
+    return () => ro.disconnect();
   }, []);
 
   useEffect(() => {
@@ -111,11 +101,11 @@ const VirtualGrid = forwardRef<VirtualGridHandle, Props>(function VirtualGrid(
 
   const rowCount = useMemo(() => Math.ceil(docs.length / cols), [docs.length, cols]);
 
-  const rowVirtualizer = useWindowVirtualizer({
+  const { virtualizer: rowVirtualizer, scrollMargin } = usePageVirtualizer({
     count: rowCount,
     estimateSize: () => (isMobile ? PHONE_ROW_STRIDE : ESTIMATED_ROW_HEIGHT),
     overscan: 4,
-    scrollMargin,
+    listRef: parentRef,
   });
 
   // The stride is read through `estimateSize`, but tanstack's measurement memo does not depend on that closure:

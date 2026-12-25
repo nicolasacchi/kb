@@ -3990,7 +3990,7 @@ focus-keyed rather than pane-local:
     golden string is byte-unchanged when it is absent.
   - **Only an ARTIFACT may occupy a pane.** No search/gallery/list pane: four
     singletons block the general case (`useScrollRestoration` keys on
-    `pathname+search` and assumes WINDOW scroll (#31); `useRovingCursor` owns one
+    `pathname+search` and assumes the page's own scroller (#31); `useRovingCursor` owns one
     unscoped window keydown listener; `useDocumentTitle`/`lastGalleryUrl` are app
     singletons; every route sits behind a `React.lazy` boundary that exists to
     keep CodeMirror/atlas out of first paint).
@@ -4032,8 +4032,11 @@ focus-keyed rather than pane-local:
 ### 31. Scroll restoration keys on the full URL; the in-app back must replay it (X1)
 
 `useScrollRestoration(key)` (`web/src/hooks/useScrollRestoration.ts`) persists
-the **window** scroll offset (gallery + search both window-scroll —
-`useWindowVirtualizer` / a plain list, no inner overflow container) in
+the scroll offset of the page. The page scrolls in the shell's `#main > .view`
+(`web/src/lib/pageScroller.ts`), never in the window: the shell is one viewport
+tall and clips, so `window.scrollY` stays 0 and the window fires no scroll
+event. The Library's virtual lists read the same element
+(`usePageVirtualizer`); search is a plain list. The offset is kept in
 sessionStorage keyed on `location.pathname + location.search`. Load-bearing:
 
 - **The key is the FULL filtered URL** (every view/filter/query keeps its own

@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { pageScroller } from "../lib/pageScroller";
 
 const PREFIX = "kb:scroll:";
 // Bound the post-mount restore retry so it can NEVER become an idle loop
@@ -38,10 +39,9 @@ export function normalizeScrollKey(
   return qs ? `${path}?${qs}` : path;
 }
 
-// Per-tab scroll restoration keyed on the full URL (path + query). The gallery
-// and search views scroll the *window* (useWindowVirtualizer / a plain result
-// list — no inner overflow container), so a single window offset is the whole
-// story. We:
+// Per-tab scroll restoration keyed on the full URL (path + query). A page
+// scrolls as a whole, in the shell's `.view` (lib/pageScroller.ts), so a single
+// offset is the whole story. We:
 //   • track the live offset in a passive `scroll` listener (it only wakes while
 //     the user scrolls — no standing timer),
 //   • persist it on unmount + `pagehide` (return-from-detail / hard reload),
@@ -69,7 +69,17 @@ export function useScrollRestoration(
 
   useEffect(() => {
     const storeKey = PREFIX + normalizedKey;
-    yRef.current = window.scrollY;
+    const page = pageScroller();
+    const offset = () => (page ? page.scrollTop : window.scrollY);
+    const room = () =>
+      page
+        ? page.scrollHeight - page.clientHeight
+        : document.documentElement.scrollHeight - window.innerHeight;
+    const scrollTo = (y: number) => {
+      if (page) page.scrollTop = y;
+      else window.scrollTo(0, y);
+    };
+    yRef.current = offset();
     dirtyRef.current = false;
 
     let raf = 0;
@@ -78,10 +88,8 @@ export function useScrollRestoration(
     if (Number.isFinite(target) && target > 0) {
       let frames = 0;
       const tryRestore = () => {
-        const maxScroll =
-          document.documentElement.scrollHeight - window.innerHeight;
-        if (maxScroll >= target || frames++ >= MAX_RESTORE_FRAMES) {
-          window.scrollTo(0, target); // fires `scroll` → flips dirty
+        if (room() >= target || frames++ >= MAX_RESTORE_FRAMES) {
+          scrollTo(target); // fires `scroll` → flips dirty
         } else {
           raf = requestAnimationFrame(tryRestore);
         }
@@ -90,7 +98,7 @@ export function useScrollRestoration(
     }
 
     const onScroll = () => {
-      yRef.current = window.scrollY;
+      yRef.current = offset();
       dirtyRef.current = true;
     };
     const persist = () => {
@@ -99,12 +107,13 @@ export function useScrollRestoration(
       }
     };
 
-    window.addEventListener("scroll", onScroll, { passive: true });
+    const source: EventTarget = page ?? window;
+    source.addEventListener("scroll", onScroll, { passive: true });
     window.addEventListener("pagehide", persist);
 
     return () => {
       cancelAnimationFrame(raf);
-      window.removeEventListener("scroll", onScroll);
+      source.removeEventListener("scroll", onScroll);
       window.removeEventListener("pagehide", persist);
       persist();
     };
