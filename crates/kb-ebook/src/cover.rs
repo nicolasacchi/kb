@@ -8,6 +8,7 @@
 use crate::draw::{self, escape};
 use crate::pictures::Kind;
 use crate::Error;
+use kb_core::scrub::OutboundCache;
 use std::f32::consts::TAU;
 use std::fmt::Write as _;
 use std::path::Path;
@@ -62,8 +63,13 @@ impl Cover {
 }
 
 /// `path` is already known to lie inside the corpus. PNG and JPEG as they
-/// are, SVG drawn 1600 pixels wide.
-pub(crate) fn from_file(path: &Path) -> Result<Cover, Error> {
+/// are, SVG drawn 1600 pixels wide. Without `draw` an SVG is only checked, and
+/// the cover is empty.
+pub(crate) fn from_file(
+    path: &Path,
+    rules: Option<&OutboundCache>,
+    draw: bool,
+) -> Result<Cover, Error> {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let unreadable = |source| Error::Read {
         path: name.to_string(),
@@ -84,7 +90,15 @@ pub(crate) fn from_file(path: &Path) -> Result<Cover, Error> {
         }),
         Some(Kind::Svg) => std::str::from_utf8(&bytes)
             .ok()
-            .and_then(|svg| draw::png(svg, Some(WIDTH as u32)))
+            .and_then(|svg| draw::redacted(svg, rules))
+            .and_then(|svg| {
+                let width = Some(WIDTH as u32);
+                if draw {
+                    draw::png(&svg, width)
+                } else {
+                    draw::is_drawable(&svg, width).then(Vec::new)
+                }
+            })
             .map(Cover::png)
             .ok_or_else(|| {
                 Error::Refused(format!(
@@ -602,7 +616,7 @@ mod tests {
         let file = |name: &str, bytes: &[u8]| {
             let path = dir.path().join(name);
             std::fs::write(&path, bytes).unwrap();
-            from_file(&path)
+            from_file(&path, None, true)
         };
         let png = file("cover.jpg", b"\x89PNG\r\n\x1a\nrest").unwrap();
         assert_eq!(png.extension, "png");

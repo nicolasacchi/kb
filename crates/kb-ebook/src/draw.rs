@@ -1,11 +1,17 @@
 //! SVG to PNG, with this crate's fonts only.
 
+use crate::limits::{self, MAX_DEPTH};
 use crate::pictures::Kind;
+use crate::text;
+use kb_core::reader_html::redact_text;
+use kb_core::scrub::OutboundCache;
 use resvg::tiny_skia::{Color, Pixmap, Transform};
+use resvg::usvg::roxmltree::{self, Document};
 use resvg::usvg::{
     Font, FontData, FontFamily, FontKey, FontResolver, FontStyle, ImageHrefResolver, ImageKind,
     Node, Options, Resolvers, Tree,
 };
+use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::sync::Arc;
 
@@ -21,8 +27,6 @@ const MAX_PIXELS: f32 = 12_000_000.0;
 /// gigabytes.
 const MAX_INNER_BYTES: usize = 16 * 1024 * 1024;
 const MAX_INNER_PIXELS: u64 = 24_000_000;
-/// Groups inside groups: each one may need a page of its own.
-const MAX_DEPTH: u32 = 256;
 
 /// See `fonts/README.md`. The order is the [`FontKey`].
 static FACES: [&[u8]; 6] = [
@@ -44,32 +48,145 @@ const MONO: u64 = 5;
 /// (doubled for small drawings, for the sharp screens of e-readers), always
 /// within a sane limit. `None` when it is not an SVG that can be drawn.
 pub(crate) fn png(svg: &str, width: Option<u32>) -> Option<Vec<u8>> {
-    // Diagram tools put their labels in HTML inside the drawing, and only some
-    // add plain text beside it (`<switch>`). A figure without its words says
-    // something else than the author did.
-    if svg.contains("<foreignObject") && !svg.contains("<switch") {
-        return None;
-    }
-    let tree = parse(svg)?;
-    // Nothing to see in it.
-    tree.root().layer_bounding_box()?;
-    let (w, h) = (tree.size().width(), tree.size().height());
-    let (wanted, side) = match width {
-        Some(pixels) => (pixels as f32 / w, MAX_SIDE_ASKED),
-        None => (2.0, MAX_SIDE),
-    };
-    let scale = wanted
-        .min(side / w.max(h))
-        .min((MAX_PIXELS / (w * h)).sqrt());
-    let pixels = |length: f32| ((length * scale).round() as u32).max(1);
-
-    let mut page = Pixmap::new(pixels(w), pixels(h))?;
+    let Drawing { tree, fit, size } = Drawing::new(svg, width)?;
+    let mut page = Pixmap::new(size.0, size.1)?;
     // E-readers show a transparent picture on whatever is behind it, black in
     // some of them.
     page.fill(Color::WHITE);
-    let fit = Transform::from_scale(page.width() as f32 / w, page.height() as f32 / h);
     resvg::render(&tree, fit, &mut page.as_mut());
     page.encode_png().ok()
+}
+
+/// Would [`png`] draw it? Every reason not to is found before the first pixel.
+pub(crate) fn is_drawable(svg: &str, width: Option<u32>) -> bool {
+    Drawing::new(svg, width).is_some()
+}
+
+/// A drawing that was read and found to be within the limits.
+struct Drawing {
+    tree: Tree,
+    /// From the drawing to the page.
+    fit: Transform,
+    /// Of the page, in pixels.
+    size: (u32, u32),
+}
+
+impl Drawing {
+    fn new(svg: &str, width: Option<u32>) -> Option<Self> {
+        // Diagram tools put their labels in HTML inside the drawing, and only
+        // some add plain text beside it (`<switch>`). A figure without its
+        // words says something else than the author did.
+        if svg.contains("<foreignObject") && !svg.contains("<switch") {
+            return None;
+        }
+        let tree = parse(svg)?;
+        // Nothing to see in it.
+        tree.root().layer_bounding_box()?;
+        let (w, h) = (tree.size().width(), tree.size().height());
+        let (wanted, side) = match width {
+            Some(pixels) => (pixels as f32 / w, MAX_SIDE_ASKED),
+            None => (2.0, MAX_SIDE),
+        };
+        let scale = wanted
+            .min(side / w.max(h))
+            .min((MAX_PIXELS / (w * h)).sqrt());
+        let pixels = |length: f32| ((length * scale).round() as u32).max(1);
+        let size = (pixels(w), pixels(h));
+        let fit = Transform::from_scale(size.0 as f32 / w, size.1 as f32 / h);
+        limits::buffers_fit(&tree, fit, size.0, size.1).then_some(Self { tree, fit, size })
+    }
+}
+
+/// The drawing after the outbound rules, which hold for its texts and its
+/// attributes. `None` when it cannot be read, and so not cleaned. Every
+/// drawing comes through here, a file as well as one written into a page.
+pub(crate) fn redacted<'s>(svg: &'s str, rules: Option<&OutboundCache>) -> Option<Cow<'s, str>> {
+    if rules.is_none_or(|cache| cache.rules.is_empty()) {
+        return Some(Cow::Borrowed(svg));
+    }
+    let xml = read(svg)?;
+    let root = xml.root_element();
+    let mut out = String::with_capacity(svg.len());
+    // The text that stands for all the texts of the element, and the element.
+    let mut instead: Option<(Option<String>, roxmltree::Node<'_, '_>)> = None;
+    let mut next = Some(root);
+    while let Some(node) = next {
+        let mut inside = false;
+        if let Some(text) = node.text().filter(|_| node.is_text()) {
+            match &mut instead {
+                Some((whole, _)) if text.trim().is_empty() || whole.is_none() => {}
+                Some((whole, _)) => text::escape(&whole.take().unwrap_or_default(), &mut out),
+                None => text::escape(&redact_text(text, rules), &mut out),
+            }
+        } else if open(node, rules, &mut out) {
+            inside = true;
+            if node.has_tag_name("text") && instead.is_none() {
+                instead = rule_across(node, rules).map(|text| (Some(text), node));
+            }
+        }
+        next = node.first_child().filter(|_| inside);
+        let mut at = node;
+        while next.is_none() {
+            if inside {
+                let _ = write!(out, "</{}>", at.tag_name().name());
+                instead = instead.filter(|(_, whole)| *whole != at);
+            }
+            if at == root {
+                break;
+            }
+            next = at.next_sibling();
+            if next.is_none() {
+                at = at.parent()?;
+                inside = true;
+            }
+        }
+    }
+    Some(out.into())
+}
+
+/// Diagram tools set each word or line of a label as a piece of its own. A
+/// rule for two words matches only the whole label: that is then one text.
+fn rule_across(label: roxmltree::Node<'_, '_>, rules: Option<&OutboundCache>) -> Option<String> {
+    let pieces: Vec<String> = label
+        .descendants()
+        .filter(|node| node.is_text())
+        .map(|text| redact_text(text.text().unwrap_or_default(), rules))
+        .collect();
+    ["", " "].iter().find_map(|between| {
+        let whole = pieces.join(between);
+        let whole = whole.split_whitespace().collect::<Vec<_>>().join(" ");
+        let clean = redact_text(&whole, rules);
+        (clean != whole).then_some(clean)
+    })
+}
+
+/// Writes the opening tag of an element that usvg reads. `false`, and nothing
+/// written, for what it leaves out: the elements and attributes that drawing
+/// programs add for themselves.
+fn open(node: roxmltree::Node<'_, '_>, rules: Option<&OutboundCache>, out: &mut String) -> bool {
+    const SVG: &str = "http://www.w3.org/2000/svg";
+    const XLINK: &str = "http://www.w3.org/1999/xlink";
+    if !node.is_element() || !matches!(node.tag_name().namespace(), None | Some(SVG)) {
+        return false;
+    }
+    out.push('<');
+    out.push_str(node.tag_name().name());
+    if node.parent_element().is_none() {
+        text::attribute("xmlns", SVG, out);
+        text::attribute("xmlns:xlink", XLINK, out);
+    }
+    for attribute in node.attributes() {
+        let prefix = match attribute.namespace() {
+            None => "",
+            Some(XLINK) => "xlink:",
+            Some(roxmltree::NS_XML_URI) => "xml:",
+            Some(_) => continue,
+        };
+        let name = format!("{prefix}{}", attribute.name());
+        text::attribute(&name, &redact_text(attribute.value(), rules), out);
+    }
+    out.push('>');
+    true
 }
 
 /// A line of text as the serif face sets it.
@@ -131,10 +248,23 @@ pub(crate) fn escape(text: &str) -> String {
     out
 }
 
+fn read(svg: &str) -> Option<Document<'_>> {
+    if svg.len() > MAX_SVG_BYTES {
+        return None;
+    }
+    let options = roxmltree::ParsingOptions {
+        // Illustrator writes one.
+        allow_dtd: true,
+        ..Default::default()
+    };
+    Document::parse_with_options(svg, options).ok()
+}
+
 /// Reads an SVG without touching the machine: fonts from [`FACES`], pictures
 /// only from inside the drawing.
 fn parse(svg: &str) -> Option<Tree> {
-    if svg.len() > MAX_SVG_BYTES {
+    let xml = read(svg)?;
+    if !limits::nesting_fits(&xml) {
         return None;
     }
     let options = Options {
@@ -151,7 +281,7 @@ fn parse(svg: &str) -> Option<Tree> {
         },
         font: &OurFonts,
     };
-    Tree::from_str(svg, &options, &resolvers).ok()
+    Tree::from_xmltree(&xml, &options, &resolvers).ok()
 }
 
 /// A picture inside a drawing, by its first bytes and not by the type it

@@ -376,7 +376,9 @@ kb ebook <target> [-o FILE | --folio [--kindle] | --manifest] [--kb NAME] [--jso
                                     means the folder). No flag shows what the
                                     book would hold: title, author, language,
                                     words, cover, chapters, notes. -o FILE
-                                    writes it (-o - = stdout, refused on a
+                                    writes it, a file of that name is replaced
+                                    (-o DIR = into the folder, called like the
+                                    book; -o - = stdout, refused on a
                                     terminal); --folio sends it to the
                                     configured Folio; --kindle sends it there
                                     and on to the Kindle (implies --folio).

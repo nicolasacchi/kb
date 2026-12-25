@@ -100,23 +100,6 @@ pub(crate) fn detect<'a>(pieces: impl Iterator<Item = &'a str>) -> Option<&'stat
     (enough && clear).then_some(LANGUAGES[best].0)
 }
 
-/// The text of a page without its tags and its code. A `>` inside an attribute
-/// lets a few words of that attribute through, which changes no answer.
-pub(crate) fn text_of(xhtml: &str) -> impl Iterator<Item = &str> {
-    let mut code = false;
-    xhtml.split('<').filter_map(move |piece| {
-        let Some((tag, text)) = piece.split_once('>') else {
-            return Some(piece);
-        };
-        if tag.starts_with("pre") {
-            code = true;
-        } else if tag.starts_with("/pre") {
-            code = false;
-        }
-        (!code).then_some(text)
-    })
-}
-
 /// The heading of the table of contents.
 pub(crate) fn contents(language: &str) -> &'static str {
     match primary(language).to_ascii_lowercase().as_str() {
@@ -125,6 +108,18 @@ pub(crate) fn contents(language: &str) -> &'static str {
         "fr" => "Table des matières",
         "de" => "Inhalt",
         _ => "Contents",
+    }
+}
+
+/// The title of a text whose own title cannot be shown.
+pub(crate) fn untitled(language: &str) -> &'static str {
+    match primary(language).to_ascii_lowercase().as_str() {
+        "it" => "Senza titolo",
+        "es" => "Sin título",
+        "pt" => "Sem título",
+        "fr" => "Sans titre",
+        "de" => "Ohne Titel",
+        _ => "Untitled",
     }
 }
 
@@ -205,23 +200,12 @@ mod tests {
     }
 
     #[test]
-    fn tags_and_code_are_not_text() {
-        let page =
-            "<p class=\"first\">Uno <em>due</em></p><pre><code>for x in y</code></pre><p>tre</p>";
-        assert_eq!(
-            text_of(page)
-                .collect::<String>()
-                .split_whitespace()
-                .collect::<Vec<_>>(),
-            ["Uno", "duetre"]
-        );
-    }
-
-    #[test]
     fn the_contents_are_called_by_the_language_of_the_book() {
         assert_eq!(contents("it"), "Indice");
         assert_eq!(contents("pt-BR"), "Índice");
         assert_eq!(contents("nl"), "Contents");
+        assert_eq!(untitled("it-CH"), "Senza titolo");
+        assert_eq!(untitled("nl"), "Untitled");
     }
 
     #[test]

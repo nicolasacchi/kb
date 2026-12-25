@@ -16,23 +16,45 @@ Without a flag nothing is made: the plan names the title, the author, the
 language, the chapters with their words, and in its notes everything that was
 decided or left out. Read it first.
 
+`-o` takes a file or a folder. In a folder the book is called by its title and
+its author. A file that is already there is replaced, but only by a whole book.
+
 ## What becomes a book
 
 * **A document**: a Markdown or HTML file. Its headings are the chapters. A
   heading that stands right above another one, without text of its own, is a
-  part.
+  part. The first `#` heading is the title of the book when it is the only one,
+  or when another heading follows it directly. Otherwise every `#` heading is a
+  chapter, and the title comes from the front matter, the `<title>` or the file
+  name.
 * **A folder**: the documents directly in it, one chapter each, in natural
   order (`chapter_2` before `chapter_10`), with `index` or `README` first.
   Documents in sub-folders are left out until an `ebook.toml` names them.
 
+Of an HTML page the book takes the `<main>`. Without one it takes the only
+`<article>`, if no text stands outside it except in a header, a navigation, an
+aside or a footer. Otherwise it takes the whole page.
+
 Only documents of the kb are in a book, so what is excluded from the index is
 excluded from the book too. The `[kb.<name>.outbound]` rules and the removal of
-the generation prompt always apply.
+the generation prompt always apply. The rules hold for the text, also where the
+words of a match are set apart (`Project *Falcon*`), for the words in drawings
+and in an SVG cover, and for the names of the pictures in the file. The words in
+a PNG, JPEG or GIF stay as they are. When a rule leaves nothing of a title, the
+book is called "Untitled" in its own language. A picture whose address matches a
+rule is not found, and the notes say so.
 
 A story is set like a printed book, with indented paragraphs and scene breaks.
 A text with tables, code or many lists is set like a manual. A table too wide
-for the page is set row by row, each cell with the name of its column. Drawings
-of the page (SVG) become pictures.
+for the page is set row by row, each cell with the name of its column. Formulas
+(MathML, also from KaTeX) become text with raised and lowered numbers, a fraction
+is `(a+b)/c`; one that is there only as TeX is printed as TeX.
+
+Drawings (SVG) become pictures. A drawing is left out, and named in the notes,
+when its labels are HTML (`foreignObject`), when it takes its look from the page
+around it, or when it is too heavy to draw: more than 4 MB, references nested
+more than 128 deep or in a circle, or layers and filters that need more than
+512 MB of memory or several seconds.
 
 ## `ebook.toml`
 
@@ -69,7 +91,7 @@ Every key is optional. An unknown key is an error, with its line.
 | `language` | `it`, `en`, `en-GB`. Without it, told from the text. |
 | `series`, `number` | The series, and the place in it (`1`, `1.5`). |
 | `category` | The shelf in Folio, such as `fiction` or `fiction/sf`. |
-| `cover` | A `png`, `jpg` or `svg`, as seen from this file. Without it one is drawn from the title and the author: the same one each time. |
+| `cover` | A `png`, `jpg` or `svg`, as seen from this file, and not a hidden one. Without it one is drawn from the title and the author: the same one each time. |
 | `style` | `prose` or `document`. Without it the text decides. |
 | `stop_before` | A document ends before the first paragraph or heading that starts like this. Small and capital letters are the same, and so are the two apostrophes. |
 | `skip` | Documents to leave out. Only for a folder. |
@@ -101,7 +123,9 @@ folio_token_file = "/etc/kb/folio-token"
 Edit the text and send it again: the book in Folio is replaced, and so is the
 copy on the Kindle. It stays the same book, with its notes and reading places,
 and with every correction made to it in Folio. What makes it the same book is
-the kb and the path of the document or folder, or `id`.
+the kb and the path of the document (with its extension) or folder, or `id`.
+`report.md` and `report.html` share `report.ebook.toml`, so an `id` in it makes
+them one book.
 
 After a replacement the Kindle opens the book at the place it had. When text was
 added or removed before that place, it is a little off.

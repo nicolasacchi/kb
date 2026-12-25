@@ -1323,7 +1323,8 @@ enum Cmd {
         target: String,
         #[arg(long)]
         kb: Option<String>,
-        /// Write the book to this file, or to stdout with `-`.
+        /// Write the book to this file, into this folder under the name of the
+        /// book, or to stdout with `-`.
         #[arg(
             short = 'o',
             long,

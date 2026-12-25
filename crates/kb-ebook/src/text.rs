@@ -8,17 +8,18 @@
 //! Every recursion here is as deep as that tree, and [`MAX_DEPTH`] bounds it.
 
 use crate::pictures::Pictures;
-use crate::Error;
+use crate::{last_name, manifest, readable, Error};
 use kb_core::coderefs::DOC_EXTENSIONS;
 use kb_core::headings::{heading_id, HEADING_ID_PREFIX};
 use kb_core::markdown::{parse_frontmatter, render_fragment};
 use kb_core::reader_html::{percent_decode, redact_text, strip_kb_prompt};
 use kb_core::scrub::OutboundCache;
+use regex::Captures;
 use scraper::node::Element;
 use scraper::{CaseSensitivity, ElementRef, Html, Node as DomNode};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-use std::ops::Deref;
+use std::ops::{Deref, Range};
 
 /// How to read one document.
 pub(crate) struct ReadOptions<'a> {
@@ -36,9 +37,10 @@ pub(crate) struct ReadOptions<'a> {
 
 #[derive(Debug)]
 pub(crate) struct Document {
-    /// First h1, else the title of the file (front matter, `<title>`), else
-    /// its name.
-    pub title: String,
+    /// The first h1 where it is a title, else that of the file (front matter,
+    /// `<title>`), else its name. `None` when the outbound rules leave nothing
+    /// of any: [`Self::call`] gives it one.
+    pub title: Option<String>,
     pub author: Option<String>,
     /// The `lang` of an HTML document. Never set for Markdown.
     pub language: Option<String>,
@@ -170,6 +172,9 @@ const DROPPED: &[&str] = &[
     "xmp",
 ];
 
+/// The elements of MathML that hold text.
+const TOKENS: &[&str] = &["mi", "mn", "mo", "ms", "mtext"];
+
 /// How a link that skips the navigation of a page begins.
 const SKIP_LINKS: &[&str] = &[
     "salta al contenuto",
@@ -263,40 +268,50 @@ pub(crate) fn read(
     let prose = is_prose(&blocks);
     settle_breaks(&mut blocks, prose);
 
-    let h1 = blocks.iter().position(|block| block.tag() == "h1");
+    let h1 = blocks
+        .iter()
+        .position(|block| block.tag() == "h1")
+        .filter(|at| !options.split || is_title(&blocks[at + 1..]));
     let title = h1
-        .and_then(|at| label(&blocks[at].el()?.kids))
+        .and_then(|at| label(&blocks[at].el()?.kids, rules))
         .or(file_title)
-        .unwrap_or_else(|| name_as_title(options.rel, rules));
+        .or_else(|| readable(manifest::without_extension(last_name(options.rel)), rules));
 
+    lift_places(&mut blocks);
+    lift_places(&mut notes);
     let mut seen = HashMap::new();
     settle_ids(&mut blocks, &mut seen);
     settle_ids(&mut notes, &mut seen);
 
-    let (mut sections, listed) = if options.split {
+    let (mut sections, parts) = if options.split {
         if let Some(at) = h1 {
             let h1 = blocks.remove(at);
             hand_over_ids(h1, &mut blocks);
         }
-        cut(blocks)
+        cut(blocks, rules)
     } else {
         let h1 = match h1 {
             Some(at) => blocks.remove(at),
             None => Node::El(El {
-                kids: vec![Node::Text(title.clone())],
+                kids: title.clone().map(Node::Text).into_iter().collect(),
                 ..El::new("h1")
             }),
         };
         blocks.insert(0, h1);
-        let whole = Section::new(Some(title.clone()), blocks);
-        (vec![whole], Some("h2"))
+        let whole = Section::new(title.clone(), blocks);
+        (vec![whole], false)
     };
 
     let shares = share_notes(&sections, &notes, !stopped);
     for (section, share) in sections.iter_mut().zip(shares) {
         section.words = words(&section.nodes);
-        if let (false, Some(tag)) = (prose, listed) {
-            section.headings = contents(&section.nodes, tag);
+        if !prose && !parts {
+            // The level under the heading the section opens with.
+            let under = match section.nodes.first().map(Node::tag) {
+                Some("h1") => "h2",
+                _ => "h3",
+            };
+            section.headings = contents(&section.nodes, under, rules);
         }
         section.nodes.extend(note_list(&share, &mut notes));
         mark_first(&mut section.nodes);
@@ -311,6 +326,40 @@ pub(crate) fn read(
         sections,
         prose,
     })
+}
+
+impl Document {
+    /// Gives a document without a title this one, also as its heading.
+    pub(crate) fn call(&mut self, title: &str) {
+        if self.title.is_some() {
+            return;
+        }
+        self.title = Some(title.to_owned());
+        if let Some(Node::El(h1)) = self.sections[0].nodes.first_mut() {
+            if h1.tag == "h1" && h1.kids.is_empty() {
+                h1.kids.push(Node::Text(title.to_owned()));
+                self.sections[0].title = Some(title.to_owned());
+            }
+        }
+    }
+
+    /// Its text in pieces, without the code: what tells the language.
+    pub(crate) fn texts(&self) -> Vec<&str> {
+        fn collect<'n>(nodes: &'n [Node], out: &mut Vec<&'n str>) {
+            for node in nodes {
+                match node {
+                    Node::Text(text) | Node::Alt(text) => out.push(text),
+                    Node::El(el) if el.tag == "pre" => {}
+                    Node::El(el) => collect(&el.kids, out),
+                }
+            }
+        }
+        let mut out = Vec::new();
+        for section in &self.sections {
+            collect(&section.nodes, &mut out);
+        }
+        out
+    }
 }
 
 impl Section {
@@ -539,12 +588,13 @@ fn serves_the_page(node: Dom<'_>, el: &Element) -> bool {
 }
 
 /// An `<svg>` of the page as an XML document. The serialiser of the HTML
-/// parser writes `&nbsp;`, which XML does not know.
-fn svg_source(svg: Dom<'_>, rules: Option<&OutboundCache>) -> String {
+/// parser writes `&nbsp;`, which XML does not know. The outbound rules come
+/// later, for all drawings in one place.
+fn svg_source(svg: Dom<'_>) -> String {
     let mut out = String::new();
     let mut at = svg;
     loop {
-        if open_svg(at, at == svg, rules, &mut out) {
+        if open_svg(at, at == svg, &mut out) {
             if let Some(child) = at.first_child() {
                 at = child;
                 continue;
@@ -570,11 +620,11 @@ fn svg_source(svg: Dom<'_>, rules: Option<&OutboundCache>) -> String {
 
 /// Writes a text, or the opening tag of an element. `true` when the content of
 /// the element and its closing tag have to follow.
-fn open_svg(node: Dom<'_>, root: bool, rules: Option<&OutboundCache>, out: &mut String) -> bool {
+fn open_svg(node: Dom<'_>, root: bool, out: &mut String) -> bool {
     let el = match node.value() {
         DomNode::Text(text) => {
             let mut text = text.to_string();
-            clean(&mut text, rules);
+            clean(&mut text, None);
             escape(&text, out);
             return false;
         }
@@ -599,7 +649,7 @@ fn open_svg(node: Dom<'_>, root: bool, rules: Option<&OutboundCache>, out: &mut 
             continue;
         }
         let mut value = value.to_string();
-        clean(&mut value, rules);
+        clean(&mut value, None);
         match prefix {
             "" => attribute(local, &value, out),
             "xlink" | "xml" => attribute(&format!("{prefix}:{local}"), &value, out),
@@ -715,6 +765,7 @@ impl Walker<'_, '_> {
             "br" => return out.push(Node::El(El::new("br"))),
             "img" => return self.image(el, out),
             "a" => return self.link(node, el, out),
+            "math" => return self.math(node, el, out),
             _ => {}
         }
         if let Some(tag) = INLINE.iter().find(|tag| **tag == name) {
@@ -758,6 +809,154 @@ impl Walker<'_, '_> {
                 Some(tag) => self.heading(tag, node, el, out),
                 None => self.unwrapped(node, el, out),
             },
+        }
+    }
+
+    /// A formula as a line of text. One that is there only as TeX is shown as
+    /// that.
+    fn math(&mut self, node: Dom<'_>, el: &Element, out: &mut Vec<Node>) {
+        let mut kids = Vec::new();
+        self.formula(node, &mut kids);
+        if is_blank(&kids) {
+            let source = node.descendants().find(|inside| {
+                inside.value().as_element().is_some_and(|el| {
+                    let kind = el.attr("encoding").unwrap_or_default();
+                    el.name() == "annotation" && kind.to_ascii_lowercase().contains("tex")
+                })
+            });
+            let source: String = source
+                .into_iter()
+                .flat_map(|source| source.descendants())
+                .filter_map(|inside| Some(&**inside.value().as_text()?))
+                .collect();
+            if source.trim().is_empty() {
+                return;
+            }
+            kids = vec![Node::El(El {
+                kids: vec![Node::Text(source.trim().to_owned())],
+                ..El::new("code")
+            })];
+        }
+        if let Some(id) = self.id(el) {
+            lead_to(&mut kids, id);
+        }
+        append(out, kids);
+    }
+
+    /// An element of MathML. The place of a number says what it is worth, so
+    /// powers, indices and fractions keep theirs; of the rest, the text in
+    /// order.
+    fn formula(&mut self, node: Dom<'_>, out: &mut Vec<Node>) {
+        let Some(el) = node.value().as_element().filter(|el| !dropped(el)) else {
+            return;
+        };
+        if self.depth == MAX_DEPTH {
+            return self.node(node, out);
+        }
+        self.depth += 1;
+        // White space between the elements is none of the formula.
+        let parts: Vec<Dom<'_>> = elements(node).map(|(part, _)| part).collect();
+        let lines: &[&'static str] = match el.name() {
+            "msub" | "munder" => &["sub"],
+            "msup" | "mover" => &["sup"],
+            "msubsup" | "munderover" => &["sub", "sup"],
+            _ => &[],
+        };
+        match el.name() {
+            name if TOKENS.contains(&name) => {
+                let text: String = kept(node)
+                    .filter_map(|inside| Some(&**inside.value().as_text()?))
+                    .collect();
+                for c in text.trim_matches(|c: char| c.is_ascii_whitespace()).chars() {
+                    match c {
+                        // Between a function and what it is applied to.
+                        '\u{2061}' => push_text(out, " "),
+                        // Other signs that are there but not seen.
+                        '\u{2062}'..='\u{2064}' => {}
+                        c => push_text(out, c.encode_utf8(&mut [0; 4])),
+                    }
+                }
+            }
+            "mspace" => {
+                let width = el.attr("width").unwrap_or_default();
+                if !width.trim_start().starts_with('-') {
+                    push_text(out, " ");
+                }
+            }
+            "mphantom" => {}
+            "mfrac" => {
+                // Without a line it is no fraction: one of `n` over `k`.
+                let bare = el
+                    .attr("linethickness")
+                    .is_some_and(|line| line.trim_start().starts_with('0'));
+                for (at, part) in parts.iter().enumerate() {
+                    if at > 0 {
+                        push_text(out, if bare { ", " } else { "/" });
+                    }
+                    self.bracketed(std::slice::from_ref(part), out);
+                }
+            }
+            "msqrt" => {
+                push_text(out, "\u{221a}");
+                self.bracketed(&parts, out);
+            }
+            "mroot" => {
+                if let [under, index] = parts[..] {
+                    self.script("sup", index, out);
+                    push_text(out, "\u{221a}");
+                    self.bracketed(&[under], out);
+                }
+            }
+            "mtable" | "mtr" => {
+                let between = if el.name() == "mtr" { " " } else { "; " };
+                for (at, part) in parts.into_iter().enumerate() {
+                    if at > 0 {
+                        push_text(out, between);
+                    }
+                    self.formula(part, out);
+                }
+            }
+            _ if !lines.is_empty() => {
+                let mut parts = parts.into_iter();
+                if let Some(base) = parts.next() {
+                    self.formula(base, out);
+                }
+                for (part, tag) in parts.zip(lines) {
+                    self.script(tag, part, out);
+                }
+            }
+            _ => {
+                for part in parts {
+                    self.formula(part, out);
+                }
+            }
+        }
+        self.depth -= 1;
+    }
+
+    fn script(&mut self, tag: &'static str, part: Dom<'_>, out: &mut Vec<Node>) {
+        let mut kids = Vec::new();
+        self.formula(part, &mut kids);
+        if !is_blank(&kids) {
+            out.push(Node::El(El {
+                kids,
+                ..El::new(tag)
+            }));
+        }
+    }
+
+    /// A part of a fraction or a root, in brackets where it is more than one
+    /// number, letter or word.
+    fn bracketed(&mut self, parts: &[Dom<'_>], out: &mut Vec<Node>) {
+        let single = matches!(parts, [part] if is_token(*part));
+        if !single {
+            push_text(out, "(");
+        }
+        for part in parts {
+            self.formula(*part, out);
+        }
+        if !single {
+            push_text(out, ")");
         }
     }
 
@@ -890,6 +1089,7 @@ impl Walker<'_, '_> {
     /// stands in the middle of a word.
     fn tidy(&self, nodes: &mut Vec<Node>) {
         self.squeeze(nodes, &mut true);
+        clean_across(nodes, self.options.rules);
         trim_end(nodes);
     }
 
@@ -1040,7 +1240,7 @@ impl Walker<'_, '_> {
 
     fn drawing(&mut self, node: Dom<'_>, el: &Element, out: &mut Vec<Node>) {
         let rules = self.options.rules;
-        let href = self.pictures.of_svg(&svg_source(node, rules));
+        let href = self.pictures.of_svg(&svg_source(node));
         let title = node
             .children()
             .find(|child| {
@@ -1107,6 +1307,7 @@ impl Walker<'_, '_> {
         let mut kids = self.children(node);
         self.in_pre = false;
         clean_all(&mut kids, self.options.rules);
+        clean_across(&mut kids, self.options.rules);
         trim_end(&mut kids);
         self.close("pre", el, kids, out);
     }
@@ -1355,6 +1556,21 @@ impl Walker<'_, '_> {
     }
 }
 
+/// Is this one number, letter or word? What only groups changes nothing.
+fn is_token(mut node: Dom<'_>) -> bool {
+    while let Some(el) = node.value().as_element() {
+        if TOKENS.contains(&el.name()) {
+            return true;
+        }
+        let mut parts = elements(node);
+        match (el.name(), parts.next(), parts.next()) {
+            ("mrow" | "mstyle" | "mpadded", Some((only, _)), None) => node = only,
+            _ => return false,
+        }
+    }
+    false
+}
+
 /// The part of a page that is the document.
 fn content_root(body: Dom<'_>) -> Dom<'_> {
     let mut mains = Vec::new();
@@ -1367,9 +1583,30 @@ fn content_root(body: Dom<'_>) -> Dom<'_> {
         }
     }
     match (&mains[..], &articles[..]) {
-        ([only], _) | (_, [only]) => *only,
+        ([only], _) => *only,
+        (_, [only]) if is_all_text(*only, body) => *only,
         _ => body,
     }
+}
+
+/// Does all the text of the page stand in `article`? What frames a page does
+/// not count.
+fn is_all_text(article: Dom<'_>, body: Dom<'_>) -> bool {
+    let mut next = body.first_child();
+    while let Some(node) = next {
+        let frame = node.value().as_element().is_some_and(|el| {
+            dropped(el)
+                || matches!(el.name(), "header" | "aside" | "footer")
+                || (el.name() == "a" && serves_the_page(node, el))
+        });
+        let text = node.value().as_text();
+        if text.is_some_and(|text| !text.trim().is_empty()) {
+            return false;
+        }
+        let inside = node.first_child().filter(|_| !frame && node != article);
+        next = inside.or_else(|| after(node, body));
+    }
+    true
 }
 
 // The tree.
@@ -1690,6 +1927,78 @@ fn clean(text: &mut String, rules: Option<&OutboundCache>) {
     }
 }
 
+/// Applies the rules where the words of a match stand in several pieces, such
+/// as `Project <em>Falcon</em>`. The first piece gets the replacement, the
+/// others lose what matched. A match inside one piece was replaced before.
+fn clean_across(nodes: &mut Vec<Node>, rules: Option<&OutboundCache>) {
+    fn join(nodes: &[Node], out: &mut String) {
+        for node in nodes {
+            match node {
+                Node::Text(text) => out.push_str(text),
+                Node::Alt(_) => {}
+                Node::El(el) if el.tag == "br" => out.push(' '),
+                Node::El(el) => join(&el.kids, out),
+            }
+        }
+    }
+    fn replace(nodes: &mut Vec<Node>, at: &mut usize, found: &[(Range<usize>, String)]) {
+        nodes.retain_mut(|node| match node {
+            Node::Text(text) => {
+                let here = *at..*at + text.len();
+                *at = here.end;
+                let mut out = String::new();
+                let mut from = here.start;
+                for (range, with) in found {
+                    let apart = range.end <= here.start || here.end <= range.start;
+                    if apart || (here.start <= range.start && range.end <= here.end) {
+                        continue;
+                    }
+                    if here.start <= range.start {
+                        out.push_str(&text[from - here.start..range.start - here.start]);
+                        out.push_str(with);
+                    }
+                    from = range.end.min(here.end);
+                }
+                if from > here.start || !out.is_empty() {
+                    out.push_str(&text[from - here.start..]);
+                    *text = out;
+                }
+                !text.is_empty()
+            }
+            Node::Alt(_) => true,
+            Node::El(el) if el.tag == "br" => {
+                *at += 1;
+                true
+            }
+            Node::El(el) => {
+                let held = !el.kids.is_empty();
+                replace(&mut el.kids, at, found);
+                !held || !el.kids.is_empty() || el.id.is_some()
+            }
+        });
+    }
+    let Some(cache) = rules.filter(|_| nodes.len() > 1 || nodes.iter().any(|n| n.el().is_some()))
+    else {
+        return;
+    };
+    for rule in &cache.rules {
+        let mut whole = String::new();
+        join(nodes, &mut whole);
+        let found: Vec<(Range<usize>, String)> = rule
+            .regex
+            .captures_iter(&whole)
+            .map(|found: Captures<'_>| {
+                let mut with = String::new();
+                found.expand(&rule.replacement, &mut with);
+                (found.get(0).map_or(0..0, |all| all.range()), with)
+            })
+            .collect();
+        if !found.is_empty() {
+            replace(nodes, &mut 0, &found);
+        }
+    }
+}
+
 fn clean_all(nodes: &mut [Node], rules: Option<&OutboundCache>) {
     for node in nodes {
         match node {
@@ -1709,21 +2018,6 @@ fn one_line(raw: &str, rules: Option<&OutboundCache>) -> Option<String> {
     (!text.is_empty()).then(|| text.to_owned())
 }
 
-/// `il-faro.md` as `Il faro`.
-fn name_as_title(rel: &str, rules: Option<&OutboundCache>) -> String {
-    let file = rel.rsplit('/').next().unwrap_or(rel);
-    let stem = match file.rsplit_once('.') {
-        Some((stem, _)) if !stem.is_empty() => stem,
-        _ => file,
-    };
-    let name = one_line(&stem.replace(['-', '_'], " "), rules).unwrap_or_else(|| stem.to_owned());
-    let mut chars = name.chars();
-    match chars.next() {
-        Some(first) => first.to_uppercase().chain(chars).collect(),
-        None => name,
-    }
-}
-
 /// The text as it is read, blocks apart, without the numbers of footnotes.
 fn spell(nodes: &[Node], out: &mut String) {
     for node in nodes {
@@ -1731,6 +2025,11 @@ fn spell(nodes: &[Node], out: &mut String) {
             Node::Text(text) => out.push_str(text),
             Node::Alt(_) => {}
             Node::El(el) if el.is_noteref() => {}
+            Node::El(el) if matches!(el.tag, "sub" | "sup") => {
+                let mut inside = String::new();
+                spell(&el.kids, &mut inside);
+                out.push_str(&small_number(&inside, el.tag == "sup").unwrap_or(inside));
+            }
             Node::El(el) => {
                 let apart = el.is_block() || el.tag == "br";
                 if apart {
@@ -1745,9 +2044,32 @@ fn spell(nodes: &[Node], out: &mut String) {
     }
 }
 
+/// A power or an index where there is no markup: 10⁶ must not become 106.
+/// `None` when it is no number, such as the end of `1er`.
+fn small_number(text: &str, raised: bool) -> Option<String> {
+    const RAISED: [char; 10] = ['⁰', '¹', '²', '³', '⁴', '⁵', '⁶', '⁷', '⁸', '⁹'];
+    const LOWERED: [char; 10] = ['₀', '₁', '₂', '₃', '₄', '₅', '₆', '₇', '₈', '₉'];
+    let digits = text.trim_start_matches(['-', '+', '\u{2212}']);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    if digits.len() < text.len() {
+        // Not every font has the small signs.
+        return Some(format!("{}{text}", if raised { '^' } else { '_' }));
+    }
+    let small = if raised { RAISED } else { LOWERED };
+    Some(
+        digits
+            .bytes()
+            .map(|b| small[usize::from(b - b'0')])
+            .collect(),
+    )
+}
+
 /// A heading for the table of contents. One that is only a picture gives the
-/// text of the picture.
-fn label(nodes: &[Node]) -> Option<String> {
+/// text of the picture. The rules come again: the words of a heading may stand
+/// in several pieces.
+fn label(nodes: &[Node], rules: Option<&OutboundCache>) -> Option<String> {
     fn alt(nodes: &[Node]) -> Option<&str> {
         nodes.iter().find_map(|node| match node {
             Node::Text(_) => None,
@@ -1762,7 +2084,7 @@ fn label(nodes: &[Node]) -> Option<String> {
     }
     let mut text = String::new();
     spell(nodes, &mut text);
-    one_line(&text, None).or_else(|| alt(nodes).map(str::to_owned))
+    one_line(&text, rules).or_else(|| alt(nodes).map(str::to_owned))
 }
 
 /// Ends the document before the first block that begins with one of `before`,
@@ -1953,6 +2275,41 @@ fn settle_ids(nodes: &mut [Node], seen: &mut HashMap<String, u32>) {
     }
 }
 
+/// Moves the places inside a link in front of it, or onto it: to XHTML they
+/// are links too, and a link holds no other.
+fn lift_places(nodes: &mut Vec<Node>) {
+    fn take(nodes: &mut Vec<Node>, ids: &mut Vec<String>) {
+        nodes.retain_mut(|node| {
+            let Node::El(el) = node else {
+                return true;
+            };
+            if el.tag == "a" {
+                ids.extend(el.id.take());
+                return false;
+            }
+            take(&mut el.kids, ids);
+            true
+        });
+    }
+    let mut at = 0;
+    while at < nodes.len() {
+        let mut ids = Vec::new();
+        if let Node::El(el) = &mut nodes[at] {
+            if el.link.is_none() {
+                lift_places(&mut el.kids);
+            } else {
+                take(&mut el.kids, &mut ids);
+                if el.id.is_none() {
+                    el.id = ids.pop();
+                }
+            }
+        }
+        let lifted = ids.len();
+        nodes.splice(at..at, ids.into_iter().map(place));
+        at += lifted + 1;
+    }
+}
+
 /// The h1 of a split document stands in no section. A link to it leads to the
 /// beginning of the text.
 fn hand_over_ids(mut h1: Node, blocks: &mut [Node]) {
@@ -1978,13 +2335,19 @@ fn links_here<'n>(nodes: &'n [Node], out: &mut Vec<&'n str>) {
     }
 }
 
-/// Cuts the document at its headings (the title is already out of it). Also
-/// gives the level of the headings that stay inside the sections, when they
-/// belong in the table of contents.
-fn cut(blocks: Vec<Node>) -> (Vec<Section>, Option<&'static str>) {
-    let h1s = blocks.iter().filter(|block| block.tag() == "h1").count();
-    let chapter = if h1s >= 2 { "h1" } else { "h2" };
-    let parts = chapter == "h2" && has_parts(&blocks);
+/// Is the h1 above these blocks the title of the whole document? It is when no
+/// other follows, or when it has nothing of its own before the next heading.
+/// Else each h1 is a chapter, and so is the first.
+fn is_title(below: &[Node]) -> bool {
+    let next = below.first().and_then(Node::el);
+    next.is_some_and(El::is_heading) || below.iter().all(|block| block.tag() != "h1")
+}
+
+/// Cuts the document at its headings: at each h1 (the title is already out of
+/// it) and at each h2 that stands under none. Also says if it is in parts.
+fn cut(blocks: Vec<Node>, rules: Option<&OutboundCache>) -> (Vec<Section>, bool) {
+    let parts = blocks.iter().all(|block| block.tag() != "h1") && has_parts(&blocks);
+    let mut under_h1 = false;
 
     let mut sections = vec![Section::new(None, Vec::new())];
     let mut part: Option<Node> = None;
@@ -1995,11 +2358,12 @@ fn cut(blocks: Vec<Node>) -> (Vec<Section>, Option<&'static str>) {
             part = Some(block);
             continue;
         }
-        if tag == chapter || (parts && tag == "h3") {
-            let title = block.el().and_then(|el| label(&el.kids));
+        under_h1 |= tag == "h1";
+        if tag == "h1" || (tag == "h2" && !under_h1) || (tag == "h3" && parts) {
+            let title = block.el().and_then(|el| label(&el.kids, rules));
             let mut section = Section::new(title, Vec::new());
             if let Some(Node::El(h2)) = part.take() {
-                section.part = label(&h2.kids);
+                section.part = label(&h2.kids, rules);
                 section.nodes.push(Node::El(El {
                     tag: "p",
                     class: Some("part"),
@@ -2015,12 +2379,7 @@ fn cut(blocks: Vec<Node>) -> (Vec<Section>, Option<&'static str>) {
     if sections.len() > 1 && sections[0].nodes.is_empty() {
         sections.remove(0);
     }
-    let listed = match (parts, chapter) {
-        (true, _) => None,
-        (false, "h1") => Some("h2"),
-        (false, _) => Some("h3"),
-    };
-    (sections, listed)
+    (sections, parts)
 }
 
 /// Are the h2 the parts of a book and the h3 its chapters? Only when no h2
@@ -2045,12 +2404,12 @@ fn has_parts(blocks: &[Node]) -> bool {
     parts
 }
 
-fn contents(nodes: &[Node], tag: &str) -> Vec<(String, String)> {
+fn contents(nodes: &[Node], tag: &str, rules: Option<&OutboundCache>) -> Vec<(String, String)> {
     nodes
         .iter()
         .filter_map(Node::el)
         .filter(|el| el.tag == tag)
-        .filter_map(|el| Some((el.id.clone()?, label(&el.kids)?)))
+        .filter_map(|el| Some((el.id.clone()?, label(&el.kids, rules)?)))
         .collect()
 }
 
@@ -2217,7 +2576,7 @@ fn write(nodes: &[Node], link: &dyn Fn(&Link) -> Option<String>, out: &mut Strin
     }
 }
 
-fn attribute(name: &str, value: &str, out: &mut String) {
+pub(crate) fn attribute(name: &str, value: &str, out: &mut String) {
     out.push(' ');
     out.push_str(name);
     out.push_str("=\"");
@@ -2230,7 +2589,7 @@ fn attribute(name: &str, value: &str, out: &mut String) {
     out.push('"');
 }
 
-fn escape(text: &str, out: &mut String) {
+pub(crate) fn escape(text: &str, out: &mut String) {
     for c in text.chars() {
         match c {
             '&' => out.push_str("&amp;"),
@@ -2293,7 +2652,12 @@ mod tests {
     }
 
     fn read_in(root: &Path, source: &str, options: &ReadOptions<'_>) -> Document {
-        read(source, options, &mut Pictures::new(root, false)).unwrap()
+        read(
+            source,
+            options,
+            &mut Pictures::new(root, options.rules, false),
+        )
+        .unwrap()
     }
 
     fn read_with(source: &str, options: &ReadOptions<'_>) -> Document {
@@ -2378,7 +2742,7 @@ Altro.
                 ..options("faro.md")
             },
         );
-        assert_eq!(document.title, "Il faro");
+        assert_eq!(document.title.as_deref().unwrap(), "Il faro");
         assert!(document.prose);
         assert_eq!(document.language, None);
         assert_eq!(document.sections.len(), 1);
@@ -2451,7 +2815,7 @@ Tornò.
 Nient'altro.
 ",
         );
-        assert_eq!(document.title, "Due mondi");
+        assert_eq!(document.title.as_deref().unwrap(), "Due mondi");
         assert_eq!(
             titles(&document),
             [
@@ -2511,7 +2875,7 @@ Fine.
     #[test]
     fn several_h1_are_the_chapters() {
         let document = split("# Libro\n\n# Uno\n\nA.\n\n## Sotto\n\nB.\n\n# Due\n\nC.\n");
-        assert_eq!(document.title, "Libro");
+        assert_eq!(document.title.as_deref().unwrap(), "Libro");
         assert_eq!(
             titles(&document),
             [(None, Some("Uno")), (None, Some("Due"))]
@@ -2521,7 +2885,7 @@ Fine.
     #[test]
     fn a_text_without_headings_is_one_section() {
         let document = split("Solo una pagina.\n");
-        assert_eq!(document.title, "Storia");
+        assert_eq!(document.title.as_deref().unwrap(), "Storia");
         assert_eq!(titles(&document), [(None, None)]);
         assert_eq!(split("").sections.len(), 1);
     }
@@ -2649,7 +3013,7 @@ Sole, poi ancora[^a].
 <footer>Piede</footer>
 </body></html>"##;
         let document = read_with(source, &options("giro.html"));
-        assert_eq!(document.title, "Il giro");
+        assert_eq!(document.title.as_deref().unwrap(), "Il giro");
         assert_eq!(document.author.as_deref(), Some("Serena Bianchi"));
         assert_eq!(document.language.as_deref(), Some("it"));
         assert_eq!(document.description.as_deref(), Some("Un giro in città."));
@@ -2665,15 +3029,15 @@ Sole, poi ancora[^a].
     #[test]
     fn the_title_comes_from_the_file_when_the_text_has_none() {
         let front = read_with("---\ntitle: Il pozzo\n---\nAcqua.\n", &options("x.md"));
-        assert_eq!(front.title, "Il pozzo");
+        assert_eq!(front.title.as_deref().unwrap(), "Il pozzo");
         assert!(page(&front.sections[0]).starts_with("<h1>Il pozzo</h1>"));
         let html = read_with(
             "<title>La &amp; torre</title><p>Alta.</p>",
             &options("x.html"),
         );
-        assert_eq!(html.title, "La & torre");
+        assert_eq!(html.title.as_deref().unwrap(), "La & torre");
         let bare = read_with("Acqua.\n", &options("a/la-lunga_notte.md"));
-        assert_eq!(bare.title, "La lunga notte");
+        assert_eq!(bare.title.as_deref().unwrap(), "La lunga notte");
     }
 
     #[test]
@@ -2733,7 +3097,7 @@ Ecco ![un gatto](manca.png) qui.
                     .is_some_and(|el| el.name() == "svg")
             })
             .unwrap();
-        let source = svg_source(svg, None);
+        let source = svg_source(svg);
         assert_eq!(
             source,
             "<svg xmlns=\"http://www.w3.org/2000/svg\" \
@@ -2925,7 +3289,7 @@ c
                 ..options("r.html")
             },
         );
-        assert_eq!(document.title, "[omesso]");
+        assert_eq!(document.title.as_deref().unwrap(), "[omesso]");
         assert_eq!(document.description.as_deref(), Some("[omesso]"));
         assert_eq!(
             page(&document.sections[0]),
@@ -2943,7 +3307,7 @@ c
         let error = read(
             "<select><xmp><script>\"use strict\";</script></select>",
             &options("note/rotto.html"),
-            &mut Pictures::new(root.path(), false),
+            &mut Pictures::new(root.path(), None, false),
         )
         .unwrap_err();
         assert!(

@@ -134,6 +134,11 @@ proptest = "1"
 # raster images are on, the system's fonts are not, so that the same book has the
 # same bytes on every machine.
 resvg = { version = "0.51", default-features = false, features = ["text", "raster-images"] }
+# The parts of resvg that read style sheets and plan filters. crates/kb-ebook asks
+# them what a drawing will need before resvg starts on it, so they must stay the
+# versions resvg uses.
+simplecss = "0.2"
+filtra = "0.1"
 
 # HTTP client
 # reqwest 0.13 (V76-R4e): reqwest-eventsource 0.6 pinned us to ^0.12; the

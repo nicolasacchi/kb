@@ -12,7 +12,7 @@
 //!   generation prompt) can reach the book.
 //! - [`pictures`], [`draw`], [`cover`]: raster images only, because Kindles
 //!   show nothing else reliably. SVG is drawn here, with the fonts of this
-//!   crate and never the machine's.
+//!   crate and never the machine's, and within the [`limits`].
 //! - [`package`]: the EPUB 3 container.
 //!
 //! The same files give the same bytes: Folio knows a book it has by its
@@ -21,6 +21,7 @@
 mod cover;
 mod draw;
 mod language;
+mod limits;
 mod manifest;
 mod package;
 mod pictures;
@@ -380,7 +381,7 @@ struct Assembled<'a> {
 fn assemble<'a>(input: &Input<'a>, draw: bool) -> Result<Assembled<'a>, Error> {
     let mut found = manifest::find(input)?;
     let cover = match &found.manifest.cover {
-        Some(file) => Some(cover::from_file(&file.path)?),
+        Some(file) => Some(cover::from_file(&file.path, input.rules, draw)?),
         None => None,
     };
     let mut reader = Reader {
@@ -395,14 +396,33 @@ fn assemble<'a>(input: &Input<'a>, draw: bool) -> Result<Assembled<'a>, Error> {
         left: MAX_TEXT_BYTES,
         newest: found.modified,
     };
-    let mut pictures = Pictures::new(input.root, draw);
+    let mut pictures = Pictures::new(input.root, input.rules, draw);
     let mut documents = Vec::with_capacity(found.docs.len());
     for doc in &found.docs {
         documents.push(reader.read(doc, &mut pictures)?);
     }
-    let (pictures, picture_notes) = pictures.finish();
+    let (pictures, picture_notes) = pictures.finish()?;
 
-    let title = book_title(input, &found, &documents, &mut reader)?;
+    let language = found
+        .manifest
+        .language
+        .clone()
+        .or_else(|| declared_language(&documents))
+        .or_else(|| {
+            let texts = documents.iter().flat_map(Document::texts);
+            language::detect(texts).map(str::to_string)
+        })
+        .or_else(|| {
+            let own = input.language.filter(|tag| language::is_tag(tag));
+            own.map(str::to_string)
+        })
+        .unwrap_or_else(|| "en".to_string());
+    let untitled = language::untitled(&language);
+    let title =
+        book_title(input, &found, &documents, &mut reader)?.unwrap_or_else(|| untitled.to_string());
+    for document in &mut documents {
+        document.call(untitled);
+    }
     let author = found
         .manifest
         .author
@@ -420,20 +440,6 @@ fn assemble<'a>(input: &Input<'a>, draw: bool) -> Result<Assembled<'a>, Error> {
 
     let names = page_names(input, &found.docs, &documents);
     let bodies = render(&found.docs, &documents, &names);
-    let language = found
-        .manifest
-        .language
-        .clone()
-        .or_else(|| declared_language(&documents))
-        .or_else(|| {
-            let text = bodies.iter().flatten().flat_map(|b| language::text_of(b));
-            language::detect(text).map(str::to_string)
-        })
-        .or_else(|| {
-            let own = input.language.filter(|tag| language::is_tag(tag));
-            own.map(str::to_string)
-        })
-        .unwrap_or_else(|| "en".to_string());
 
     let mut notes = std::mem::take(&mut found.notes);
     for (doc, bodies) in found.docs.iter().zip(&bodies) {
@@ -637,47 +643,50 @@ fn tidy(text: &str) -> Option<String> {
     (!words.is_empty()).then(|| words.join(" "))
 }
 
+/// The name of a file or a folder as the outbound rules leave it, with spaces
+/// between its words: a rule is written for words, and `project-falcon` are
+/// two. `None` when nothing is left.
+fn public_name(name: &str, rules: Option<&OutboundCache>) -> Option<String> {
+    let words = redact_text(name, rules).replace(['-', '_'], " ");
+    tidy(&redact_text(&words, rules))
+}
+
 /// `la-diga_vecchia` as a person would write it.
-fn readable(name: &str) -> String {
-    let text = name.replace(['-', '_'], " ");
-    let mut chars = text.trim().chars();
-    match chars.next() {
-        Some(first) => first.to_uppercase().chain(chars).collect(),
-        None => String::new(),
-    }
+fn readable(name: &str, rules: Option<&OutboundCache>) -> Option<String> {
+    let text = public_name(name, rules)?;
+    let mut chars = text.chars();
+    let first = chars.next()?;
+    Some(first.to_uppercase().chain(chars).collect())
 }
 
 fn last_name(rel: &str) -> &str {
     rel.rsplit('/').next().unwrap_or(rel)
 }
 
+/// `None` when the rules leave nothing of any title there is.
 fn book_title(
     input: &Input<'_>,
     found: &Found<'_>,
     documents: &[Document],
     reader: &mut Reader<'_, '_>,
-) -> Result<String, Error> {
+) -> Result<Option<String>, Error> {
     if let Some(title) = &found.manifest.title {
-        return Ok(title.clone());
+        return Ok(Some(title.clone()));
     }
-    let (own, name) = match &input.target {
-        Target::File(rel) => (
-            Some(documents[0].title.clone()),
-            last_name(manifest::without_extension(rel)),
-        ),
-        Target::Folder(rel) => {
-            let title = match found.index {
-                Some(index) => index_title(input, index, found, documents, reader)?,
-                None => None,
-            };
-            (title, last_name(rel))
-        }
+    let title = match (&input.target, found.index) {
+        (Target::File(_), _) => documents[0].title.clone(),
+        (Target::Folder(_), Some(index)) => index_title(input, index, found, documents, reader)?,
+        (Target::Folder(_), None) => None,
     };
-    Ok(own
+    Ok(title
         .as_deref()
         .and_then(tidy)
-        .or_else(|| tidy(&redact_text(&readable(name), input.rules)))
-        .unwrap_or_else(|| input.kb.to_string()))
+        .or_else(|| match &input.target {
+            // A document without a title is called by its name already.
+            Target::File(_) => None,
+            Target::Folder(rel) if rel.is_empty() => tidy(&redact_text(input.kb, input.rules)),
+            Target::Folder(rel) => readable(last_name(rel), input.rules),
+        }))
 }
 
 /// The title of the folder's `index` or `README`, which may stand outside the
@@ -693,12 +702,13 @@ fn index_title(
     let title = match found.docs.iter().position(|doc| doc.rel == index.rel) {
         Some(at) => documents[at].title.clone(),
         None => {
-            let mut unused = Pictures::new(input.root, false);
+            let mut unused = Pictures::new(input.root, input.rules, false);
             reader.read(index, &mut unused)?.title
         }
     };
-    let name = readable(last_name(manifest::without_extension(&index.rel)));
-    Ok((title.to_lowercase() != name.to_lowercase()).then_some(title))
+    let name = last_name(manifest::without_extension(&index.rel));
+    let name = readable(name, input.rules).map(|name| name.to_lowercase());
+    Ok(title.filter(|title| Some(title.to_lowercase()) != name))
 }
 
 /// The author every document names.
@@ -729,9 +739,10 @@ fn identity(input: &Input<'_>, id: Option<&str>) -> Uuid {
     let name = match (id, &input.target) {
         (Some(id), _) => format!("kb-ebook:{id}"),
         (None, Target::File(rel)) => {
-            format!("kb-ebook:{}/{}", input.kb, manifest::without_extension(rel))
+            // With its extension: `faro.md` and `faro.html` are two books.
+            format!("kb-ebook:{}/{rel}", input.kb)
         }
-        // The slash keeps `faro/` apart from `faro.md` beside it.
+        // The slash keeps `faro/` apart from a document `faro`.
         (None, Target::Folder(rel)) => format!("kb-ebook:{}/{rel}/", input.kb),
     };
     Uuid::new_v5(&Uuid::NAMESPACE_URL, name.as_bytes())
@@ -766,8 +777,8 @@ fn page_names(input: &Input<'_>, docs: &[&Doc], documents: &[Document]) -> Vec<V
     docs.iter()
         .map(|doc| {
             let place = manifest::inside(&doc.rel, folder).unwrap_or(&doc.rel);
-            let place = redact_text(manifest::without_extension(place), input.rules);
-            let (mut name, whole) = slug(&place);
+            let place = public_name(manifest::without_extension(place), input.rules);
+            let (mut name, whole) = slug(&place.unwrap_or_default());
             if !whole || used.contains(&name) {
                 let hash = Uuid::new_v5(&Uuid::NAMESPACE_URL, doc.rel.as_bytes());
                 let _ = write!(name, "-{}", &hash.simple().to_string()[..12]);

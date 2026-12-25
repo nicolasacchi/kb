@@ -1,11 +1,12 @@
 //! The pictures of a book, each once.
 
-use crate::draw;
+use crate::{draw, public_name, tidy, Error};
 use base64::engine::general_purpose::STANDARD_PAD_INDIFFERENT;
 use base64::Engine as _;
 use kb_core::capture::capture_slug_checked;
 use kb_core::paths::{canonical_abs, canonical_in_root};
 use kb_core::reader_html::percent_decode;
+use kb_core::scrub::OutboundCache;
 use regex::Regex;
 use std::collections::HashMap;
 use std::path::Path;
@@ -25,15 +26,24 @@ const TOO_MUCH: &str = "was left out: the pictures of this book are too large to
 /// Collects what the documents show. Everything ends as PNG, JPEG or GIF.
 pub(crate) struct Pictures<'a> {
     root: &'a Path,
-    /// `false` only checks that a picture is there (for a plan).
+    /// They hold for the words of a drawing and for the names of the files.
+    rules: Option<&'a OutboundCache>,
+    /// `false` only checks that a picture is there and can be shown (for a
+    /// plan).
     draw: bool,
     items: Vec<Picture>,
-    notes: Vec<String>,
+    /// Each once, with its place in the order they came.
+    notes: HashMap<String, usize>,
     /// What became of each picture, by the hash of its bytes: its `href`, or
     /// `None` for an SVG that could not be drawn.
     seen: HashMap<Uuid, Option<String>>,
-    /// Bytes of all pictures so far.
+    /// Bytes of all pictures so far, a drawing as it was written: a plan has
+    /// to come to the same end.
     total: usize,
+    /// Bytes of the drawings as pictures.
+    drawn: usize,
+    /// The most that each of the two may be.
+    limit: usize,
 }
 
 #[derive(Debug)]
@@ -90,14 +100,17 @@ fn is_svg(text: &str) -> bool {
 }
 
 impl<'a> Pictures<'a> {
-    pub(crate) fn new(root: &'a Path, draw: bool) -> Self {
+    pub(crate) fn new(root: &'a Path, rules: Option<&'a OutboundCache>, draw: bool) -> Self {
         Self {
             root,
+            rules,
             draw,
             items: Vec::new(),
-            notes: Vec::new(),
+            notes: HashMap::new(),
             seen: HashMap::new(),
             total: 0,
+            drawn: 0,
+            limit: crate::MAX_PICTURE_BYTES,
         }
     }
 
@@ -147,9 +160,19 @@ impl<'a> Pictures<'a> {
         }
     }
 
-    /// The pictures in the order they came, and the notes for the person.
-    pub(crate) fn finish(self) -> (Vec<Picture>, Vec<String>) {
-        (self.items, self.notes)
+    /// The pictures in the order they came, and the notes for the person. An
+    /// error when the drawings became too large: no plan can tell before.
+    pub(crate) fn finish(self) -> Result<(Vec<Picture>, Vec<String>), Error> {
+        if self.drawn > self.limit {
+            return Err(Error::TooLarge(format!(
+                "The drawings of the book are larger than {} MB together.",
+                self.limit / (1024 * 1024)
+            )));
+        }
+        let mut notes: Vec<(String, usize)> = self.notes.into_iter().collect();
+        notes.sort_unstable_by_key(|(_, at)| *at);
+        let notes = notes.into_iter().map(|(note, _)| note).collect();
+        Ok((self.items, notes))
     }
 
     /// Looks for a file in the document's folder and then in each folder above
@@ -194,13 +217,11 @@ impl<'a> Pictures<'a> {
     /// `path` is canonical and inside the kb.
     fn read(&self, path: &Path, wanted: &str) -> Result<(String, Vec<u8>), &'static str> {
         // A link with an innocent name can still lead to a hidden file.
-        let root = canonical_abs(self.root);
-        let inside = path.strip_prefix(&root).unwrap_or(path);
-        if inside.iter().any(|part| is_hidden(&part.to_string_lossy())) {
+        if is_hidden_in(path, self.root) {
             return Err(HIDDEN);
         }
         let size = path.metadata().map_err(|_| MISSING)?.len();
-        if size > crate::MAX_PICTURE_BYTES as u64 {
+        if size > self.limit as u64 {
             return Err(TOO_MUCH);
         }
         let bytes = std::fs::read(path).map_err(|_| "could not be read")?;
@@ -212,32 +233,35 @@ impl<'a> Pictures<'a> {
     fn add(&mut self, name: &str, bytes: Vec<u8>) -> Result<String, &'static str> {
         let kind = Kind::of(&bytes).ok_or(WRONG_KIND)?;
         // A v5 UUID is a SHA-1 of the bytes. Those of an SVG as it was
-        // written: a plan, which draws nothing, gives the same names.
+        // written, so that it is read once.
         let hash = Uuid::new_v5(&Uuid::NAMESPACE_OID, &bytes);
         if let Some(known) = self.seen.get(&hash) {
             return known.clone().ok_or(NOT_DRAWN);
         }
-        let bytes = if kind == Kind::Svg && self.draw {
-            let svg = std::str::from_utf8(&bytes).map_err(|_| WRONG_KIND)?;
-            let Some(png) = draw::png(svg, None) else {
+        // `finish` gives the error for the second.
+        if bytes.len() > self.limit - self.total || self.drawn > self.limit {
+            return Err(TOO_MUCH);
+        }
+        let written = bytes.len();
+        let bytes = if kind == Kind::Svg {
+            let Some(png) = self.png(&bytes) else {
                 self.seen.insert(hash, None);
                 return Err(NOT_DRAWN);
             };
+            self.drawn += png.len();
             png
         } else {
             bytes
         };
-        if bytes.len() > crate::MAX_PICTURE_BYTES - self.total {
-            return Err(TOO_MUCH);
-        }
-        self.total += bytes.len();
+        self.total += written;
 
         let (extension, media_type) = match kind {
             Kind::Png | Kind::Svg => ("png", "image/png"),
             Kind::Jpeg => ("jpg", "image/jpeg"),
             Kind::Gif => ("gif", "image/gif"),
         };
-        let name = capture_slug_checked(name).unwrap_or_else(|| "figure".to_owned());
+        let name = public_name(name, self.rules).and_then(|name| capture_slug_checked(&name));
+        let name = name.unwrap_or_else(|| "figure".to_owned());
         let hex = hash.simple().to_string();
         let href = format!("images/{name}-{}.{extension}", &hex[..8]);
         self.seen.insert(hash, Some(href.clone()));
@@ -249,10 +273,21 @@ impl<'a> Pictures<'a> {
         Ok(href)
     }
 
-    fn note(&mut self, note: String) {
-        if !self.notes.contains(&note) {
-            self.notes.push(note);
+    /// The drawing as a picture, empty for a plan.
+    fn png(&self, svg: &[u8]) -> Option<Vec<u8>> {
+        let svg = draw::redacted(std::str::from_utf8(svg).ok()?, self.rules)?;
+        if self.draw {
+            draw::png(&svg, None)
+        } else {
+            draw::is_drawable(&svg, None).then(Vec::new)
         }
+    }
+
+    fn note(&mut self, note: String) {
+        // An address can hold anything, also what a terminal obeys.
+        let note = tidy(&note).unwrap_or_default();
+        let at = self.notes.len();
+        self.notes.entry(note).or_insert(at);
     }
 }
 
@@ -282,6 +317,13 @@ fn scheme(src: &str) -> Option<&str> {
 
 fn is_hidden(part: &str) -> bool {
     part.starts_with('.') && part != "." && part != ".."
+}
+
+/// Does a canonical path go through something hidden below `root`?
+pub(crate) fn is_hidden_in(path: &Path, root: &Path) -> bool {
+    let root = canonical_abs(root);
+    let inside = path.strip_prefix(&root).unwrap_or(path);
+    inside.iter().any(|part| is_hidden(&part.to_string_lossy()))
 }
 
 /// `wanted` seen from `folder`, without `.` and `..`. `None` when it leaves
@@ -344,7 +386,7 @@ mod tests {
             ("img/Mare calmo.png", &png("far")),
             ("img/barca.gif", GIF),
         ]);
-        let mut pictures = Pictures::new(&root, true);
+        let mut pictures = Pictures::new(&root, None, true);
         let near = pictures
             .of_src("notes/one.md", "img/Mare%20calmo.png?v=2#top")
             .unwrap();
@@ -357,7 +399,7 @@ mod tests {
             .is_some());
         assert!(pictures.of_src("notes/one.md", "/img/barca.gif").is_some());
 
-        let (items, notes) = pictures.finish();
+        let (items, notes) = pictures.finish().unwrap();
         assert_eq!(notes, Vec::<String>::new());
         assert_eq!(items.len(), 2);
         assert_eq!(items[0].bytes, png("near"));
@@ -367,11 +409,11 @@ mod tests {
     #[test]
     fn the_same_picture_is_stored_once_and_keeps_its_name() {
         let (_dir, root) = corpus(&[("a.png", &png("x")), ("b/copy.png", &png("x"))]);
-        let mut pictures = Pictures::new(&root, true);
+        let mut pictures = Pictures::new(&root, None, true);
         let first = pictures.of_src("one.md", "a.png").unwrap();
         assert_eq!(pictures.of_src("two.md", "b/copy.png"), Some(first.clone()));
-        assert_eq!(pictures.finish().0.len(), 1);
-        let mut again = Pictures::new(&root, true);
+        assert_eq!(pictures.finish().unwrap().0.len(), 1);
+        let mut again = Pictures::new(&root, None, true);
         assert_eq!(again.of_src("one.md", "a.png"), Some(first));
     }
 
@@ -393,10 +435,10 @@ mod tests {
             ("//example.com/a.png", ON_THE_WEB),
             ("letter.png", WRONG_KIND),
         ] {
-            let mut pictures = Pictures::new(&root, true);
+            let mut pictures = Pictures::new(&root, None, true);
             assert_eq!(pictures.of_src("notes/one.md", src), None, "{src}");
             assert_eq!(pictures.of_src("notes/one.md", src), None, "{src}");
-            let (items, notes) = pictures.finish();
+            let (items, notes) = pictures.finish().unwrap();
             assert!(items.is_empty(), "{src}");
             assert_eq!(
                 notes,
@@ -413,10 +455,10 @@ mod tests {
         fs::write(dir.path().join("secret.png"), png("secret")).unwrap();
         symlink(dir.path().join("secret.png"), root.join("out.png")).unwrap();
         symlink(root.join(".private/plan.png"), root.join("plan.png")).unwrap();
-        let mut pictures = Pictures::new(&root, true);
+        let mut pictures = Pictures::new(&root, None, true);
         assert_eq!(pictures.of_src("one.md", "out.png"), None);
         assert_eq!(pictures.of_src("one.md", "plan.png"), None);
-        let (items, notes) = pictures.finish();
+        let (items, notes) = pictures.finish().unwrap();
         assert!(items.is_empty());
         assert!(notes[0].ends_with("lies outside the kb."), "{notes:?}");
         assert!(notes[1].ends_with("is a hidden file."), "{notes:?}");
@@ -425,7 +467,7 @@ mod tests {
     #[test]
     fn a_picture_can_be_written_into_the_address() {
         let (_dir, root) = corpus(&[]);
-        let mut pictures = Pictures::new(&root, true);
+        let mut pictures = Pictures::new(&root, None, true);
         let data = STANDARD.encode(png("inline"));
         let broken = format!("data:image/png;base64,{}\n {}", &data[..8], &data[8..]);
         let href = pictures.of_src("one.md", &broken).unwrap();
@@ -435,7 +477,7 @@ mod tests {
             .of_src("one.md", &format!("data:image/svg+xml,{drawing}"))
             .is_some());
         assert_eq!(pictures.of_src("one.md", "data:text/plain,Elmer"), None);
-        let (items, notes) = pictures.finish();
+        let (items, notes) = pictures.finish().unwrap();
         assert_eq!(items.len(), 2);
         assert_eq!(items[0].bytes, png("inline"));
         assert_eq!(items[1].media_type, "image/png");
@@ -451,11 +493,11 @@ mod tests {
         let drawing = format!("<?xml version=\"1.0\"?>\n<!-- Elmer -->\n{SVG}");
         let (_dir, root) = corpus(&[("a.png", &png("x")), ("b.svg", drawing.as_bytes())]);
         let read = |draw: bool| {
-            let mut pictures = Pictures::new(&root, draw);
+            let mut pictures = Pictures::new(&root, None, draw);
             for src in ["a.png", "b.svg", "gone.png"] {
                 pictures.of_src("one.md", src);
             }
-            pictures.finish()
+            pictures.finish().unwrap()
         };
         let (planned, plan_notes) = read(false);
         let (built, notes) = read(true);
@@ -467,21 +509,38 @@ mod tests {
         assert!(built.iter().all(|p| Kind::of(&p.bytes) == Some(Kind::Png)));
     }
 
+    /// A plan cannot know how large they become, so the book fails: a figure
+    /// that only the book leaves out would go unnoticed.
+    #[test]
+    fn drawings_too_large_together_are_an_error_and_not_a_note() {
+        let (_dir, root) = corpus(&[("a.svg", SVG.as_bytes())]);
+        for (draw, fits) in [(true, false), (false, true)] {
+            let mut pictures = Pictures {
+                limit: SVG.len(),
+                ..Pictures::new(&root, None, draw)
+            };
+            assert!(pictures.of_src("one.md", "a.svg").is_some());
+            let done = pictures.finish();
+            assert_eq!(done.is_ok(), fits);
+            assert!(fits || matches!(done, Err(Error::TooLarge(_))));
+        }
+    }
+
     #[test]
     fn a_drawing_of_a_page_becomes_a_picture() {
         let (_dir, root) = corpus(&[]);
-        let mut pictures = Pictures::new(&root, true);
+        let mut pictures = Pictures::new(&root, None, true);
         let drawing = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 90 30"><text y="20" fill="currentColor">Elmer</text></svg>"#;
         let href = pictures.of_svg(drawing).unwrap();
         assert!(href.starts_with("images/figure-"), "{href}");
         assert_eq!(pictures.of_svg(drawing), Some(href));
-        assert_eq!(pictures.finish().0.len(), 1);
+        assert_eq!(pictures.finish().unwrap().0.len(), 1);
     }
 
     #[test]
     fn a_drawing_that_needs_its_page_is_left_out() {
         let (_dir, root) = corpus(&[]);
-        let mut pictures = Pictures::new(&root, true);
+        let mut pictures = Pictures::new(&root, None, true);
         for body in [
             r#"<rect class="bar" width="9" height="9"/>"#,
             r#"<rect fill="var(--ink)" width="9" height="9"/>"#,
@@ -491,7 +550,7 @@ mod tests {
             let drawing = format!("<svg viewBox=\"0 0 9 9\">{body}</svg>");
             assert_eq!(pictures.of_svg(&drawing), None, "{body}");
         }
-        let (items, notes) = pictures.finish();
+        let (items, notes) = pictures.finish().unwrap();
         assert!(items.is_empty());
         assert_eq!(
             notes,

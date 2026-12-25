@@ -1,6 +1,7 @@
 //! Whole books, made in a temporary folder and read back through the zip, as
 //! a reader sees them.
 
+use kb_core::scrub::{CompiledRule, OutboundCache};
 use kb_ebook::{build, plan, starter, CoverSource, Doc, Ebook, Error, Input, Plan, Target};
 use pretty_assertions::assert_eq;
 use regex::Regex;
@@ -132,6 +133,45 @@ fn contents(book: &Ebook) -> String {
     let list = &toc[toc.find("<ol>").unwrap()..];
     let between = Regex::new(r">\s+<").unwrap();
     between.replace_all(list.trim(), "><").into_owned()
+}
+
+/// The entries that are pictures, as they are.
+fn pictures(book: &Ebook) -> Vec<(String, Vec<u8>)> {
+    let mut zip = zip::ZipArchive::new(Cursor::new(&book.bytes)).unwrap();
+    let mut found = Vec::new();
+    for at in 0..zip.len() {
+        let mut entry = zip.by_index(at).unwrap();
+        let name = entry.name().unwrap().into_owned();
+        if name.contains("/images/") {
+            let mut bytes = Vec::new();
+            entry.read_to_end(&mut bytes).unwrap();
+            found.push((name, bytes));
+        }
+    }
+    found
+}
+
+fn rule(pattern: &str, replacement: &str) -> OutboundCache {
+    OutboundCache {
+        strip_kb_prompt: false,
+        rules: vec![CompiledRule {
+            regex: Regex::new(pattern).unwrap(),
+            replacement: replacement.to_string(),
+        }],
+    }
+}
+
+fn with_rule<'a>(kb: &'a Kb, target: Target, rules: &'a OutboundCache) -> Input<'a> {
+    Input {
+        rules: Some(rules),
+        ..kb.input(target)
+    }
+}
+
+/// The only page of a book that is one HTML document.
+fn body_of(html: &str) -> String {
+    let kb = Kb::new(&[("uno/pagina.html", html)]);
+    entry(&kb.folder("uno"), "OEBPS/pagina.xhtml")
 }
 
 fn chapter_paths(plan: &Plan) -> Vec<&str> {
@@ -762,4 +802,528 @@ fn a_document_that_is_gone_is_an_error() {
         matches!(&error, Error::Read { path, .. } if path == "libro/2.md"),
         "{error}"
     );
+}
+
+/// `links` clip paths, each cut by the next.
+fn endless_drawing(links: usize) -> String {
+    let chain: String = (0..links)
+        .map(|n| {
+            let next = n + 1;
+            format!("<clipPath id=\"c{n}\" clip-path=\"url(#c{next})\"><rect width=\"9\" height=\"9\"/></clipPath>")
+        })
+        .collect();
+    format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 9 9\">\
+         <rect width=\"9\" height=\"9\" clip-path=\"url(#c0)\"/>{chain}</svg>"
+    )
+}
+
+/// A filter that keeps five buffers of 576 MB.
+const GREEDY: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 1200"><filter id="f" x="-2" y="-2" width="5" height="5"><feFlood result="a"/><feFlood result="b"/><feFlood result="c"/><feFlood result="d"/><feFlood result="e"/><feMerge><feMergeNode in="a"/><feMergeNode in="b"/><feMergeNode in="c"/><feMergeNode in="d"/><feMergeNode in="e"/></feMerge></filter><rect width="1200" height="1200" filter="url(#f)"/></svg>"#;
+
+#[test]
+fn a_drawing_that_would_end_the_daemon_is_left_out_and_named() {
+    let circle = endless_drawing(2).replace("url(#c2)", "url(#c0)");
+    let mut kb = Kb::new(&[
+        ("figure/catena.svg", &endless_drawing(40_000)),
+        ("figure/cerchio.svg", &circle),
+        ("figure/filtro.svg", GREEDY),
+        (
+            "figure.md",
+            &format!(
+                "# Figure\n\n![Una catena](figure/catena.svg)\n\n![Un cerchio](figure/cerchio.svg)\n\n\
+                 ![Un filtro](figure/filtro.svg)\n\n<div>{}</div>\n",
+                endless_drawing(20_000)
+            ),
+        ),
+    ]);
+    let planned = plan(&kb.input(file("figure.md"))).unwrap();
+    let book = kb.file("figure.md");
+    assert_eq!(planned, book.plan);
+    assert!(pictures(&book).is_empty());
+    assert_eq!(planned.notes.len(), 4, "{:?}", planned.notes);
+    for name in ["catena", "cerchio", "filtro", "written into a document"] {
+        assert!(
+            planned
+                .notes
+                .iter()
+                .any(|note| note.contains(name) && note.ends_with("could not be drawn.")),
+            "{name}: {:?}",
+            planned.notes
+        );
+    }
+
+    for cover in ["catena", "filtro"] {
+        kb.write(
+            "figure.ebook.toml",
+            &format!("cover = \"figure/{cover}.svg\"\n"),
+        );
+        let error = plan(&kb.input(file("figure.md"))).unwrap_err();
+        assert!(
+            matches!(&error, Error::Refused(text) if text.contains(cover)),
+            "{error}"
+        );
+    }
+}
+
+/// As the tools write them: labels word by word, markers, style sheets with
+/// references, patterns, shadows, layers of some opacity.
+#[test]
+fn the_drawings_of_diagram_tools_are_drawn() {
+    let mut nodes = String::new();
+    for n in 0..300 {
+        let (x, y) = (n % 20 * 60, n / 20 * 60);
+        nodes.push_str(&format!(
+            r##"<g class="node default" transform="translate({x},{y})"><rect class="basic" width="40" height="24"/><g class="label"><text><tspan class="row" x="0" dy="1em"><tspan font-weight="normal">Nodo</tspan><tspan font-weight="normal"> {n}</tspan></tspan></text></g></g><path d="M{x} {y}h20v10l5 5" class="flow" marker-end="url(#m_point)"/>"##
+        ));
+    }
+    let mermaid = format!(
+        r##"<svg id="m" xmlns="http://www.w3.org/2000/svg" width="100%" viewBox="-8 -8 1216 916" style="max-width: 1216px;"><style>#m .node rect{{fill:#ECECFF;stroke:#9370DB;filter:drop-shadow(1px 2px 2px rgba(0,0,0,.2))}}#m .flow{{fill:none;stroke:#333}}#m .marker{{fill:#333}}</style><g><marker id="m_point" class="marker" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0 L10 5 L0 10 z"/></marker><g class="root">{nodes}</g></g></svg>"##
+    );
+    let mut classes = String::new();
+    let mut shapes = String::new();
+    for n in 0..150 {
+        classes.push_str(&format!(".c{n}{{fill:url(#g{n});clip-path:url(#k{n})}}"));
+        shapes.push_str(&format!(
+            r##"<linearGradient id="g{n}"{}><stop offset="0"/><stop offset="1" stop-color="red"/></linearGradient><clipPath id="k{n}"><rect class="c-none" width="600" height="400"/></clipPath><g class="c{n}"><path d="M{n} 0h9v9z"/></g>"##,
+            if n > 0 { r##" href="#g0""## } else { "" }
+        ));
+    }
+    let exported = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 400"><defs><style>{classes}.c-none{{fill:none}}</style></defs>{shapes}</svg>"#
+    );
+    let sketch = r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="800" height="1100"><style type="text/css"><![CDATA[.overlay{fill:url(#streaks);mix-blend-mode:multiply}.shape{filter:url(#shadow)}]]></style><defs><pattern id="streaks" x="0" y="0" width="60" height="60" patternUnits="userSpaceOnUse"><path fill="#000" fill-opacity=".1" d="M0 0h9v60h-9zM20 0h3v60h-3z"/></pattern><filter id="shadow" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="4" in="SourceAlpha"/><feOffset dx="3" dy="5" result="o"/><feFlood flood-opacity=".3"/><feComposite in2="o" operator="in"/><feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge></filter></defs><g class="shape"><rect width="780" height="1080" fill="#fff" stroke="#000"/></g><rect class="overlay" width="780" height="1080"/><mask id="labels" maskUnits="userSpaceOnUse" x="0" y="0" width="800" height="1100"><rect width="800" height="1100" fill="white"/><rect x="90" y="90" width="90" height="20" fill="black"/></mask><path d="M0 100 L800 900" stroke="#000" mask="url(#labels)"/></svg>"##;
+    let bars: String = (0..12)
+        .map(|n| {
+            let (x, h) = (n * 60, 50 + n * 20);
+            format!(r#"<g opacity=".8"><g opacity=".9"><rect x="{x}" y="{}" width="40" height="{h}" fill="url(#sky)" filter="url(#s)"/></g></g>"#, 400 - h)
+        })
+        .collect();
+    let chart = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 420"><defs><linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="navy"/><stop offset="1" stop-color="blue"/></linearGradient><filter id="s"><feDropShadow dx="2" dy="2" stdDeviation="3"/></filter></defs>{bars}</svg>"#
+    );
+    let kb = Kb::new(&[
+        ("mermaid.svg", &mermaid),
+        ("exported.svg", &exported),
+        ("sketch.svg", sketch),
+        ("chart.svg", &chart),
+        (
+            "figure.md",
+            "# Figure\n\nEcco.\n\n![a](mermaid.svg)\n\n![b](exported.svg)\n\n![c](sketch.svg)\n\n![d](chart.svg)\n",
+        ),
+    ]);
+    let book = kb.file("figure.md");
+    assert_eq!(book.plan.notes, Vec::<String>::new());
+    assert_eq!(pictures(&book).len(), 4);
+}
+
+#[test]
+fn the_plan_names_every_drawing_the_book_will_lack() {
+    let labels = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 90 90"><rect width="9" height="9"/><foreignObject width="90" height="20"><div>Elmer</div></foreignObject></svg>"#;
+    let huge = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 9 9\">{}<rect width=\"9\" height=\"9\"/></svg>",
+        " ".repeat(4 * 1024 * 1024)
+    );
+    let kb = Kb::new(&[
+        ("etichette.svg", labels),
+        ("enorme.svg", &huge),
+        (
+            "rotto.svg",
+            "<svg xmlns=\"http://www.w3.org/2000/svg\"><rect></svg>",
+        ),
+        (
+            "figure.md",
+            "# Figure\n\n![a](etichette.svg)\n\n![b](enorme.svg)\n\n![c](rotto.svg)\n",
+        ),
+    ]);
+    let planned = plan(&kb.input(file("figure.md"))).unwrap();
+    assert_eq!(
+        planned.notes,
+        ["etichette.svg", "enorme.svg", "rotto.svg"]
+            .map(|name| format!("The picture \"{name}\" of figure.md could not be drawn."))
+    );
+    assert_eq!(planned, kb.file("figure.md").plan);
+}
+
+#[test]
+fn headings_of_the_first_level_are_all_chapters() {
+    let chapters = |source: &str| {
+        let kb = Kb::new(&[("il-faro.md", source)]);
+        let plan = plan(&kb.input(file("il-faro.md"))).unwrap();
+        let titles: Vec<String> = plan.chapters.into_iter().map(|c| c.title).collect();
+        (plan.title, titles)
+    };
+    let is = |title: &str, chapters: &[&str]| {
+        let chapters: Vec<String> = chapters.iter().map(|c| c.to_string()).collect();
+        (title.to_string(), chapters)
+    };
+    let two = format!("# Capitolo 1\n\n{PROSE}\n\n# Capitolo 2\n\n{PROSE}\n");
+    assert_eq!(
+        chapters(&format!("---\ntitle: Il mare\n---\n{two}")),
+        is("Il mare", &["Capitolo 1", "Capitolo 2"])
+    );
+    assert_eq!(chapters(&two), is("Il faro", &["Capitolo 1", "Capitolo 2"]));
+    // Nothing of its own before the next heading, or no other one.
+    assert_eq!(
+        chapters(&format!("# Il mare\n\n{two}")),
+        is("Il mare", &["Capitolo 1", "Capitolo 2"])
+    );
+    assert_eq!(
+        chapters(&format!("# Il mare\n\n# Unico\n\n{PROSE}\n")),
+        is("Il mare", &["Unico"])
+    );
+    assert_eq!(
+        chapters(&format!(
+            "# Il mare\n\n## Uno\n\n{PROSE}\n\n## Due\n\n{PROSE}\n\n# Appendice\n\n{PROSE}\n"
+        )),
+        is("Il mare", &["Uno", "Due", "Appendice"])
+    );
+
+    let kb = Kb::new(&[
+        ("il-faro.md", &two),
+        ("il-faro.ebook.toml", "title = \"Il mare\"\n"),
+    ]);
+    let first = entry(&kb.file("il-faro.md"), "OEBPS/section-01.xhtml");
+    assert!(first.contains(">Capitolo 1</h1>"), "{first}");
+}
+
+#[test]
+fn a_title_that_must_not_be_shown_does_not_come_back_from_the_file_name() {
+    let rules = rule("(?i)falco", "");
+    let kb = Kb::new(&[
+        ("falco.md", &format!("# Falco\n\n{PROSE}\n")),
+        (
+            "falco/falco.md",
+            &format!("---\ntitle: Falco\n---\n{PROSE}\n"),
+        ),
+        ("note/progetto-falco.md", "Breve.\n"),
+    ]);
+    for target in [file("falco.md"), folder("falco")] {
+        let book = build(&with_rule(&kb, target, &rules)).unwrap();
+        assert_eq!(book.plan.title, "Senza titolo");
+        assert_eq!(book.plan.file_name, "Senza titolo.epub");
+        assert_eq!(book.plan.chapters[0].title, "Senza titolo");
+        for (name, text) in entries(&book) {
+            assert!(!name.to_lowercase().contains("falco"), "{name}");
+            assert!(!text.to_lowercase().contains("falco"), "{name}: {text}");
+        }
+    }
+    let chapter = build(&with_rule(&kb, folder("falco"), &rules)).unwrap();
+    let page = spine(&chapter).pop().unwrap();
+    let page = entry(&chapter, &format!("OEBPS/{page}.xhtml"));
+    assert!(page.contains("<h1>Senza titolo</h1>"), "{page}");
+
+    let mut input = with_rule(&kb, file("note/progetto-falco.md"), &rules);
+    assert_eq!(plan(&input).unwrap().title, "Progetto");
+    let rules = rule("Progetto falco", "");
+    let kb = Kb::new(&[("Progetto-falco.md", "Breve.\n")]);
+    input = with_rule(&kb, file("Progetto-falco.md"), &rules);
+    assert_eq!(plan(&input).unwrap().title, "Untitled");
+}
+
+#[test]
+fn the_rules_reach_the_drawings_and_the_names_of_the_pictures() {
+    let drawing = |words: &str| {
+        format!(
+            "<?xml version=\"1.0\"?>\n<!DOCTYPE svg [<!ENTITY ink \"#123456\">]>\n\
+             <svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" \
+             xmlns:x=\"urn:x\" viewBox=\"0 0 400 60\"><x:view zoom=\"1\"/>\
+             <style><![CDATA[text > tspan {{ font-weight: bold }}]]></style>\
+             <defs><g id=\"r\"><rect y=\"40\" width=\"90\" height=\"9\" fill=\"&ink;\"/></g></defs>\
+             <use xlink:href=\"#r\"/>{words}</svg>"
+        )
+    };
+    let label = |name: &str| {
+        drawing(&format!(
+            "<text y=\"20\">Il {name} &amp; il mare</text><text y=\"39\">{name}</text>"
+        ))
+    };
+    let (secret, clean) = (label("Progetto Falco"), label("cane"));
+    // Word by word, as diagram tools write it.
+    let split = drawing(
+        "<text><tspan x=\"0\" y=\"20\"><tspan>Progetto</tspan><tspan> Falco</tspan></tspan></text>",
+    );
+    let joined = drawing("<text><tspan x=\"0\" y=\"20\"><tspan>cane</tspan></tspan></text>");
+    let page = |name: &str| {
+        let words = name.replace(' ', "%20");
+        format!(
+            "<html lang=\"it\"><body><main><h1>Uno</h1><p>Testo.</p>\
+             <img src=\"img/Progetto%20Falco.svg\"><img src=\"img/progetto-falco-2.svg\">\
+             <img src=\"img/Progetto%20Falco.gif\"><img src=\"data:image/svg+xml,\
+             <svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 300 60'>\
+             <text y='40'>{words}</text></svg>\"></main></body></html>"
+        )
+    };
+    let gif = "GIF89a\u{1}\0\u{1}\0\0\0\0;";
+    let kb = |name: &str, drawing: &str, split: &str| {
+        Kb::new(&[
+            ("uno/pagina.html", &page(name)),
+            ("uno/img/Progetto Falco.svg", drawing),
+            ("uno/img/progetto-falco-2.svg", split),
+            ("uno/img/Progetto Falco.gif", gif),
+            ("uno/copertina.svg", drawing),
+            ("uno/ebook.toml", "cover = \"copertina.svg\"\n"),
+        ])
+    };
+    let rules = rule("(?i)progetto falco", "cane");
+    let secret_kb = kb("Progetto Falco", &secret, &split);
+    let book = build(&with_rule(&secret_kb, folder("uno"), &rules)).unwrap();
+    let expected = kb("cane", &clean, &joined).folder("uno");
+    assert_eq!(book.plan.notes, Vec::<String>::new());
+
+    let shown = |book: &Ebook| -> Vec<Vec<u8>> {
+        let mut pictures: Vec<_> = pictures(book).into_iter().map(|(_, bytes)| bytes).collect();
+        pictures.sort();
+        pictures
+    };
+    assert_eq!(pictures(&book).len(), 4);
+    assert!(
+        shown(&book) == shown(&expected),
+        "a drawing shows what it must not"
+    );
+    let cover = |book: &Ebook| {
+        let mut zip = zip::ZipArchive::new(Cursor::new(&book.bytes)).unwrap();
+        let mut bytes = Vec::new();
+        zip.by_name("OEBPS/cover.png")
+            .unwrap()
+            .read_to_end(&mut bytes)
+            .unwrap();
+        bytes
+    };
+    assert!(
+        cover(&book) == cover(&expected),
+        "the cover shows what it must not"
+    );
+    for (name, text) in entries(&book) {
+        assert!(!name.to_lowercase().contains("falco"), "{name}");
+        assert!(
+            name.ends_with(".png") || !text.to_lowercase().contains("falco"),
+            "{name}: {text}"
+        );
+    }
+    assert_eq!(
+        plan(&with_rule(&secret_kb, folder("uno"), &rules)).unwrap(),
+        book.plan
+    );
+}
+
+#[test]
+fn a_rule_matches_words_that_the_markup_splits() {
+    let kb = Kb::new(&[(
+        "uno/1.md",
+        "# Progetto *Falco* al via\n\nIl progetto **Falco** e [progetto](https://example.com) falco.\n\n\
+         ## Progetto `Falco`\n\nFine.\n\n| a | b |\n|---|---|\n| 1 | 2 |\n",
+    )]);
+    let rules = rule("(?i)progetto falco", "[omesso]");
+    let book = build(&with_rule(&kb, folder("uno"), &rules)).unwrap();
+    assert_eq!(book.plan.chapters[0].title, "[omesso] al via");
+    assert!(
+        contents(&book).contains(">[omesso]</a>"),
+        "{}",
+        contents(&book)
+    );
+    let page = entry(&book, "OEBPS/text-1.xhtml");
+    assert!(!page.contains("Falco"), "{page}");
+    assert!(
+        page.contains("Il [omesso] e <a href=\"https://example.com\">[omesso]</a>."),
+        "{page}"
+    );
+    let single = plan(&with_rule(&kb, file("uno/1.md"), &rules)).unwrap();
+    assert_eq!(single.title, "[omesso] al via");
+}
+
+#[test]
+fn a_hidden_cover_is_refused() {
+    let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 5 8\"><rect width=\"5\" height=\"8\"/></svg>";
+    let mut kb = Kb::new(&[
+        ("libro/1.md", PROSE),
+        ("libro/.privato/piano.svg", svg),
+        ("libro/.piano.svg", svg),
+        ("libro/ebook.toml", ""),
+    ]);
+    let mut covers = vec![".privato/piano.svg", ".piano.svg"];
+    #[cfg(unix)]
+    {
+        let link = kb.dir.path().join("libro/cover.svg");
+        std::os::unix::fs::symlink(".privato/piano.svg", link).unwrap();
+        covers.push("cover.svg");
+    }
+    for cover in covers {
+        kb.write(
+            "libro/ebook.toml",
+            &format!("title = \"Uno\"\ncover = \"{cover}\"\n"),
+        );
+        let error = kb.folder_error("libro");
+        assert!(matches!(error, Error::Manifest(_)), "{error}");
+        let text = error.to_string();
+        assert!(text.contains("line 2") && text.contains("hidden"), "{text}");
+    }
+}
+
+#[test]
+fn two_documents_of_one_name_are_two_books() {
+    let mut kb = Kb::new(&[
+        ("rapporto.md", "# Uno\n\nTesto.\n"),
+        ("rapporto.html", "<h1>Uno</h1><p>Testo.</p>"),
+        ("rapporto/1.md", "# Uno\n\nTesto.\n"),
+    ]);
+    let id = |kb: &Kb, target: Target| plan(&kb.input(target)).unwrap().identifier;
+    let ids: HashSet<String> = [
+        file("rapporto.md"),
+        file("rapporto.html"),
+        folder("rapporto"),
+    ]
+    .map(|target| id(&kb, target))
+    .into();
+    assert_eq!(ids.len(), 3);
+    // Who writes an `id` means it.
+    kb.write("rapporto.ebook.toml", "id = \"rapporto\"\n");
+    assert_eq!(id(&kb, file("rapporto.md")), id(&kb, file("rapporto.html")));
+}
+
+#[test]
+fn an_article_is_the_page_only_when_nothing_else_says_a_word() {
+    let cards = body_of(
+        "<body><h1>Schede</h1><section><p>Prima parte.</p></section>\
+         <article class=\"card\"><p>Una scheda.</p></article><section>Terza parte.</section></body>",
+    );
+    for text in ["Prima parte.", "Una scheda.", "Terza parte."] {
+        assert!(cards.contains(text), "{text} not in {cards}");
+    }
+    let framed = body_of(
+        "<body><a href=\"#c\">Skip to content</a><header><p>Sito</p></header><nav>Indice</nav>\
+         <div><div id=\"c\"><article><h1>Il testo</h1><p>Tutto qui.</p></article></div></div>\
+         <aside>Altro</aside><script>var x;</script><style>p {}</style><footer>Piede</footer></body>",
+    );
+    assert!(framed.contains("Tutto qui."), "{framed}");
+    for frame in ["Sito", "Indice", "Altro", "Piede", "var x"] {
+        assert!(!framed.contains(frame), "{frame} in {framed}");
+    }
+}
+
+#[test]
+fn a_formula_keeps_what_its_numbers_are_worth() {
+    let shown = |math: &str| {
+        let page = body_of(&format!("<main><h1>F</h1><p>Vale {math}.</p></main>"));
+        let from = page.find("Vale ").unwrap() + 5;
+        let end = from + page[from..].find(".</p>").unwrap();
+        page[from..end].to_string()
+    };
+    for (math, text) in [
+        ("<msup><mn>10</mn><mn>6</mn></msup>", "10<sup>6</sup>"),
+        ("<mfrac><mn>1</mn><mn>2</mn></mfrac>", "1/2"),
+        (
+            "<msubsup>\n <mi>x</mi>\n <mn>1</mn>\n <mn>2</mn>\n</msubsup>",
+            "x<sub>1</sub><sup>2</sup>",
+        ),
+        (
+            "<mfrac><mrow><mi>a</mi><mo>+</mo><mn>1</mn></mrow><mrow><mi>b</mi></mrow></mfrac>",
+            "(a+1)/b",
+        ),
+        (
+            "<munderover><mo>\u{2211}</mo><mrow><mi>i</mi><mo>=</mo><mn>1</mn></mrow><mi>n</mi></munderover><mi>i</mi>",
+            "\u{2211}<sub>i=1</sub><sup>n</sup>i",
+        ),
+        ("<msqrt><mn>2</mn></msqrt>", "\u{221a}2"),
+        ("<msqrt><mi>x</mi><mo>+</mo><mn>1</mn></msqrt>", "\u{221a}(x+1)"),
+        ("<mroot><mn>8</mn><mn>3</mn></mroot>", "<sup>3</sup>\u{221a}8"),
+        (
+            "<mtable><mtr><mtd><mn>1</mn></mtd><mtd><mn>2</mn></mtd></mtr><mtr><mtd><mn>3</mn></mtd><mtd><mn>4</mn></mtd></mtr></mtable>",
+            "1 2; 3 4",
+        ),
+        (
+            "<mi>sin</mi><mo>\u{2061}</mo><mi>x</mi><mo>\u{2062}</mo><mi>y</mi>",
+            "sin xy",
+        ),
+        (
+            "<semantics><annotation encoding=\"application/x-tex\">\\frac{1}{2} &lt; x</annotation></semantics>",
+            "<code>\\frac{1}{2} &lt; x</code>",
+        ),
+    ] {
+        assert_eq!(shown(&format!("<math>{math}</math>")), text, "{math}");
+    }
+
+    // KaTeX writes each formula twice, and its source a third time.
+    let katex = r#"<span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>N</mi><mo>=</mo><mfrac><mn>3</mn><mn>4</mn></mfrac><mo>⋅</mo><mn>1</mn><msup><mn>0</mn><mn>6</mn></msup></mrow><annotation encoding="application/x-tex">N = \frac{3}{4} \cdot 10^6</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="mord mathnormal">N</span><span class="mrel">=</span></span><span class="base"><span class="mord"><span class="mord">3</span><span class="mord">4</span></span><span class="mord">1</span><span class="mord">0<span class="msupsub">6</span></span></span></span></span>"#;
+    assert_eq!(shown(katex), "N=3/4⋅10<sup>6</sup>");
+}
+
+/// The table of contents has no markup.
+#[test]
+fn a_power_in_a_heading_is_one_in_the_contents() {
+    let kb = Kb::new(&[(
+        "uno/a.html",
+        "<html lang=\"it\"><main><h1>Da 10<sup>6</sup> a CO<sub>2</sub>, il 1<sup>er</sup> e 10<sup>-3</sup></h1><p>Testo.</p></main></html>",
+    )]);
+    let plan = plan(&kb.input(folder("uno"))).unwrap();
+    assert_eq!(plan.chapters[0].title, "Da 10⁶ a CO₂, il 1er e 10^-3");
+}
+
+#[test]
+fn a_link_holds_no_other_link() {
+    let page = body_of(
+        "<main><h1>L</h1><p><a href=\"https://example.com\"><span id=\"y\">uno</span> <b id=\"z\">\
+         <span id=\"w\">due</span></b></a> <a href=\"#y\">su</a></p></main>",
+    );
+    assert_xml("page", &page);
+    let doc = roxmltree::Document::parse_with_options(
+        &page,
+        roxmltree::ParsingOptions {
+            allow_dtd: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let links = doc.descendants().filter(|node| node.has_tag_name("a"));
+    for link in links {
+        assert!(
+            link.descendants()
+                .skip(1)
+                .all(|inside| !inside.has_tag_name("a")),
+            "{page}"
+        );
+    }
+    for id in ["y", "z", "w"] {
+        assert_eq!(
+            page.matches(&format!("id=\"{id}\"")).count(),
+            1,
+            "{id}: {page}"
+        );
+    }
+    assert!(page.contains("href=\"pagina.xhtml#y\""), "{page}");
+}
+
+#[test]
+fn a_note_holds_nothing_a_terminal_obeys() {
+    let kb = Kb::new(&[(
+        "uno/a.html",
+        "<main><h1>A</h1><p>Testo.</p><img src=\"&#27;]0;x&#7;&#155;2J.png\"></main>",
+    )]);
+    let notes = plan(&kb.input(folder("uno"))).unwrap().notes;
+    assert_eq!(notes.len(), 1);
+    assert!(
+        notes[0].contains("]0;x") && !notes[0].contains(char::is_control),
+        "{notes:?}"
+    );
+}
+
+/// Compared one with another, these take a minute.
+#[test]
+fn a_hundred_thousand_missing_pictures_are_noted_at_once() {
+    let images: String = (100_000..200_000)
+        .map(|n| format!("<img src=\"https://example.com/foto/{n}.png\">"))
+        .collect();
+    let kb = Kb::new(&[(
+        "uno/a.html",
+        &format!("<main><h1>A</h1><p>Testo.</p>{images}</main>"),
+    )]);
+    let start = std::time::Instant::now();
+    let notes = plan(&kb.input(folder("uno"))).unwrap().notes;
+    assert!(
+        start.elapsed() < Duration::from_secs(10),
+        "{:?}",
+        start.elapsed()
+    );
+    assert!(notes[0].contains("100000.png"), "{}", notes[0]);
+    assert_eq!(notes[20], "And 99980 more like these.");
 }

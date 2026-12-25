@@ -116,6 +116,39 @@ async fn the_book_goes_to_a_file_or_to_a_pipe() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_folder_gets_the_book_under_its_own_name_whole_or_not_at_all() {
+    let st = boot(None).await;
+    let folder = st.tmp.path().join("libri");
+    std::fs::create_dir(&folder).unwrap();
+    let file = folder.join("Il faro spento - Serena Bianchi.epub");
+    let into = folder.to_str().unwrap();
+    st.ebook_ok(&["-o", into]);
+    let book = std::fs::read(&file).unwrap();
+    assert!(book.starts_with(b"PK"));
+
+    // Files of one block at most, as on a disk that is full: the write fails.
+    std::fs::write(&file, "the old one").unwrap();
+    let kb = Command::cargo_bin("kb").unwrap();
+    let out = std::process::Command::new("sh")
+        .args(["-c", "trap '' XFSZ; ulimit -f 1; exec \"$@\"", "sh"])
+        .arg(kb.get_program())
+        .args(["ebook", "faro", "--daemon", &st.url, "-o", into])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success() && stderr.contains("write"),
+        "{stderr}"
+    );
+    assert_eq!(std::fs::read(&file).unwrap(), b"the old one");
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
+
+    st.ebook_ok(&["-o", into]);
+    assert_eq!(std::fs::read(&file).unwrap(), book);
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_send_to_the_kindle_goes_through_folio_and_says_what_happened() {
     let taken = json!({
         "status": "created",

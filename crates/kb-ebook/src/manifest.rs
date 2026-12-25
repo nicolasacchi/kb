@@ -5,6 +5,7 @@
 //! went unnoticed would give a wrong book. Without a chapter list the book is
 //! the documents directly in the folder, in natural order.
 
+use crate::pictures::is_hidden_in;
 use crate::{find_inside, language, read_inside, tidy, Doc, Error, Input, Target, MAX_DOCS};
 use kb_core::reader_html::redact_text;
 use kb_core::scrub::OutboundCache;
@@ -227,6 +228,10 @@ fn check(
                 source.error(&name, "`cover` must name a file inside the kb's folder")
             })?;
             let (path, changed) = find_inside(input.root, &rel)?.ok_or_else(missing)?;
+            // As for the pictures of the text: what is hidden stays out.
+            if is_hidden_in(&path, input.root) || is_hidden_in(rel.as_ref(), input.root) {
+                return Err(source.error(&name, "`cover` names a hidden file"));
+            }
             *modified = changed.max(*modified);
             Some(CoverFile {
                 name: name.into_inner(),

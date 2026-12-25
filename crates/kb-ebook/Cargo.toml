@@ -25,6 +25,8 @@ zip = { workspace = true }
 scraper = { workspace = true }
 # Draws covers and figures: SVG in, PNG out, no system fonts and no network.
 resvg = { workspace = true }
+simplecss = { workspace = true }
+filtra = { workspace = true }
 ts-rs = { workspace = true, optional = true }
 
 [features]

@@ -1,4 +1,4 @@
-//! `kb ebook <target> [-o FILE | --folio | --kindle | --manifest]`: a document
+//! `kb ebook <target> [-o PATH | --folio | --kindle | --manifest]`: a document
 //! or a folder as an ebook. HTTP only, like `download`: the daemon makes the
 //! book and talks to Folio.
 //!
@@ -8,6 +8,8 @@
 //!   POST /api/kb/{kb}/ebook/send      (--folio, --kindle)
 
 use anyhow::{bail, Context, Result};
+use kb_core::reader_html::percent_decode;
+use reqwest::header::{HeaderMap, CONTENT_DISPOSITION};
 use serde_json::{json, Value};
 use std::io::IsTerminal;
 use std::path::Path;
@@ -46,11 +48,15 @@ pub async fn run(
     let query = ("target", target);
 
     if let Some(path) = out {
-        let book = super::download::fetch_bytes(&client, &base, Some(query)).await?;
+        let answer = super::download::fetch(&client, &base, Some(query)).await?;
+        let name = file_name(answer.headers());
+        let book = answer.bytes().await?;
         if is_stdout(path) {
             return super::write_stdout(&book);
         }
-        std::fs::write(path, &book).with_context(|| format!("write {}", path.display()))?;
+        let into_folder = path.is_dir().then(|| path.join(name));
+        let path = into_folder.as_deref().unwrap_or(path);
+        write_book(path, &book).with_context(|| format!("write {}", path.display()))?;
         eprintln!(
             "kb ebook: wrote {} ({} bytes)",
             path.display(),
@@ -81,6 +87,49 @@ pub async fn run(
     } else {
         print!("{text}");
     }
+    Ok(())
+}
+
+/// The name the daemon gives the book, for `-o <folder>`. Only a name: no
+/// folder, nothing a terminal obeys, and no dot in front that would hide it.
+fn file_name(headers: &HeaderMap) -> String {
+    let value = headers
+        .get(CONTENT_DISPOSITION)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default();
+    let name = match value.split_once("filename*=UTF-8''") {
+        Some((_, rest)) => percent_decode(rest.split(';').next().unwrap_or_default()),
+        None => {
+            let quoted = value.split_once("filename=\"").map(|(_, rest)| rest);
+            let name = quoted.and_then(|rest| rest.split('"').next());
+            name.unwrap_or_default().to_string()
+        }
+    };
+    let last = name.rsplit(['/', '\\']).next().unwrap_or_default();
+    let clean: String = last.chars().filter(|c| !c.is_control()).collect();
+    match clean.trim().trim_start_matches('.') {
+        "" => "book.epub".to_string(),
+        name => name.to_string(),
+    }
+}
+
+/// Replaces the file as a whole or not at all: half a book would open, and end
+/// in the middle.
+fn write_book(path: &Path, book: &[u8]) -> Result<()> {
+    if std::fs::metadata(path).is_ok_and(|there| !there.is_file()) {
+        // A pipe or a device takes what it is given and stays what it is.
+        return Ok(std::fs::write(path, book)?);
+    }
+    let folder = path
+        .parent()
+        .filter(|folder| !folder.as_os_str().is_empty());
+    let named_folder = path.as_os_str().as_encoded_bytes().ends_with(b"/");
+    if named_folder || folder.is_some_and(|folder| !folder.is_dir()) {
+        bail!("there is no such folder");
+    }
+    // A link keeps leading to the book.
+    let real = path.canonicalize();
+    kb_core::fsx::write_atomic(real.as_deref().unwrap_or(path), book)?;
     Ok(())
 }
 
@@ -288,6 +337,48 @@ mod tests {
         assert!(refuse_terminal(stdout, false).is_ok());
         assert!(refuse_terminal(Some(Path::new("book.epub")), true).is_ok());
         assert!(refuse_terminal(None, true).is_ok());
+    }
+
+    #[test]
+    fn the_name_of_the_daemon_is_only_a_name() {
+        let name = |disposition: &str| {
+            let mut headers = HeaderMap::new();
+            headers.insert(CONTENT_DISPOSITION, disposition.parse().unwrap());
+            file_name(&headers)
+        };
+        assert_eq!(
+            name("attachment; filename=\"Il caff_.epub\"; filename*=UTF-8''Il%20caff%C3%A8.epub"),
+            "Il caffè.epub"
+        );
+        assert_eq!(name("attachment; filename=\"faro.epub\""), "faro.epub");
+        for (sent, safe) in [
+            ("..%2F..%2Fegon%2Ffaro.epub", "faro.epub"),
+            ("C%3A%5Cegon%5Cfaro.epub", "faro.epub"),
+            ("%1B%5D0;faro.epub", "]0"),
+            ("fa%0Aro%7F.epub", "faro.epub"),
+            (".profile", "profile"),
+            ("..", "book.epub"),
+            ("%2F", "book.epub"),
+            ("", "book.epub"),
+        ] {
+            assert_eq!(name(&format!("attachment; filename*=UTF-8''{sent}")), safe);
+        }
+        assert_eq!(file_name(&HeaderMap::new()), "book.epub");
+    }
+
+    #[test]
+    fn a_book_goes_through_a_link_and_not_into_a_missing_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        std::fs::write(at("faro.epub"), "old").unwrap();
+        std::os::unix::fs::symlink("faro.epub", at("link.epub")).unwrap();
+        write_book(&at("link.epub"), b"new").unwrap();
+        assert!(at("link.epub").is_symlink());
+        assert_eq!(std::fs::read(at("faro.epub")).unwrap(), b"new");
+        for missing in ["none/faro.epub", "none/"] {
+            assert!(write_book(&at(missing), b"new").is_err(), "{missing}");
+        }
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
     }
 
     #[tokio::test]
