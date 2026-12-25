@@ -183,6 +183,8 @@ function elapsed(atMs: number | undefined, nowMs: number, ms: number): boolean {
 /** The typed status object a `status` beat carries (grammar owner: the daemon). */
 export type OmpStatus = {
   model?: string;
+  /** omp's id of who serves the model: it names the plan the session uses. */
+  provider?: string;
   context_pct?: number;
   branch?: string;
   permission_mode?: "plan" | "default";
@@ -2104,7 +2106,7 @@ export default function kbMemoryOmp(pi: {
   const DISABLED = "kb disabled by --kb-off";
 
   async function sessionInfo(ctx: any) {
-    const info = { sid: "", cwd: ctx?.cwd || process.cwd(), model: "", file: "", isSub: false };
+    const info = { sid: "", cwd: ctx?.cwd || process.cwd(), model: "", provider: "", file: "", isSub: false };
     let isSub = false;
     try {
       isSub = ctx?.agent?.kind === "sub";
@@ -2130,6 +2132,7 @@ export default function kbMemoryOmp(pi: {
     } catch {}
     try {
       info.model = String(ctx.model?.id || ctx.model?.name || "");
+      info.provider = String(ctx.model?.provider || "");
     } catch {}
     try {
       const c = ctx.sessionManager.getCwd?.();
@@ -2240,7 +2243,7 @@ export default function kbMemoryOmp(pi: {
   }
 
   /**
-   * One typed `status` beat (model, branch, context % when omp exposes it) via
+   * One typed `status` beat (model and provider, branch, context % when omp exposes it) via
    * `kb-beat.sh omp status`. Main agent only, never awaited, errors swallowed.
    * `force` skips the floor (start, session_stop) but never the empty check.
    */
@@ -2262,6 +2265,7 @@ export default function kbMemoryOmp(pi: {
       try {
         const next: OmpStatus = {};
         if (info.model) next.model = info.model;
+        if (info.provider) next.provider = info.provider;
         const mode = sessionMode.get(info.sid);
         if (mode) next.permission_mode = mode;
         // Repeated with every status: a restarted daemon hears it again.

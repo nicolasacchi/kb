@@ -305,7 +305,7 @@ fn first_line(output: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-fn is_executable(path: &Path) -> bool {
+pub(crate) fn is_executable(path: &Path) -> bool {
     std::fs::metadata(path)
         .map(|m| m.permissions().mode() & 0o111 != 0)
         .unwrap_or(false)

@@ -165,7 +165,7 @@ const STATUS: Readonly<Record<string, string>> = {
 /** Solid: the colour itself, or a mix that is mostly the colour. A tint under half is a surface with --ink on it. */
 const SOLID = new RegExp(`^(?:var\\(--(?:${Object.keys(STATUS).join("|")})\\b|color-mix\\(in \\w+, var\\(--(?:${Object.keys(STATUS).join("|")})\\) (?:[5-9]\\d|100)%)`);
 /** A dot, a meter's fill and a drawn shape hold no text. */
-const MARK = /(?:dot|pulse|-fill|__shape)(?:--[\w-]+|\.is-warn)?$|__progress--done i$|::after$/;
+const MARK = /(?:dot|pulse|-fill|__shape)(?:--[\w-]+|\.is-warn)?$|__progress--done i$|::(?:before|after)$/;
 
 const STATUS_TEXTS: readonly (readonly string[])[] = [
   [".detail__error"],
