@@ -430,7 +430,9 @@ describe("starting by itself", () => {
     set("launch-timer-at", "07:30");
     click("launch-timer-day-1");
     expect(screen.getByTestId("launch-timer-day-1").getAttribute("aria-pressed")).toBe("false");
-    save();
+    // The dialog's one save button: it saves what was typed, and does not begin the form anew.
+    expect(screen.queryByTestId("launch-save")).toBeNull();
+    click("launch-save-go");
     await screen.findByTestId("launch-save-done");
     const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
     expect(writes()[0].body?.timer).toEqual({ at: "07:30", days: [2, 3, 4, 5], zone });
@@ -484,7 +486,7 @@ describe("starting by itself", () => {
       </MemoryRouter>,
     );
     const row = await screen.findByTestId("timer-news-row");
-    expect(row.textContent).toContain("Run the tests");
+    expect(row.textContent).toContain("Run the tests started ");
     expect(row.textContent).toContain("The agent asks something first.");
     expect(within(row).getByTestId("timer-news-open").getAttribute("href")).toBe("/terminals/t7");
     fireEvent.click(within(row).getByTestId("timer-news-read"));

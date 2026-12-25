@@ -122,6 +122,17 @@
   background: var(--accent-fill);
   color: var(--accent-fill-fg);
 }
+@media (max-width: 480px) {
+  .kb-saved__days {
+    display: grid;
+    flex: 1 0 100%;
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+  }
+  .kb-saved__day {
+    min-width: 0;
+    padding: 0;
+  }
+}
 @media (pointer: coarse), (max-width: 860px) {
   .kb-saved__time,
   .kb-saved__day {
@@ -162,12 +173,19 @@
 }
 .kb-timernews li > svg {
   flex: none;
+  align-self: flex-start;
+  margin-top: 2px;
   color: var(--warn);
 }
 .kb-timernews__text {
-  flex: 1 1 14em;
+  flex: 1 1 12em;
   min-width: 0;
   overflow-wrap: anywhere;
+}
+.kb-timernews__acts {
+  display: flex;
+  gap: var(--pad-2);
+  margin-left: auto;
 }
 .kb-timernews__btn {
   display: inline-flex;

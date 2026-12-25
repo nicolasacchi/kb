@@ -33,6 +33,7 @@ describe("a timer in words", () => {
     expect(runWords(run("refused", "terminal limit reached: 8 of 8 live terminals; end one first"), now)).toBe(
       "Did not start today at 08:00. Terminal limit reached: 8 of 8 live terminals; end one first.",
     );
+    expect(runWords(run("skipped"), now, true)).toBe("did not start today at 08:00.");
   });
 });
 

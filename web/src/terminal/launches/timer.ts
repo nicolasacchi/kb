@@ -69,8 +69,8 @@ export function whenWords(unix: number, nowMs: number): string {
 const sentence = (why: string | undefined): string =>
   why === undefined || why === "" ? "" : ` ${why[0]?.toUpperCase()}${why.slice(1)}${/[.!?]$/.test(why) ? "" : "."}`;
 
-/** What came of the last time it was due, and why it is not as wanted. */
-export function runWords(run: TermLaunchRun, nowMs: number): string {
+/** What came of the last time it was due, and why it is not as wanted. It can follow the name of the launch. */
+export function runWords(run: TermLaunchRun, nowMs: number, afterName = false): string {
   const when = whenWords(run.due_unix, nowMs);
   switch (run.outcome) {
     case "starting":
@@ -78,9 +78,9 @@ export function runWords(run: TermLaunchRun, nowMs: number): string {
     case "sent":
       return `Started ${when}.`;
     case "unsent":
-      return `Started ${when}.${sentence(run.why)}`;
+      return `${afterName ? "started" : "Started"} ${when}.${sentence(run.why)}`;
     default:
-      return `Did not start ${when}.${sentence(run.why)}`;
+      return `${afterName ? "did" : "Did"} not start ${when}.${sentence(run.why)}`;
   }
 }
 

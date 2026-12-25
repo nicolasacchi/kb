@@ -34,27 +34,29 @@ export function TimerNews({ now }: { now: number }): ReactElement | null {
               <strong>
                 <bdi>{l.name}</bdi>
               </strong>{" "}
-              {runWords(l.last, now)}
+              {runWords(l.last, now, true)}
             </span>
-            {l.last.term !== undefined && (
-              <Link
+            <span className="kb-timernews__acts">
+              {l.last.term !== undefined && (
+                <Link
+                  className="kb-timernews__btn"
+                  to={`/terminals/${encodeURIComponent(l.last.term)}`}
+                  state={FROM_HUB_STATE}
+                  data-testid="timer-news-open"
+                >
+                  Open
+                </Link>
+              )}
+              <button
+                type="button"
                 className="kb-timernews__btn"
-                to={`/terminals/${encodeURIComponent(l.last.term)}`}
-                state={FROM_HUB_STATE}
-                data-testid="timer-news-open"
+                aria-label={`Dismiss the message about ${l.name}`}
+                data-testid="timer-news-read"
+                onClick={() => void read(l.id)}
               >
-                Open
-              </Link>
-            )}
-            <button
-              type="button"
-              className="kb-timernews__btn"
-              aria-label={`Dismiss the message about ${l.name}`}
-              data-testid="timer-news-read"
-              onClick={() => void read(l.id)}
-            >
-              Dismiss
-            </button>
+                Dismiss
+              </button>
+            </span>
           </li>
         ))}
       </ul>

@@ -79,6 +79,9 @@
   border: 1px solid var(--accent-bor);
   border-radius: var(--radius-md);
 }
+.kb-pause__restarted > .kb-pause__muted {
+  margin: var(--pad-1) 0 var(--pad-2);
+}
 .kb-pause__restarthead {
   display: flex;
   flex-wrap: wrap;

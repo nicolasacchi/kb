@@ -30,12 +30,17 @@ function suggestedName(t: LaunchTarget): string {
 export function SaveLaunch({
   target,
   prompt,
+  formId,
+  onSaved,
   editing,
   onEditing,
 }: {
   target: LaunchTarget;
   /** The first prompt as typed; the caller offers no saving while it has an issue. */
   prompt: string;
+  /** The dialog's own button submits the form. */
+  formId: string;
+  onSaved: () => void;
   /** The saved launch in the form, as it was when it was loaded; null for a new one. */
   editing: TermLaunch | null;
   onEditing: (launch: TermLaunch | null) => void;
@@ -93,6 +98,7 @@ export function SaveLaunch({
               ...(timer === null && editing.timer !== undefined ? { timer_off: true } : {}),
             });
       setSaved(wanted.name);
+      onSaved();
       if (editing !== null) onEditing(list.items.find((l) => l.id === editing.id) ?? null);
     } catch (err) {
       setRefusal(writeRefusal(err));
@@ -110,7 +116,7 @@ export function SaveLaunch({
     );
   }
   return (
-    <form className="kb-saved__form" data-testid="launch-save-form" onSubmit={(e) => void save(e)}>
+    <form id={formId} className="kb-saved__form" data-testid="launch-save-form" onSubmit={(e) => void save(e)}>
       <label className="kb-launch__field">
         <span>Name</span>
         <input
@@ -123,9 +129,6 @@ export function SaveLaunch({
         />
       </label>
       <TimerFields timer={timer} issue={noTimer} onChange={setTimer} />
-      <button type="submit" className="kb-launch__btn" data-testid="launch-save-go" disabled={busy}>
-        {editing === null ? "Save" : "Save changes"}
-      </button>
       {refusal !== null && (
         <p role="alert" className="kb-launch__err" data-testid="launch-save-error">
           {refusal}
