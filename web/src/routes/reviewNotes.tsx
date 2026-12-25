@@ -350,7 +350,7 @@ function NoteRow({ row }: { row: ReviewNoteRow }) {
     </span>
   );
 
-  const text = markdownPreview(row.body);
+  const text = markdownPreview(row.body ?? "");
   return (
     <li className={`rnotes-note rnotes-note--${row.status}`}>
       {href ? (
