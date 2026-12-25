@@ -3740,7 +3740,7 @@ GET    /api/terms/{id}/ws                    SPA-only terminal byte
                                             session is bound to the
                                             terminal (never per
                                             beat).
-                                            Four more kinds, all
+                                            Five more kinds, all
                                             payload-minimal and one per
                                             durable mutation:
                                             `term.prompts`
@@ -3752,10 +3752,15 @@ GET    /api/terms/{id}/ws                    SPA-only terminal byte
                                             command catalogue overlay
                                             changed),
                                             `term.launches` `{rev}` (the
-                                            saved launches changed) and
+                                            saved launches changed),
                                             `term.looked` `{rev}` (a
                                             session was looked at on some
-                                            device). None carries prompt,
+                                            device) and
+                                            `term.quiet` `{rev}` (the
+                                            quiet hours of the push
+                                            devices changed; read them
+                                            with `GET /api/term-push`).
+                                            None carries prompt,
                                             catalogue or launch text;
                                             clients refetch.
                                             Error table: unreachable or
@@ -5504,32 +5509,102 @@ GET    /api/term-pulls                      the pull requests the sessions in th
                                             asks no forge (kb-code's `/api/pulls`
                                             does) [terminal]
 GET    /api/term-push                       {public_key, devices:[{id, name,
-                                            finished, created_unix}]}: what a
+                                            finished, always, created_unix}],
+                                            quiet:{rev, on, from, to,
+                                            questions}}: what a
                                             browser subscribes with (made at the
-                                            first call) and the devices that get
-                                            push messages. A device's address and
+                                            first call), the devices that get
+                                            push messages and the quiet hours of
+                                            all of them (below; `always`: this
+                                            device is left out). A device's address and
                                             keys never leave the daemon. Kept in
                                             one 0600 file (`kb-term-push/1`),
                                             not packed by backup [terminal]
 POST   /api/term-push                       {name, endpoint, p256dh, auth,
-                                            finished}: register this browser's
+                                            finished, zone?, always?}: register
+                                            this browser's
                                             `PushSubscription`, 200 {id}. The
                                             same endpoint keeps its id, so this
                                             also changes `finished` (messages at
-                                            the end of a turn too). The endpoint
+                                            the end of a turn too), `zone` (the
+                                            IANA name of its time zone, on whose
+                                            clock the quiet hours are read) and
+                                            `always`; without these two it keeps
+                                            what it had. A zone the daemon does
+                                            not know is passed over; a device
+                                            without one goes by the daemon's
+                                            clock. The endpoint
                                             must be the https address of a push
                                             service: 400 `bad-push-device`; the
                                             21st is 409 `push-devices-full`
                                             [terminal]
+PUT    /api/term-push/quiet                 {on, from, to, questions}: the quiet
+                                            hours of every device. `from` and
+                                            `to` are minutes after midnight, 0 to
+                                            1425 in steps of 15, not the same;
+                                            `from` later than `to` goes over
+                                            midnight. In them a device gets no
+                                            message, but questions where
+                                            `questions` is true, and one message
+                                            at their end. If-Match with the `rev`
+                                            is required (428 without, 412
+                                            `quiet-hours-stale` when it is old).
+                                            200 {rev, on, from, to, questions} +
+                                            ETag; the same again changes nothing.
+                                            400 `bad-quiet-hours` [terminal]
 DELETE /api/term-push/{id}                  forget a device: 204, 404
                                             `push-device-not-found` [terminal]
-POST   /api/term-push/{id}/test             send it a test message now:
+POST   /api/term-push/{id}/test             send it a test message now, also in
+                                            the quiet hours:
                                             {outcome: accepted | gone | refused |
-                                            unreachable, status?}. `gone` also
+                                            unreachable, status?, quiet}; `quiet`:
+                                            other messages to it wait. `gone` also
                                             forgets the device. An unknown schema
                                             is 500 `push-corrupt`, a failed read
                                             or write 500 `push-io`, on every
                                             route [terminal]
+GET    /api/usage-by-session                whose tokens the last hours were:
+                                            `?window=5h|7d` (required; anything
+                                            else is 400) and `?provider=` (omp's
+                                            id of a plan; absent: all of them) ->
+                                            {window, from, as_of, provider,
+                                            tokens:{input, output, cache_read,
+                                            cache_write, total}, cost_usd,
+                                            providers:[{provider, tokens}],
+                                            projects:[{project, label, sessions,
+                                            tokens, share_pct, cost_usd}],
+                                            projects_total, sessions:[{session_id,
+                                            name, project, harness, models:[{model,
+                                            provider, tokens}], tokens, share_pct,
+                                            cost_usd, last_at}], sessions_total,
+                                            not_covered:{no_figures:[{harness,
+                                            sessions}], waiting, running,
+                                            older_left_out, unread}}, most tokens
+                                            first, at most 100 of each list, times
+                                            in unix seconds. Cut by the time of the
+                                            messages, in steps of ten minutes:
+                                            `from` is the step the window starts
+                                            in. Subagents, and the parts of a
+                                            session captured in parts, count to
+                                            their session (`session_id` is its
+                                            root) once. `share_pct` is of
+                                            `tokens.total`, the sum of the four
+                                            kinds: a guide, for a plan weighs
+                                            tokens its own way. `cost_usd` only
+                                            where the agent reports a cost per
+                                            answer (omp), else null. A `provider`
+                                            of null: nobody named the plan.
+                                            `no_figures` are sessions whose agent
+                                            reports no usage or no time of it,
+                                            `waiting` captures not counted yet,
+                                            `running` sessions at work now, whose
+                                            turn is counted when it ends. Reads
+                                            stored sums (`sessions.usage_json`,
+                                            V0053) of at most 3000 captures per kb
+                                            (`older_left_out` when there are more),
+                                            never a transcript. `gate_read`,
+                                            `no-store`, in no log. Shown, never
+                                            scored [terminal]
 GET    /api/usage-limits                    how much of each plan signed in on
                                             the host is used, and when it resets:
                                             {checked_at, reason, plans:[{provider,
