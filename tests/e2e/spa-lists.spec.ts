@@ -138,6 +138,7 @@ test("read state derives from reading progress; manual toggle overrides", async 
   };
   const a1 = await mkDoc(`RT derived one ${stamp}`);
   const a2 = await mkDoc(`RT derived two ${stamp}`);
+  const elsewhere = await mkDoc(`RT derived elsewhere ${stamp}`);
 
   const created = await request.post(`${BASE}/api/kb/mem/lists`, {
     data: { title: `RT derived ${stamp}` },
@@ -160,18 +161,27 @@ test("read state derives from reading progress; manual toggle overrides", async 
   const row2 = page.locator(`[data-entry-id="${e2.id}"]`);
   await expect(row1.locator(".kb-listd__dot")).toHaveClass(/is-unread/);
 
-  // ≥95% scroll on entry 1's fresh artifact → a NEW visit row →
-  // history.recorded → the bridge refreshes the lists → the dot flips
-  // to read WITHOUT a reload.
-  const open = await request.post(`${BASE}/api/kb/mem/history/open`, {
-    data: { artifact_id: e1.artifact_id },
+  // A first visit to entry 1's fresh artifact → a NEW visit row →
+  // history.recorded → the bridge refreshes the lists → the dot moves
+  // WITHOUT a reload. The scroll that makes it read sends no event, and the
+  // page may have asked again before it was stored, so a visit to a document
+  // outside the list is what the page hears next.
+  const visit = async (artifact_id: string): Promise<number> => {
+    const open = await request.post(`${BASE}/api/kb/mem/history/open`, {
+      data: { artifact_id },
+    });
+    expect(open.ok()).toBe(true);
+    return ((await open.json()) as { visit_id: number }).visit_id;
+  };
+  const visit_id = await visit(e1.artifact_id);
+  await expect(row1.locator(".kb-listd__dot")).toHaveClass(/is-in_progress/, {
+    timeout: 10_000,
   });
-  expect(open.ok()).toBe(true);
-  const { visit_id } = (await open.json()) as { visit_id: number };
   const scroll = await request.post(`${BASE}/api/kb/mem/history/scroll`, {
     data: { visit_id, scroll_y: 960, scroll_max: 1000 },
   });
   expect(scroll.status()).toBe(204);
+  await visit(elsewhere);
   await expect(row1.locator(".kb-listd__dot")).toHaveClass(/is-read/, {
     timeout: 10_000,
   });

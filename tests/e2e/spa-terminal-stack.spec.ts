@@ -1306,6 +1306,11 @@ async function expectCursorOnLastRow(page: Page) {
 
 /** What the desktop panel shows right now: the terminal's grid and font, the host's box and the rendered screen. */
 async function panelGeometry(page: Page) {
+  // After a reload the panel is there before its terminal is.
+  await page.waitForFunction(() => {
+    const host = document.querySelector("[data-kb-term]") as (Element & { __kbTerm?: object }) | null;
+    return host?.__kbTerm !== undefined;
+  });
   return page.evaluate(() => {
     const host = document.querySelector("[data-kb-term]") as unknown as HTMLElement & {
       __kbTerm: { cols: number; rows: number; options: { fontSize: number } };
