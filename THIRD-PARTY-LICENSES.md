@@ -9,7 +9,7 @@ binaries and the full text of each license that governs them.
 
 ## Overview
 
-- MIT License: 527
+- MIT License: 528
 - Apache License 2.0: 94
 - ISC License: 24
 - Unicode License v3: 23
@@ -10436,6 +10436,7 @@ Used by:
 - [grep-matcher 0.1.9](https://github.com/BurntSushi/ripgrep/tree/master/crates/matcher)
 - [grep-regex 0.1.14](https://github.com/BurntSushi/ripgrep/tree/master/crates/regex)
 - [grep-searcher 0.1.17](https://github.com/BurntSushi/ripgrep/tree/master/crates/searcher)
+- [jiff-tzdb 0.1.10](https://github.com/BurntSushi/jiff)
 - [jiff 0.2.32](https://github.com/BurntSushi/jiff)
 - [memchr 2.8.0](https://github.com/BurntSushi/memchr)
 - [utf8-ranges 1.0.5](https://github.com/BurntSushi/utf8-ranges)
