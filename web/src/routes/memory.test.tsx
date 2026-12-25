@@ -184,6 +184,17 @@ describe("Memory route — SalienceEdit control + optimistic rollback", () => {
     vi.clearAllMocks();
   });
 
+  it("Enter saves and is over: the number that takes the focus is not pressed by the same key", async () => {
+    vi.mocked(patchMemorySalience).mockResolvedValueOnce({ id: HIT.id, salience: 0.75 });
+    renderMemory();
+    fireEvent.click(screen.getByTestId("memory-salience-value"));
+    const input = screen.getByTestId("memory-salience-input");
+    fireEvent.change(input, { target: { value: "0.75" } });
+    expect(fireEvent.keyDown(input, { key: "Enter" }), "the key's own action is prevented").toBe(false);
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId("memory-salience-value")));
+    expect(patchMemorySalience).toHaveBeenCalledWith("mem", "abc123abc123", 0.75);
+  });
+
   it("renders the control, edits the value, and PATCHes the client wrapper with (kb, id, value)", async () => {
     vi.mocked(patchMemorySalience).mockResolvedValueOnce({
       id: HIT.id,

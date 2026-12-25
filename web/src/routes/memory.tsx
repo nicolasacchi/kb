@@ -1123,6 +1123,8 @@ function SalienceEdit({
       onBlur={commit}
       onKeyDown={(e) => {
         if (e.key === "Enter") {
+          // The number takes the focus before the key is over: the same Enter would press it.
+          e.preventDefault();
           backRef.current = true;
           e.currentTarget.blur();
         } else if (e.key === "Escape") {
