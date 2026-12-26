@@ -1,12 +1,13 @@
 //! How much memory this process has, how much of it is in use, and how much the
 //! allocator only keeps for later.
 //!
-//! The allocator of glibc gives most of what is freed back to itself, not to the
-//! system: after a day the process can be several times larger than what it
-//! holds. The size alone cannot tell a cache that is too big from that, and the
-//! two need different cures.
+//! An allocator can give most of what is freed back to itself, not to the system:
+//! after a day the process can be several times larger than what it holds. The
+//! size alone cannot tell a cache that is too big from that, and the two need
+//! different cures.
 
 use serde::Serialize;
+use std::sync::OnceLock;
 
 /// All in bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -22,6 +23,21 @@ pub struct ProcessMemory {
     pub kept_free_bytes: u64,
 }
 
+/// The half of the answer only the allocator knows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HeapUse {
+    pub in_use_bytes: u64,
+    pub kept_free_bytes: u64,
+}
+
+static HEAP_READER: OnceLock<fn() -> Option<HeapUse>> = OnceLock::new();
+
+/// For a binary that brings an allocator of its own. Without it the one of glibc
+/// is asked. The first call counts.
+pub fn set_heap_reader(reader: fn() -> Option<HeapUse>) {
+    let _ = HEAP_READER.set(reader);
+}
+
 /// `None` where the allocator or the system does not say (not Linux with glibc).
 ///
 /// Takes the lock of every arena for a moment and walks its free lists, so it is
@@ -30,15 +46,27 @@ pub struct ProcessMemory {
 pub fn read() -> Option<ProcessMemory> {
     let (resident_bytes, anonymous_bytes) =
         parse_status(&std::fs::read_to_string("/proc/self/status").ok()?)?;
-    // SAFETY: no arguments, returns a plain struct of counters; glibc takes its
-    // own locks.
-    let heap = unsafe { libc::mallinfo2() };
+    let heap = match HEAP_READER.get() {
+        Some(reader) => reader()?,
+        None => glibc_heap(),
+    };
     Some(ProcessMemory {
         resident_bytes,
         anonymous_bytes,
+        in_use_bytes: heap.in_use_bytes,
+        kept_free_bytes: heap.kept_free_bytes,
+    })
+}
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn glibc_heap() -> HeapUse {
+    // SAFETY: no arguments, returns a plain struct of counters; glibc takes its
+    // own locks.
+    let heap = unsafe { libc::mallinfo2() };
+    HeapUse {
         in_use_bytes: (heap.uordblks as u64).saturating_add(heap.hblkhd as u64),
         kept_free_bytes: heap.fordblks as u64,
-    })
+    }
 }
 
 #[cfg(not(all(target_os = "linux", target_env = "gnu")))]

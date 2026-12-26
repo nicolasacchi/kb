@@ -13,6 +13,8 @@
 #[macro_use(eprint, eprintln, print, println)]
 extern crate kb_core;
 
+#[cfg(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64"))]
+mod allocator;
 mod commands;
 mod http;
 mod outbox;
@@ -5388,6 +5390,9 @@ enum SlateAction {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    #[cfg(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64"))]
+    allocator::install_reader();
+
     // Lance memory tuning, applied before any lance call. Two knobs:
     //
     // - LANCE_BYPASS_SPILLING (any value) — disable the FairSpillPool +

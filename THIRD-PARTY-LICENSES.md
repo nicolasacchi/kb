@@ -9,7 +9,7 @@ binaries and the full text of each license that governs them.
 
 ## Overview
 
-- MIT License: 564
+- MIT License: 567
 - Apache License 2.0: 94
 - ISC License: 24
 - Unicode License v3: 23
@@ -4069,6 +4069,8 @@ Used by:
 - [filetime 0.2.29](https://github.com/alexcrichton/filetime)
 - [openssl-probe 0.2.1](https://github.com/rustls/openssl-probe)
 - [socket2 0.6.3](https://github.com/rust-lang/socket2)
+- [tikv-jemalloc-sys 0.8.0+5.4.0-1-g27ab18cd0c6e61b78bd38b900d106509f257fd72](https://github.com/tikv/jemallocator)
+- [tikv-jemallocator 0.8.0](https://github.com/tikv/jemallocator)
 
 ```
 Copyright (c) 2014 Alex Crichton
@@ -12126,6 +12128,35 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
+
+```
+
+## MIT License (`MIT`)
+
+Used by:
+
+- [tikv-jemalloc-ctl 0.8.0](https://github.com/tikv/jemallocator)
+
+```
+Copyright (c) 2017 Steven Fackler
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the &quot;Software&quot;), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED &quot;AS IS&quot;, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 
 ```
 
