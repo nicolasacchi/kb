@@ -4600,6 +4600,12 @@ together, with goldens.
 
 ## Common pitfalls
 
+- **The `kb` binary has its own allocator on x86-64 Linux** (jemalloc,
+  `crates/kb-cli/src/allocator.rs`): the one of glibc kept freed memory, almost
+  5 GB after a day. Two things follow. `libc::mallinfo2` and `malloc_trim` say and
+  do nothing in this process, so ask `kb metrics --memory`; and a memory problem
+  seen only in production may not show in a library test, which runs on glibc's.
+  `MALLOC_CONF` in the environment changes its settings without a build.
 - **Never call kb-code's `Store` inline from async context** (2026-08-31 prod
   incident, three consecutive v0.40 deploy rollbacks): an inline `Store` call
   blocks a tokio async-worker thread for its whole mutex-wait + query; under
