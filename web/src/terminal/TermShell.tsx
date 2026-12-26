@@ -72,6 +72,8 @@ export interface TermShellProps {
    * Each pane then draws its own banners, so the shell draws none.
    */
   panelsOf?: string;
+  /** Opens Review changes; the page has the address. It keeps its identity. */
+  openReview?: (termId: string) => void;
   /** The pane, or the two of them. */
   children: ReactNode;
   /** BPHONE's key row: always a sibling of the pane (never inside the fixed grip layer). */
@@ -344,10 +346,11 @@ export function TermShell(props: TermShellProps): ReactElement {
       presumed: props.presumed,
       cwd: props.cwd,
       selectTab,
+      openReview: props.openReview,
       jumpToPending: () => jump.current(),
       ...(phone ? { onPasted, openPanels } : {}),
     }),
-    [props.termId, props.harness, props.sid, props.presumed, props.cwd, selectTab, phone, onPasted, openPanels],
+    [props.termId, props.harness, props.sid, props.presumed, props.cwd, props.openReview, selectTab, phone, onPasted, openPanels],
   );
   const toggleRail = useCallback(() => {
     announceLayout("right-panel");

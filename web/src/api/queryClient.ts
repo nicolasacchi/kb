@@ -257,6 +257,21 @@ export const queryClient = new QueryClient({
 //                                   rows ride `["terms"]`, which `term.pause`
 //                                   and `term.ended` (now carrying reason and by)
 //                                   already re-list. No new stream (#24).
+//   ["term", "changes", id, base]  the changed files of a terminal's folder
+//                                   (`GET /api/terms/{id}/changes`,
+//                                   `terminal/changesview/useChanges.ts`). No
+//                                   event says that a file was written, and a
+//                                   list that moves while it is read is worse
+//                                   than an old one: read when Review changes
+//                                   opens and on its Refresh button. While it
+//                                   is open and the agent works, the folder is
+//                                   read again at most every 30 s, only to say
+//                                   that it changed; that answer is compared
+//                                   and never put into the cache.
+//   ["term", "diff", id, path, ...]  one file's lines. For Review changes the key
+//                                   carries the base and the file's stamp, so
+//                                   a file that was written again is another
+//                                   key.
 //   ["term", "limits"]             how much of each plan signed in on the host
 //                                   is used (`GET /api/usage-limits`,
 //                                   `terminal/limits/useUsageLimits.ts`). No

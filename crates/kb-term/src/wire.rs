@@ -1023,6 +1023,22 @@ pub enum Request {
         id: String,
         /// File, relative to the launch cwd or absolute under it.
         path: String,
+        /// What the file is compared with. Absent: HEAD, and a file git does
+        /// not track is only named (`untracked`). Given: such a file comes
+        /// with its whole text as added lines. An older runner answers
+        /// `bad-request` (unknown field `base`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base: Option<FsBase>,
+    },
+    /// Every changed file of a session's launch working directory, each with
+    /// its line counts and without its text. READ-ONLY, with the containment
+    /// and the git rules of `fs_diff`; the runner answers [`FsChangesData`].
+    /// An older runner answers `bad-request` (unknown variant `fs_changes`).
+    FsChanges {
+        /// Session id.
+        id: String,
+        /// What the folder is compared with.
+        base: FsBase,
     },
     /// Regular files modified in a session's launch working directory since
     /// the session started (FILERECENT): a depth-3, newest-first walk under
@@ -1183,6 +1199,7 @@ pub const RUNNER_OPS: &[&str] = &[
     "fs_ls",
     "fs_get",
     "fs_diff",
+    "fs_changes",
     "fs_recent",
     "term_sessions",
     "usage_limits",
@@ -1576,6 +1593,17 @@ pub struct FsGetData {
     pub name: String,
 }
 
+/// What the working tree is compared with (`fs_diff`, `fs_changes`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FsBase {
+    /// The last commit: what is not committed yet.
+    Head,
+    /// The commit where this branch left the default branch: everything done
+    /// on it, committed or not.
+    Branch,
+}
+
 /// Outcome of an `fs_diff` (CHGDIFF). Every expected state is a typed
 /// value of an `ok` reply, so the relay never turns one into a 5xx.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1597,6 +1625,9 @@ pub enum FsDiffState {
     NoGit,
     /// The path names nothing (not tracked, not on disk).
     PathNotFound,
+    /// The repository has no default branch this one started from (only for
+    /// the base `branch`).
+    NoBase,
 }
 
 /// Success payload for `fs_diff`.
@@ -1611,6 +1642,82 @@ pub struct FsDiffData {
     /// stopped git (`too-large`); 0 otherwise.
     pub bytes: u64,
     /// True iff the cap was hit (`too-large`).
+    pub truncated: bool,
+}
+
+/// Outcome of an `fs_changes`. Every expected state is a typed value of an
+/// `ok` reply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FsChangesState {
+    /// `files` is the list; an empty one means that nothing changed.
+    Listed,
+    /// The launch cwd is not inside a usable git work tree.
+    NotARepo,
+    /// No `git` executable on the runner's PATH.
+    NoGit,
+    /// Base `branch`: no default branch, or nothing in common with it.
+    NoBase,
+    /// Base `branch`: HEAD is a commit of the default branch, so the branch
+    /// has none of its own.
+    OnBase,
+}
+
+/// How a file of an `fs_changes` reply changed. A renamed file is one
+/// deleted and one added file, because a diff describes exactly one path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FsChangeStatus {
+    /// New, and known to git.
+    Added,
+    /// Changed (its text, its mode or its type).
+    Modified,
+    /// Gone.
+    Deleted,
+    /// New, and not known to git yet.
+    Untracked,
+}
+
+/// One entry of an `fs_changes` reply: a file, or a new folder with more
+/// files than are worth a line each.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FsChangedFile {
+    /// Relative to the launch cwd; a folder ends with `/`.
+    pub path: String,
+    /// How it changed.
+    pub status: FsChangeStatus,
+    /// Added lines; `null` when they were not counted (a binary, a large new
+    /// file, a folder).
+    pub added: Option<u32>,
+    /// Removed lines; `null` like `added`.
+    pub removed: Option<u32>,
+    /// Git (or a NUL byte in a new file) says that it is no text.
+    pub binary: bool,
+    /// Only for a folder: how many new files are in it. 0 is a folder that is
+    /// a git repository of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<u32>,
+    /// Another value after the file was written again; opaque.
+    pub stamp: String,
+}
+
+/// Success payload for `fs_changes`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FsChangesData {
+    /// The outcome.
+    pub state: FsChangesState,
+    /// What was compared with: a short commit id, or the name of the default
+    /// branch. `null` when there is none.
+    pub base_label: Option<String>,
+    /// In path order.
+    pub files: Vec<FsChangedFile>,
+    /// How many more entries there are than `files` holds.
+    pub more: u32,
+    /// Changed files that are counted and not named: the ones on the hard
+    /// deny list, and those whose name is no plain text.
+    pub unnamed: u32,
+    /// Git's own list was longer than is read: there are more changes than
+    /// `files` and `more` say.
     pub truncated: bool,
 }
 

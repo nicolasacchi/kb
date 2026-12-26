@@ -40,6 +40,13 @@
 //!
 //! Expected states (not a repo, untracked, binary, too large, ...) are
 //! typed values of an `ok` reply ([`FsDiffState`]), never errors.
+//!
+//! **Another base.** A request may name what the file is compared with
+//! ([`FsBase`]). The base is one of two fixed words, never a revision from
+//! the caller: `branch` is resolved here to a commit id. With a base, a file
+//! git does not track comes with its whole text as added lines; that text is
+//! read through [`files::fs_get`] (the contained open of a download) and
+//! written as a diff here, so git is not asked about a file it does not know.
 
 use std::ffi::OsStr;
 use std::io::Read;
@@ -50,8 +57,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::runner::files::{self, split_path};
+use crate::runner::upload::FILE_MAX_BYTES;
 use crate::runner::RunnerError;
-use crate::wire::{FsDiffData, FsDiffState};
+use crate::wire::{FsBase, FsDiffData, FsDiffState};
 
 /// Largest diff text returned, in bytes. A diff over this is `too-large`.
 pub const DIFF_MAX_BYTES: usize = 256 * 1024;
@@ -72,43 +80,62 @@ fn state(state: FsDiffState) -> FsDiffData {
     }
 }
 
+fn too_large(bytes: u64) -> FsDiffData {
+    FsDiffData {
+        state: FsDiffState::TooLarge,
+        diff: None,
+        bytes,
+        truncated: true,
+    }
+}
+
 /// The diff of `path` (relative to `root`, or absolute under it) against
-/// HEAD. Blocking: run it off the async workers.
-pub fn fs_diff(root: &Path, path: &str) -> Result<FsDiffData, RunnerError> {
+/// `base`, HEAD when none is given. Blocking: run it off the async workers.
+pub fn fs_diff(root: &Path, path: &str, base: Option<FsBase>) -> Result<FsDiffData, RunnerError> {
     let path_env = std::env::var_os("PATH").unwrap_or_default();
-    fs_diff_in(root, path, &path_env)
+    fs_diff_in(root, path, base, &path_env)
 }
 
 /// [`fs_diff`] with an explicit `PATH` to look `git` up in (and hand to it).
-pub fn fs_diff_in(root: &Path, path: &str, path_env: &OsStr) -> Result<FsDiffData, RunnerError> {
+pub fn fs_diff_in(
+    root: &Path,
+    path: &str,
+    base: Option<FsBase>,
+    path_env: &OsStr,
+) -> Result<FsDiffData, RunnerError> {
     let rel = contained_rel(root, path)?;
     let Some(rel) = rel else {
         return Ok(state(FsDiffState::PathNotFound));
     };
     let leaf_exists = leaf_state(root, &rel)?;
-    let Some(git) = find_git(path_env) else {
+    let Some(ctx) = Ctx::new(root, path_env) else {
         return Ok(state(FsDiffState::NoGit));
     };
-    let ctx = Ctx {
-        git,
-        root: root.to_path_buf(),
-        path_env: path_env.to_os_string(),
-        deadline: Instant::now() + GIT_TIMEOUT,
+    let branch = if base == Some(FsBase::Branch) {
+        if !ctx.in_work_tree()? {
+            return Ok(state(FsDiffState::NotARepo));
+        }
+        let Some(from) = ctx.branch_base()? else {
+            return Ok(state(FsDiffState::NoBase));
+        };
+        Some(from.commit)
+    } else {
+        None
     };
 
     // Step 1: which paths does this request cover? Exactly {rel}, or refuse.
-    let mut cached = false;
+    let mut target = branch.as_deref().unwrap_or(HEAD);
     let mut names = ctx.run(
-        &diff_argv(false, &["--name-only", "-z", "--relative"]),
+        &diff_argv(target, &["--name-only", "-z", "--relative"]),
         &rel,
         DIFF_MAX_BYTES,
     )?;
     if names.code != Some(0) && is_no_head(&names.stderr) {
         // A repo with no commit yet has no HEAD: the staged state against the
         // empty tree is the honest diff (`--cached` needs no HEAD).
-        cached = true;
+        target = NO_COMMIT;
         names = ctx.run(
-            &diff_argv(true, &["--name-only", "-z", "--relative"]),
+            &diff_argv(target, &["--name-only", "-z", "--relative"]),
             &rel,
             DIFF_MAX_BYTES,
         )?;
@@ -157,15 +184,10 @@ pub fn fs_diff_in(root: &Path, path: &str, path_env: &OsStr) -> Result<FsDiffDat
             capped: false,
         }
     } else {
-        ctx.run(&diff_argv(cached, &[]), &rel, DIFF_MAX_BYTES)?
+        ctx.run(&diff_argv(target, &[]), &rel, DIFF_MAX_BYTES)?
     };
     if out.capped {
-        return Ok(FsDiffData {
-            state: FsDiffState::TooLarge,
-            diff: None,
-            bytes: out.stdout.len() as u64,
-            truncated: true,
-        });
+        return Ok(too_large(out.stdout.len() as u64));
     }
     let mut diff_failed = false;
     if out.code != Some(0) {
@@ -220,19 +242,90 @@ pub fn fs_diff_in(root: &Path, path: &str, path_env: &OsStr) -> Result<FsDiffDat
     if probe.code == Some(0) {
         return Ok(state(FsDiffState::Clean));
     }
-    if leaf_exists {
-        Ok(state(FsDiffState::Untracked))
-    } else {
-        Ok(state(FsDiffState::PathNotFound))
+    match (leaf_exists, base) {
+        (true, Some(_)) => untracked_diff(root, &rel),
+        (true, None) => Ok(state(FsDiffState::Untracked)),
+        (false, _) => Ok(state(FsDiffState::PathNotFound)),
     }
+}
+
+/// The diff of a file git does not track: all of its text is new.
+fn untracked_diff(root: &Path, rel: &str) -> Result<FsDiffData, RunnerError> {
+    use std::os::unix::fs::PermissionsExt;
+    let (file, bytes) = match files::fs_get(root, rel, 0, DIFF_MAX_BYTES as u64) {
+        Ok(read) => read,
+        Err(RunnerError::TooLarge(_)) => return Ok(too_large(FILE_MAX_BYTES)),
+        // Gone since it was looked at.
+        Err(RunnerError::NotFound(_)) => return Ok(state(FsDiffState::PathNotFound)),
+        Err(e) => return Err(e),
+    };
+    if is_binary(&bytes) {
+        return Ok(state(FsDiffState::Binary));
+    }
+    if file.size > DIFF_MAX_BYTES as u64 {
+        return Ok(too_large(file.size));
+    }
+    let executable = std::fs::symlink_metadata(root.join(rel))
+        .map(|m| m.permissions().mode() & 0o111 != 0)
+        .unwrap_or(false);
+    let text = new_file_diff(rel, executable, &String::from_utf8_lossy(&bytes));
+    if text.len() > DIFF_MAX_BYTES {
+        return Ok(too_large(text.len() as u64));
+    }
+    Ok(FsDiffData {
+        state: FsDiffState::Diff,
+        bytes: text.len() as u64,
+        diff: Some(text),
+        truncated: false,
+    })
+}
+
+/// Git's own rule: a NUL in the first 8000 bytes means that it is no text.
+pub(super) fn is_binary(bytes: &[u8]) -> bool {
+    bytes.iter().take(8000).any(|b| *b == 0)
+}
+
+/// `body` as the unified diff git writes for a new file.
+fn new_file_diff(rel: &str, executable: bool, body: &str) -> String {
+    // A line break in a name must not start a line of the diff.
+    let name: String = rel
+        .chars()
+        .map(|c| if c.is_control() { '?' } else { c })
+        .collect();
+    let mode = if executable { "100755" } else { "100644" };
+    let mut out = format!("diff --git a/{name} b/{name}\nnew file mode {mode}\n");
+    if body.is_empty() {
+        return out;
+    }
+    let count = match body.split_inclusive('\n').count() {
+        1 => String::new(),
+        n => format!(",{n}"),
+    };
+    out.push_str(&format!(
+        "--- /dev/null\n+++ b/{name}\n@@ -0,0 +1{count} @@\n"
+    ));
+    for line in body.split_inclusive('\n') {
+        out.push('+');
+        out.push_str(line);
+    }
+    if !body.ends_with('\n') {
+        out.push_str("\n\\ No newline at end of file\n");
+    }
+    out
 }
 
 fn not_a_single_file() -> RunnerError {
     RunnerError::NotAFile("the path is not one regular file".to_string())
 }
 
-/// The fixed `git diff` argv (everything before the `--` pathspec).
-fn diff_argv(cached: bool, extra: &[&'static str]) -> Vec<&'static str> {
+/// What `git diff` compares the working tree with.
+pub(super) const HEAD: &str = "HEAD";
+/// The same in a repository without a commit: what is staged, against nothing.
+pub(super) const NO_COMMIT: &str = "--cached";
+
+/// The fixed `git diff` argv (everything before the `--` pathspec). `target`
+/// is [`HEAD`], [`NO_COMMIT`] or a commit id this module read from git.
+pub(super) fn diff_argv<'a>(target: &'a str, extra: &[&'a str]) -> Vec<&'a str> {
     let mut v = vec![
         "--no-pager",
         "--literal-pathspecs",
@@ -249,7 +342,7 @@ fn diff_argv(cached: bool, extra: &[&'static str]) -> Vec<&'static str> {
         "--no-renames",
     ];
     v.extend_from_slice(extra);
-    v.push(if cached { "--cached" } else { "HEAD" });
+    v.push(target);
     v
 }
 
@@ -355,7 +448,17 @@ fn find_git(path_env: &OsStr) -> Option<PathBuf> {
         })
 }
 
-struct Ctx {
+/// Where this branch left the default branch.
+pub(super) struct BranchBase {
+    /// The full commit id.
+    pub(super) commit: String,
+    /// The name of the default branch (`origin/main`, `main`).
+    pub(super) label: String,
+    /// The branch has no commit of its own.
+    pub(super) is_head: bool,
+}
+
+pub(super) struct Ctx {
     git: PathBuf,
     root: PathBuf,
     path_env: std::ffi::OsString,
@@ -363,17 +466,105 @@ struct Ctx {
     deadline: Instant,
 }
 
-struct Out {
-    code: Option<i32>,
-    stdout: Vec<u8>,
+pub(super) struct Out {
+    pub(super) code: Option<i32>,
+    pub(super) stdout: Vec<u8>,
     stderr: Vec<u8>,
     /// True iff stdout reached `cap + 1` bytes and git was killed.
-    capped: bool,
+    pub(super) capped: bool,
+}
+
+/// The commit id a git command printed, or `None` for anything else.
+fn commit_id(out: &Out) -> Option<String> {
+    let id = std::str::from_utf8(&out.stdout).ok()?.trim();
+    let plain = id.len() >= 40 && id.bytes().all(|b| b.is_ascii_hexdigit());
+    (out.code == Some(0) && plain).then(|| id.to_string())
 }
 
 impl Ctx {
+    /// The git calls of one request in `root`; `None` without a git on
+    /// `path_env`. The deadline of all of them starts here.
+    pub(super) fn new(root: &Path, path_env: &OsStr) -> Option<Ctx> {
+        Some(Ctx {
+            git: find_git(path_env)?,
+            root: root.to_path_buf(),
+            path_env: path_env.to_os_string(),
+            deadline: Instant::now() + GIT_TIMEOUT,
+        })
+    }
+
+    /// Whether `root` is in a git work tree this user may read.
+    pub(super) fn in_work_tree(&self) -> Result<bool, RunnerError> {
+        let out = self.ask(&["rev-parse", "--is-inside-work-tree"])?;
+        if out.code == Some(0) {
+            return Ok(out.stdout.trim_ascii() == b"true");
+        }
+        let err = String::from_utf8_lossy(&out.stderr).to_lowercase();
+        if err.contains("not a git repository") || err.contains("dubious ownership") {
+            return Ok(false);
+        }
+        Err(RunnerError::Io("git rev-parse failed".to_string()))
+    }
+
+    /// The commit `rev` names. `rev` is always one of this module's own words.
+    pub(super) fn commit_of(&self, rev: &str) -> Result<Option<String>, RunnerError> {
+        let arg = format!("{rev}^{{commit}}");
+        let out = self.ask(&["rev-parse", "--verify", "--quiet", &arg])?;
+        Ok(commit_id(&out))
+    }
+
+    /// The default branch is what the remote calls its HEAD, else `main`,
+    /// else `master`. `None`: none of them, no commit yet, or no common one.
+    pub(super) fn branch_base(&self) -> Result<Option<BranchBase>, RunnerError> {
+        let Some(head) = self.commit_of(HEAD)? else {
+            return Ok(None);
+        };
+        const REMOTE_HEAD: &str = "refs/remotes/origin/HEAD";
+        let mut found = None;
+        for (rev, label) in [
+            (REMOTE_HEAD, "origin/HEAD"),
+            ("refs/heads/main", "main"),
+            ("refs/heads/master", "master"),
+        ] {
+            if let Some(tip) = self.commit_of(rev)? {
+                found = Some((rev, label, tip));
+                break;
+            }
+        }
+        let Some((rev, label, tip)) = found else {
+            return Ok(None);
+        };
+        let Some(commit) = commit_id(&self.ask(&["merge-base", &head, &tip])?) else {
+            return Ok(None);
+        };
+        let mut label = label.to_string();
+        if rev == REMOTE_HEAD {
+            let named = self.ask(&["symbolic-ref", "--quiet", REMOTE_HEAD])?;
+            let named = String::from_utf8_lossy(&named.stdout);
+            if let Some(name) = named.trim().strip_prefix("refs/remotes/") {
+                label = name.to_string();
+            }
+        }
+        Ok(Some(BranchBase {
+            is_head: commit == head,
+            commit,
+            label,
+        }))
+    }
+
+    /// Run a git command that takes no path and answers in a line.
+    fn ask(&self, args: &[&str]) -> Result<Out, RunnerError> {
+        let mut argv = vec!["--no-pager", "-c", "core.fsmonitor=false"];
+        argv.extend_from_slice(args);
+        self.spawn(&argv, None, STDERR_CAP)
+    }
+
     /// Run `git -C <root> <args…> -- <rel>` under the deadline and cap.
-    fn run(&self, args: &[&str], rel: &str, cap: usize) -> Result<Out, RunnerError> {
+    pub(super) fn run(&self, args: &[&str], rel: &str, cap: usize) -> Result<Out, RunnerError> {
+        self.spawn(args, Some(rel), cap)
+    }
+
+    fn spawn(&self, args: &[&str], rel: Option<&str>, cap: usize) -> Result<Out, RunnerError> {
         let deadline = self.deadline;
         if Instant::now() >= deadline {
             return Err(RunnerError::Io("git timed out".to_string()));
@@ -381,7 +572,9 @@ impl Ctx {
         let mut cmd = Command::new(&self.git);
         cmd.arg("-C").arg(&self.root);
         cmd.args(args);
-        cmd.arg("--").arg(rel);
+        if let Some(rel) = rel {
+            cmd.arg("--").arg(rel);
+        }
         cmd.env_clear()
             .env("PATH", &self.path_env)
             .env("HOME", "/nonexistent")

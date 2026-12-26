@@ -463,10 +463,15 @@ answers a browse request 501 `runner-too-old` and the diff op as a 200
 and the runner's `bad-request` is one of the old runner's two messages (the
 unknown field `browse_roots`, or the pre-browse-root "root must be `cwd` or `up`"
 wording); the diff op is mapped only on the unknown-variant message for
-`fs_diff`; every other `bad-request` stays 400. The diff runs git from a fixed
+`fs_diff` and, for a request that named a `base`, on the unknown-field message for
+`base`; every other `bad-request` stays 400. The diff runs git from a fixed
 argv with a cleared environment, one 10 s deadline for the whole request and a
 256 KiB cap; a `filter.<name>.clean` command in the repository's own
-`.git/config` still runs, which git cannot disable.
+`.git/config` still runs, which git cannot disable. `GET /api/terms/{id}/changes`
+(runner op `fs_changes`) lists the changed files of the launch directory under the
+same gate, git rules, deadline and deny list, and names no denied file: it only counts
+them. The `base` of both is one of two words (`head`, `branch`), never a revision from
+the request.
 
 *KBT2 addendum (2026-12-04): one navigation gate, one more read.* The Web Share
 Target POST for files the kb cannot index (`POST /capture`, handed to

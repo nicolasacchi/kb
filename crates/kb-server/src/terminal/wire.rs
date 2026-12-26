@@ -484,6 +484,20 @@ pub enum RunnerRequest {
         id: String,
         /// File, relative to the launch cwd or absolute under it.
         path: String,
+        /// What the file is compared with; omitted when the caller named
+        /// none, so that request is byte-identical to the older one. An older
+        /// runner answers `bad-request` (unknown field `base`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base: Option<ChangesBase>,
+    },
+    /// Every changed file of the launch working directory, without its text;
+    /// the runner answers [`TermChangesAnswer`]. An older runner answers
+    /// `bad-request` (unknown variant `fs_changes`).
+    FsChanges {
+        /// Session id.
+        id: String,
+        /// What the folder is compared with.
+        base: ChangesBase,
     },
     /// Regular files written in the launch working directory since the
     /// session started (FILERECENT); the runner answers
@@ -777,6 +791,59 @@ pub struct TermDiffAnswer {
     #[serde(default)]
     pub bytes: u64,
     #[serde(default)]
+    pub truncated: bool,
+}
+
+/// What a terminal's folder is compared with: mirrors `kb-term`'s `FsBase`,
+/// and is the `?base=` of the two routes that take one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ChangesBase {
+    /// The last commit.
+    Head,
+    /// Where the branch left the default branch.
+    Branch,
+}
+
+// One entry of `GET /api/terms/{id}/changes`: a changed file, or (with
+// `count`) a new folder with more files than are listed one by one. Mirrors
+// `kb-term`'s `FsChangedFile`; `status` is kept as the runner's own word.
+// (Plain comments: ts-rs would copy doc comments into the generated TS file.)
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TermChangedFile {
+    pub path: String,
+    #[cfg_attr(
+        feature = "ts-export",
+        ts(type = "\"added\" | \"modified\" | \"deleted\" | \"untracked\"")
+    )]
+    pub status: String,
+    pub added: Option<u32>,
+    pub removed: Option<u32>,
+    pub binary: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub count: Option<u32>,
+    pub stamp: String,
+}
+
+// The answer of `GET /api/terms/{id}/changes`: the runner's `fs_changes` data
+// (`kb-term`'s `FsChangesData`). The relay itself adds one state,
+// `runner-too-old`. `unnamed` counts the changed files that are never named.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TermChangesAnswer {
+    #[cfg_attr(
+        feature = "ts-export",
+        ts(
+            type = "\"listed\" | \"not-a-repo\" | \"no-git\" | \"no-base\" | \"on-base\" | \"runner-too-old\""
+        )
+    )]
+    pub state: String,
+    pub base_label: Option<String>,
+    pub files: Vec<TermChangedFile>,
+    pub more: u32,
+    pub unnamed: u32,
     pub truncated: bool,
 }
 
@@ -1148,6 +1215,14 @@ mod tests {
                 include_str!("../../../kb-term/tests/golden/req_fs_diff.json"),
             ),
             (
+                "req_fs_diff_base",
+                include_str!("../../../kb-term/tests/golden/req_fs_diff_base.json"),
+            ),
+            (
+                "req_fs_changes",
+                include_str!("../../../kb-term/tests/golden/req_fs_changes.json"),
+            ),
+            (
                 "req_fs_recent",
                 include_str!("../../../kb-term/tests/golden/req_fs_recent.json"),
             ),
@@ -1299,6 +1374,20 @@ mod tests {
         // Additive-reader rule: a newer runner may add a field.
         let more = golden.replacen('{', "{\"future\":1,", 1);
         assert!(serde_json::from_str::<TermDiffAnswer>(&more).is_ok());
+    }
+
+    #[test]
+    fn fs_changes_data_matches_the_runner_golden() {
+        let golden = include_str!("../../../kb-term/tests/golden/fs_changes_data.json").trim_end();
+        let data: TermChangesAnswer = serde_json::from_str(golden).expect("changes golden");
+        assert_eq!(serde_json::to_string(&data).unwrap(), golden);
+        assert_eq!(data.files.len(), 3);
+        // Additive-reader rule: a newer runner may add a field or a state.
+        let more = golden
+            .replacen('{', "{\"future\":1,", 1)
+            .replacen("\"listed\"", "\"later\"", 1);
+        let data: TermChangesAnswer = serde_json::from_str(&more).unwrap();
+        assert_eq!(data.state, "later");
     }
 
     #[test]

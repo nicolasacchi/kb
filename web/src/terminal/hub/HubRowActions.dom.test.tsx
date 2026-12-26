@@ -723,6 +723,20 @@ describe("Open beside", () => {
   });
 });
 
+describe("Review changes", () => {
+  it("opens the terminal with its changes over it; a row without a folder has no such item", () => {
+    mount(rowOf(term("a1")));
+    openMenu();
+    fireEvent.click(screen.getByTestId("hub-act-review"));
+    expect(screen.getByTestId("where").textContent).toBe("/terminals/a1");
+    expect(screen.getByTestId("where-search").textContent).toBe("?changes=a1");
+    cleanup();
+    mount(rowOf(term("a2", { cwd: "" })));
+    openMenu();
+    expect(screen.queryByTestId("hub-act-review")).toBeNull();
+  });
+});
+
 describe("the menu", () => {
   it("is a menu button; items are menuitems; Esc closes it and returns focus to the button", async () => {
     mount(rowOf(term("a1")));

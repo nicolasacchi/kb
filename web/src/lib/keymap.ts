@@ -271,6 +271,11 @@ export const REGISTRY: readonly Binding[] = [
   { keys: "Shift+F6", scope: "terminals", group: "Terminals", label: "Go to the other terminal, with two on the page", actionId: "terminals.otherPane", when: "terminal/split/useOtherPaneKey.ts, /terminals/:id?beside=, also with the terminal focused; the program gets the key while one terminal is open" },
   { keys: "← / →", scope: "terminals", group: "Terminals", label: "Compare answers: previous / next terminal", actionId: "terminals.compareStep", when: "terminal/compare/ComparePage.tsx, /terminals/_compare, never while the pane or a text field has focus" },
   { keys: "Escape", scope: "terminals", group: "Terminals", label: "Compare answers: go back", actionId: "terminals.compareBack", when: "terminal/compare/ComparePage.tsx, /terminals/_compare, never while the pane or a text field has focus" },
+  { keys: "n / p", scope: "terminals", group: "Terminals", label: "Review changes: next / previous file", actionId: "terminals.reviewFile", when: "terminal/changesview/ChangesView.tsx, ?changes=, never while the pane or a text field has focus" },
+  { keys: "j / k", scope: "terminals", group: "Terminals", label: "Review changes: next / previous change", actionId: "terminals.reviewChange", when: "terminal/changesview/ChangesView.tsx, ?changes=, never while the pane or a text field has focus" },
+  { keys: "c", scope: "terminals", group: "Terminals", label: "Review changes: comment on the line, or on the file", actionId: "terminals.reviewComment", when: "terminal/changesview/ChangesView.tsx, ?changes=, never while the pane or a text field has focus" },
+  { keys: "x", scope: "terminals", group: "Terminals", label: "Review changes: mark the file as seen", actionId: "terminals.reviewSeen", when: "terminal/changesview/ChangesView.tsx, ?changes=, never while the pane or a text field has focus" },
+  { keys: "Escape", scope: "terminals", group: "Terminals", label: "Review changes: close what is on top", actionId: "terminals.reviewClose", when: "terminal/changesview/ChangesView.tsx, ?changes=, never while the pane or a text field has focus" },
 
   // Marks (W2.6b) — cross-kb bookmarks (`lib/marks.ts`, global — not
   // per-kb: a mark is meant to jump across corpora). `m` then a–z sets a

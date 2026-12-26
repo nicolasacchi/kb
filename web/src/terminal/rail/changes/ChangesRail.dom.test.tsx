@@ -136,6 +136,22 @@ afterEach(() => {
 });
 
 describe("ChangesRail", () => {
+  it("Review all opens the review of this terminal, also before a session is linked, and only where a page can show it", () => {
+    const openReview = vi.fn<(id: string) => void>();
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <TermRailContext.Provider value={{ termId: "t1", harness: "claude", openReview }}>
+          <ChangesRail />
+        </TermRailContext.Provider>
+      </QueryClientProvider>,
+    );
+    fireEvent.click(screen.getByTestId("changes-review-all"));
+    expect(openReview.mock.calls).toEqual([["t1"]]);
+    cleanup();
+    mount(undefined);
+    expect(screen.queryByTestId("changes-review-all")).toBeNull();
+  });
+
   it("groups files by directory, marks subagent edits, hides reads behind a toggle", async () => {
     mount(SID);
     const dirs = await screen.findAllByTestId("changes-dir");
@@ -362,6 +378,10 @@ describe("ChangesRail", () => {
       expect(open.refetchInterval).toBeUndefined();
       expect(fileDiffOptions("t1", "src/a.ts", false).enabled).toBe(false);
       expect(fileDiffOptions("", "src/a.ts", true).enabled).toBe(false);
+      // From a list, a file that was written again is another entry, and the text of one never gets old.
+      const of = (stamp: string) => fileDiffOptions("t1", "src/a.ts", true, { base: "head", stamp });
+      expect(of("1").queryKey).not.toEqual(of("2").queryKey);
+      expect(of("1").staleTime).toBe(Infinity);
     });
 
     it("no terminal: a designed card and no request", async () => {

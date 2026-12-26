@@ -1,0 +1,536 @@
+/* Review changes, over the whole window. Tokens only. The lines of a diff are painted by changesRail.css; here they
+ * get a number to press and wrap instead of scrolling sideways. */
+
+.kb-chgv {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-modal);
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  min-width: 0;
+  padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+  background: var(--bg);
+  color: var(--ink);
+  font-size: var(--fs-sm);
+}
+.kb-chgv:focus {
+  outline: none;
+}
+.kb-chgv__bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  flex: none;
+  gap: var(--pad-1) var(--pad-2);
+  padding: var(--pad-1) var(--pad-3);
+  border-bottom: 1px solid var(--rule);
+  background: var(--bg-panel);
+}
+.kb-chgv__title {
+  margin: 0;
+  color: var(--ink-strong);
+  font-family: inherit;
+  font-size: var(--fs-md);
+  font-weight: 600;
+}
+.kb-chgv__title:focus {
+  outline: none;
+}
+.kb-chgv__name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kb-chgv__bases {
+  display: flex;
+  gap: var(--pad-1);
+}
+.kb-chgv__since,
+.kb-chgv__quiet,
+.kb-chgv__hint,
+.kb-chgv__keys {
+  color: var(--ink-mute);
+}
+.kb-chgv__baracts {
+  display: flex;
+  align-items: center;
+  gap: var(--pad-1);
+  margin-left: auto;
+}
+
+.kb-chgv__btn {
+  flex: none;
+  min-height: 28px;
+  padding: 0 var(--pad-2);
+  border: 1px solid var(--rule-hi);
+  border-radius: var(--radius-sm);
+  background: var(--bg-card);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: var(--fs-sm);
+  cursor: pointer;
+}
+.kb-chgv__btn:hover:not(:disabled, [aria-disabled="true"]) {
+  border-color: var(--accent);
+}
+/* Pressed is a tint and a line: a tint alone is too close to the button at rest. */
+.kb-chgv__btn[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--accent-bg);
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+.kb-chgv__btn--main {
+  border-color: var(--accent-fill);
+  background: var(--accent-fill);
+  color: var(--accent-fill-fg);
+}
+.kb-chgv__btn:disabled,
+.kb-chgv__btn[aria-disabled="true"] {
+  border-color: var(--rule);
+  background: transparent;
+  color: var(--ink-mute);
+  cursor: default;
+}
+.kb-chgv :is(.kb-chgv__btn, .kb-chgv__row, .kb-chgv__fold, .kb-chgv__field, .kb-chgdiff__no, summary, input):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.kb-chgv__notices {
+  flex: none;
+}
+.kb-chgv__notice {
+  margin: 0;
+  padding: var(--pad-1) var(--pad-3);
+  border-bottom: 1px solid var(--rule);
+  background: var(--accent-bg);
+}
+
+.kb-chgv__main {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  container: kb-chgv-main / inline-size;
+}
+.kb-chgv__side {
+  flex: 0 0 280px;
+  min-width: 0;
+  padding: var(--pad-2);
+  overflow-y: auto;
+  border-right: 1px solid var(--rule);
+  background: var(--bg-panel);
+}
+.kb-chgv__scroll {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.kb-chgv__panel {
+  display: flex;
+  flex-direction: column;
+  flex: 0 0 360px;
+  box-sizing: border-box;
+  gap: var(--pad-2);
+  min-width: 0;
+  padding: var(--pad-2) var(--pad-3);
+  overflow-y: auto;
+  border-left: 1px solid var(--rule);
+  background: var(--bg-panel);
+}
+
+/* -- the list of files --------------------------------------------------------------------------------------- */
+.kb-chgv__listdir {
+  margin: var(--pad-2) 0 0;
+  padding: 0 var(--pad-1);
+  overflow: hidden;
+  color: var(--ink-mute);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kb-chgv__row {
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  gap: var(--pad-1);
+  width: 100%;
+  min-height: 28px;
+  padding: 0 var(--pad-1);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink);
+  font-family: inherit;
+  font-size: var(--fs-sm);
+  text-align: start;
+  cursor: pointer;
+}
+.kb-chgv__row:hover {
+  background: var(--bg-card-hi);
+}
+.kb-chgv__row[aria-current] {
+  background: var(--accent-bg);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+.kb-chgv__row[data-seen] .kb-chgv__rowname {
+  color: var(--ink-mute);
+}
+.kb-chgv__tick {
+  flex: none;
+  width: 14px;
+  color: var(--ok);
+}
+.kb-chgv__rowname {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.kb-chgv__n {
+  flex: none;
+  padding: 0 var(--pad-1);
+  border: 1px solid var(--accent-bor);
+  border-radius: var(--radius-pill);
+  font-size: var(--fs-xs);
+}
+.kb-chgv__status,
+.kb-chgv__counts {
+  flex: none;
+  color: var(--ink-mute);
+  font-size: var(--fs-xs);
+}
+.kb-chgv__counts {
+  font-family: var(--font-mono);
+}
+.kb-chgv__plus {
+  color: var(--ok);
+}
+.kb-chgv__minus,
+.kb-chgv__status[data-status="deleted"] {
+  color: var(--err);
+}
+.kb-chgv__keys,
+.kb-chgv__quiet,
+.kb-chgv__said,
+.kb-chgv__warn {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.kb-chgv__keys {
+  padding: var(--pad-2) var(--pad-1);
+  font-size: var(--fs-xs);
+}
+.kb-chgv__warn,
+.kb-chgv__lost {
+  color: var(--warn);
+}
+.kb-chgv__said:empty {
+  display: none;
+}
+
+/* -- one file ------------------------------------------------------------------------------------------------- */
+.kb-chgv__file {
+  border-bottom: 1px solid var(--rule);
+}
+.kb-chgv__file > .kb-chgv__quiet,
+.kb-chgv__file > .kb-chgv__title {
+  padding: var(--pad-2) var(--pad-3);
+}
+.kb-chgv__filehead {
+  position: sticky;
+  top: 0;
+  z-index: var(--z-bar);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--pad-2);
+  padding: var(--pad-1) var(--pad-3) var(--pad-1) var(--pad-1);
+  border-bottom: 1px solid var(--rule);
+  background: var(--bg-panel);
+}
+.kb-chgv__fold {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink-mute);
+  cursor: pointer;
+}
+.kb-chgv__chev--open {
+  transform: rotate(90deg);
+}
+.kb-chgv__path {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+  font-weight: 400;
+}
+.kb-chgv__path:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.kb-chgv__dir {
+  color: var(--ink-mute);
+}
+.kb-chgv__base {
+  color: var(--ink-strong);
+  font-weight: 600;
+}
+.kb-chgv__fileacts {
+  display: flex;
+  align-items: center;
+  gap: var(--pad-2);
+  margin-left: auto;
+}
+.kb-chgv__seen {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--pad-1);
+  min-height: 28px;
+  cursor: pointer;
+}
+.kb-chgv__seen input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.kb-chgv__lines {
+  min-width: 0;
+}
+/* While lines are marked the mouse selects no text. */
+.kb-chgv__lines[data-marking] {
+  user-select: none;
+}
+.kb-chgdiff__line--num {
+  display: flex;
+  padding: 0;
+}
+.kb-chgdiff__no {
+  flex: none;
+  box-sizing: border-box;
+  width: 48px;
+  margin: 0;
+  padding: 0 var(--pad-2) 0 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink-mute);
+  font: inherit;
+  text-align: end;
+  user-select: none;
+}
+button.kb-chgdiff__no {
+  cursor: pointer;
+}
+button.kb-chgdiff__no:hover {
+  background: var(--accent-bg);
+  color: var(--ink);
+}
+.kb-chgdiff__text {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.kb-chgdiff__line--num[data-picked] {
+  background: var(--accent-bg);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+/* -- a comment ------------------------------------------------------------------------------------------------ */
+.kb-chgv__comment {
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  gap: var(--pad-1);
+  max-width: 720px;
+  margin: var(--pad-1) var(--pad-3) var(--pad-2) 48px;
+  padding: var(--pad-2);
+  border: 1px solid var(--accent-bor);
+  border-radius: var(--radius-md);
+  background: var(--bg-card);
+  font-family: var(--font-sans);
+  font-size: var(--fs-sm);
+}
+.kb-chgv__where {
+  margin: 0;
+  color: var(--ink-mute);
+  font-size: var(--fs-xs);
+}
+.kb-chgv__text {
+  margin: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.kb-chgv__quote {
+  max-height: 12em;
+  margin: 0;
+  padding: var(--pad-1) var(--pad-2);
+  overflow: auto;
+  border-left: 2px solid var(--rule-hi);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.kb-chgv__field {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 64px;
+  max-height: 40vh;
+  field-sizing: content;
+  padding: var(--pad-1) var(--pad-2);
+  border: 1px solid var(--rule-hi);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: var(--fs-md);
+  resize: vertical;
+}
+.kb-chgv__message {
+  flex: none;
+  min-height: 160px;
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+}
+.kb-chgv__acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--pad-1) var(--pad-2);
+}
+.kb-chgv__hint {
+  margin: 0;
+  font-size: var(--fs-xs);
+}
+
+/* -- what is sent --------------------------------------------------------------------------------------------- */
+.kb-chgv__panelhead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--pad-2);
+}
+.kb-chgv__sentlist {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-2);
+  margin: var(--pad-1) 0 0;
+  padding: 0;
+  list-style: none;
+}
+.kb-chgv__sent {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-1);
+  padding-top: var(--pad-1);
+  border-top: 1px solid var(--rule);
+}
+
+/* -- less room ------------------------------------------------------------------------------------------------ */
+@container kb-chgv-main (max-width: 1080px) {
+  .kb-chgv__side {
+    flex-basis: 220px;
+  }
+  /* Over the files: they keep their width, and what was read stays where it is. */
+  .kb-chgv__panel {
+    position: absolute;
+    inset: 0 0 0 auto;
+    z-index: var(--z-popover);
+    width: min(100%, 420px);
+    box-shadow: var(--shadow-lift);
+  }
+}
+@container kb-chgv-main (max-width: 640px) {
+  .kb-chgv__panel {
+    width: 100%;
+    border-left: 0;
+  }
+  .kb-chgv__comment {
+    margin-right: var(--pad-1);
+    margin-left: var(--pad-1);
+  }
+}
+.kb-chgv--phone .kb-chgv__bar {
+  padding: var(--pad-1) var(--pad-2);
+}
+.kb-chgv--phone .kb-chgv__name {
+  flex: 1 1 40%;
+}
+.kb-chgv--phone .kb-chgv__baracts,
+.kb-chgv--phone .kb-chgv__bases {
+  flex: 1 1 100%;
+  margin-left: 0;
+}
+.kb-chgv--phone .kb-chgv__bases > .kb-chgv__btn {
+  flex: 1 1 0;
+}
+.kb-chgv--phone .kb-chgv__baracts > .kb-chgv__icon:last-child {
+  margin-left: auto;
+}
+
+@media (pointer: coarse), (max-width: 860px) {
+  .kb-chgv__btn,
+  .kb-chgv__row,
+  .kb-chgv__seen {
+    min-height: var(--touch-min);
+  }
+  .kb-chgv__fold,
+  .kb-chgv__icon {
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+  }
+  .kb-chgv summary {
+    min-height: var(--touch-min);
+    line-height: var(--touch-min);
+  }
+  /* As wide as a finger. Its height is a compromise: lines of 44 px would show a third of the change. */
+  .kb-chgdiff__no {
+    width: var(--touch-min);
+  }
+  .kb-chgv__lines {
+    line-height: 28px;
+  }
+  .kb-chgv__lines .kb-chgdiff__line {
+    min-height: 28px;
+    line-height: 28px;
+  }
+  .kb-chgv__comment {
+    line-height: normal;
+  }
+  /* iOS zooms the page when a smaller field takes the focus. */
+  .kb-chgv__field {
+    font-size: var(--fs-input);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .kb-chgv__chev {
+    transition: transform var(--dur-fast) var(--ease);
+  }
+}
+@media (forced-colors: active) {
+  .kb-chgv__btn[aria-pressed="true"],
+  .kb-chgdiff__line--num[data-picked] {
+    border: 2px solid Highlight;
+  }
+  .kb-chgv__row[aria-current] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}

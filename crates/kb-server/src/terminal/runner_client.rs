@@ -123,9 +123,11 @@ fn op_budget(req: &RunnerRequest, base: Duration) -> Duration {
         // FXLS — a chunk read: the runner opens, reads up to 8 MiB and
         // writes it back; a listing walks at most a few thousand entries.
         RunnerRequest::FsGet { .. } | RunnerRequest::FsLs { .. } => Duration::from_secs(30),
-        // CHGDIFF — the runner's own git deadline is 10 s. FILERECENT — a
-        // bounded depth-3 walk.
-        RunnerRequest::FsDiff { .. } | RunnerRequest::FsRecent { .. } => Duration::from_secs(30),
+        // CHGDIFF — the runner's own git deadline is 10 s, for the list as for
+        // one diff. FILERECENT — a bounded depth-3 walk.
+        RunnerRequest::FsDiff { .. }
+        | RunnerRequest::FsChanges { .. }
+        | RunnerRequest::FsRecent { .. } => Duration::from_secs(30),
         // TAILCORE — up to a 16 MiB window read from a spinning disk.
         RunnerRequest::FsTail { .. } => Duration::from_secs(30),
         // DISPREBIND — one `list` walk plus a small file read per terminal.
@@ -1025,8 +1027,14 @@ mod tests {
         let diff = RunnerRequest::FsDiff {
             id: "abcd1234".to_string(),
             path: "a.txt".to_string(),
+            base: None,
         };
         assert_eq!(op_budget(&diff, base), Duration::from_secs(30));
+        let changes = RunnerRequest::FsChanges {
+            id: "abcd1234".to_string(),
+            base: super::super::wire::ChangesBase::Head,
+        };
+        assert_eq!(op_budget(&changes, base), Duration::from_secs(30));
         let recent = RunnerRequest::FsRecent {
             id: "abcd1234".to_string(),
         };

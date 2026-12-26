@@ -329,6 +329,7 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | POST | `/api/terms/search` | `terminal::search::search` |
 | POST | `/api/terms/search/past` | `terminal::search_past::search` |
 | PATCH | `/api/terms/{id}` | `routes::terms::set_meta` |
+| GET | `/api/terms/{id}/changes` | `terminal::files_diff::changes` |
 | GET | `/api/terms/{id}/conversation/tail` | `terminal::conv_tail::tail` |
 | GET | `/api/terms/{id}/diff` | `terminal::files_diff::diff` |
 | POST | `/api/terms/{id}/enter` | `routes::terms::enter` |

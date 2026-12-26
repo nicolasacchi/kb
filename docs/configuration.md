@@ -500,7 +500,8 @@ end in `.pub` and sits below a `.ssh` directory component, or anything below an
 denied: the rule fails closed. This covers the launch directory too, and
 the per-file diff (`GET /api/terms/{id}/diff`), since a diff body is file
 content. A denied read is a typed `denied` refusal (403); listings omit such
-entries and count them in `skipped`; a denied path that does not exist is
+entries and count them in `skipped` (the list of changed files,
+`GET /api/terms/{id}/changes`, in `unnamed`); a denied path that does not exist is
 still `denied` (no existence oracle). Keep from the launch directory goes
 through the same check, so those files cannot be copied into the files corpus.
 

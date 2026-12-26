@@ -544,6 +544,8 @@ fn operator_router(state: Arc<KbHandles>) -> Router {
         // kbt2 CHGDIFF — the working-tree diff of one file against HEAD
         // (terminal tier; `gate_read` runs in the handler).
         .route("/terms/{id}/diff", get(terminal::files_diff::diff))
+        // The changed files those diffs belong to (same gate).
+        .route("/terms/{id}/changes", get(terminal::files_diff::changes))
         // EXEC — run one command line on the terminal's host (terminal
         // tier; `gate` runs in the handler, then `[terminal] exec`).
         .route("/terms/{id}/exec", post(terminal::exec::exec))

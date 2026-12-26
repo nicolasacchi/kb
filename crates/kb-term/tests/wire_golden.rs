@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use kb_term::wire::{
     decode_binary, decode_text_frame, encode_binary, encode_envelope, is_valid_sha256_hex,
     is_valid_term_id, parse_s2c_body, s2c_body, ClientFrame, ControlMessage, EnvelopeDecoder,
-    ExecData, ExecShell, ExecState, ExistsData, FileData, FsDiffData, FsGetData, FsLsData,
-    FsRecentData, FsTailData, Harness, MetaData, Profile, Request, Response, ResumeInfo,
+    ExecData, ExecShell, ExecState, ExistsData, FileData, FsChangesData, FsDiffData, FsGetData,
+    FsLsData, FsRecentData, FsTailData, Harness, MetaData, Profile, Request, Response, ResumeInfo,
     SearchData, SearchHit, SearchTerm, ServerFrame, SessionInfo, TermMeta, TermSessionEntry,
     TextFrame, UploadData, UsageLimitsData, WireError, MAX_ENVELOPE_LEN,
 };
@@ -94,6 +94,8 @@ fn request_goldens() -> Vec<&'static str> {
         "req_fs_ls.json",
         "req_fs_get.json",
         "req_fs_diff.json",
+        "req_fs_diff_base.json",
+        "req_fs_changes.json",
         "req_fs_recent.json",
         "req_term_sessions.json",
         "req_usage_limits.json",
@@ -457,6 +459,7 @@ fn golden_files_are_complete() {
             "fs_ls_data.json",
             "fs_get_data.json",
             "fs_diff_data.json",
+            "fs_changes_data.json",
             "fs_recent_data.json",
             "term_sessions_data.json",
             "usage_limits_data.json",
@@ -714,6 +717,28 @@ fn usage_limits_data_matches_golden() {
         serde_json::from_slice(&bytes).expect("deserialize usage_limits_data.json");
     let out = serde_json::to_vec(&data).expect("serialize usage_limits_data.json");
     assert_eq!(out, bytes, "usage_limits_data golden");
+}
+
+#[test]
+fn fs_changes_data_matches_golden() {
+    let bytes = read_golden("fs_changes_data.json");
+    let data: FsChangesData =
+        serde_json::from_slice(&bytes).expect("deserialize fs_changes_data.json");
+    let out = serde_json::to_vec(&data).expect("serialize fs_changes_data.json");
+    assert_eq!(out, bytes, "fs_changes_data golden");
+}
+
+#[test]
+fn a_base_is_one_of_two_words_and_optional_only_for_a_diff() {
+    for bad in [
+        r#"{"op":"fs_changes","id":"abcd1234"}"#,
+        r#"{"op":"fs_changes","id":"abcd1234","base":"HEAD~3"}"#,
+        r#"{"op":"fs_changes","id":"abcd1234","base":"head","path":"a"}"#,
+        r#"{"op":"fs_diff","id":"abcd1234","path":"a","base":"main"}"#,
+    ] {
+        let r: Result<Request, _> = serde_json::from_str(bad);
+        assert!(r.is_err(), "must be rejected: {bad}");
+    }
 }
 
 #[test]

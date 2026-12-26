@@ -1,7 +1,7 @@
 // HUBACT — the per-row actions of the Terminals hub: a direct Pin toggle, the
 // End / Remove button (Remove for a pane reported dead or a stale row, which is
 // removed reap-only so one that answers is never ended; a live row reads End), and an "Actions" menu with
-// Restart (ended rows), Open beside, Duplicate, Rename and Copy attach command.
+// Restart (ended rows), Review changes, Open beside, Duplicate, Rename and Copy attach command.
 // Open beside puts this terminal on one page with the one this tab looked at
 // last (`split/`), and is disabled while there is none. Labels and pins are
 // saved on the runner and show on every device; for a runner that cannot keep
@@ -10,17 +10,18 @@
 // `hub-row-actions`, that the page places through `className`; nothing here
 // assumes a position. At the phone width (the same
 // 860 px breakpoint the hub's phone CSS uses) the row shows ONE 44 px More
-// button that opens a bottom sheet (PHUIHUB): Pin, Rename, Duplicate, Restart,
-// Copy attach command and End/Remove, an icon on each, through the same handlers
+// button that opens a bottom sheet (PHUIHUB): Review changes, Pin, Rename, Duplicate,
+// Restart, Copy attach command and End/Remove, an icon on each, through the same handlers
 // and testids, so the row link keeps the width the title needs.
 // Every row has the same three controls, so each one's accessible name carries
 // the terminal's title ("End <title>"); the visible word stays first in it. The
 // pin is ONE toggle with one name: its state is `aria-pressed`, never the label.
 
 import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactElement } from "react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { Icon } from "@kb/ui/icons";
 import { useIsMobile } from "../../hooks/useIsMobile";
+import { openChanges } from "../changesview/changesUrl";
 import { prepareTerminal } from "../enginePool";
 import { focusOnOpen, pressOf, type Press } from "../focusIntent";
 import { besideAnchor, openBeside } from "../split/splitPage";
@@ -69,6 +70,7 @@ export function HubRowActions({
   // BPH-S3: Resume (paused and killed rows), Keep running and Pause to free memory (live rows).
   const pauseCtl = usePauseActions();
   const navigate = useNavigate();
+  const location = useLocation();
   const term = row.term;
   const kind = endedKind(term);
   const resumable = canResume(term);
@@ -87,6 +89,7 @@ export function HubRowActions({
   const doPause = (): Promise<void> =>
     pauseCtl.pause(term, row.live ?? undefined);
   const openConversation = (): void => void navigate(`/sessions/${encodeURIComponent(convSid ?? "")}`);
+  const doReview = (): void => openChanges(navigate, location, term.id);
   const showConversation = kind !== null && kind !== "ended" && convSid !== null;
   // A resumable row restarts through Resume, not through the old Restart.
   const showRestart = ended && !resumable;
@@ -292,6 +295,18 @@ export function HubRowActions({
                   <span>{pauseCopy.openConversation}</span>
                 </button>
               ) : null}
+              {acts.review ? (
+                <button
+                  type="button"
+                  className="kb-hubsheet__item"
+                  data-testid="hub-act-review"
+                  // After the sheet is gone: its focus restore must not take the keyboard from the view.
+                  onClick={() => dismiss(doReview)}
+                >
+                  <Icon.Branch aria-hidden="true" />
+                  <span>Review changes</span>
+                </button>
+              ) : null}
               {!ended ? (
                 <button
                   type="button"
@@ -464,6 +479,17 @@ export function HubRowActions({
               onClick={pick(openConversation)}
             >
               {pauseCopy.openConversation}
+            </button>
+          ) : null}
+          {acts.review ? (
+            <button
+              type="button"
+              role="menuitem"
+              className="kb-hubact__item"
+              data-testid="hub-act-review"
+              onClick={pick(doReview, false)}
+            >
+              Review changes
             </button>
           ) : null}
           {!ended ? (

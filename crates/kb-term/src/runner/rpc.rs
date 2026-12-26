@@ -22,6 +22,7 @@
 
 use serde_json::{json, Value};
 
+use crate::runner::changes;
 use crate::runner::diff;
 use crate::runner::discovery;
 use crate::runner::enter::QuietSource;
@@ -645,10 +646,17 @@ async fn dispatch_inner<S: Supervisor>(
         // CHGDIFF: a read-only per-file diff against HEAD. Expected states
         // (not a repo, untracked, binary, ...) are `ok` replies; only a
         // refusal (outside the cwd, not a regular file) is an error.
-        Request::FsDiff { id, path } => {
+        Request::FsDiff { id, path, base } => {
             let (root_dir, _) = fs_root(runner, id, "cwd", &[]).await?;
-            let path = path.clone();
-            let data = blocking(move || diff::fs_diff(&root_dir, &path)).await?;
+            let (path, base) = (path.clone(), *base);
+            let data = blocking(move || diff::fs_diff(&root_dir, &path, base)).await?;
+            Ok(serde_json::to_value(&data).map_err(|e| RunnerError::Internal(e.to_string()))?)
+        }
+        // The list those diffs belong to, under the same rules.
+        Request::FsChanges { id, base } => {
+            let (root_dir, _) = fs_root(runner, id, "cwd", &[]).await?;
+            let base = *base;
+            let data = blocking(move || changes::fs_changes(&root_dir, base)).await?;
             Ok(serde_json::to_value(&data).map_err(|e| RunnerError::Internal(e.to_string()))?)
         }
         // FILERECENT: files written in the launch cwd since the session
@@ -910,6 +918,7 @@ mod parse_tests {
         );
         // And this runner knows the op it ships.
         assert!(parse_request(br#"{"op":"fs_diff","id":"abcd1234","path":"a"}"#).is_ok());
+        assert!(parse_request(br#"{"op":"fs_changes","id":"abcd1234","base":"head"}"#).is_ok());
         assert!(parse_request(br#"{"op":"fs_recent","id":"abcd1234"}"#).is_ok());
         assert!(parse_request(br#"{"op":"term_sessions"}"#).is_ok());
         assert!(parse_request(br#"{"op":"set_meta","id":"abcd1234","pinned":true}"#).is_ok());

@@ -45,6 +45,39 @@ export function classifyDiff(text: string): DiffRowModel[] {
   return out;
 }
 
+/** A line with its numbers: in the text it is compared with, and in the file as it is now. */
+export interface NumberedRow extends DiffRowModel {
+  oldNo: number | null;
+  newNo: number | null;
+}
+
+const HUNK = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/;
+
+/** Number the lines of the hunks. Headers, notes and a hunk that says no numbers have none. */
+export function numberRows(rows: readonly DiffRowModel[]): NumberedRow[] {
+  let oldNo: number | null = null;
+  let newNo: number | null = null;
+  return rows.map((r) => {
+    const none = { ...r, oldNo: null, newNo: null };
+    if (r.kind === "hunk") {
+      const m = HUNK.exec(r.text);
+      oldNo = m === null ? null : Number(m[1]);
+      newNo = m === null ? null : Number(m[2]);
+      return none;
+    }
+    if (r.kind === "meta" || oldNo === null || newNo === null) return none;
+    if (r.kind === "add") return { ...r, oldNo: null, newNo: newNo++ };
+    if (r.kind === "del") return { ...r, oldNo: oldNo++, newNo: null };
+    return { ...r, oldNo: oldNo++, newNo: newNo++ };
+  });
+}
+
+/** The lines below the file header, which only repeats the name. A diff with no hunk is its header (a mode, an empty file). */
+export function withoutHeader<T extends DiffRowModel>(rows: readonly T[]): readonly T[] {
+  const first = rows.findIndex((r) => r.kind === "hunk");
+  return first < 0 ? rows : rows.slice(first);
+}
+
 export interface DiffStats {
   added: number;
   removed: number;
@@ -101,6 +134,12 @@ export function stateWords(state: Exclude<DiffState, "diff">, bytes: number): St
       return { kind: "degraded", title: "git is not installed", reason: "The host runner could not find a git executable." };
     case "path-not-found":
       return { kind: "empty", title: "File not found", reason: "This path is neither tracked by git nor on disk any more." };
+    case "no-base":
+      return {
+        kind: "empty",
+        title: "Nothing to compare with",
+        reason: "This repository has no main branch that this one started from.",
+      };
     case "runner-too-old":
       return {
         kind: "degraded",

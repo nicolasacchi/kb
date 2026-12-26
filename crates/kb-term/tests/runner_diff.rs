@@ -17,7 +17,7 @@ use std::time::Instant;
 
 use kb_term::runner::diff::{fs_diff_in, DIFF_MAX_BYTES};
 use kb_term::runner::RunnerError;
-use kb_term::wire::{FsDiffData, FsDiffState};
+use kb_term::wire::{FsBase, FsDiffData, FsDiffState};
 
 fn real_path() -> OsString {
     std::env::var_os("PATH").expect("PATH")
@@ -70,7 +70,7 @@ fn repo() -> Repo {
 }
 
 fn diff(root: &Path, path: &str) -> Result<FsDiffData, RunnerError> {
-    fs_diff_in(root, path, &real_path())
+    fs_diff_in(root, path, None, &real_path())
 }
 
 fn code<T: std::fmt::Debug>(r: Result<T, RunnerError>) -> &'static str {
@@ -220,7 +220,7 @@ fn refusals_happen_before_git_is_spawned() {
         (".", "bad-request"),
     ];
     for (path, want) in cases {
-        let got = fs_diff_in(&r.root, path, &shim_path)
+        let got = fs_diff_in(&r.root, path, None, &shim_path)
             .expect_err(path)
             .code();
         assert_eq!(got, want, "path {path:?}");
@@ -228,7 +228,7 @@ fn refusals_happen_before_git_is_spawned() {
     assert!(!marker.exists(), "git must never be spawned for a refusal");
 
     // Control: a valid path DOES reach the shim, so the proof above is real.
-    let ok = fs_diff_in(&r.root, "a.txt", &shim_path);
+    let ok = fs_diff_in(&r.root, "a.txt", None, &shim_path);
     assert!(
         marker.exists(),
         "the shim must run for an allowed path: {ok:?}"
@@ -291,10 +291,10 @@ fn a_repo_config_naming_a_program_never_runs_it() {
 #[test]
 fn no_git_on_path_is_no_git() {
     let r = repo();
-    let d = fs_diff_in(&r.root, "a.txt", &OsString::new()).unwrap();
+    let d = fs_diff_in(&r.root, "a.txt", None, &OsString::new()).unwrap();
     assert_eq!(d.state, FsDiffState::NoGit);
     let empty = tempfile::tempdir().unwrap();
-    let d = fs_diff_in(&r.root, "a.txt", empty.path().as_os_str()).unwrap();
+    let d = fs_diff_in(&r.root, "a.txt", None, empty.path().as_os_str()).unwrap();
     assert_eq!(d.state, FsDiffState::NoGit);
 }
 
@@ -303,7 +303,7 @@ fn a_hung_git_is_killed_at_the_deadline() {
     let r = repo();
     let (_d, p) = shim("sleep 120");
     let t = Instant::now();
-    let err = fs_diff_in(&r.root, "a.txt", &p).expect_err("timeout");
+    let err = fs_diff_in(&r.root, "a.txt", None, &p).expect_err("timeout");
     assert_eq!(err.code(), "io");
     assert!(err.message().contains("timed out"), "{}", err.message());
     assert!(
@@ -345,7 +345,7 @@ fn hard_denied_files_are_never_diffed() {
     let marker = r.root.parent().unwrap().join("spawned-denied");
     let (_d, shim_path) = shim(&format!("echo spawned > {}\nexit 0", marker.display()));
     for path in [".env", "server.pem", ".env.local"] {
-        let got = fs_diff_in(&r.root, path, &shim_path)
+        let got = fs_diff_in(&r.root, path, None, &shim_path)
             .expect_err(path)
             .code();
         assert_eq!(got, "denied", "path {path:?}");
@@ -509,7 +509,7 @@ fn one_deadline_is_shared_by_every_git_invocation_of_a_request() {
     .unwrap();
     let (_d, p) = shim(&format!("sleep 6\nexec {} \"$@\"", real.trim()));
     let t = Instant::now();
-    let err = fs_diff_in(&r.root, "a.txt", &p).expect_err("the shared deadline");
+    let err = fs_diff_in(&r.root, "a.txt", None, &p).expect_err("the shared deadline");
     assert_eq!(err.code(), "io");
     assert!(err.message().contains("timed out"), "{}", err.message());
     assert!(
@@ -517,4 +517,105 @@ fn one_deadline_is_shared_by_every_git_invocation_of_a_request() {
         "bounded by one deadline, took {:?}",
         t.elapsed()
     );
+}
+
+fn diff_from(root: &Path, path: &str, base: FsBase) -> FsDiffData {
+    fs_diff_in(root, path, Some(base), &real_path()).expect("a state, not a refusal")
+}
+
+#[test]
+fn a_new_file_comes_with_its_whole_text_when_a_base_is_named() {
+    let r = repo();
+    std::fs::write(r.root.join("n w \"x\".txt"), "one\n-- second\n").unwrap();
+    std::fs::write(r.root.join("cut.txt"), "no end").unwrap();
+    std::fs::write(r.root.join("empty.txt"), "").unwrap();
+    std::fs::write(r.root.join("new.dat"), [1u8, 0, 2]).unwrap();
+    let d = diff_from(&r.root, "n w \"x\".txt", FsBase::Head);
+    assert_eq!(d.state, FsDiffState::Diff);
+    let text = d.diff.unwrap();
+    assert!(
+        text.ends_with("@@ -0,0 +1,2 @@\n+one\n+-- second\n"),
+        "{text}"
+    );
+    assert_eq!(d.bytes as usize, text.len());
+    let text = diff_from(&r.root, "cut.txt", FsBase::Head).diff.unwrap();
+    assert!(
+        text.ends_with("@@ -0,0 +1 @@\n+no end\n\\ No newline at end of file\n"),
+        "{text}"
+    );
+    let text = diff_from(&r.root, "empty.txt", FsBase::Head).diff.unwrap();
+    assert!(!text.contains("@@"), "nothing was added: {text}");
+    assert_eq!(
+        diff_from(&r.root, "new.dat", FsBase::Head).state,
+        FsDiffState::Binary
+    );
+    // Without a base the answer is what it always was.
+    assert_eq!(
+        diff(&r.root, "cut.txt").unwrap().state,
+        FsDiffState::Untracked
+    );
+    // A tracked file is git's own diff, with the base named or not.
+    std::fs::write(r.root.join("a.txt"), "one\nTWO\nthree\n").unwrap();
+    assert_eq!(
+        diff_from(&r.root, "a.txt", FsBase::Head),
+        diff(&r.root, "a.txt").unwrap()
+    );
+}
+
+#[test]
+fn a_new_file_over_the_cap_is_too_large_with_no_body() {
+    let r = repo();
+    std::fs::write(r.root.join("big.txt"), "x".repeat(DIFF_MAX_BYTES + 1)).unwrap();
+    // Under the cap on disk, over it as a diff: every line gets its sign.
+    std::fs::write(r.root.join("lines.txt"), "\n".repeat(DIFF_MAX_BYTES - 1)).unwrap();
+    for path in ["big.txt", "lines.txt"] {
+        let d = diff_from(&r.root, path, FsBase::Head);
+        assert_eq!(d.state, FsDiffState::TooLarge, "{path}");
+        assert!(d.diff.is_none() && d.truncated, "{path}");
+    }
+}
+
+#[test]
+fn the_branch_base_shows_what_is_committed_on_the_branch_too() {
+    let r = repo();
+    assert_eq!(
+        diff_from(&r.root, "a.txt", FsBase::Branch).state,
+        FsDiffState::Clean
+    );
+    git(&r.root, &["checkout", "-q", "-b", "work"]);
+    std::fs::write(r.root.join("a.txt"), "ONE\ntwo\nthree\n").unwrap();
+    git(&r.root, &["commit", "-q", "-am", "first"]);
+    std::fs::write(r.root.join("a.txt"), "ONE\ntwo\nTHREE\n").unwrap();
+    let branch = diff_from(&r.root, "a.txt", FsBase::Branch).diff.unwrap();
+    assert!(
+        branch.contains("+ONE\n") && branch.contains("+THREE\n"),
+        "{branch}"
+    );
+    let head = diff_from(&r.root, "a.txt", FsBase::Head).diff.unwrap();
+    assert!(
+        !head.contains("+ONE\n") && head.contains("+THREE\n"),
+        "{head}"
+    );
+    git(&r.root, &["branch", "-q", "-D", "main"]);
+    assert_eq!(
+        diff_from(&r.root, "a.txt", FsBase::Branch).state,
+        FsDiffState::NoBase
+    );
+}
+
+#[test]
+fn a_named_base_keeps_every_refusal() {
+    let r = repo();
+    std::fs::write(r.root.join(".env"), "SECRET=1\n").unwrap();
+    symlink(r.root.join("a.txt"), r.root.join("link")).unwrap();
+    for base in [FsBase::Head, FsBase::Branch] {
+        for (path, want) in [
+            (".env", "denied"),
+            ("link", "not-a-file"),
+            ("../x", "outside-root"),
+        ] {
+            let got = fs_diff_in(&r.root, path, Some(base), &real_path());
+            assert_eq!(code(got), want, "{path}");
+        }
+    }
 }

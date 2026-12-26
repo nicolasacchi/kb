@@ -21,6 +21,8 @@ export type RestartPlan = { ok: true; sid: string } | { ok: false; why: string; 
 export interface RowActions {
   restart: RestartPlan;
   duplicate: boolean;
+  /** Its folder is known and a holder is there to read it, so what changed in it can be reviewed. */
+  review: boolean;
   /** The row's action is called End: the terminal is live. */
   end: boolean;
   /** The row's action is called Remove: its pane died or its holder is gone (stale, reap-only). */
@@ -98,6 +100,7 @@ export function rowActions(row: HubRow): RowActions {
   return {
     restart: restartPlan(row),
     duplicate: isLaunchHarness(row.term.harness) && row.term.cwd !== null && validateCwd(row.term.cwd) === null,
+    review: openTermParam(row.term.id) !== null && !!row.term.cwd && row.term.ended === undefined,
     end: !over,
     remove: over,
     unanswering: row.term.stale && !row.term.pane_dead,

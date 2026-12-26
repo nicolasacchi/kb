@@ -36,9 +36,21 @@ import {
 import "./changesRail.css";
 
 function Wrap({ children }: { children: ReactElement }): ReactElement {
-  const { presumed } = useTermRail();
+  const { presumed, termId, openReview } = useTermRail();
   return (
     <div className="kb-chgrail" data-testid="changes-rail">
+      {/* It reads the folder, not the session, so it is there in every state of this tab. */}
+      {openReview === undefined ? null : (
+        <button
+          type="button"
+          className="kb-chgrail__btn"
+          data-testid="changes-review-all"
+          title="Look through every changed file in this terminal's folder, and comment on it"
+          onClick={() => openReview(termId)}
+        >
+          Review all
+        </button>
+      )}
       {presumed ? <PresumedCaption className="kb-chgrail__hint" /> : null}
       {children}
     </div>

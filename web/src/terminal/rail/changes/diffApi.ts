@@ -1,4 +1,5 @@
-// CHGDIFF — the Changes tab's per-file diff client: `GET /api/terms/{id}/diff?path=`.
+// CHGDIFF — the per-file diff client of the Changes tab and of Review changes:
+// `GET /api/terms/{id}/diff?path=`, with `&base=` when the caller names what to compare with.
 // Same-origin, the terminal intent header, no token. The answer is the typed
 // state of the runner's `fs_diff` (plus the relay's own `runner-too-old`).
 // Expected states are 200s; only a refusal or an outage is a DriveError.
@@ -6,6 +7,9 @@
 
 import { TERMINAL_INTENT_HEADER, TERMINAL_INTENT_VALUE } from "../../../api/terms";
 import { DriveError, driveError, url } from "../../phone/driveApi";
+
+/** What a terminal's folder is compared with: the last commit, or where its branch left the main one. */
+export type ChangesBase = "head" | "branch";
 
 export type DiffState =
   | "diff"
@@ -16,6 +20,7 @@ export type DiffState =
   | "not-a-repo"
   | "no-git"
   | "path-not-found"
+  | "no-base"
   | "runner-too-old";
 
 export interface FileDiff {
@@ -36,6 +41,7 @@ const STATES: readonly DiffState[] = [
   "not-a-repo",
   "no-git",
   "path-not-found",
+  "no-base",
   "runner-too-old",
 ];
 
@@ -54,12 +60,18 @@ export function parseFileDiff(raw: unknown): FileDiff {
   return out;
 }
 
-export async function fetchFileDiff(termId: string, path: string, signal?: AbortSignal): Promise<FileDiff> {
-  const res = await fetch(`${url(termId, "diff")}?path=${encodeURIComponent(path)}`, {
+/** A terminal's GET with the intent header; a refusal or an outage is a DriveError. */
+export async function getTerm(termId: string, op: string, signal?: AbortSignal): Promise<unknown> {
+  const res = await fetch(url(termId, op), {
     headers: { Accept: "application/json", [TERMINAL_INTENT_HEADER]: TERMINAL_INTENT_VALUE },
     cache: "no-store",
     signal,
   });
   if (!res.ok) throw await driveError(res);
-  return parseFileDiff(await res.json());
+  return res.json();
+}
+
+export async function fetchFileDiff(termId: string, path: string, signal?: AbortSignal, base?: ChangesBase): Promise<FileDiff> {
+  const query = `path=${encodeURIComponent(path)}${base === undefined ? "" : `&base=${base}`}`;
+  return parseFileDiff(await getTerm(termId, `diff?${query}`, signal));
 }

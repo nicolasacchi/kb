@@ -51,6 +51,7 @@ describe("DiffBody states", () => {
     ["not-a-repo", {}, "Not a git repository"],
     ["no-git", {}, "git is not installed"],
     ["path-not-found", {}, "File not found"],
+    ["no-base", {}, "Nothing to compare with"],
     ["runner-too-old", {}, "Update the host runner"],
   ];
   for (const [st, extra, title] of CASES) {

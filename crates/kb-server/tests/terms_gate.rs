@@ -2300,6 +2300,9 @@ fn every_get_suffix() -> Vec<String> {
     // FILERECENT: the agent-written-files walk is the same `ls` route behind
     // the same `gate_read` gate; a refused request never dials the runner.
     v.push("/abcd1234/ls?recent=1".to_string());
+    // The list of changed files and one file's diff: the same gate.
+    v.push("/abcd1234/changes?base=branch".to_string());
+    v.push("/abcd1234/diff?path=a.txt&base=head".to_string());
     // BROWSEROOT: a `browse:<n>` root is behind the same gate, and a refused
     // request never dials the runner whatever the root names.
     v.push("/abcd1234/ls?root=browse:0&path=sub".to_string());
@@ -5349,5 +5352,104 @@ async fn diff_route_maps_runner_errors_and_the_old_runner() {
             assert_eq!(v["truncated"], false);
             assert!(v.get("diff").is_none());
         }
+    }
+}
+
+// ---------------------------------------------------------------------
+// `GET /api/terms/{id}/changes?base=` and the diff's `base`: the request
+// validation, the relay and the old-runner mapping. The gate rows are in
+// the shared GET table.
+// ---------------------------------------------------------------------
+
+fn changes_url(addr: std::net::SocketAddr, query: &str) -> String {
+    format!("{}/api/terms/{TERM_ID}/changes{query}", base_url(addr))
+}
+
+async fn get_terminal(url: &str) -> reqwest::Response {
+    client()
+        .get(url)
+        .header("x-kb-intent", "terminal")
+        .send()
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn changes_route_validates_the_request_before_the_runner() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path(), Default::default());
+    let (_tmp, addr) = boot(enabled_terminal(), &fake, false).await;
+    for url in [
+        format!("{}/api/terms/BAD_ID/changes", base_url(addr)),
+        changes_url(addr, "?base=HEAD~3"),
+        changes_url(addr, "?base="),
+        changes_url(addr, "?path=a.txt"),
+        diff_url(addr, "?path=a.txt&base=main"),
+    ] {
+        assert_eq!(get_terminal(&url).await.status().as_u16(), 400, "{url}");
+    }
+    assert_eq!(fake.conns.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn changes_route_relays_the_list_and_the_base() {
+    const LIST: &str = r#"{"state":"listed","base_label":"main","files":[{"path":"a.txt","status":"modified","added":1,"removed":null,"binary":false,"stamp":"s"}],"more":2,"unnamed":1,"truncated":true}"#;
+    let mut replies = std::collections::HashMap::new();
+    replies.insert("fs_changes".to_string(), ok_reply(LIST));
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path(), replies);
+    let (_tmp, addr) = boot(enabled_terminal(), &fake, false).await;
+    for (query, base) in [
+        ("", "head"),
+        ("?base=head", "head"),
+        ("?base=branch", "branch"),
+    ] {
+        let resp = get_terminal(&changes_url(addr, query)).await;
+        assert_eq!(resp.status().as_u16(), 200, "{query}");
+        assert_eq!(resp.headers()["cache-control"], "no-store");
+        let got: serde_json::Value = resp.json().await.unwrap();
+        let want: serde_json::Value = serde_json::from_str(LIST).unwrap();
+        assert_eq!(got, want);
+        let sent = fake.reqs.lock().unwrap().clone();
+        let sent = sent.iter().rfind(|r| r["op"] == "fs_changes").unwrap();
+        assert_eq!(sent["id"], TERM_ID);
+        assert_eq!(sent["base"], base);
+    }
+}
+
+#[tokio::test]
+async fn an_older_runner_is_named_for_the_list_and_for_a_diff_with_a_base() {
+    let no_list = "bad request: unknown variant `fs_changes`, expected one of `list`";
+    let no_base = "bad request: unknown field `base`, expected `id` or `path`";
+    let mut replies = std::collections::HashMap::new();
+    replies.insert("fs_changes".to_string(), err_reply("bad-request", no_list));
+    replies.insert("fs_diff".to_string(), err_reply("bad-request", no_base));
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path(), replies);
+    let (_tmp, addr) = boot(enabled_terminal(), &fake, false).await;
+    for url in [
+        changes_url(addr, "?base=branch"),
+        diff_url(addr, "?path=a.txt&base=head"),
+    ] {
+        let resp = get_terminal(&url).await;
+        assert_eq!(resp.status().as_u16(), 200, "{url}");
+        let v: serde_json::Value = resp.json().await.unwrap();
+        assert_eq!(v["state"], "runner-too-old", "{url}");
+    }
+    // A diff that named no base is not the older runner's fault.
+    let resp = get_terminal(&diff_url(addr, "?path=a.txt")).await;
+    assert_eq!(resp.status().as_u16(), 400);
+}
+
+#[tokio::test]
+async fn changes_route_keeps_the_runners_refusals() {
+    for (code, want) in [("not-found", 404), ("bad-request", 400)] {
+        let mut replies = std::collections::HashMap::new();
+        replies.insert("fs_changes".to_string(), err_reply(code, "no"));
+        let tmp = tempfile::tempdir().unwrap();
+        let fake = spawn_fake(tmp.path(), replies);
+        let (_tmp, addr) = boot(enabled_terminal(), &fake, false).await;
+        let resp = get_terminal(&changes_url(addr, "")).await;
+        assert_eq!(resp.status().as_u16(), want, "{code}");
     }
 }

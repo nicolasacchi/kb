@@ -86,6 +86,14 @@ describe("rowActions", () => {
     expect([a.end, a.remove, a.unanswering]).toEqual([false, true, true]);
   });
 
+  it("changes can be reviewed in every terminal with a folder that something can still read", () => {
+    expect(rowActions(row()).review).toBe(true);
+    expect(rowActions(row({ harness: "shell" })).review).toBe(true);
+    expect(rowActions(row({ pane_dead: true })).review).toBe(true);
+    expect(rowActions(row({ cwd: "" })).review).toBe(false);
+    expect(rowActions(row({ cwd: null })).review).toBe(false);
+  });
+
   it("only a row that is stale and not reported dead is unanswering", () => {
     expect(rowActions(row()).unanswering).toBe(false);
     expect(rowActions(row({ pane_dead: true })).unanswering).toBe(false);

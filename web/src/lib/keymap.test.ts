@@ -322,6 +322,11 @@ describe("terminals scope (HUBSWITCH)", () => {
       ["Shift+F6", "terminals.otherPane"],
       ["← / →", "terminals.compareStep"],
       ["Escape", "terminals.compareBack"],
+      ["n / p", "terminals.reviewFile"],
+      ["j / k", "terminals.reviewChange"],
+      ["c", "terminals.reviewComment"],
+      ["x", "terminals.reviewSeen"],
+      ["Escape", "terminals.reviewClose"],
     ]);
     for (const b of rows) {
       expect(b.group).toBe("Terminals");

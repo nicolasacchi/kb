@@ -3,7 +3,7 @@
 // the ids, the `["terms"]` rows (`useTerms`) and the admission bit, and says which pane is the active one:
 // the shell, the terminals column and the tab's title follow that one.
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement } from "react";
+import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { StateCard } from "@kb/ui/StateCard";
@@ -13,6 +13,7 @@ import { useIsMobile, usePhonePanel } from "../hooks/useIsMobile";
 import { openTermParam } from "../lib/termId";
 import { TerminalControls, cwdBase } from "../components/TermControls";
 import { TermShell } from "../terminal/TermShell";
+import { changesOf, closeChanges, openChanges } from "../terminal/changesview/changesUrl";
 import { useTerms } from "../terminal/useTerms";
 import { resolveBinding } from "../terminal/binding";
 import { buildHubUrl, fromHubState, hubDepth } from "../terminal/hub/termHub";
@@ -29,6 +30,8 @@ import { TermPane } from "../terminal/split/TermPane";
 import { activePane, otherPane, panesOf, splitUrl, swapPanes, type ActivePane, type PaneIds } from "../terminal/split/splitModel";
 import { paneOfState, publishSplit } from "../terminal/split/splitPage";
 import { useOtherPaneKey } from "../terminal/split/useOtherPaneKey";
+
+const ChangesView = lazy(() => import("../terminal/changesview/ChangesView").then((m) => ({ default: m.ChangesView })));
 
 /** A just-launched term whose row may not be listed yet (navigation state). */
 type LaunchHint = { id: string; harness: string };
@@ -189,6 +192,10 @@ export default function TermPageRoute(): ReactElement {
   const minPane = useMemo(() => minPanePx({ ...roomLook(), font }), [font]);
 
   const retry = useCallback((): void => void qc.invalidateQueries({ queryKey: ["terms"] }), [qc]);
+  // One function for the life of the page: what it is handed to is not drawn again for every change of address.
+  const here = useRef(location);
+  here.current = location;
+  const review = useCallback((id: string): void => openChanges(navigate, here.current, id), [navigate]);
 
   if (identity === null) {
     return <StateCard kind="loading" title="Loading terminal" />;
@@ -253,8 +260,9 @@ export default function TermPageRoute(): ReactElement {
     void navigate(sessionId ? `/sessions/${encodeURIComponent(sessionId)}` : "/sessions", { replace: true });
   };
   const rewrite = (to: PaneIds): void => void navigate(splitUrl(to), { replace: true, state: keptState(location.state) });
+  const reviewed = changesOf(location.search);
 
-  return (
+  const page = (
     <HubFrame termId={active} panes={both ? 2 : 1}>
       <TermShell
         termId={active}
@@ -265,6 +273,7 @@ export default function TermPageRoute(): ReactElement {
         toolbarInHeader={!narrow}
         header={landscapePhoneControls}
         panelsOf={both ? (named?.title ?? harness) : undefined}
+        openReview={review}
       >
         <SplitPanes
           ids={ids}
@@ -303,5 +312,16 @@ export default function TermPageRoute(): ReactElement {
         />
       </TermShell>
     </HubFrame>
+  );
+  // Over the page, not in it: the terminals stay as they are under it, whatever stands in their place.
+  return (
+    <>
+      {page}
+      {reviewed !== null && (ids as readonly string[]).includes(reviewed) ? (
+        <Suspense fallback={null}>
+          <ChangesView key={reviewed} termId={reviewed} onClose={() => closeChanges(navigate, here.current)} />
+        </Suspense>
+      ) : null}
+    </>
   );
 }

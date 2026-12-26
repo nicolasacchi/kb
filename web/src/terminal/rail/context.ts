@@ -26,6 +26,8 @@ export interface TermRailContextValue {
    * or the conversation view is open. `opener` gets the focus back when the panels close. Phone shell only.
    */
   openPanels?: (opener: HTMLElement | null) => void;
+  /** Open Review changes over the page for this terminal (`changesview/`). Absent where the page has no place for it. */
+  openReview?: (termId: string) => void;
   /** Open the Conversation tab on the pending request (the needs-you banner of a pane asks for it). Absent outside a shell. */
   jumpToPending?: () => void;
   /**

@@ -152,6 +152,24 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+describe("Review changes in the address", () => {
+  it("lies over the page while the terminal stays, and closing leaves the terminal", async () => {
+    mountAt("/terminals/t1?changes=t1");
+    const view = await screen.findByTestId("review-changes", {}, { timeout: 20_000 });
+    const panel = await screen.findByTestId("mock-panel");
+    fireEvent.click(within(view).getByTestId("review-close"));
+    await waitFor(() => expect(screen.queryByTestId("review-changes")).toBeNull());
+    expect(screen.getByTestId("mock-panel")).toBe(panel);
+    // The view is a chunk of its own, and the first one to ask for it also compiles it.
+  }, 30_000);
+
+  it("another terminal's name in it opens nothing", async () => {
+    mountAt("/terminals/t1?changes=t2");
+    await screen.findByTestId("mock-panel");
+    expect(screen.queryByTestId("review-changes")).toBeNull();
+  });
+});
+
 describe("terminals this tab keeps open", () => {
   const keep = (id: string): void => releaseEngine(id, acquireEngine(id, "desktop", () => fakeEngine(id)).token);
   const held = (): string[] => openTerminals().map((t) => t.id);

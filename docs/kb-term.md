@@ -1290,7 +1290,8 @@ moves it up the order and puts a pin beside its name.
   (the same kill, which clears an ended row), **Restart** (ended rows only; resumes
   the bound session, or the one the terminal was launched to resume, in the same
   directory; disabled with the reason while the terminal is running or when
-  there is no session to resume), **Open beside** (desktop; next to the terminal this tab
+  there is no session to resume), **Review changes** (see [Review
+  changes](#review-changes)), **Open beside** (desktop; next to the terminal this tab
   looked at last, see [Two terminals side by side](#two-terminals-side-by-side)),
   **Duplicate** (a fresh launch with the same harness and
   directory), and **Copy attach command** (the host-local `kb-term attach <id>`).
@@ -1957,7 +1958,7 @@ slates, files and prompts is always rendered as text, never as HTML.
 |---|---|---|
 | Now | the **pulse** charts for a verified session (below), then needs-you and the pending question, current activity (last tool, which claude and omp both send, background tasks, subagents expandable into read-only rows from the session card's children, never folded into the parent's counts), status, the latest final answer (the answer line comes from claude and omp; for omp it is the text blocks of the turn's final message only, never thinking or tool calls, and `KB_BEAT_CONTENT=0` turns it off), slate asks addressed to you, the other live terminals on this project (an ended one, dead or stale, is not listed), compact session stats (tokens in/out, cache hit, turns, tool calls, active vs wall time, operator wait, context tokens, harness-reported cost), and the **prompt queue** | live-status plus the card; each section says how old it is |
 | Conversation | one row per human turn: prompt, final-answer excerpt, asks, commits; per-row **Resend**; paging, whole-session search and browser-local bookmarks and notes (below) | as of the last capture only (the capture SSE refreshes it); never live-read |
-| Changes | files touched grouped by directory, commits, checks and the verdict; an edited file expands to its working-tree diff against HEAD (below); doors to kb-code only when the kb has a `code_url` | the file list as of the last capture; a diff is fetched on demand |
+| Changes | files touched grouped by directory, commits, checks and the verdict; an edited file expands to its working-tree diff against HEAD (below); **Review all** shows every changed file of the folder; doors to kb-code only when the kb has a `code_url` | the file list as of the last capture; a diff is fetched on demand |
 | Files | Upload, Pictures, Browse (with a Location switcher when `browse_roots` is set), Download, Recent from the agent, Recent, Kept in kb (below) | listing: 30 s stale-time plus a manual refresh |
 | Knowledge | memories injected into and written by the session, a project memory search, a Remember composer, similar past sessions, docs opened or cited; paste a memory into the terminal; Flag on a memory row | per lane, each captioned |
 | Board | the project's slate: open asks first (answerable in place, posted as you through the existing slate append), takes, warnings, the NOW line, this session's own posts | live through `slate.updated` |
@@ -2128,6 +2129,9 @@ describes exactly one path: a name that is a directory, was a directory that is
 now gone, or changed type answers "not a file" (a name that covers a denied file
 answers denied instead); all of a request's git calls share one 10 s deadline.
 
+A button at the top of the tab, **Review all**, opens [Review
+changes](#review-changes).
+
 **Knowledge: Remember and Flag.** **Remember** is a composer (text plus a
 required one-line summary) that saves a memory through the existing
 `POST /api/kb/{kb}/artifacts`, scoped like `kb remember`: the target ladder
@@ -2165,6 +2169,47 @@ ever sent on its own but what you marked **Send when done**
 Emptying a project's queue removes its ledger file, so the revision restarts at
 0: clients treat any revision change as a reload, and a stale write is answered
 412 with the current `rev`.
+
+### Review changes
+
+**Review changes** goes through everything an agent changed in its terminal's folder
+and sends it your comments in one message. It opens from the Actions menu of a terminal
+(also in the phone's sheet) and from **Review all** in the Changes tab. It covers the
+window while the terminal stays connected under it. The address holds it
+(`/terminals/<id>?changes=<id>`), so a reload and a link open it again, and Back closes it.
+
+**What is listed.** `GET /api/terms/{id}/changes` asks git, not the last capture. **Not
+committed yet** compares the folder with the last commit, new files included and ignored
+ones not. **Everything on this branch** compares it with the point where the branch left
+the default branch (`origin/HEAD`, else `main`, else `master`). A new folder with more
+than 50 files is one entry with a count. A renamed file shows as one deleted and one new
+file. At most 500 files are listed. Keys and `.env` files are counted and never named.
+The lines of a file are read when it comes near the screen.
+
+**While the agent works.** The list does not change under you. When the folder is no longer
+as the list says, a line at the top offers the new state. It looks at most every 30 seconds
+while the agent works, and when the agent starts or stops.
+
+**Seen.** The mark on a file folds it. It is void as soon as the file is written again.
+
+**Comments.** Click the number of a line. For several lines, drag over the numbers, or hold
+Shift with a click or with the arrow keys. A finger comments on one line. **Comment on file**
+is about the whole file. When the lines move, the comment moves with them; when they are
+gone, it stays at the top of its file with a copy of the lines. Text that was typed and not
+saved is kept and marked, and is not sent.
+
+**Sending.** The Comments button opens the text that goes to the agent, and you can change
+it. **Send now** pastes it and presses Enter through the same guard as a message to several
+terminals: nothing is written while the agent asks something, while somebody types there, or
+when no session is linked. **Send when done** hands it to the daemon
+([below](#send-when-done)). Sent comments move to **Sent**, where the text can be copied and
+**Keep them** makes them open comments again; nothing is taken back from the agent. The last
+10 messages are kept. A terminal that has ended takes no message; its folder can still be read
+while its row is in the list and it was not paused.
+
+**Where it is kept.** Comments, marks and the sent list are in this browser's localStorage
+under `kb.term.review.<id>` until 30 days after the last change. A restarted terminal takes
+them along. The daemon gets only the text you send.
 
 ### Send when done
 
@@ -3094,6 +3139,9 @@ or switched off.
   | Left, Right, Home, End | the focused divider between two terminals | move it; to the narrowest and the widest left pane |
   | `[` / `]` | desktop `/terminals/:id`, focus outside the pane and any text field | previous / next live terminal (an ended one, dead or stale, is skipped) |
   | `n` / `N` | same | next / previous terminal that needs you |
+  | `n` / `p`, `j` / `k` | Review changes, focus outside a text field | next / previous file, next / previous change |
+  | `c`, `x` | same | comment on the focused line, else on the file; mark the file as seen and go to the next one that is not |
+  | Escape | Review changes | close what is on top: the field of a comment, the send panel, then the view; no text is thrown away |
   | Up, Down, Home, End | a focused mark or row of the terminals column | move focus between terminals (Enter opens the focused one) |
   | Shift+PageUp / Shift+PageDown | the focused desktop terminal, Conversation view closed or collapsed | page through the terminal's own scroll-back (xterm's own chords); they never open the Conversation view |
   | Shift+Home / Shift+End | the focused desktop terminal, on the normal screen with scroll-back, Conversation view closed or collapsed | jump to the top / the bottom of the scroll-back; otherwise the key goes to the program |

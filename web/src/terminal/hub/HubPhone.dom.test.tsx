@@ -348,11 +348,11 @@ describe("rows (phone)", () => {
     expect(item.querySelectorAll('[data-testid="hub-actions"] button')).toHaveLength(1);
   });
 
-  it("the row More opens the sheet with the six verbs; Pin works and closes it", async () => {
+  it("the row More opens the sheet with its verbs; Pin works and closes it", async () => {
     mount();
     fireEvent.click(within(rowOf("c3")).getByTestId("hub-actions-menu"));
     const sheet = screen.getByTestId("hub-row-sheet");
-    for (const id of ["hub-pin", "hub-act-rename", "hub-act-duplicate", "hub-act-restart", "hub-act-copy", "kb-term-end"]) {
+    for (const id of ["hub-act-review", "hub-pin", "hub-act-rename", "hub-act-duplicate", "hub-act-restart", "hub-act-copy", "kb-term-end"]) {
       expect(within(sheet).getByTestId(id).querySelector("svg"), id).not.toBeNull();
     }
     expect(within(sheet).getByTestId("kb-term-end").textContent).toBe("Remove");

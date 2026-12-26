@@ -7,6 +7,7 @@
 import { useMemo, type ReactElement } from "react";
 import { StateCard } from "@kb/ui/StateCard";
 import { DriveError } from "../../phone/driveApi";
+import { DiffLine } from "./DiffLine";
 import { classifyDiff, diffStats, errorWords, stateWords, statsText } from "./diffModel";
 import { useFileDiff } from "./useFileDiff";
 
@@ -55,9 +56,7 @@ export function DiffBody({ termId, path, id }: DiffBodyProps): ReactElement {
       <div className="kb-chgdiff__scroll" role="region" aria-label={`Diff of ${path}`} tabIndex={0}>
         <div className="kb-chgdiff__lines" data-testid="changes-diff-lines">
           {lines.map((l, i) => (
-            <div key={i} className={`kb-chgdiff__line kb-chgdiff__line--${l.kind}`} data-kind={l.kind}>
-              {l.text}
-            </div>
+            <DiffLine key={i} kind={l.kind} text={l.text} />
           ))}
         </div>
       </div>

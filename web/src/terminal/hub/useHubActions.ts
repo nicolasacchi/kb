@@ -13,6 +13,7 @@ import { NOT_ANSWERING_END, useEndTerm } from "../../components/TermControls";
 import { launchBody } from "../../lib/termLaunch";
 import { toast } from "../../lib/toast";
 import { unsavedLoss } from "../../lib/unsaved";
+import { moveReview } from "../changesview/reviewStore";
 import { moveDrafts } from "../drafts";
 import { askFocus, type Press } from "../focusIntent";
 import { openTerminal, splitPage } from "../split/splitPage";
@@ -166,6 +167,7 @@ export function useHubRowActions(row: HubRow, onPrefs: () => void, opts?: HubRow
         }
         // The panel's unsent text goes with them.
         moveDrafts(oldId, newId);
+        moveReview(oldId, newId);
         land(newId, harness, press);
         try {
           await killTerm(oldId, undefined, { reapOnly: row.term.stale === true });

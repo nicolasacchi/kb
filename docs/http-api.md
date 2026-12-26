@@ -3041,15 +3041,75 @@ GET    /api/terms/{id}/file                 Download one regular file of the
                                             with `download`. Errors as for
                                             `/ls`; a directory is
                                             422 not-a-file.
+GET    /api/terms/{id}/changes              The files that changed in the
+                                            terminal's launch directory,
+                                            without their text (Review
+                                            changes). Query
+                                            `?base=head|branch` only:
+                                            `head` (the default) is the
+                                            work tree and the index
+                                            against HEAD; `branch` is the
+                                            same against the merge base
+                                            with the default branch
+                                            (`origin/HEAD`, else `main`,
+                                            else `master`). Untracked
+                                            files count, ignored ones do
+                                            not. Gate, git rules, deadline
+                                            and deny list are those of
+                                            `/diff` below (runner op
+                                            `fs_changes`). Answer: 200
+                                            `{"state","base_label","files",
+                                            "more","unnamed","truncated"}`
+                                            with `state` one of `listed`,
+                                            `not-a-repo`, `no-git`,
+                                            `no-base` (`branch`: no
+                                            default branch, or nothing in
+                                            common with it), `on-base`
+                                            (`branch`: HEAD is on the
+                                            default branch) and
+                                            `runner-too-old`. A file is
+                                            `{"path","status","added",
+                                            "removed","binary","count"?,
+                                            "stamp"}`: `path` relative to
+                                            the launch directory; `status`
+                                            `added`, `modified`, `deleted`
+                                            or `untracked` (a renamed file
+                                            is one deleted and one added);
+                                            the counts are null where
+                                            there are none; `stamp` is
+                                            another text once the file was
+                                            written again. A new folder
+                                            with more than 50 files is one
+                                            entry whose `path` ends in `/`
+                                            and whose `count` says how
+                                            many; `count` 0 is a git
+                                            repository of its own. At most
+                                            500 entries: `more` counts the
+                                            rest. `unnamed` counts the
+                                            changed files that are not
+                                            named: those of the deny list
+                                            and names that are not plain
+                                            text. `truncated`: git listed
+                                            more than is read, so the
+                                            counts are too low.
+                                            `Cache-Control: no-store`.
 GET    /api/terms/{id}/diff                 The working-tree diff of ONE
                                             file of the terminal's launch
                                             directory against HEAD (the
                                             Changes tab's per-file view).
-                                            Query `?path=` only (required,
+                                            Query `?path=` (required,
                                             relative to the launch
                                             directory or absolute under it,
-                                            at most 4096 bytes, no NUL);
-                                            there is no `root` and any
+                                            at most 4096 bytes, no NUL)
+                                            and optionally
+                                            `?base=head|branch`, as in
+                                            `/changes` above. Without a
+                                            `base` an untracked file is
+                                            the state `untracked`; with
+                                            one its whole text is the
+                                            diff. `base=branch` can also
+                                            answer `no-base`.
+                                            There is no `root` and any
                                             other parameter is 400, so
                                             only the launch directory is
                                             diffed. `gate_read` is the
@@ -3109,7 +3169,9 @@ GET    /api/terms/{id}/diff                 The working-tree diff of ONE
                                             that predates `fs_diff`
                                             answers a `bad-request`
                                             naming the unknown variant
-                                            `fs_diff`, which the relay
+                                            `fs_diff` (one that predates
+                                            `base` names the unknown field
+                                            `base`), which the relay
                                             turns into a 200
                                             `{"state":"runner-too-old"}`
                                             (any other `bad-request`
@@ -5698,7 +5760,8 @@ GET    /api/terms/{id}/history              relay history [terminal]
 GET    /api/terms/{id}/grid                 relay grid report [terminal]
 GET    /api/terms/{id}/ls                   list the working area [terminal]
 GET    /api/terms/{id}/file                 download one file, attachment only [terminal]
-GET    /api/terms/{id}/diff                 one file's diff vs HEAD in the launch cwd, typed states [terminal]
+GET    /api/terms/{id}/changes              the changed files of the launch cwd vs HEAD or the branch's start, typed states [terminal]
+GET    /api/terms/{id}/diff                 one file's diff vs HEAD (or the branch's start) in the launch cwd, typed states [terminal]
 POST   /api/terms/{id}/exec                 run one command line on the host, off unless `[terminal] exec`, typed states [terminal]
 GET    /api/terms/{id}/conversation/tail    live tail beyond the last capture, provisional open turn, the message being written, kb-conv-tail/1 [terminal]
 GET    /api/terms/files/kept                list kept files, newest first [terminal]
