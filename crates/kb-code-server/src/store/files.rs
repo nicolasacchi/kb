@@ -111,23 +111,24 @@ impl Store {
     /// (`ingest::index_repo_working_tree`) — ONE query for the whole repo
     /// rather than a per-file lookup.
     pub fn list_files(&self, repo_id: i64) -> Result<Vec<FileRow>> {
-        let conn = self.lock();
-        let mut stmt = conn.prepare(
-            "SELECT path, blob_hash, lang, size, mtime FROM files WHERE repo_id = ?1 \
-             ORDER BY path",
-        )?;
-        let rows = stmt
-            .query_map(params![repo_id], |r| {
-                Ok(FileRow {
-                    path: r.get(0)?,
-                    blob_hash: r.get(1)?,
-                    lang: r.get(2)?,
-                    size: r.get::<_, i64>(3)? as u64,
-                    mtime: r.get::<_, i64>(4)? as u64,
-                })
-            })?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        Ok(rows)
+        self.aside(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT path, blob_hash, lang, size, mtime FROM files WHERE repo_id = ?1 \
+                 ORDER BY path",
+            )?;
+            let rows = stmt
+                .query_map(params![repo_id], |r| {
+                    Ok(FileRow {
+                        path: r.get(0)?,
+                        blob_hash: r.get(1)?,
+                        lang: r.get(2)?,
+                        size: r.get::<_, i64>(3)? as u64,
+                        mtime: r.get::<_, i64>(4)? as u64,
+                    })
+                })?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
     }
 
     pub fn get_file(&self, repo_id: i64, path: &str) -> Result<Option<FileRow>> {
@@ -151,12 +152,14 @@ impl Store {
     }
 
     pub fn file_count(&self, repo_id: i64) -> Result<u64> {
-        let n: i64 = self.lock().query_row(
-            "SELECT COUNT(*) FROM files WHERE repo_id = ?1",
-            params![repo_id],
-            |r| r.get(0),
-        )?;
-        Ok(n as u64)
+        self.aside(|conn| {
+            let n: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM files WHERE repo_id = ?1",
+                params![repo_id],
+                |r| r.get(0),
+            )?;
+            Ok(n as u64)
+        })
     }
 
     /// Delete the `(repo_id, path)` files row — a live-mirror `remove_path`
