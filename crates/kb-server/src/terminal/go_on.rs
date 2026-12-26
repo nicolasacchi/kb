@@ -820,6 +820,8 @@ mod tests {
     async fn another_session_in_the_terminal_is_not_told() {
         let rig = rig().await;
         stopped(&rig).await;
+        // A little later: of two beats in one second it is not told which is newer.
+        crate::terminal::when_done::tests::turn_settles(&rig.state);
         beat(&rig.state, "s2", "start");
         pass(&rig.state).await;
         assert!(rig.sent().is_empty());
