@@ -89,6 +89,22 @@ describe("the messages of a terminal", () => {
     expect(screen.getAllByTestId("when-done-text").map((e) => e.textContent)).toEqual(["first line two", "second"]);
   });
 
+  it("a turn that failed stands before them, with the switch to go on by itself", async () => {
+    const stop = { why: "limit" as const, at_unix: 1, tries: 0 };
+    const { rerender } = show(<WhenDoneBar termId="t1" count={undefined} goOn={{ on: false, stop }} place="foot" />);
+    expect(screen.getByTestId("term-stopped").textContent).toContain("The limit of the plan is reached.");
+    fireEvent.click(screen.getByTestId("go-on-on"));
+    await waitFor(() => expect(calls.map((c) => [c.method, c.path])).toEqual([["PUT", "/api/terms/t1/go-on"]]));
+    const next = { ...stop, next_unix: 4_000_000_000 };
+    rerender(
+      <QueryClientProvider client={qc}>
+        <WhenDoneBar termId="t1" count={undefined} goOn={{ on: true, stop: next }} place="foot" />
+      </QueryClientProvider>,
+    );
+    fireEvent.click(await screen.findByTestId("go-on-off"));
+    await waitFor(() => expect(calls.map((c) => c.method)).toEqual(["PUT", "DELETE"]));
+  });
+
   it("Send now asks the daemon to send it, and never writes to the terminal itself", async () => {
     items = [marked("q_1", "go on")];
     show(<WhenDoneBar termId="t1" count={1} place="over" />);

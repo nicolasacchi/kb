@@ -26,6 +26,7 @@ import { focusOnOpen, pressOf, type Press } from "../focusIntent";
 import { besideAnchor, openBeside } from "../split/splitPage";
 import { formatBytes, pauseCopy } from "../pause/pauseCopy";
 import { canPauseNow, canResume, endedKind } from "../pause/pauseModel";
+import { GO_ON_LABEL, GO_ON_OFF_LABEL, GO_ON_TITLE, saysThatItFailed, useGoOnSwitch } from "../goOn/goOn";
 import { resumeAndReport, usePauseActions } from "../pause/usePause";
 import { HubSheet } from "./HubSheet";
 import { MAX_LABEL_CHARS } from "./termPrefs";
@@ -77,6 +78,10 @@ export function HubRowActions({
   const pauseBusy = pauseCtl.busy.has(term.id);
   const freed = formatBytes(term.memory?.anon_bytes);
   const pauseHint = pauseCopy.pauseMenuHint(freed);
+  const goOn = useGoOnSwitch(term.id);
+  const goesOn = term.go_on?.on === true;
+  const canGoOn = !ended && saysThatItFailed(term.harness);
+  const doGoOn = (): Promise<void> => goOn.set(!goesOn);
   const doResume = (): Promise<void> => resumeAndReport(pauseCtl, term.id);
   const doKeep = (): Promise<void> => pauseCtl.keep(term.id, !kept);
   const doPause = (): Promise<void> =>
@@ -303,6 +308,25 @@ export function HubRowActions({
                   <span>{kept ? pauseCopy.stopKeeping : pauseCopy.keepRunning}</span>
                 </button>
               ) : null}
+              {canGoOn ? (
+                <button
+                  type="button"
+                  className="kb-hubsheet__item"
+                  data-testid="hub-act-go-on"
+                  aria-pressed={goesOn}
+                  disabled={goOn.busy}
+                  onClick={() => {
+                    dismiss();
+                    void doGoOn();
+                  }}
+                >
+                  <Icon.Clock aria-hidden="true" />
+                  <span>
+                    {goesOn ? GO_ON_OFF_LABEL : GO_ON_LABEL}
+                    <span className="kb-hubact__why"> (after a limit or an error)</span>
+                  </span>
+                </button>
+              ) : null}
               {pausable ? (
                 <button
                   type="button"
@@ -453,6 +477,20 @@ export function HubRowActions({
               onClick={pick(doKeep)}
             >
               {kept ? pauseCopy.stopKeeping : pauseCopy.keepRunning}
+            </button>
+          ) : null}
+          {canGoOn ? (
+            <button
+              type="button"
+              role="menuitem"
+              className="kb-hubact__item"
+              data-testid="hub-act-go-on"
+              aria-pressed={goesOn}
+              disabled={goOn.busy}
+              title={GO_ON_TITLE}
+              onClick={pick(doGoOn)}
+            >
+              {goesOn ? GO_ON_OFF_LABEL : GO_ON_LABEL}
             </button>
           ) : null}
           {pausable ? (

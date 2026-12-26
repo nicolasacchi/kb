@@ -60,6 +60,7 @@ const WAITS: Readonly<Partial<Record<WhenDoneWhy, string>>> = {
   "no-turn-yet": "Waits: kb has not seen the agent finish a turn yet.",
   unreachable: "Waits: the terminal does not answer.",
   earlier: "Waits until you have looked at the message before it.",
+  stopped: "Waits: the turn failed. It goes after one that ends well.",
 };
 
 const NOT_SENT: Readonly<Partial<Record<WhenDoneWhy, string>>> = {

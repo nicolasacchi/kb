@@ -11,7 +11,7 @@ export type UnsavedNote = {
 };
 
 /** "14:05" today, else "Dec 23, 14:05", in the reader's own time. */
-function clockText(unixSecs: number, nowMs: number): string {
+export function clockText(unixSecs: number, nowMs: number): string {
   const d = new Date(unixSecs * 1000);
   const time = { hour: "2-digit", minute: "2-digit" } as const;
   return d.toDateString() === new Date(nowMs).toDateString()

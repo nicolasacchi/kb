@@ -40,10 +40,9 @@ use tokio::task::JoinSet;
 use super::launches::{
     self, Op, TermLaunch, TermLaunchOutcome as Outcome, TermLaunchRun, TermLaunchTimer,
 };
+use super::say::{say, NotSaid};
 use crate::dispatch_delivery::{START_READY_SECS, START_SETTLE_SECS};
-use crate::routes::terms::{
-    launch_by_timer, name_terminal, send_unseen, spa_viewer_opens, why_not_free, NotFree, Unseen,
-};
+use crate::routes::terms::{launch_by_timer, name_terminal};
 use crate::state::KbHandles;
 use kb_core::sessions::live::LiveState;
 
@@ -347,35 +346,20 @@ async fn first_prompt(
     item: &TermLaunch,
     term: &str,
 ) -> Result<(), &'static str> {
-    const ASKS: &str = "The agent asks something first. The message was not sent.";
-    const TYPED: &str = "Somebody was typing in the terminal. The message was not sent.";
     const NOT_READY: &str = "The agent was not ready in time. The message was not sent.";
-    const NO_ANSWER: &str = "The terminal did not answer. The message was not sent.";
-    let Some(text) = item.prompt.clone() else {
+    let Some(text) = item.prompt.as_deref() else {
         return Err("The saved launch has no message.");
     };
-    let free = || match why_not_free(state, term) {
-        None if state.terminals.operator_input.holds_line(term) => Err(TYPED),
-        None => Ok(()),
-        Some(NotFree::Unbound) => Err(NOT_READY),
-        Some(NotFree::Blocked) => Err(ASKS),
-        Some(NotFree::JustTyped) => Err(TYPED),
-    };
     ready(state, term, &item.harness).await.ok_or(NOT_READY)?;
-    free()?;
-    let turn = state.terminals.input_turns.wait(term).await;
-    let turn = turn.ok_or(NO_ANSWER)?;
-    if !spa_viewer_opens(state, term).await {
-        return Err(NO_ANSWER);
-    }
-    // Opening took a moment, in which somebody may have typed.
-    free()?;
-    match send_unseen(state, term, text, turn).await {
-        Unseen::Sent => Ok(()),
-        Unseen::Written => Err("The message stands in the terminal and was not sent."),
-        Unseen::Unsure => Err("The message may not have been sent. Look in the terminal."),
-        Unseen::Refused { .. } => Err("The terminal did not take the message."),
-    }
+    say(state, term, text).await.map_err(|why| match why {
+        NotSaid::Unlinked => NOT_READY,
+        NotSaid::Asks => "The agent asks something first. The message was not sent.",
+        NotSaid::Taken => "Somebody was typing in the terminal. The message was not sent.",
+        NotSaid::NoAnswer => "The terminal did not answer. The message was not sent.",
+        NotSaid::Refused => "The terminal did not take the message.",
+        NotSaid::Written => "The message stands in the terminal and was not sent.",
+        NotSaid::Unsure => "The message may not have been sent. Look in the terminal.",
+    })
 }
 
 /// Wait until the agent in `term` takes a prompt or asks something, for as long

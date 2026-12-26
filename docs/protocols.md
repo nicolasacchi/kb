@@ -135,7 +135,7 @@ any, pins its shape.
      them, the daemon reads them), `kb-dispatch/1` (the dispatch ledger),
      `kb-term-commands/1`, `kb-term-commands/2`, `kb-term-prompts/1`, `kb-term-prompts/2` and
      `kb-term-launches/1`, `kb-term-launches/2` (the terminal command, prompt and saved-launch stores),
-     `kb-term-push/1` (the devices that get push messages and their quiet hours; a secret), `kb-term/1` (the `kb-term` wire,
+     `kb-term-go-on/1` (the terminals that go on by themselves), `kb-term-push/1` (the devices that get push messages and their quiet hours; a secret), `kb-term/1` (the `kb-term` wire,
      golden-pinned in `crates/kb-term/tests`), and the session read models
      `kb-handoff/1`, `kb-session-brief/1`, `kb-session-card/1`,
      `kb-session-work/1`, `kb-conversation/1`, `kb-conv-tail/1` and

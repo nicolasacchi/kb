@@ -115,6 +115,7 @@ pub enum WhenDoneState {
 // `earlier`, never stored), or why it ended (`closed` to `refused`). `unsent`: a
 // line was begun in the terminal. `other-text`: a text of dispatch may stand
 // there. `helpers`: the turn is over, but the agent's own agents work on.
+// `stopped`: the turn failed; it goes after one that ends well.
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -128,6 +129,7 @@ pub enum WhenDoneWhy {
     NoTurnYet,
     Unreachable,
     Earlier,
+    Stopped,
     Closed,
     Restarted,
     Paused,

@@ -25,6 +25,7 @@ pub mod exec;
 pub mod files_diff;
 pub mod files_read;
 pub mod gate;
+pub mod go_on;
 pub(crate) mod grid_browser;
 pub mod input_turn;
 pub mod keys_allow;
@@ -42,6 +43,7 @@ pub mod pulls;
 pub mod push;
 pub mod rebind;
 pub mod runner_client;
+pub(crate) mod say;
 pub mod search;
 pub mod share_file;
 pub mod ticket;
@@ -131,6 +133,9 @@ pub struct TerminalState {
     /// When the turns of each session ended, and whether a capture brought
     /// them. In memory only; see [`unsaved`].
     pub(crate) unsaved: unsaved::UnsavedBook,
+    /// Which terminals go on by themselves after a turn that failed, and how the
+    /// last turn of each did. Kept in one small file; see [`go_on`].
+    pub(crate) go_on: go_on::GoOnBook,
     /// BPH-S2 — the pause policy's in-memory state (monitor, warning
     /// windows, the lazily opened ledger). The ledger is the record; this is
     /// rebuilt on restart.
