@@ -3467,43 +3467,35 @@ fn session_text_blocks(view: &SessionView) -> Vec<String> {
     blocks
 }
 
-/// Selection-scope resolution over [`session_text_blocks`] — the same
-/// exact-then-Jaro-Winkler ladder as `review::resolve_selection_in`
-/// (reusing its `pub(crate)` scoring primitives — `context_chars`,
-/// `jaro_winkler`, `fuzzy_threshold` — so a selection anchor scores
-/// identically whether it lands on an ordinary artifact or a capture), minus
-/// the structural-`css_path` tiebreak: session cards have no CSS path, and
-/// near-duplicate prose within one transcript is rare enough that the plain
-/// top-score winner is adequate for a resolution rule (never a rewrite).
+/// Selection-scope resolution over [`session_text_blocks`] — the same ladder
+/// as `review::resolve_selection_in` (through its [`review::SelectionNeedle`],
+/// so an edited selection scores identically whether it lands on an ordinary
+/// artifact or a capture), minus what needs the structural `css_path`: session
+/// cards have none, so a few words count in any block, and near-duplicate prose within one transcript is
+/// rare enough that the plain top-score winner is adequate for a resolution
+/// rule (never a rewrite).
 fn resolve_selection_in_view(view: &SessionView, snippet: &str) -> review::Resolution {
-    let ctx = review::context_chars();
-    let needle: String = snippet.chars().take(ctx).collect();
-    let needle_trim = needle.trim();
-    if needle_trim.is_empty() {
+    let Some(mut needle) = review::SelectionNeedle::new(snippet) else {
         return review::Resolution::Stale;
+    };
+    let blocks: Vec<String> = session_text_blocks(view)
+        .iter()
+        .map(|b| review::collapse_whitespace(b))
+        .filter(|b| !b.is_empty())
+        .collect();
+    if blocks.iter().any(|b| needle.is_in(b)) {
+        return review::Resolution::Exact(snippet.to_string());
     }
-    let mut best_exact = false;
     let mut best_score: f32 = 0.0;
     let mut best_text = String::new();
-    for block in session_text_blocks(view) {
-        let trimmed = block.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if trimmed == needle_trim {
-            best_exact = true;
-            best_text = trimmed.to_string();
-            break;
-        }
-        let score = review::jaro_winkler(&needle, trimmed);
+    for block in &blocks {
+        let score = needle.similarity(block);
         if score > best_score {
             best_score = score;
-            best_text = trimmed.to_string();
+            best_text = block.clone();
         }
     }
-    if best_exact {
-        review::Resolution::Exact(snippet.to_string())
-    } else if best_score >= review::fuzzy_threshold() {
+    if best_score >= review::fuzzy_threshold() {
         review::Resolution::Fuzzy(best_text, best_score)
     } else {
         review::Resolution::Stale
@@ -7195,6 +7187,31 @@ mod tests {
             resolve_capture_anchor(&v, "<html></html>", &anchor),
             review::Resolution::Exact(opening)
         );
+    }
+
+    /// Part of a paragraph, as most selections are: word for word, and with a
+    /// word of it edited.
+    #[test]
+    fn selection_anchor_on_a_part_of_rendered_prose_resolves_against_the_view() {
+        let mut v = view("synthetic-workflow-heavy");
+        let opening = v.header.opening.as_mut().expect("an opening quote");
+        opening.text = "As agreed, the cleaner never deletes the original text, and it links \
+                        the two files."
+            .to_string();
+        let resolve = |snippet: &str| {
+            let anchor = review::Anchor::Selection {
+                css_path: String::new(),
+                offset: 0,
+                snippet: snippet.to_string(),
+            };
+            resolve_capture_anchor(&v, "<html></html>", &anchor)
+        };
+        let words = "never deletes the original text";
+        assert_eq!(resolve(words), review::Resolution::Exact(words.into()));
+        match resolve("never deletes the origin text") {
+            review::Resolution::Fuzzy(text, _) => assert!(text.starts_with("As agreed"), "{text}"),
+            other => panic!("expected Fuzzy, got {other:?}"),
+        }
     }
 
     /// A snippet that matches nothing in the transcript resolves Stale (the

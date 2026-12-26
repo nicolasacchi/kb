@@ -631,6 +631,12 @@ fn rekey_review_sidecar(review_dir: &Path, old_id: &str, new_id: &str, _kb: &KbN
         // save_atomic without if-match (we hold the review_lock).
         let _ = review::save_atomic(&new_path, &file, None)?;
     }
+    // The stale marks belong to the comments. Losing them is no reason to stop
+    // a move: the next reindex finds them again.
+    let sidecar = crate::anchors::sidecar_path(review_dir);
+    if let Err(e) = crate::anchors::rekey(&sidecar, old_id, new_id) {
+        tracing::warn!(old_id, new_id, error = %e, "relocate: failed to rekey the stale anchors");
+    }
     Ok(())
 }
 
@@ -1009,6 +1015,67 @@ mod tests {
             .join(&out.new_id)
             .join("blob")
             .exists());
+    }
+
+    /// `(artifact, comment)` pairs as [`crate::anchors::stale_keys`] gives them.
+    fn pairs(keys: &[(&str, &str)]) -> Vec<(String, String)> {
+        keys.iter()
+            .map(|(a, c)| (a.to_string(), c.to_string()))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn relocate_takes_the_stale_marks_along() {
+        use crate::anchors::{mark_stale, stale_keys, write_review};
+        let fx = setup().await;
+        let (old_id, _) = index_file(&fx, "a.html", None).await;
+        write_review(&fx.review_dir, &old_id, &[("c_1", "open"), ("c_2", "open")]);
+        mark_stale(&fx.review_dir, &[(&old_id, "c_1"), ("other", "c_1")]);
+
+        let out = relocate_doc(&fx.ctx, "a.html", "b.html").await.unwrap();
+        let mut want = pairs(&[(&out.new_id, "c_1"), ("other", "c_1")]);
+        want.sort();
+        assert_eq!(stale_keys(&fx.review_dir), want);
+    }
+
+    #[tokio::test]
+    async fn startup_cleans_the_stale_marks_an_older_daemon_left() {
+        use crate::anchors::{mark_stale, reconcile, stale_keys, write_review};
+        let fx = setup().await;
+        let (old_id, _) = index_file(&fx, "a.html", None).await;
+        write_review(
+            &fx.review_dir,
+            &old_id,
+            &[("c_moved", "open"), ("c_done", "resolved")],
+        );
+        let new_id = relocate_doc(&fx.ctx, "a.html", "b.html")
+            .await
+            .unwrap()
+            .new_id;
+        write_review(&fx.review_dir, "stays", &[("c_open", "open")]);
+        std::fs::write(fx.review_dir.join("broken.json"), "{").unwrap();
+        mark_stale(
+            &fx.review_dir,
+            &[
+                (&old_id, "c_moved"),
+                (&old_id, "c_done"),
+                (&old_id, "c_deleted"),
+                ("stays", "c_open"),
+                ("stays", "c_deleted"),
+                ("broken", "c_unknown"),
+                ("gone", "c_1"),
+            ],
+        );
+
+        assert!(reconcile(&fx.ctx.storage, &fx.review_dir).await.unwrap());
+        let mut want = pairs(&[
+            (&new_id, "c_moved"),
+            ("stays", "c_open"),
+            ("broken", "c_unknown"),
+        ]);
+        want.sort();
+        assert_eq!(stale_keys(&fx.review_dir), want);
+        assert!(!reconcile(&fx.ctx.storage, &fx.review_dir).await.unwrap());
     }
 
     #[tokio::test]

@@ -12,15 +12,12 @@
 //!
 //! Every annotation here is a `kb_core::review::Anchor::Selection`:
 //! - `offset` — the 1-based line number *at creation time*. kb-core's own
-//!   resolver never reads this field (only `snippet`/`css_path` feed
-//!   `fuzzy_resolve_anchor`); repurposed here as our own bookkeeping so the
+//!   resolver never reads this field; repurposed here as our own bookkeeping so the
 //!   original position survives inside the anchor JSON without a second
 //!   sqlite column.
-//! - `css_path` — always empty. There is no CSS structural path for a
-//!   plain source file, so kb-core's path-based duplicate-disambiguation
-//!   tiebreak (`resolve_selection_in`'s `path_sim` term) is inert here —
-//!   [`locate_line`] below does its own nearest-to-original-line tiebreak
-//!   instead.
+//! - `css_path` — always empty: a plain source file has no structural path.
+//!   [`locate_line`] below tells equal lines apart by their distance from
+//!   the original one instead.
 //! - `snippet` — the line's trimmed text, capped at kb-core's own
 //!   `DEFAULT_CONTEXT_CHARS` (200) at construction time. Storing it
 //!   PRE-truncated (rather than the full line) matters: kb-core's resolver
@@ -30,15 +27,13 @@
 //!
 //! # Resolution
 //!
-//! kb-core's `fuzzy_resolve_anchor_with` parses HTML (`scraper::Html`) and
-//! matches `Anchor::Selection` against `p, li, blockquote, td, h1..h6`
-//! elements. To reuse it (rather than reimplementing Jaro-Winkler fuzzy
-//! matching) against a plain source file, [`resolve`] wraps every current
-//! line in a synthetic `<p>` (HTML-escaped, so `<`/`>`/`&` in source code —
-//! generics, comparisons, `&mut` — don't corrupt the synthetic markup) and
-//! hands the result to kb-core's resolver exactly as-is. The returned
-//! [`kb_core::review::Resolution`] carries matched TEXT, not a line index
-//! (kb-core has no concept of "line" — an HTML document has none), so
+//! [`resolve`] asks kb-core's `review::resolve_line`: the same Jaro-Winkler
+//! and threshold as for a comment on a page, but compared with whole lines
+//! only. The rule for a page (`review::fuzzy_resolve_anchor`) must NOT be
+//! used here: there a selection is found inside any paragraph that contains
+//! it, and a line of code that contains `return None;` is not the line
+//! `return None;`. The returned [`kb_core::review::Resolution`] carries the
+//! matched line's TEXT, not its number, so
 //! [`locate_line`] does a second, cheap pass: scan the current lines for
 //! one whose OWN trimmed text equals the resolved text, breaking ties (a
 //! duplicated line, e.g. a repeated `}` or blank line) by proximity to the
@@ -86,7 +81,7 @@
 //! D-server.
 
 use crate::extract::Symbol;
-use kb_core::review::{fuzzy_resolve_anchor_with, Anchor, Resolution, DEFAULT_CONTEXT_CHARS};
+use kb_core::review::{resolve_line, Anchor, Resolution, DEFAULT_CONTEXT_CHARS};
 use serde::{Deserialize, Serialize};
 
 /// `ann_` + 12 hex chars (6 random bytes) — mirrors kb-core's own
@@ -132,7 +127,7 @@ pub fn anchor_for_line(line_1based: u32, line_text: &str) -> Anchor {
 /// (`kb_core::review::Resolution`), threaded through [`Resolved`] so a
 /// caller (findings' `resolution.confidence`, design doc §2 row 9) can
 /// surface it WITHOUT a second resolution algorithm — the SAME
-/// `fuzzy_resolve_anchor_with` call [`resolve`] already makes is the only
+/// `resolve_line` call [`resolve`] already makes is the only
 /// source of this value, never re-derived. Meaningless (kept at whatever the
 /// constructor happened to set) when `stale = true` — a stale result has no
 /// match to grade at all.
@@ -164,16 +159,15 @@ pub struct Resolved {
 }
 
 /// Re-resolve `anchor` against `current_content` (the file's CURRENT
-/// working-tree bytes, as text) — see the module doc for the synthetic-HTML
-/// reuse trick. Non-`Selection` anchors (this module never constructs one,
-/// but the type is open) fall back to kb-core's own resolution directly:
+/// working-tree bytes, as text) — see the module doc. Non-`Selection`
+/// anchors (this module never constructs one, but the type is open) fall back to kb-core's own resolution directly:
 /// `File` is always fresh at line 1; `Chapter`/`Section` have no source-line
 /// meaning, so they resolve to the anchor's own recorded line (best-effort,
 /// never stale by construction, since a plain source file will never
 /// produce those scopes today).
 pub fn resolve(current_content: &str, anchor: &Anchor) -> Resolved {
     let original_line = original_line_hint(anchor);
-    let Anchor::Selection { .. } = anchor else {
+    let Anchor::Selection { snippet, .. } = anchor else {
         return Resolved {
             line: original_line,
             stale: false,
@@ -182,42 +176,22 @@ pub fn resolve(current_content: &str, anchor: &Anchor) -> Resolved {
     };
 
     let lines: Vec<&str> = current_content.lines().collect();
-    let html = synthetic_html(&lines);
-    let mut doc_slot = None;
-    match fuzzy_resolve_anchor_with(&mut doc_slot, &html, anchor) {
-        Resolution::Stale => Resolved {
-            line: original_line,
-            stale: true,
-            confidence: MatchConfidence::Fuzzy,
-        },
-        Resolution::Exact(text) => match locate_line(&lines, &text, original_line) {
-            Some(line) => Resolved {
-                line,
-                stale: false,
-                confidence: MatchConfidence::Exact,
-            },
-            // kb-core found a match but the 200-char comparison cap (see
-            // the module doc) means our own equality-based re-scan can
-            // miss it for a line longer than that cap — still genuinely
-            // resolved, just imprecisely placed.
-            None => Resolved {
+    let (text, confidence) = match resolve_line(&lines, snippet) {
+        Resolution::Stale => {
+            return Resolved {
                 line: original_line,
-                stale: false,
-                confidence: MatchConfidence::Exact,
-            },
-        },
-        Resolution::Fuzzy(text, _) => match locate_line(&lines, &text, original_line) {
-            Some(line) => Resolved {
-                line,
-                stale: false,
+                stale: true,
                 confidence: MatchConfidence::Fuzzy,
-            },
-            None => Resolved {
-                line: original_line,
-                stale: false,
-                confidence: MatchConfidence::Fuzzy,
-            },
-        },
+            }
+        }
+        Resolution::Exact(text) => (text, MatchConfidence::Exact),
+        Resolution::Fuzzy(text, _) => (text, MatchConfidence::Fuzzy),
+    };
+    Resolved {
+        // The text is that of one of `lines`, so there always is one.
+        line: locate_line(&lines, &text, original_line).unwrap_or(original_line),
+        stale: false,
+        confidence,
     }
 }
 
@@ -473,41 +447,11 @@ pub fn diff_line(anchor: &Anchor) -> u32 {
     original_line_hint(anchor)
 }
 
-/// Wrap each line in an HTML-escaped `<p>` so kb-core's `scraper`-backed
-/// resolver (which selects `p, li, blockquote, td, h1..h6`) has one
-/// candidate block per source line, in document order. Escaping is
-/// required — unescaped `<`/`>`/`&` (endemic to source code: generics,
-/// comparisons, `&mut`, string literals) would otherwise be parsed as
-/// markup rather than round-tripped back out through `el.text()`.
-fn synthetic_html(lines: &[&str]) -> String {
-    let mut out = String::with_capacity(lines.iter().map(|l| l.len() + 8).sum());
-    out.push_str("<html><body>");
-    for line in lines {
-        out.push_str("<p>");
-        escape_html(line, &mut out);
-        out.push_str("</p>");
-    }
-    out.push_str("</body></html>");
-    out
-}
-
-fn escape_html(s: &str, out: &mut String) {
-    for c in s.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            _ => out.push(c),
-        }
-    }
-}
-
 /// Find the current line whose OWN trimmed text equals `want` (the text
 /// kb-core's resolver matched), preferring the occurrence CLOSEST to
 /// `hint_1based` when more than one line ties (a duplicated line — a
 /// repeated `}` or blank line is the common case). `None` only when no
-/// current line's trimmed text equals `want` at all (the 200-char
-/// comparison-cap edge case documented on [`resolve`]).
+/// current line's trimmed text equals `want` at all.
 fn locate_line(lines: &[&str], want: &str, hint_1based: u32) -> Option<u32> {
     let mut best: Option<(u32, u32)> = None; // (line, distance-from-hint)
     for (i, l) in lines.iter().enumerate() {
@@ -641,6 +585,77 @@ mod tests {
             "expected one of the two nearest duplicates (2 or 4), got {}",
             resolved.line
         );
+    }
+
+    /// An annotated line that moved AND got something appended: it is found by
+    /// likeness at its new place, not reported at the old one.
+    #[test]
+    fn resolve_follows_a_shifted_line_with_text_appended() {
+        let anchor = anchor_for_line(2, "    let total = compute(a)");
+        let src = content(&[
+            "use one::thing;",
+            "use another::one;",
+            "",
+            "fn run() {",
+            "    let total = compute(a)?;",
+            "}",
+        ]);
+        let resolved = resolve(&src, &anchor);
+        assert_eq!((resolved.line, resolved.stale), (5, false));
+        assert_eq!(resolved.confidence, MatchConfidence::Fuzzy);
+    }
+
+    #[test]
+    fn resolve_follows_a_shifted_line_with_an_edit_inside() {
+        let anchor = anchor_for_line(2, "    let total = compute(first, second);");
+        let src = content(&[
+            "use one::thing;",
+            "use another::one;",
+            "",
+            "fn run() {",
+            "    let total = compute(first, third); // both",
+            "}",
+        ]);
+        let resolved = resolve(&src, &anchor);
+        assert_eq!((resolved.line, resolved.stale), (5, false));
+        assert_eq!(resolved.confidence, MatchConfidence::Fuzzy);
+    }
+
+    /// Another line that contains the text of the deleted one is another line.
+    #[test]
+    fn resolve_is_stale_when_a_deleted_line_only_stands_inside_another_one() {
+        for (deleted, other) in [
+            (
+                "return None;",
+                "if x > 3 { return None; } else { go(x, y) }",
+            ),
+            (
+                "let total = compute(first, second);",
+                "if ready { log(x); let total = compute(first, second); send(total) }",
+            ),
+        ] {
+            let anchor = anchor_for_line(1, deleted);
+            let src = content(&["fn run() {", other, "}"]);
+            assert!(resolve(&src, &anchor).stale, "{deleted}");
+        }
+    }
+
+    #[test]
+    fn resolve_follows_a_line_with_aligned_inner_spaces() {
+        let anchor = anchor_for_line(1, "    name   = \"kb\"      # the   tool");
+        let src = content(&[
+            "[package]",
+            "edition = \"2021\"",
+            "    name   = \"kb\"      # the   tool",
+        ]);
+        let resolved = resolve(&src, &anchor);
+        assert_eq!((resolved.line, resolved.stale), (3, false));
+        assert_eq!(resolved.confidence, MatchConfidence::Exact);
+        // Also when the line itself changed.
+        let src = src.replace("the   tool", "the   tools");
+        let resolved = resolve(&src, &anchor);
+        assert_eq!((resolved.line, resolved.stale), (3, false));
+        assert_eq!(resolved.confidence, MatchConfidence::Fuzzy);
     }
 
     #[test]

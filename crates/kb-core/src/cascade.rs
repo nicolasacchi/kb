@@ -142,6 +142,16 @@ async fn remove_review_sidecar_and_attachments(
             );
         }
     }
+    if !review_file.exists() {
+        let sidecar = crate::anchors::sidecar_path(review_dir);
+        if let Err(e) = crate::anchors::remove_artifact(&sidecar, artifact_id) {
+            tracing::warn!(
+                artifact_id = %artifact_id,
+                error = %e,
+                "cascade: failed to drop the stale anchors",
+            );
+        }
+    }
     if let Some(dir) = attachments_dir {
         match remove_dir_all_if_present(&dir) {
             Ok(true) => {
@@ -248,6 +258,7 @@ mod tests {
         let att_dir = tmp.path().join(".attachments").join(id.as_str());
         std::fs::create_dir_all(&att_dir).unwrap();
         std::fs::write(att_dir.join("a_blob"), b"bytes").unwrap();
+        crate::anchors::mark_stale(&review_dir, &[(id.as_str(), "c_1"), ("other", "c_1")]);
 
         // Seed a lance row at a known path.
         let doc = crate::storage::schema::Doc::placeholder(id.as_str(), "/corpus/doomed.html");
@@ -269,6 +280,11 @@ mod tests {
         assert_eq!(storage.count_rows().await.unwrap(), 0, "lance row gone");
         assert!(!sidecar.exists(), "review sidecar removed");
         assert!(!att_dir.exists(), "attachments dir removed");
+        assert_eq!(
+            crate::anchors::stale_keys(&review_dir),
+            [("other".to_string(), "c_1".to_string())],
+            "stale marks removed"
+        );
     }
 
     #[tokio::test]
@@ -281,6 +297,7 @@ mod tests {
         let id = ArtifactId::from_path("kept.html");
         let sidecar = review_dir.join(format!("{}.json", id.as_str()));
         std::fs::write(&sidecar, b"{}").unwrap();
+        crate::anchors::mark_stale(&review_dir, &[(id.as_str(), "c_1")]);
 
         let doc = crate::storage::schema::Doc::placeholder(id.as_str(), "/corpus/kept.html");
         storage.upsert_doc(doc).await.unwrap();
@@ -303,6 +320,7 @@ mod tests {
             "lance row still goes"
         );
         assert!(sidecar.exists(), "KeepUserData keeps the review sidecar");
+        assert_eq!(crate::anchors::stale_keys(&review_dir).len(), 1);
     }
 
     #[tokio::test]

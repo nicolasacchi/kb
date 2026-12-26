@@ -10799,6 +10799,25 @@ async fn anchors_stale_endpoint_empty_when_no_sidecar() {
     assert_eq!(body["anchors"], serde_json::json!([]));
 }
 
+/// One open comment on `artifact`. The daemon drops stale rows without a
+/// comment when it starts.
+fn write_open_comment(review_dir: &std::path::Path, artifact: &str, comment: &str) {
+    let file = serde_json::json!({
+        "schema": "kb-comments/1", "generatedAt": "2026-05-14T10:00:00Z",
+        "artifact": {"id": artifact, "title": "T", "kb": "smoke", "tags": [], "pages": []},
+        "comments": [{
+            "id": comment, "status": "open", "file": artifact, "fileLabel": "main",
+            "anchor": {"kind": "section", "id": "gone"}, "author": "you", "body": "q",
+            "createdAt": "2026-05-14T10:00:00Z", "editedAt": null, "replies": [],
+        }],
+    });
+    std::fs::write(
+        review_dir.join(format!("{artifact}.json")),
+        file.to_string(),
+    )
+    .unwrap();
+}
+
 #[tokio::test]
 async fn anchors_stale_endpoint_returns_persisted_sidecar_entries() {
     // Pre-stage the smoke kb's stale sidecar BEFORE boot — the daemon
@@ -10827,6 +10846,9 @@ async fn anchors_stale_endpoint_returns_persisted_sidecar_entries() {
             fuzzy_score: 0.42,
         },
     );
+    for (artifact, comment) in stale.keys() {
+        write_open_comment(&review_dir, artifact, comment);
+    }
     kb_core::anchors::save(&sidecar, &stale).unwrap();
 
     let (addr, _task) = kb_server::serve_on_random_port_with_paths(cfg, paths)
@@ -10899,6 +10921,9 @@ async fn anchors_stale_endpoint_sorts_within_kb_for_stable_output() {
     stale.insert(("zzz".to_string(), "c_z".to_string()), meta());
     stale.insert(("aaa".to_string(), "c_a".to_string()), meta());
     stale.insert(("mmm".to_string(), "c_m".to_string()), meta());
+    for (artifact, comment) in stale.keys() {
+        write_open_comment(&review_dir, artifact, comment);
+    }
     kb_core::anchors::save(&sidecar, &stale).unwrap();
 
     let (addr, _task) = kb_server::serve_on_random_port_with_paths(cfg, paths)

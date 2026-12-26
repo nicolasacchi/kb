@@ -1687,8 +1687,9 @@ async fn expand_inner(
 }
 
 /// The printed passage for a resolved (non-stale) anchor. `Selection`
-/// resolves via `fuzzy_resolve_anchor`'s own matched block text — the
-/// CURRENT paragraph/list-item/etc it found — with no separate DOM walk
+/// prints `fuzzy_resolve_anchor`'s own answer: the CURRENT
+/// paragraph/list-item/etc that holds the selected words, or the words alone
+/// when they are in no such block (a label in a drawing) — no separate DOM walk
 /// (re-deriving the same match a second way would be a second resolution
 /// heuristic); `Section`/`Chapter` delegate to `kb_core::lists::
 /// section_passage` (the review ladder's sibling for "the surrounding
@@ -3520,6 +3521,28 @@ mod tests {
         let resolution = kb_core::review::fuzzy_resolve_anchor(PASSAGE_HTML, &anchor);
         let passage = passage_for(PASSAGE_HTML, &anchor, &resolution).expect("resolves");
         assert_eq!(passage, "alpha body text");
+    }
+
+    /// The words around the selected ones are what a reader needs, also when
+    /// the selected ones were edited.
+    #[test]
+    fn passage_for_a_part_of_a_paragraph_is_the_whole_paragraph() {
+        let html = "<body><p>Intro.</p><p>As agreed, the cleaner never deletes the original \
+            text, and it links the two files.</p></body>";
+        for snippet in [
+            "never deletes the original text",
+            "never deletes the origin text",
+        ] {
+            let anchor = kb_core::review::Anchor::Selection {
+                css_path: "body > p:nth-of-type(2)".into(),
+                offset: 23,
+                snippet: snippet.into(),
+            };
+            let resolution = kb_core::review::fuzzy_resolve_anchor(html, &anchor);
+            let passage = passage_for(html, &anchor, &resolution).expect("resolves");
+            assert!(passage.starts_with("As agreed"), "{passage}");
+            assert!(passage.ends_with("the two files."), "{passage}");
+        }
     }
 
     #[test]

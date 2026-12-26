@@ -19,7 +19,7 @@ const CONTEXT_LETTERS: usize = 8;
 const TELLING_LETTERS: usize = 40;
 /// Letters that say which text is meant when its place is known too, or when
 /// they only have to name a document.
-const NAMING_LETTERS: usize = 20;
+pub(super) const NAMING_LETTERS: usize = 20;
 
 /// Elements whose text a book leaves out, or that show none. `kb_ebook`
 /// decides what a book holds (`DROPPED` in its `text.rs`).
@@ -976,18 +976,6 @@ mod tests {
         );
         let (_, indexed) = crate::parser::extract_markdown(&rewritten);
         assert_eq!(fuzzy_resolve_anchor(&indexed, &anchor), Resolution::Stale);
-    }
-
-    /// How kb-code asks for a line of source: no path, the whole line.
-    #[test]
-    fn a_line_of_source_is_not_found_in_another_line_with_its_words() {
-        let page = "<p>fn main() {</p><p>    let total = add(first, second) + rest(all);</p>";
-        let anchor = Anchor::Selection {
-            css_path: String::new(),
-            offset: 7,
-            snippet: "all".into(),
-        };
-        assert_eq!(fuzzy_resolve_anchor(page, &anchor), Resolution::Stale);
     }
 
     #[test]

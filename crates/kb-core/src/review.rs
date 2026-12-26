@@ -610,11 +610,13 @@ impl AnchorDom {
 /// first needs it.
 #[derive(Default)]
 struct Texts {
-    /// The trimmed text of every block that has some.
-    blocks: std::cell::OnceCell<Vec<String>>,
+    /// Every block that has text, with that text.
+    blocks: std::cell::OnceCell<Vec<(ego_tree::NodeId, String)>>,
     /// The structural path of each of `blocks`.
     paths: std::cell::OnceCell<Vec<Vec<(String, usize)>>>,
     words: std::cell::OnceCell<QuotePage>,
+    /// All that is shown on the page, without white space.
+    page: std::cell::OnceCell<String>,
 }
 
 /// [`fuzzy_resolve_anchor`] against a caller-held slot for the parsed page, so
@@ -744,13 +746,157 @@ fn resolve_chapter_in(doc: &scraper::Html, path: &str) -> Resolution {
     }
 }
 
+/// The share of a selection's characters that an edited passage must keep.
+/// Jaro-Winkler alone is generous between two sentences that start alike.
+const MIN_PASSAGE_KEPT: f32 = 0.7;
+
+/// Bound on the text compared with one selection when searching for an edited
+/// passage; the search costs selection length × text length.
+const MAX_PASSAGE_SCAN_CHARS: usize = 200_000;
+
+/// Elements whose text no reader sees, so no selection was made there. An
+/// artifact can carry the prompt it was made with in a `<template>`.
+const NOT_SHOWN: [&str; 5] = ["template", "script", "style", "title", "noscript"];
+
+fn is_shown(node: ego_tree::NodeRef<'_, scraper::Node>) -> bool {
+    !std::iter::once(node).chain(node.ancestors()).any(|n| {
+        n.value()
+            .as_element()
+            .is_some_and(|e| NOT_SHOWN.contains(&e.name()))
+    })
+}
+
+/// The text a reader sees in `node`, as it stands in the source.
+fn shown_text(node: ego_tree::NodeRef<'_, scraper::Node>) -> String {
+    node.descendants()
+        .filter_map(|n| n.value().as_text().filter(|_| is_shown(n)))
+        .map(|text| &**text)
+        .collect()
+}
+
+/// Whitespace runs (line breaks and non-breaking spaces included) as one
+/// space: `Selection.toString()` and the source differ in them.
+pub(crate) fn collapse_whitespace(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn without_whitespace(s: &str) -> String {
+    s.split_whitespace().collect()
+}
+
+/// The text of a Selection anchor, cut to [`context_chars`] and compared with
+/// blocks that went through [`collapse_whitespace`]. Shared with the sessions
+/// engine's resolver, so an edited selection is judged alike in an ordinary
+/// artifact and in a capture.
+pub(crate) struct SelectionNeedle {
+    text: String,
+    chars: Vec<char>,
+    /// Long enough to be known by its words alone, wherever they stand now.
+    telling: bool,
+    scan_left: usize,
+}
+
+impl SelectionNeedle {
+    /// `None` for a blank selection.
+    pub(crate) fn new(snippet: &str) -> Option<Self> {
+        let cut: String = snippet.chars().take(context_chars()).collect();
+        let text = collapse_whitespace(&cut);
+        let chars: Vec<char> = text.chars().collect();
+        (!chars.is_empty()).then(|| Self {
+            telling: letters_of(&text).chars().count() >= quote::NAMING_LETTERS,
+            text,
+            chars,
+            scan_left: MAX_PASSAGE_SCAN_CHARS,
+        })
+    }
+
+    /// The selection is the block, or a part of it, word for word. One or two
+    /// characters stand in any block and are no sign of anything.
+    pub(crate) fn is_in(&self, block: &str) -> bool {
+        block == self.text || (self.chars.len() > 2 && block.contains(&self.text))
+    }
+
+    /// Similarity to the block, or to the closest passage of a longer one.
+    pub(crate) fn similarity(&mut self, block: &str) -> f32 {
+        let whole = jaro_winkler(&self.text, block);
+        let chars: Vec<char> = block.chars().collect();
+        if !self.telling || chars.len() <= self.chars.len() || chars.len() > self.scan_left {
+            return whole;
+        }
+        self.scan_left -= chars.len();
+        let (passage, edits) = closest_passage(&self.chars, &chars);
+        if 1.0 - edits as f32 / (self.chars.len() as f32) < MIN_PASSAGE_KEPT {
+            return whole;
+        }
+        let passage: String = chars[passage].iter().collect();
+        whole.max(jaro_winkler(&self.text, passage.trim()))
+    }
+}
+
+/// The part of `text` with the fewest character edits to `needle`, and that
+/// number (Sellers' algorithm: an edit-distance table in which a match may
+/// start anywhere in `text`). The first of several equal ones.
+fn closest_passage(needle: &[char], text: &[char]) -> (std::ops::Range<usize>, usize) {
+    // One column of the table: per needle prefix, `(edits, start in text)`.
+    let mut col: Vec<(usize, usize)> = (0..=needle.len()).map(|i| (i, 0)).collect();
+    let mut best = (needle.len(), 0..0);
+    for (j, c) in text.iter().enumerate() {
+        let mut diagonal = col[0];
+        col[0] = (0, j + 1);
+        for (i, n) in needle.iter().enumerate() {
+            let replace = (diagonal.0 + usize::from(n != c), diagonal.1);
+            let insert = (col[i + 1].0 + 1, col[i + 1].1);
+            let delete = (col[i].0 + 1, col[i].1);
+            diagonal = col[i + 1];
+            col[i + 1] = [insert, delete]
+                .into_iter()
+                .fold(replace, |a, b| if b.0 < a.0 { b } else { a });
+        }
+        let (edits, start) = col[needle.len()];
+        if edits < best.0 {
+            best = (edits, start..j + 1);
+        }
+    }
+    (best.1, best.0)
+}
+
+/// The line of a source file that `snippet`, a whole line of it, is now: the
+/// same line, else the one with the highest Jaro-Winkler against it. This is
+/// how kb-code anchors its annotations. It is apart from the `Selection` rule
+/// of a page because a line that merely contains the words of another one is
+/// not that line. The answer carries the text of the found line, trimmed and
+/// otherwise unchanged, so that the caller can look up its number.
+pub fn resolve_line(lines: &[&str], snippet: &str) -> Resolution {
+    let needle: String = snippet.chars().take(context_chars()).collect();
+    let needle = needle.trim();
+    if needle.is_empty() {
+        return Resolution::Stale;
+    }
+    let mut best = (0.0, "");
+    for line in lines.iter().map(|l| l.trim()).filter(|l| !l.is_empty()) {
+        if line == needle {
+            return Resolution::Exact(line.to_string());
+        }
+        let score = jaro_winkler(needle, line);
+        if candidate_is_better((score, 0.0), (best.0, 0.0)) {
+            best = (score, line);
+        }
+    }
+    if best.0 >= fuzzy_threshold() {
+        Resolution::Fuzzy(best.1.to_string(), best.0)
+    } else {
+        Resolution::Stale
+    }
+}
+
 /// Selection: a block that is the stored snippet (capped at
 /// `context_chars()`), else one that holds its words
 /// ([`QuotePage::block_holding`]: most selections are a part of a paragraph,
-/// and what is around them may change), else the block with the highest
-/// Jaro-Winkler against it. An anchor without a path is no selection on a
-/// page but a whole line of a source file (kb-code), and a line that merely
-/// has its words is another line: the second step is not for those.
+/// and what is around them may change), else the words where no block or no
+/// letter is (a label in a drawing, a menu, an arrow), else the block with the
+/// highest Jaro-Winkler against it, or against its closest passage: the
+/// selected words themselves were edited. A whole line of a source file is
+/// not looked up here but in [`resolve_line`].
 ///
 /// Duplicate-disambiguation (borrowed from redline's anchor model, adapted
 /// to kb's data): a Selection `snippet` is the *selected text only* (no
@@ -772,34 +918,47 @@ fn resolve_selection_in(
     css_path: &str,
 ) -> Resolution {
     use scraper::{ElementRef, Selector};
-    let needle: String = snippet.chars().take(context_chars()).collect();
-    let needle_trim = needle.trim();
-    if needle_trim.is_empty() {
+    let Some(mut needle) = SelectionNeedle::new(snippet) else {
         return Resolution::Stale;
-    }
-    let block_sel =
-        Selector::parse("p, li, blockquote, td, h1, h2, h3, h4, h5, h6").expect("static selector");
-    let has_text = |el: &ElementRef| el.text().any(|text| !text.trim().is_empty());
+    };
     let blocks = texts.blocks.get_or_init(|| {
+        let block_sel = Selector::parse("p, li, blockquote, td, h1, h2, h3, h4, h5, h6")
+            .expect("static selector");
         doc.select(&block_sel)
-            .filter(has_text)
-            .map(|el| el.text().collect::<String>().trim().to_string())
+            .map(|el| (el.id(), collapse_whitespace(&shown_text(*el))))
+            .filter(|(_, text)| !text.is_empty())
             .collect()
     });
-    if blocks.iter().any(|text| text == needle_trim) {
+    if blocks.iter().any(|(_, text)| *text == needle.text) {
         return Resolution::Exact(snippet.to_string());
     }
     let stored_path = parse_css_path(css_path);
-    if !css_path.is_empty() {
-        let words = texts.words.get_or_init(|| QuotePage::of(doc));
-        if let Some(block) = words.block_holding(needle_trim, &stored_path) {
-            return Resolution::Fuzzy(block.to_string(), 1.0);
-        }
+    let words = texts.words.get_or_init(|| QuotePage::of(doc));
+    if let Some(block) = words.block_holding(&needle.text, &stored_path) {
+        return Resolution::Fuzzy(block.to_string(), 1.0);
+    }
+    let in_its_element = || {
+        element_at(doc, &stored_path)
+            .is_some_and(|el| collapse_whitespace(&shown_text(*el)).contains(&needle.text))
+    };
+    let in_page = || {
+        texts
+            .page
+            .get_or_init(|| {
+                let body = Selector::parse("body").expect("static selector");
+                let body = doc.select(&body).next();
+                body.map_or_else(String::new, |b| without_whitespace(&shown_text(*b)))
+            })
+            .contains(&without_whitespace(&needle.text))
+    };
+    if in_its_element() || (needle.telling && in_page()) {
+        return Resolution::Exact(snippet.to_string());
     }
     let paths = (!stored_path.is_empty()).then(|| {
         texts.paths.get_or_init(|| {
-            doc.select(&block_sel)
-                .filter(has_text)
+            blocks
+                .iter()
+                .filter_map(|(id, _)| ElementRef::wrap(doc.tree.get(*id)?))
                 .map(|el| structural_path(&el))
                 .collect()
         })
@@ -808,27 +967,38 @@ fn resolve_selection_in(
     // Best-so-far ranked by (score, path_similarity). The path term is a
     // tiebreak: it only swaps the winner when the scores are within EPS, so a
     // clearly-better fuzzy match elsewhere still wins.
-    let mut best_score: f32 = 0.0;
-    let mut best_path: f32 = -1.0;
-    let mut best_text = "";
-    let mut any = false;
-
-    for (n, text) in blocks.iter().enumerate() {
-        let score = jaro_winkler(&needle, text);
+    let mut best: Option<((f32, f32), &str)> = None;
+    for (n, (_, text)) in blocks.iter().enumerate() {
         let path_sim = paths.map_or(0.0, |paths| path_similarity(&stored_path, &paths[n]));
-        if !any || candidate_is_better((score, path_sim), (best_score, best_path)) {
-            any = true;
-            best_score = score;
-            best_path = path_sim;
-            best_text = text;
+        let rank = (needle.similarity(text), path_sim);
+        if best.is_none_or(|(cur, _)| candidate_is_better(rank, cur)) {
+            best = Some((rank, text));
         }
     }
-
-    if best_score >= fuzzy_threshold() {
-        Resolution::Fuzzy(best_text.to_string(), best_score)
-    } else {
-        Resolution::Stale
+    match best {
+        Some(((score, _), text)) if score >= fuzzy_threshold() => {
+            Resolution::Fuzzy(text.to_string(), score)
+        }
+        _ => Resolution::Stale,
     }
+}
+
+/// The element a stored `css_path` points at, if the page still has one there.
+fn element_at<'a>(
+    doc: &'a scraper::Html,
+    path: &[(String, usize)],
+) -> Option<scraper::ElementRef<'a>> {
+    if path.is_empty() {
+        return None;
+    }
+    let body = scraper::Selector::parse("body").expect("static selector");
+    path.iter()
+        .try_fold(doc.select(&body).next()?, |el, (tag, nth)| {
+            el.children()
+                .filter_map(scraper::ElementRef::wrap)
+                .filter(|c| c.value().name().eq_ignore_ascii_case(tag))
+                .nth(nth.saturating_sub(1))
+        })
 }
 
 /// Order two Selection candidates: a clearly-higher Jaro-Winkler wins; a
@@ -3902,6 +4072,160 @@ mod tests {
         };
         match fuzzy_resolve_anchor(&html, &anchor) {
             Resolution::Fuzzy(_, score) => assert!(score >= 0.85, "got {score}"),
+            other => panic!("expected Fuzzy, got {other:?}"),
+        }
+    }
+
+    fn resolve_words(html: &str, css_path: &str, words: &str) -> Resolution {
+        let anchor = Anchor::Selection {
+            css_path: css_path.into(),
+            offset: 4,
+            snippet: words.into(),
+        };
+        fuzzy_resolve_anchor(html, &anchor)
+    }
+
+    #[test]
+    fn resolve_selection_inside_a_paragraph_survives_edits_around_it() {
+        for html in [
+            // Another paragraph changed.
+            "<p>Rewritten intro.</p><p>The cleaner never deletes the original text, it \
+             writes a second file beside it and links the two.</p>",
+            // A word was added before the selection.
+            "<p>Intro.</p><p>Indeed the cleaner never deletes the original text.</p>",
+            // The source wraps and has a non-breaking space.
+            "<p>Intro.</p><p>The cleaner never\n   deletes the&nbsp;original text.</p>",
+            // Inline markup inside the selection.
+            "<p>Intro.</p><p>The cleaner <b>never</b> deletes the <i>original</i> text.</p>",
+        ] {
+            let words = "never deletes the original text";
+            match resolve_words(html, "body > p:nth-of-type(2)", words) {
+                Resolution::Fuzzy(text, 1.0) => assert!(text.contains("cleaner"), "{text}"),
+                other => panic!("{html}: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn resolve_selection_removed_words_are_stale() {
+        let html = "<p>Intro.</p><p>The cleaner keeps a copy of everything it was given, and \
+                    never asks before it writes the second file beside the first one.</p>";
+        for words in [
+            "never deletes the original text",
+            "The cleaner removes all the notes that nobody opened in the last year",
+        ] {
+            let got = resolve_words(html, "body > p:nth-of-type(2)", words);
+            assert_eq!(got, Resolution::Stale, "{words}");
+        }
+    }
+
+    /// The answer is the whole block, as for words that did not change.
+    #[test]
+    fn resolve_selection_edited_words_find_their_block() {
+        let html = "<p>Intro.</p><p>As we said, the cleaner never deletes the originl text, it \
+                    writes a second file beside it and links the two.</p>";
+        match resolve_words(html, "", "never deletes the original text") {
+            Resolution::Fuzzy(text, score) => {
+                assert!(text.starts_with("As we said"), "{text}");
+                assert!((DEFAULT_FUZZY_THRESHOLD..1.0).contains(&score), "{score}");
+            }
+            other => panic!("expected Fuzzy, got {other:?}"),
+        }
+        // A few words are easily like some others.
+        let html = "<p>Intro.</p><p>As we said, the cache miss costs a read of the disk.</p>";
+        assert_eq!(resolve_words(html, "", "the cache hit"), Resolution::Stale);
+    }
+
+    #[test]
+    fn resolve_selection_over_several_blocks() {
+        let words = "ends here.\n\nThe next one\nstarts";
+        let html = "<p>One paragraph ends here.</p><div>The next one<br>starts now.</div>";
+        assert_ne!(
+            resolve_words(html, "body > p:nth-of-type(1)", words),
+            Resolution::Stale
+        );
+    }
+
+    #[test]
+    fn resolve_selection_outside_of_the_blocks() {
+        let html = "<p>banana</p><svg><g><text>Storage actor</text><text>one queue for all \
+                    the writers</text></g></svg><div>a → b</div>";
+        let label = "body > svg:nth-of-type(1) > g:nth-of-type(1) > text:nth-of-type(1)";
+        for (at, words) in [
+            (label, "Storage actor"),
+            ("body > div:nth-of-type(1)", "→"),
+            // The drawing stood elsewhere: enough words are known by themselves.
+            (
+                "body > main:nth-of-type(1)",
+                "one queue for all the writers",
+            ),
+        ] {
+            assert_eq!(
+                resolve_words(html, at, words),
+                Resolution::Exact(words.into()),
+                "{words}"
+            );
+        }
+        for words in ["b", "Storage actor"] {
+            let elsewhere = "body > pre:nth-of-type(1)";
+            assert_eq!(resolve_words(html, elsewhere, words), Resolution::Stale);
+        }
+    }
+
+    /// Words that only stand where no reader sees them are gone from the page:
+    /// in the prompt an artifact carries, in a script, in the head.
+    #[test]
+    fn resolve_selection_ignores_what_is_not_shown() {
+        let words = "never deletes the original text";
+        for hidden in [
+            format!("<template id=\"kb-prompt\">It {words}, says the prompt.</template>"),
+            format!("<template id=\"kb-prompt\"><p>{words}</p></template>"),
+            format!("<template><div><p>It <b>{words}</b>!</p></div></template>"),
+            format!("<script>const s = \"{words}\";</script>"),
+            format!("<style>p::after {{ content: \"{words}\" }}</style>"),
+            format!("<noscript><p>{words}</p></noscript>"),
+            format!("<svg><title>{words}</title></svg>"),
+        ] {
+            let html = format!(
+                "<!doctype html><html><head><title>{words}</title></head><body>\
+                 <p>Completely other words here.</p><div>{hidden}</div></body></html>"
+            );
+            for at in ["", "body > p:nth-of-type(1)", "body > div:nth-of-type(1)"] {
+                assert_eq!(
+                    resolve_words(&html, at, words),
+                    Resolution::Stale,
+                    "{hidden} at {at:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn closest_passage_finds_the_fewest_edits() {
+        let chars = |s: &str| s.chars().collect::<Vec<_>>();
+        let text = chars("one two thre four");
+        let (at, edits) = closest_passage(&chars("two three"), &text);
+        assert_eq!(
+            (text[at].iter().collect::<String>(), edits),
+            ("two thre".into(), 1)
+        );
+        assert_eq!(closest_passage(&chars("ab"), &chars("")), (0..0, 2));
+    }
+
+    #[test]
+    fn resolve_line_answers_with_a_whole_line_only() {
+        let lines = [
+            "fn main() {",
+            "    if n > 3 { return None; } else { go(n) }",
+            "    let  total   = add(first, second);",
+        ];
+        assert_eq!(resolve_line(&lines, "return None;"), Resolution::Stale);
+        assert_eq!(resolve_line(&lines, "  "), Resolution::Stale);
+        // As it stands in the file, inner spaces included.
+        let line = "let  total   = add(first, second);";
+        assert_eq!(resolve_line(&lines, line), Resolution::Exact(line.into()));
+        match resolve_line(&lines, "let  total   = add(first, third);") {
+            Resolution::Fuzzy(text, _) => assert_eq!(text, line),
             other => panic!("expected Fuzzy, got {other:?}"),
         }
     }

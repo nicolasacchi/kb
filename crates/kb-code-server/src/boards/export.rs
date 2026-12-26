@@ -28,8 +28,7 @@
 //! # kb-html and the authored-content posture
 //!
 //! This is the ONE place in kb-code that emits HTML (`spa::serve` ships a
-//! pre-built bundle; `annotations::synthetic_html` builds an intermediate
-//! nothing serves). Three rules make that safe, and each has a test:
+//! pre-built bundle). Three rules make that safe, and each has a test:
 //!
 //! 1. **Every interpolated byte goes through [`escape_text`] or
 //!    [`escape_attr`]** — kb-core's `session_render::esc`/`push_attr` shape,
