@@ -1,11 +1,14 @@
 // @vitest-environment jsdom
 //
-// SEARCH - the field that searches all terminals: when it asks, what each answer says, where a hit
-// leads, and that the text stays in the page's memory.
+// SEARCH - the field that searches the terminals and the past conversations: when it asks, what each
+// answer says, where a hit leads, that neither half waits for or hides the other, and that the text
+// stays in the page's memory.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import type { TermSearchPastReply } from "../../api/generated/TermSearchPastReply";
+import type { TermSearchPastSession } from "../../api/generated/TermSearchPastSession";
 import type { TermSearchReply } from "../../api/generated/TermSearchReply";
 import type { TermRow } from "../../api/terms";
 import { takeFind } from "../findOffer";
@@ -52,15 +55,46 @@ const FOUND = reply({
   ],
 });
 
+const session = (id: string, o: Partial<TermSearchPastSession> = {}): TermSearchPastSession => ({
+  session_id: id,
+  kb: "mem",
+  title: `about ${id}`,
+  project: "alpha",
+  harness: "codex",
+  ended_unix: Math.floor(Date.now() / 1000) - 3 * 86_400,
+  open_term: null,
+  lines: [{ turn: "t-0a1b2c3d4e5f", role: "user", text: "the needle" }],
+  ...o,
+});
+const past = (sessions: TermSearchPastSession[], o: Partial<TermSearchPastReply> = {}): TermSearchPastReply => ({
+  schema: "kb-term-search-past/1",
+  sessions,
+  more: false,
+  partial: false,
+  ...o,
+});
+
+// What was asked of the terminals, and apart from it what was asked of the past.
 let bodies: unknown[];
 let signals: AbortSignal[];
 let answers: Array<(r: Response) => void>;
+let pastAsked: Array<{ body: unknown; signal: AbortSignal; answer: (r: Response) => void }>;
 const json = (status: number, body: unknown): Response =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+/** Let an answer be read and shown. */
+const tick = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
 const answer = async (status: number, body: unknown): Promise<void> => {
   await act(async () => {
     answers.shift()!(json(status, body));
-    await Promise.resolve();
+    await tick();
+  });
+};
+
+/** Answer the newest request to the past. */
+const answerPast = async (status: number, body: unknown): Promise<void> => {
+  await act(async () => {
+    pastAsked[pastAsked.length - 1].answer(json(status, body));
+    await tick();
   });
 };
 
@@ -69,11 +103,11 @@ function Where() {
   return <div data-testid="where">{JSON.stringify([l.pathname, l.search, l.state])}</div>;
 }
 
-function mount() {
+function mount(rows = ROWS, url = "/terminals") {
   return render(
-    <MemoryRouter initialEntries={["/terminals"]}>
+    <MemoryRouter initialEntries={[url]}>
       <Routes>
-        <Route path="/terminals" element={<HubSearch rows={ROWS} />} />
+        <Route path="/terminals" element={<HubSearch rows={rows} />} />
         <Route path="/terminals/:id" element={<Where />} />
       </Routes>
     </MemoryRouter>,
@@ -81,6 +115,7 @@ function mount() {
 }
 const input = () => screen.getByTestId<HTMLInputElement>("hub-search-input");
 const note = () => screen.getByTestId("hub-search-note").textContent;
+const pastNote = () => screen.getByTestId("hub-past-note").textContent;
 const type = (text: string) => fireEvent.change(input(), { target: { value: text } });
 const enter = () => fireEvent.submit(screen.getByRole("search"));
 
@@ -90,11 +125,17 @@ beforeEach(() => {
   bodies = [];
   signals = [];
   answers = [];
+  pastAsked = [];
   vi.stubGlobal(
     "fetch",
-    vi.fn((_url: string, init: RequestInit) => {
-      bodies.push(JSON.parse(String(init.body)));
-      signals.push(init.signal as AbortSignal);
+    vi.fn((url: string, init: RequestInit) => {
+      const body: unknown = JSON.parse(String(init.body));
+      const signal = init.signal as AbortSignal;
+      if (url === "/api/terms/search/past") {
+        return new Promise<Response>((resolve) => pastAsked.push({ body, signal, answer: resolve }));
+      }
+      bodies.push(body);
+      signals.push(signal);
       return new Promise<Response>((resolve) => answers.push(resolve));
     }),
   );
@@ -242,5 +283,210 @@ describe("the search over all terminals", () => {
     expect(signals[0].aborted).toBe(false);
     unmount();
     expect(signals[0].aborted).toBe(true);
+  });
+});
+
+describe("the past conversations under the terminals", () => {
+  it("are asked for together with the terminals, and each half is shown as soon as it is there", async () => {
+    mount();
+    expect(screen.queryByRole("heading")).toBeNull();
+    type(" needle ");
+    enter();
+    expect(bodies).toEqual([{ text: "needle" }]);
+    expect(pastAsked.map((p) => p.body)).toEqual([{ text: "needle" }]);
+    expect(screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent)).toEqual(["Open terminals", "Past conversations"]);
+    expect(pastNote()).toBe("Searching past conversations…");
+
+    await answerPast(200, past([session("s1")]));
+    expect(pastNote()).toBe("Found in 1 past conversation.");
+    expect(screen.getAllByTestId("hub-past-session")).toHaveLength(1);
+    expect(note()).toBe("Searching…");
+    await answer(200, FOUND);
+    expect(note()).toBe("Found in 2 terminals.");
+    // The terminals stand first, so Tab reaches them first.
+    const links = screen.getAllByRole("link").map((l) => l.dataset.testid);
+    expect(links).toEqual([...Array(3).fill("hub-search-hit"), "hub-past-title", "hub-past-resume", "hub-past-line"]);
+  });
+
+  it("a conversation says what it is, and a line leads to its turn with the text marked", async () => {
+    mount();
+    type("NEEDLE");
+    enter();
+    await answerPast(
+      200,
+      past([
+        session("s1", {
+          lines: [
+            { turn: "t-0a1b2c3d4e5f", role: "user", text: "<b>the needle</b>" },
+            { turn: "t-111111111111", role: "assistant", text: "Needle found" },
+            { turn: null, role: "tool", text: "no such text" },
+          ],
+        }),
+        session("s2", { project: null, ended_unix: 0 }),
+      ]),
+    );
+    const [one, two] = screen.getAllByTestId("hub-past-session");
+    expect(within(one).getByTestId("hub-past-title").getAttribute("href")).toBe("/sessions/s1");
+    expect(within(one).getByTestId("hub-past-facts").textContent).toBe("alpha · Codex · ended 3d ago");
+    expect(within(two).getByTestId("hub-past-facts").textContent).toBe("Codex");
+    const lines = within(one).getAllByTestId("hub-past-line");
+    expect(lines.map((l) => l.getAttribute("href"))).toEqual([
+      "/sessions/s1#t-0a1b2c3d4e5f",
+      "/sessions/s1#t-111111111111",
+      "/sessions/s1",
+    ]);
+    expect(lines.map((l) => l.textContent)).toEqual(["<b>the needle</b> you", "Needle found agent", "no such text tool"]);
+    expect([...one.querySelectorAll("mark")].map((m) => m.textContent)).toEqual(["needle", "Needle"]);
+    expect(one.querySelector("b")).toBeNull();
+  });
+
+  it("Resume opens the launcher with the session and keeps the filter; an open one leads to its terminal instead", async () => {
+    const rows = joinHub(
+      [
+        term("t1", { label: "first" }),
+        term("t2", { label: "second", session_id: "opened-since" }),
+        term("t3", { label: "third", pane_dead: true }),
+      ],
+      [],
+      { labels: {}, pins: new Set<string>() },
+    );
+    mount(rows, "/terminals?harness=omp");
+    type("needle");
+    enter();
+    await answerPast(
+      200,
+      past([
+        session("gone"),
+        session("runs", { open_term: "t1" }),
+        session("opened-since"),
+        session("ended-since", { open_term: "t3" }),
+        session("not-listed", { open_term: "t9" }),
+        session("-no token"),
+      ]),
+    );
+    const doors = screen.getAllByTestId("hub-past-session").map((s) => {
+      const door = within(s).queryByTestId("hub-past-resume") ?? within(s).queryByTestId("hub-past-open");
+      return [s.dataset.session, door?.textContent, door?.getAttribute("href")];
+    });
+    expect(doors).toEqual([
+      ["gone", "Resume", "/terminals?harness=omp&launch=1&resume=gone"],
+      ["runs", "Open in first", "/terminals/t1"],
+      ["opened-since", "Open in second", "/terminals/t2"],
+      ["ended-since", "Resume", "/terminals?harness=omp&launch=1&resume=ended-since"],
+      ["not-listed", "Open in t9", "/terminals/t9"],
+      ["-no token", undefined, undefined],
+    ]);
+    expect(screen.getByRole("link", { name: "Resume about gone" })).toBeTruthy();
+    // One that runs has not ended.
+    expect(screen.getAllByTestId("hub-past-facts")[1].textContent).toBe("alpha · Codex");
+    fireEvent.click(screen.getByText("Open in first"));
+    expect(screen.getByTestId("where").textContent).toBe('["/terminals/t1","",{"fromHub":true,"depth":1}]');
+  });
+
+  it.each([
+    ["nothing", 200, past([]), "Nothing found in past conversations."],
+    [
+      "not all of them in time",
+      200,
+      past([session("s1"), session("s2", { lines: [] })], { partial: true }),
+      "Found in 1 past conversation. Not finished: 1 past conversation not read in time.",
+    ],
+    [
+      "a part that could not be searched",
+      200,
+      past([], { partial: true }),
+      "Nothing found in past conversations. Not finished: some could not be searched.",
+    ],
+    [
+      "more than were read",
+      200,
+      past([session("s1"), session("s2")], { more: true }),
+      "Found in 2 past conversations. There may be more: only the best matches were read.",
+    ],
+    ["a daemon without it", 404, { status: 404 }, "This kb cannot search past conversations yet. Update it on the host."],
+    ["a failure", 500, { status: 500 }, "The search in past conversations did not work. Try again."],
+  ])("says it in words, and the terminals are untouched by it: %s", async (_name, status, body, words) => {
+    mount();
+    type("needle");
+    enter();
+    await answerPast(status, body);
+    expect(pastNote()).toBe(words);
+    expect(screen.getByTestId("hub-past-note").getAttribute("role")).toBe("status");
+    await answer(200, FOUND);
+    expect(note()).toBe("Found in 2 terminals.");
+    expect(screen.getAllByTestId("hub-search-hit")).toHaveLength(3);
+  });
+
+  it("one that was not read says so and can still be opened and resumed", async () => {
+    mount();
+    type("needle");
+    enter();
+    await answerPast(200, past([session("s1", { lines: [] })], { partial: true }));
+    const one = within(screen.getByTestId("hub-past-session"));
+    expect(one.getByText("Not read in time. It may hold the text.")).toBeTruthy();
+    expect(one.getByTestId("hub-past-title")).toBeTruthy();
+    expect(one.getByTestId("hub-past-resume")).toBeTruthy();
+  });
+
+  it("are shown when the terminals cannot be searched", async () => {
+    mount();
+    type("needle");
+    enter();
+    await answer(409, { type: "urn:kb:errors:terminal-runner-too-old", detail: "x" });
+    await answerPast(200, past([session("s1")]));
+    expect(note()).toBe("Search is not supported by this kb-term. Update it on the host.");
+    expect(screen.getAllByTestId("hub-past-line")).toHaveLength(1);
+  });
+
+  it("a new search ends the running one, whose late answer changes nothing", async () => {
+    mount();
+    type("needle");
+    enter();
+    await answer(200, reply());
+    type("other");
+    enter();
+    expect(pastAsked.map((p) => p.signal.aborted)).toEqual([true, false]);
+    await act(async () => {
+      pastAsked[0].answer(json(200, past([session("late")])));
+      await tick();
+    });
+    expect(pastNote()).toBe("Searching past conversations…");
+    await answerPast(200, past([session("s2")]));
+    expect(screen.getAllByTestId("hub-past-session").map((s) => s.dataset.session)).toEqual(["s2"]);
+  });
+
+  it("an emptied field ends the running one and clears both", async () => {
+    mount();
+    type("needle");
+    enter();
+    await answer(200, FOUND);
+    type("");
+    expect(pastAsked[0].signal.aborted).toBe(true);
+    expect([note(), pastNote()]).toEqual(["", ""]);
+    expect(screen.queryByRole("heading")).toBeNull();
+  });
+
+  it("are there on the way back, and one that was cut off says so", async () => {
+    const first = mount();
+    type("needle");
+    enter();
+    await answerPast(200, past([session("s1")]));
+    first.unmount();
+    expect(pastAsked[0].signal.aborted).toBe(true);
+    const second = mount();
+    expect(screen.getAllByTestId("hub-past-line")).toHaveLength(1);
+    expect(screen.getAllByTestId("hub-past-line")[0].querySelector("mark")?.textContent).toBe("needle");
+    expect(note()).toBe("The search in the open terminals stopped when you left this page. Search again.");
+    enter();
+    // The first one is for the request that was cut off.
+    await answer(200, reply());
+    expect(note()).toBe("Searching…");
+    await answer(200, FOUND);
+    second.unmount();
+    mount();
+    expect(note()).toBe("Found in 2 terminals.");
+    expect(pastNote()).toBe("The search in past conversations stopped when you left this page. Search again.");
+    expect(pastAsked).toHaveLength(2);
+    expect(JSON.stringify([{ ...localStorage }, { ...sessionStorage }])).not.toContain("needle");
   });
 });

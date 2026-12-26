@@ -1,22 +1,28 @@
-// SEARCH - one text in the screens and the scroll-back of every terminal, on the Terminals page.
+// SEARCH - one text, on the Terminals page: in the screens and the scroll-back of every terminal, and in
+// the conversations of the past (`PastSearch.tsx`).
 //
 // It searches on Enter (or its button), never on a key: each search makes the host read every
-// terminal. The lines that hold the text are grouped by terminal, in the page's own order; each is a
+// terminal. The two are asked together and are shown each as soon as it is there; one that fails says
+// so under its own heading and takes nothing from the other. A new search ends the one before.
+//
+// The terminals' lines that hold the text are grouped by terminal, in the page's own order; each is a
 // link that opens its terminal; on a desktop its Find starts with the text (`findOffer.ts`), spelled as
 // the line spells it, because that Find tells upper from lower case and this search does not.
-// The text and the lines are a terminal's content: they live in this page's memory and nowhere else
-// (no address, no storage, no query cache), and every line is a text node. The last answer stays there
-// while a line's terminal is looked at: on the way back the next line is one click away.
+// The text and the lines are content: they live in this page's memory and nowhere else (no address, no
+// storage, no query cache), and every line is a text node. What came of the last search stays there
+// while a line's terminal or session is looked at: on the way back the next line is one click away.
 
 import { useEffect, useRef, useState, type FormEvent, type ReactElement } from "react";
 import { Link } from "react-router-dom";
 import { Icon } from "@kb/ui/icons";
 import type { TermSearchReply } from "../../api/generated/TermSearchReply";
-import { SEARCH_TEXT_MAX, SEARCH_TEXT_MIN, searchTerms } from "../../api/termSearch";
+import { SEARCH_TEXT_MAX, SEARCH_TEXT_MIN, searchPast, searchTerms } from "../../api/termSearch";
 import { ERR_RUNNER_TOO_OLD } from "../files/filesApi";
 import { offerFind } from "../findOffer";
 import { dropFocusIntent } from "../focusIntent";
 import { DriveError } from "../phone/driveApi";
+import { MatchedLine, matchIn } from "./MatchedLine";
+import { pastFailure, PastSearch, type PastState } from "./PastSearch";
 import { RunBadge } from "./RunBadge";
 import { opensHere } from "./railModel";
 import { buildHubUrl, FROM_HUB_STATE, type HubRow } from "./termHub";
@@ -26,15 +32,31 @@ type Search =
   | { k: "idle" }
   | { k: "short" }
   | { k: "running" }
+  | { k: "stopped" }
   | { k: "failed"; why: string }
-  | { k: "done"; text: string; reply: TermSearchReply };
+  | { k: "done"; reply: TermSearchReply };
 
-/** The last answer, until another one or an emptied field. */
-let last: Extract<Search, { k: "done" }> | null = null;
+/** The last search that brought something, until another one does or the field is emptied. */
+interface Last {
+  run: AbortController;
+  text: string;
+  /** What came of each half; null while nothing did. */
+  open: Search | null;
+  past: PastState | null;
+}
+let last: Last | null = null;
 
 export function forgetSearch(): void {
   last = null;
 }
+
+function keep(run: AbortController, text: string, part: Partial<Pick<Last, "open" | "past">>): void {
+  const held: Last = last !== null && last.run === run ? last : { run, text, open: null, past: null };
+  last = { ...held, ...part };
+}
+
+/** What is searched, as the field and the phone's button for it say it. */
+export const SEARCH_LABEL = "Search terminals and past conversations";
 
 const terminals = (n: number): string => (n === 1 ? "1 terminal" : `${n} terminals`);
 
@@ -56,6 +78,8 @@ function note(search: Search): string {
       return `Type at least ${SEARCH_TEXT_MIN} characters.`;
     case "running":
       return "Searching…";
+    case "stopped":
+      return "The search in the open terminals stopped when you left this page. Search again.";
     case "failed":
       return search.why;
     case "done": {
@@ -66,78 +90,68 @@ function note(search: Search): string {
   }
 }
 
-/**
- * Where `line` first holds `text`, compared as the host does (character by character, upper and lower case
- * alike), or null. A character can be longer in lower case, so every place in the lower-case line keeps the
- * place of its character.
- */
-function matchIn(line: string, text: string): readonly [number, number] | null {
-  const places: number[] = [];
-  let lower = "";
-  let at = 0;
-  for (const c of line) {
-    const l = c.toLowerCase();
-    for (let i = 0; i < l.length; i += 1) places.push(at);
-    lower += l;
-    at += c.length;
-  }
-  places.push(at);
-  const needle = Array.from(text, (c) => c.toLowerCase()).join("");
-  const from = lower.indexOf(needle);
-  if (from === -1) return null;
-  let to = from + needle.length;
-  // The match ends with a whole character.
-  while (to < lower.length && places[to] === places[to - 1]) to += 1;
-  return [places[from], places[to]];
-}
-
 const place = (fromEnd: number): string =>
   fromEnd === 0 ? "last line" : fromEnd === 1 ? "1 line from the end" : `${fromEnd} lines from the end`;
 
 export function HubSearch({ rows, autoFocus = false }: { rows: readonly HubRow[]; autoFocus?: boolean }): ReactElement {
   const [value, setValue] = useState(last?.text ?? "");
-  const [search, setSearch] = useState<Search>(last ?? { k: "idle" });
+  /** The text the answers are for. */
+  const [text, setText] = useState(last?.text ?? "");
+  const [search, setSearch] = useState<Search>(last === null ? { k: "idle" } : (last.open ?? { k: "stopped" }));
+  const [past, setPast] = useState<PastState>(last === null ? { k: "idle" } : (last.past ?? { k: "stopped" }));
+  /** The running search: it ends both of its requests. */
   const request = useRef<AbortController | null>(null);
   useEffect(() => () => request.current?.abort(), []);
 
   const submit = (e: FormEvent): void => {
     e.preventDefault();
-    // The host runs one search at a time: a second Enter waits for the first answer.
+    // The host reads its terminals for one search at a time: a second Enter waits for that answer.
     if (search.k === "running") return;
-    const text = value.trim();
-    if ([...text].length < SEARCH_TEXT_MIN) {
+    request.current?.abort();
+    const asked = value.trim();
+    if ([...asked].length < SEARCH_TEXT_MIN) {
       setSearch({ k: "short" });
+      setPast({ k: "idle" });
       return;
     }
-    const ctl = new AbortController();
-    request.current = ctl;
+    const run = new AbortController();
+    request.current = run;
+    const openIs = (open: Search): void => {
+      if (run.signal.aborted) return;
+      keep(run, asked, { open });
+      setSearch(open);
+    };
+    const pastIs = (past: PastState): void => {
+      if (run.signal.aborted) return;
+      keep(run, asked, { past });
+      setPast(past);
+    };
+    setText(asked);
     setSearch({ k: "running" });
-    void searchTerms(text, ctl.signal).then(
-      (reply) => {
-        if (ctl.signal.aborted) return;
-        last = { k: "done", text, reply };
-        setSearch(last);
-      },
-      (err: unknown) => {
-        if (!ctl.signal.aborted) setSearch({ k: "failed", why: failure(err) });
-      },
+    setPast({ k: "running" });
+    void searchTerms(asked, run.signal).then(
+      (reply) => openIs({ k: "done", reply }),
+      (err: unknown) => openIs({ k: "failed", why: failure(err) }),
+    );
+    void searchPast(asked, run.signal).then(
+      (reply) => pastIs({ k: "done", reply }),
+      (err: unknown) => pastIs({ k: "failed", why: pastFailure(err) }),
     );
   };
 
   const at = new Map(rows.map((r, i) => [r.term.id, i]));
   const order = (id: string): number => at.get(id) ?? rows.length;
   const found = search.k === "done" ? [...search.reply.terms].sort((a, b) => order(a.id) - order(b.id)) : [];
-  const text = search.k === "done" ? search.text : "";
 
   return (
     <div className="kb-hubfind" data-testid="hub-search">
-      <form className="kb-hubfind__form" role="search" aria-label="Search in all terminals" onSubmit={submit}>
+      <form className="kb-hubfind__form" role="search" aria-label={SEARCH_LABEL} onSubmit={submit}>
         <input
           type="search"
           className="kb-hubfind__input"
           data-testid="hub-search-input"
-          aria-label="Search in all terminals"
-          placeholder="Search in all terminals"
+          aria-label={SEARCH_LABEL}
+          placeholder={SEARCH_LABEL}
           value={value}
           maxLength={SEARCH_TEXT_MAX}
           autoFocus={autoFocus}
@@ -150,7 +164,10 @@ export function HubSearch({ rows, autoFocus = false }: { rows: readonly HubRow[]
             setValue(e.target.value);
             if (e.target.value !== "") return;
             forgetSearch();
-            if (search.k !== "running") setSearch({ k: "idle" });
+            if (search.k === "running") return;
+            request.current?.abort();
+            setSearch({ k: "idle" });
+            setPast({ k: "idle" });
           }}
         />
         <button type="submit" className="kb-hubfind__go" data-testid="hub-search-go">
@@ -158,6 +175,7 @@ export function HubSearch({ rows, autoFocus = false }: { rows: readonly HubRow[]
           <span>Search</span>
         </button>
       </form>
+      {search.k === "idle" || search.k === "short" ? null : <h2 className="kb-hubfind__group">Open terminals</h2>}
       <p className="kb-hubfind__note" role="status" data-testid="hub-search-note">
         {note(search)}
       </p>
@@ -166,16 +184,16 @@ export function HubSearch({ rows, autoFocus = false }: { rows: readonly HubRow[]
         const row: HubRow | undefined = rows[order(t.id)];
         return (
           <section key={t.id} className="kb-hubfind__term" data-testid="hub-search-term" data-term={t.id}>
-            <h2 className="kb-hubfind__name">
+            <h3 className="kb-hubfind__name">
               <span className="kb-hubfind__title" dir="auto">
                 {row?.title ?? t.id}
               </span>{" "}
               {row === undefined ? null : <RunBadge run={row.run} />}
-            </h2>
+            </h3>
             <ul className="kb-hubfind__hits">
               {t.hits.map((h) => {
-                const [from, to] = matchIn(h.text, text) ?? [0, 0];
-                const spelled = h.text.slice(from, to);
+                const at = matchIn(h.text, text);
+                const spelled = at === null ? "" : h.text.slice(...at);
                 return (
                   <li key={h.from_end}>
                     <Link
@@ -190,11 +208,7 @@ export function HubSearch({ rows, autoFocus = false }: { rows: readonly HubRow[]
                         offerFind(t.id, spelled || text);
                       }}
                     >
-                      <span className="kb-hubfind__line">
-                        {h.text.slice(0, from)}
-                        {spelled === "" ? null : <mark className="kb-hubfind__mark">{spelled}</mark>}
-                        {h.text.slice(to)}
-                      </span>{" "}
+                      <MatchedLine line={h.text} at={at} />{" "}
                       <span className="kb-hubfind__at">{place(h.from_end)}</span>
                     </Link>
                   </li>
@@ -205,6 +219,7 @@ export function HubSearch({ rows, autoFocus = false }: { rows: readonly HubRow[]
           </section>
         );
       })}
+      <PastSearch state={past} text={text} rows={rows} />
     </div>
   );
 }

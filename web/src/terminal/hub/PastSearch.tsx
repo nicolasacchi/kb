@@ -1,0 +1,157 @@
+// SEARCH - the second group under the search field: the conversations of the past that hold the text,
+// also when their terminal is long gone. `HubSearch` asks, this shows what came of it.
+//
+// A line leads to its turn on the session's page. Resume is the one way there is to go on with a session
+// (HUBHOST): a link to this page's launcher with the session in it, whatever its tool; nothing starts
+// before the operator confirms there. A conversation that runs in a terminal now has a link to that one
+// instead. Like the terminals' lines, all of it is somebody's content: text nodes, in this page only.
+
+import type { ReactElement } from "react";
+import { Link, useLocation } from "react-router-dom";
+import type { TermSearchPastLine } from "../../api/generated/TermSearchPastLine";
+import type { TermSearchPastReply } from "../../api/generated/TermSearchPastReply";
+import type { TermSearchPastSession } from "../../api/generated/TermSearchPastSession";
+import { sessionTurnUrl } from "../../lib/sessionsUrl";
+import { launchHarnessLabel } from "../../lib/termLaunch";
+import { timeAgo } from "../../lib/time";
+import { DriveError } from "../phone/driveApi";
+import { isEndedRow } from "./hubActions";
+import { resumeRefusal } from "./launchResume";
+import { MatchedLine, matchIn } from "./MatchedLine";
+import { buildHubUrl, FROM_HUB_STATE, parseHubUrl, type HubFilter, type HubRow } from "./termHub";
+
+export type PastState =
+  | { k: "idle" }
+  | { k: "running" }
+  | { k: "stopped" }
+  | { k: "failed"; why: string }
+  | { k: "done"; reply: TermSearchPastReply };
+
+/** Why the past conversations gave no answer, in words. */
+export function pastFailure(err: unknown): string {
+  if (err instanceof DriveError && err.status === 404) {
+    return "This kb cannot search past conversations yet. Update it on the host.";
+  }
+  return "The search in past conversations did not work. Try again.";
+}
+
+const conversations = (n: number): string => (n === 1 ? "1 past conversation" : `${n} past conversations`);
+
+/** The one line under the group's heading. */
+function note(state: PastState): string {
+  switch (state.k) {
+    case "idle":
+      return "";
+    case "running":
+      return "Searching past conversations…";
+    case "stopped":
+      return "The search in past conversations stopped when you left this page. Search again.";
+    case "failed":
+      return state.why;
+    case "done": {
+      const { sessions, more, partial } = state.reply;
+      const unread = sessions.filter((s) => s.lines.length === 0).length;
+      const found = sessions.length - unread;
+      const said = [found === 0 ? "Nothing found in past conversations." : `Found in ${conversations(found)}.`];
+      if (unread > 0) said.push(`Not finished: ${conversations(unread)} not read in time.`);
+      else if (partial) said.push("Not finished: some could not be searched.");
+      if (more) said.push("There may be more: only the best matches were read.");
+      return said.join(" ");
+    }
+  }
+}
+
+const WHO: Readonly<Record<TermSearchPastLine["role"], string>> = { user: "you", assistant: "agent", tool: "tool" };
+
+function Conversation({
+  session: s,
+  text,
+  rows,
+  filter,
+}: {
+  session: TermSearchPastSession;
+  text: string;
+  rows: readonly HubRow[];
+  filter: HubFilter;
+}): ReactElement {
+  // The list can know better than the answer: a terminal that ended since, or one that opened.
+  const row = rows.find((r) => !isEndedRow(r) && (r.term.id === s.open_term || r.term.session_id === s.session_id));
+  const open = row?.term.id ?? (rows.some((r) => r.term.id === s.open_term) ? null : s.open_term);
+  const ended = timeAgo(s.ended_unix);
+  let act: ReactElement | null = null;
+  if (open !== null) {
+    act = (
+      <Link className="kb-hubfind__act" data-testid="hub-past-open" to={buildHubUrl({ id: open })} state={FROM_HUB_STATE}>
+        <span dir="auto">Open in {row?.title ?? open}</span>
+      </Link>
+    );
+  } else if (resumeRefusal(s) === null) {
+    act = (
+      <Link
+        className="kb-hubfind__act"
+        data-testid="hub-past-resume"
+        to={buildHubUrl({ filter, launch: true, resume: s.session_id })}
+        aria-label={`Resume ${s.title}`}
+        title="Opens the launcher with this session; nothing starts until you confirm"
+      >
+        Resume
+      </Link>
+    );
+  }
+  return (
+    <section className="kb-hubfind__term" data-testid="hub-past-session" data-session={s.session_id}>
+      <div className="kb-hubfind__past">
+        <h3 className="kb-hubfind__name">
+          <Link className="kb-hubfind__door" data-testid="hub-past-title" dir="auto" to={sessionTurnUrl(s.session_id, null)}>
+            {s.title}
+          </Link>
+        </h3>
+        {act}
+      </div>
+      <p className="kb-hubfind__more" data-testid="hub-past-facts">
+        {[s.project ?? "", launchHarnessLabel(s.harness)].filter((f) => f !== "").join(" · ")}
+        {open !== null || ended === "" ? null : (
+          <>
+            {" · "}
+            <time dateTime={new Date(s.ended_unix * 1000).toISOString()} title={new Date(s.ended_unix * 1000).toLocaleString()}>
+              ended {ended}
+            </time>
+          </>
+        )}
+      </p>
+      {s.lines.length === 0 ? (
+        <p className="kb-hubfind__more">Not read in time. It may hold the text.</p>
+      ) : (
+        <ul className="kb-hubfind__hits">
+          {s.lines.map((l, i) => (
+            <li key={i}>
+              <Link className="kb-hubfind__hit" data-testid="hub-past-line" to={sessionTurnUrl(s.session_id, l.turn)}>
+                <MatchedLine line={l.text} at={matchIn(l.text, text)} />{" "}
+                <span className="kb-hubfind__at">{WHO[l.role]}</span>
+              </Link>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+export function PastSearch({ state, text, rows }: { state: PastState; text: string; rows: readonly HubRow[] }): ReactElement {
+  const loc = useLocation();
+  // The launcher opens over the page as it is, with its filter.
+  const { filter } = parseHubUrl(loc.pathname, loc.search);
+  return (
+    <>
+      {state.k === "idle" ? null : <h2 className="kb-hubfind__group">Past conversations</h2>}
+      <p className="kb-hubfind__note" role="status" data-testid="hub-past-note">
+        {note(state)}
+      </p>
+      {state.k !== "done"
+        ? null
+        : state.reply.sessions.map((s) => (
+            <Conversation key={s.session_id} session={s} text={text} rows={rows} filter={filter} />
+          ))}
+    </>
+  );
+}

@@ -256,6 +256,24 @@ pub(crate) fn last_known(state: &KbHandles, id: &str) -> Option<OpenTerm> {
     state.terminals.pause.open.note()?.get(id).cloned()
 }
 
+/// The terminal `session` runs in, as the file and the newest list say it. For a
+/// session no beat has bound yet: one that is idle sends none for a while after
+/// the daemon started.
+pub(crate) fn term_of_session(state: &KbHandles, session: &str) -> Option<String> {
+    let open = &state.terminals.pause.open;
+    let note = open.note()?;
+    let seen = open.seen();
+    running_of(&note, seen.as_ref()?, session)
+}
+
+fn running_of(note: &OpenSet, seen: &Seen, session: &str) -> Option<String> {
+    note.terms
+        .iter()
+        .filter(|t| !t.over && t.session_id.as_deref() == Some(session))
+        .find(|t| seen.running.iter().any(|h| h.term.id == t.id))
+        .map(|t| t.id.clone())
+}
+
 /// Give the rows of terminals that are over what the file knows of them. The
 /// runner lists one without a holder by little more than its id, and the session
 /// that ran in one is bound to nothing any more.
@@ -512,6 +530,26 @@ mod tests {
         assert_eq!(left(&fold), [over("exited"), over("killed")]);
         fold.apply(&Row::new(Kind::EndedSeen, "killed", 5));
         assert_eq!(left(&fold), [over("exited")], "the ledger has the other");
+    }
+
+    #[test]
+    fn a_session_is_in_a_terminal_only_while_the_newest_list_has_it_running() {
+        let seen = seen(serde_json::json!([
+            {"id": "runs", "harness": "omp"},
+            {"id": "exited", "harness": "omp", "pane_dead": true},
+        ]));
+        let term = |id: &str| OpenTerm {
+            id: id.into(),
+            session_id: Some(format!("sess-{id}")),
+            ..OpenTerm::default()
+        };
+        // `lost` ran before a restart of the machine; no list names it.
+        let note = OpenSet::new("b", 1, ["runs", "exited", "lost"].map(term).to_vec());
+        let of = |sid: &str| running_of(&note, &seen, sid);
+        assert_eq!(of("sess-runs").as_deref(), Some("runs"));
+        assert_eq!(of("sess-exited"), None);
+        assert_eq!(of("sess-lost"), None);
+        assert_eq!(of("another"), None);
     }
 
     #[test]

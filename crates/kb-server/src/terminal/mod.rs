@@ -45,6 +45,7 @@ pub mod rebind;
 pub mod runner_client;
 pub(crate) mod say;
 pub mod search;
+pub mod search_past;
 pub mod share_file;
 pub mod ticket;
 pub(crate) mod timers;

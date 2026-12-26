@@ -165,7 +165,7 @@ describe("hub header (phone)", () => {
 
   it("the search opens from an icon in the header, with the focus in its field, and closes again", () => {
     mount();
-    const toggle = screen.getByRole("button", { name: "Search in all terminals" });
+    const toggle = screen.getByRole("button", { name: "Search terminals and past conversations" });
     expect(screen.queryByTestId("hub-search")).toBeNull();
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
     fireEvent.click(toggle);
@@ -173,9 +173,13 @@ describe("hub header (phone)", () => {
     expect(document.activeElement).toBe(screen.getByTestId("hub-search-input"));
     fireEvent.click(toggle);
     expect(screen.queryByTestId("hub-search")).toBeNull();
-    // With no terminal there is nothing to search.
+    // With no terminal there is still the past; without a list there is no search.
     cleanup();
     m.terms = { terms: [], isLoading: false, isError: false };
+    mount();
+    expect(screen.getByTestId("hub-search-toggle")).toBeTruthy();
+    cleanup();
+    m.terms = { terms: [], isLoading: true, isError: false };
     mount();
     expect(screen.queryByTestId("hub-search-toggle")).toBeNull();
   });

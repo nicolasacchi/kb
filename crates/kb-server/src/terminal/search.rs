@@ -57,6 +57,22 @@ fn text_ok(text: &str) -> bool {
         && !text.chars().any(char::is_control)
 }
 
+/// The text of a search request, or the refusal. Shared with the search over
+/// the past conversations (`search_past`), which is asked with the same body.
+#[allow(clippy::result_large_err)]
+pub(super) fn text_of(body: &Bytes) -> Result<String, Response<Body>> {
+    if body.len() > MAX_BODY_BYTES {
+        return Err(payload_too_large("request body over 8 KiB"));
+    }
+    let Ok(SearchBody { text }) = serde_json::from_slice(body) else {
+        return Err(bad_request("malformed search body"));
+    };
+    if !text_ok(&text) {
+        return Err(bad_request("text must be 2 to 200 characters on one line"));
+    }
+    Ok(text)
+}
+
 fn conflict(urn: &'static str, detail: &str) -> Response<Body> {
     no_store(Problem::response(
         urn,
@@ -76,23 +92,17 @@ pub async fn search(
     if let Err(e) = gate(&state, &headers, &identity).await {
         return e;
     }
-    if body.len() > MAX_BODY_BYTES {
-        return payload_too_large("request body over 8 KiB");
-    }
-    let parsed: SearchBody = match serde_json::from_slice(&body) {
-        Ok(v) => v,
-        Err(_) => return bad_request("malformed search body"),
+    let text = match text_of(&body) {
+        Ok(text) => text,
+        Err(e) => return e,
     };
-    if !text_ok(&parsed.text) {
-        return bad_request("text must be 2 to 200 characters on one line");
-    }
     let Ok(_running) = state.terminals.search_lock.try_lock() else {
         return conflict(
             ERR_TERMINAL_CONFLICT,
             "another search is running; try again in a moment",
         );
     };
-    let req = RunnerRequest::Search { text: parsed.text };
+    let req = RunnerRequest::Search { text };
     let runner = runner_for(&state).await;
     match runner.call(&req).await {
         Err(e) => failure(e),

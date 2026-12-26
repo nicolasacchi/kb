@@ -56,6 +56,7 @@ import { resetAttentionForTest, setAttentionCount } from "../hooks/useDocumentTi
 import { peekHandoff, clearHandoff } from "../terminal/sendfile/handoff";
 import { loadPrefs, prunePrefs, rememberNames, setLabel } from "../terminal/hub/termPrefs";
 import { filterHub, joinHub, type HubRow } from "../terminal/hub/termHub";
+import { forgetSearch } from "../terminal/hub/HubSearch";
 import { startTerminal } from "../terminal/launches/startTerminal";
 import { useSwitchRows } from "../terminal/hub/useSwitchRows";
 import { __resetMarks, setMarks } from "../terminal/notify/attention";
@@ -223,6 +224,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  forgetSearch();
   vi.unstubAllGlobals();
 });
 
@@ -1671,10 +1673,22 @@ describe("/terminals phone seams (HUBPHONE)", () => {
 });
 
 describe("SEARCH: the field over the list", () => {
-  it("is on the page when there are terminals, and searches them whatever the filter hides", async () => {
+  it("is on the page once the list is read, without a terminal too, and not over a list that is not there", () => {
     mount();
-    expect(screen.queryByTestId("hub-search")).toBeNull();
-    cleanup();
+    expect(screen.getByTestId("hub-empty")).toBeTruthy();
+    expect(screen.getByTestId("hub-search-input").getAttribute("aria-label")).toBe("Search terminals and past conversations");
+    for (const terms of [
+      { terms: [], isLoading: true, isError: false },
+      { terms: [], isLoading: false, isError: true },
+    ]) {
+      cleanup();
+      m.terms = terms;
+      mount();
+      expect(screen.queryByTestId("hub-search")).toBeNull();
+    }
+  });
+
+  it("searches every terminal whatever the filter hides, and Resume of a past conversation opens the launcher here", async () => {
     m.terms = { terms: [term("a", { harness: "omp", label: "shown" }), term("b", { label: "hidden" })], isLoading: false, isError: false };
     mount("/terminals?harness=omp");
     expect(ids()).toEqual(["a"]);
@@ -1683,14 +1697,31 @@ describe("SEARCH: the field over the list", () => {
     expect(screen.queryByTestId("hub-search-toggle")).toBeNull();
     const found = { terms: [{ id: "b", hits: [{ text: "needle", from_end: 0 }], more: false }], searched: 2, skipped: 0 };
     const other = vi.mocked(fetch).getMockImplementation()!;
-    vi.mocked(fetch).mockImplementation(async (input, init) =>
-      String(input) === "/api/terms/search" ? new Response(JSON.stringify(found)) : other(input, init),
-    );
+    const line = { turn: null, role: "user", text: "needle" };
+    const past = {
+      schema: "kb-term-search-past/1",
+      sessions: [
+        { session_id: "s1", kb: "mem", title: "Old work", project: null, harness: "omp", ended_unix: 1, open_term: null, lines: [line] },
+      ],
+      more: false,
+      partial: false,
+    };
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === "/api/terms/search") return new Response(JSON.stringify(found));
+      return url === "/api/terms/search/past" ? new Response(JSON.stringify(past)) : other(input, init);
+    });
     fireEvent.change(screen.getByTestId("hub-search-input"), { target: { value: "needle" } });
     fireEvent.submit(screen.getByRole("search"));
     const group = await screen.findByTestId("hub-search-term");
     expect(within(group).getByRole("heading").textContent).toContain("hidden");
     expect(screen.getByTestId("where").textContent).toBe("/terminals?harness=omp");
+    fireEvent.click(await screen.findByRole("link", { name: "Resume Old work" }));
+    await waitFor(() => expect(calls.some((c) => c.url === "/api/sessions/s1")).toBe(true));
+    expect(document.querySelector("dialog")?.open).toBe(true);
+    // The launcher is over the page as it was: same filter, same answers.
+    expect(screen.getByTestId("where").textContent).toBe("/terminals?harness=omp");
+    expect(screen.getByTestId("hub-past-session")).toBeTruthy();
   });
 });
 

@@ -325,6 +325,7 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | GET | `/api/terms/media/{sha256}` | `terminal::media::serve` |
 | GET | `/api/terms/memory` | `routes::terms_pause::memory` |
 | POST | `/api/terms/search` | `terminal::search::search` |
+| POST | `/api/terms/search/past` | `terminal::search_past::search` |
 | PATCH | `/api/terms/{id}` | `routes::terms::set_meta` |
 | GET | `/api/terms/{id}/conversation/tail` | `terminal::conv_tail::tail` |
 | GET | `/api/terms/{id}/diff` | `terminal::files_diff::diff` |

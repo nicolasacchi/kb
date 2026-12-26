@@ -22,8 +22,9 @@
 // "Clear completed" for the whole view. A stale row is removed reap-only (BPH-A4):
 // a terminal that is merely not answering may be alive, and one that answers is
 // named and left running, never ended in bulk.
-// SEARCH: a field searches one text in all terminals (HubSearch); on a phone it
-// opens from an icon in the header, so the list keeps its place.
+// SEARCH: a field searches one text in all terminals and in the past conversations
+// (HubSearch); on a phone it opens from an icon in the header, so the list keeps its
+// place. It is there without a terminal too: the past has more than what runs.
 
 import { TermLimitNote } from "../terminal/hub/TermLimitNote";
 import { UploadEntry } from "../terminal/sendfile/UploadEntry";
@@ -55,7 +56,7 @@ import { clearCompletedPlan, isEndedRow, type ClearCompletedPlan } from "../term
 import { HubItem } from "../terminal/hub/HubItem";
 import { groupHub } from "../terminal/hub/hubGroups";
 import { HubGroupSection } from "../terminal/hub/HubGroupSection";
-import { HubSearch } from "../terminal/hub/HubSearch";
+import { HubSearch, SEARCH_LABEL } from "../terminal/hub/HubSearch";
 import { countRuns } from "../terminal/hub/runState";
 import { RunTally } from "../terminal/charts";
 import { prefetchTerminalPanel } from "../terminal/prefetchPanel";
@@ -243,6 +244,8 @@ function HubList(): ReactElement {
     );
   }
 
+  // Once the list is read, also when it is empty.
+  const searchable = !isLoading && (!isError || terms.length > 0);
   const filtered = filter.project !== null || filter.harness !== null || filter.needs;
   const pausedRows = pauseGroups.paused;
   const killedRows = pauseGroups.killed;
@@ -379,13 +382,13 @@ function HubList(): ReactElement {
         {phone ? null : <CompareDoor />}
         {phone ? (
           <>
-            {state === null ? (
+            {searchable ? (
               <button
                 type="button"
                 className="kb-hub__iconbtn"
                 data-testid="hub-search-toggle"
-                aria-label="Search in all terminals"
-                title="Search in all terminals"
+                aria-label={SEARCH_LABEL}
+                title={SEARCH_LABEL}
                 aria-expanded={searchOpen}
                 onClick={() => setSearchOpen((o) => !o)}
               >
@@ -428,10 +431,10 @@ function HubList(): ReactElement {
         )}
       </header>
       <TimerNews now={now} />
+      {searchable && (!phone || searchOpen) ? <HubSearch rows={all} autoFocus={phone} /> : null}
       {state}
       {state === null && (
       <>
-      {phone && !searchOpen ? null : <HubSearch rows={all} autoFocus={phone} />}
       <div className="kb-hub__tally" data-testid="hub-tally">
         <RunTally counts={tally} label="Terminals by state" />
       </div>

@@ -613,6 +613,9 @@ fn operator_router(state: Arc<KbHandles>) -> Router {
         // SEARCH — one text in every terminal, in the body (terminal tier;
         // the gate runs in the handler; a static path like `commands`).
         .route("/terms/search", post(terminal::search::search))
+        // The same text in the captured conversations (terminal tier; the gate
+        // runs in the handler).
+        .route("/terms/search/past", post(terminal::search_past::search))
         // How much of each plan on the host is used (terminal tier; the gate
         // runs in the handler).
         .route("/usage-limits", get(terminal::usage_limits::get))

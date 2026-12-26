@@ -283,6 +283,11 @@ async fn disabled_by_default_returns_bodiless_404_on_every_terms_route() {
         ("POST", "/api/terms/abcd1234/viewer-close", Some("{}")),
         ("PATCH", "/api/terms/abcd1234", Some("{\"pinned\":true}")),
         ("POST", "/api/terms/search", Some("{\"text\":\"needle\"}")),
+        (
+            "POST",
+            "/api/terms/search/past",
+            Some("{\"text\":\"needle\"}"),
+        ),
     ];
     for (m, path, body) in routes {
         let mut req = match m {
@@ -846,6 +851,7 @@ async fn every_terms_route_enforces_intent_and_origin() {
         ("/abcd1234/resize", "{\"cols\":80,\"rows\":24}"),
         ("/abcd1234/viewer-close", "{}"),
         ("/search", "{\"text\":\"needle\"}"),
+        ("/search/past", "{\"text\":\"needle\"}"),
     ];
     for (suffix, body) in &posts {
         for intent in [None, Some("nope")] {

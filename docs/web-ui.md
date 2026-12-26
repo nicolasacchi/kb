@@ -572,8 +572,9 @@ enabled`) is a separate, SPA-only surface; see architecture-invariants
 terminals grouped by project, each project's completed terminals folded inside
 its group; a launcher (New session, with resume search, a mandatory
 confirm, and the launches you saved, which start with one click and are the same
-on every device); a search for one text in all terminals (on Enter; each line found
-opens its terminal); and row actions (pin, rename, End or Remove, Restart, Duplicate,
+on every device); a search for one text in all terminals and in the past conversations (on
+Enter; each line found opens its terminal, or its turn on the session's page, where Resume
+goes on with it in a terminal); and row actions (pin, rename, End or Remove, Restart, Duplicate,
 Clear completed). A row shows the terminal's name, a run badge (state mark,
 state word and time in that state), a one-line activity headline and, on
 desktop, a line of facts (model, branch, cost, context use, when it started).

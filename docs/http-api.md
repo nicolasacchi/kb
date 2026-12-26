@@ -3599,6 +3599,52 @@ POST   /api/terms/search                    Look for one text in the
                                             `urn:kb:errors:terminal-runner-too-old`
                                             from a runner that predates
                                             the op.
+POST   /api/terms/search/past               Look for one text in the
+                                            captured conversations, also
+                                            when their terminal is long
+                                            gone. The same body, gate and
+                                            rule for the text as
+                                            `terms/search`; it needs no
+                                            runner and any number run at
+                                            once. The text is noted
+                                            nowhere, the recent queries
+                                            (`kb queries`) included. 200
+                                            `kb-term-search-past/1`:
+                                            `{"schema", "sessions":
+                                            [{"session_id", "kb",
+                                            "title", "project",
+                                            "harness", "ended_unix",
+                                            "open_term", "lines":
+                                            [{"turn", "role", "text"}]}],
+                                            "more", "partial"}`. At most
+                                            12 conversations, newest
+                                            first, each once: its newest
+                                            capture, a segmented one as a
+                                            whole under its first part's
+                                            id. At most three lines each,
+                                            what was said before what
+                                            tools were told and answered,
+                                            cut to 240 characters around
+                                            the match, after the secrets
+                                            scrub; `role` is `user`,
+                                            `assistant` or `tool`, `turn`
+                                            the stable turn id
+                                            (`/sessions/{id}#t-...`).
+                                            `project` and `open_term` (the
+                                            terminal it runs in now) can
+                                            be null. The keyword lane
+                                            names the conversations, so a
+                                            text needs a whole word that
+                                            lane has; then the captures
+                                            are read for the text itself,
+                                            2 s in all. One of the best 12
+                                            that was not read by then has
+                                            no `lines` and comes last;
+                                            `partial` says so, or that a
+                                            corpus did not answer. `more`:
+                                            others matched and were not
+                                            read. 500 when no corpus
+                                            answered.
 POST   /api/terms/{id}/pause                Pause the terminal now (BPH-S2, operator intent):
                                             the plan is recorded, then the harness
                                             is stopped through its own exit steps
@@ -5565,6 +5611,7 @@ DELETE /api/terms/{id}/go-on                not by itself [terminal]
 GET    /api/terms/memory                    pause policy view [terminal]
 PATCH  /api/terms/{id}                      write the label and the pin [terminal]
 POST   /api/terms/search                    one text in every terminal, in the body [terminal]
+POST   /api/terms/search/past               the same text in the captured conversations [terminal]
 POST   /api/terms/{id}/take-size            take grid [terminal]
 GET    /api/terms/{id}/read                 relay read [terminal]
 GET    /api/terms/{id}/history              relay history [terminal]

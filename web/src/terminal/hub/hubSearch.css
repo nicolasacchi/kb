@@ -1,4 +1,4 @@
-/* SEARCH - the search over all terminals on the Terminals page. Tokens only. */
+/* SEARCH - the search over the terminals and the past conversations on the Terminals page. Tokens only. */
 .kb-hubfind {
   display: flex;
   flex-direction: column;
@@ -28,6 +28,10 @@
   color: var(--ink-mute);
   opacity: 1;
 }
+/* A narrow field shows that its placeholder goes on; its label says all of it. */
+.kb-hubfind__input:placeholder-shown {
+  text-overflow: ellipsis;
+}
 .kb-hubfind__go {
   display: inline-flex;
   align-items: center;
@@ -47,6 +51,8 @@
 }
 .kb-hubfind__input:focus-visible,
 .kb-hubfind__go:focus-visible,
+.kb-hubfind__door:focus-visible,
+.kb-hubfind__act:focus-visible,
 .kb-hubfind__hit:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
@@ -59,6 +65,12 @@
 }
 .kb-hubfind__note:empty {
   margin-top: calc(var(--pad-2) * -1);
+}
+.kb-hubfind__group {
+  margin: var(--pad-2) 0 0;
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+  font-weight: 600;
 }
 .kb-hubfind__term {
   display: flex;
@@ -81,6 +93,43 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+/* A past conversation: its title keeps the row, what can be done with it goes below when both do not fit. */
+.kb-hubfind__past {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--pad-1) var(--pad-3);
+  min-width: 0;
+}
+.kb-hubfind__past > .kb-hubfind__name {
+  flex: 1 1 14rem;
+}
+/* The whole title is shown: there is no other place on this page to read it. */
+.kb-hubfind__door {
+  min-width: 0;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.kb-hubfind__act {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 1 auto;
+  box-sizing: border-box;
+  min-width: 0;
+  min-height: 28px;
+  padding: 0 var(--pad-3);
+  border: 1px solid var(--rule-hi);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+  color: var(--ink);
+  font-size: var(--fs-sm);
+  overflow-wrap: anywhere;
+}
+.kb-hubfind__act:hover {
+  background: var(--bg-card-hi);
+  text-decoration: none;
 }
 .kb-hubfind__hits {
   display: flex;
@@ -142,5 +191,14 @@
   }
   .kb-hubfind__hit {
     align-items: center;
+  }
+  .kb-hubfind__door,
+  .kb-hubfind__act {
+    min-height: var(--touch-min);
+  }
+  .kb-hubfind__door {
+    display: inline-flex;
+    align-items: center;
+    min-width: var(--touch-min);
   }
 }

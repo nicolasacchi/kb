@@ -575,6 +575,19 @@ many terminals it did not search. A runner that predates the op is a 409
 `terminal-runner-too-old`. The path is static, so `search` is no terminal id, and the
 `kb` CLI has no verb for it (the tier's recorded parity exemption).
 
+*SEARCH addendum (2026-12-26): the same text in the past conversations.* `POST
+/api/terms/search/past` is asked with the same body under the same `gate`, as the
+handler's first statement, and dials no runner. It reads captures, not terminals, and is
+in this tier because of what it is asked from and what it answers: transcript text, on the
+operator's own page. The text is content here too: never logged (an index error is logged
+without its words, which can repeat the query), never on an event, never in the queries
+ring. So the handler calls the storage's keyword query directly and never
+`routes::search` or the recollect composer. It adds no index: the keyword lane over
+the captures (#11) names the conversations, each once by its newest capture and a chain as
+one, and the captures are then read through the one interpreter, scrubbed first with the
+secrets floor. The reading has one deadline of 2 s; what was not read by then is named
+and the answer is `partial`. Nothing of it is cached or persisted.
+
 *READER amendment (2026-12): a second, narrow trust boundary.* With `[reader]
 enabled` the daemon also answers `GET /r/{token}/...` on ONE extra Host
 (`[reader] hostname`) for a bearer capability that names corpora. This is not

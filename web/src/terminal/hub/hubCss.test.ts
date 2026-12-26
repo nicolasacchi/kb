@@ -94,6 +94,16 @@ describe("hubSearch.css (SEARCH)", () => {
     expect(touch).toMatch(/\.kb-hubfind__input\s*\{\s*font-size:\s*var\(--fs-input\)/);
   });
 
+  it("a past conversation's title and its way on are 44 px on touch, and neither is cut or over the other", () => {
+    const touch = find.slice(find.indexOf("@media (pointer: coarse), (max-width: 860px)"));
+    expect(touch).toMatch(/\.kb-hubfind__door,\s*\.kb-hubfind__act\s*\{\s*min-height:\s*var\(--touch-min\)/);
+    expect(rule(find, ".kb-hubfind__past")).toMatch(/flex-wrap:\s*wrap/);
+    for (const sel of [".kb-hubfind__door", ".kb-hubfind__act"]) {
+      expect(rule(find, sel), sel).toMatch(/overflow-wrap:\s*anywhere/);
+      expect(rule(find, sel), sel).not.toMatch(/ellipsis|position/);
+    }
+  });
+
   it("the match is marked with the accent pair that is measured in every theme", () => {
     const mark = rule(find, ".kb-hubfind__mark");
     expect(mark).toMatch(/background:\s*var\(--accent-fill\)/);
