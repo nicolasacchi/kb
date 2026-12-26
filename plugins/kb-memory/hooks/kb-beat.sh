@@ -103,6 +103,14 @@
 #                                 hook_event_name is PermissionRequest, or that carries a
 #                                 valid kb_request, passes the Notification filter below.
 #                                 kb_request is read on a blocked beat only.
+#   (turn_end, claude + omp) a turn that ended in an error sends `detail.failed`:
+#                                 {why limit|server|other, until? (unix seconds, in
+#                                 the future, at most 8 days away)}. omp's extension
+#                                 builds it as `kb_failed` on stdin, re-validated
+#                                 here (a malformed one is dropped and the beat still
+#                                 sends); for claude it is read from the StopFailure
+#                                 input, which runs instead of Stop. The error text is
+#                                 never sent, and StopFailure sends no last_line.
 #   (prompt, claude) a prompt that is a LOCAL built-in command (compact clear cost
 #                                 status config model help mcp permissions memory doctor
 #                                 hooks ide terminal-setup theme bashes tasks) posts
@@ -240,6 +248,7 @@ _beat_t1() {
 # answer, the prompt) and the structured ones are read where they are used.
 in_sid="" in_cwd="" in_model="" in_tool="" in_tpath="" in_agent=""
 in_trigger="" in_source="" in_pmode="" in_ntype="" in_gtype="" in_hook_event="" in_message="" in_reason=""
+in_failed=""
 _fields="$(printf '%s' "$input" | jq -r '
   def tidy: gsub("\u001f"; "") | sub("\n+\\z"; "");
   def raw: if . == null or . == false then "" elif type == "string" then tidy else (tostring | tidy) end;
@@ -248,13 +257,14 @@ _fields="$(printf '%s' "$input" | jq -r '
     (.transcript_path | raw), (.agent_id | raw), (.trigger | str), (.source | str),
     (.permission_mode | str), (.notification_type | raw),
     (.notificationType // .notification_type | raw), (.hook_event_name | raw),
-    (.message | raw), (.message // .matcher // .action | raw), "" ]
+    (.message | raw), (.message // .matcher // .action | raw),
+    (if (.kb_failed | type) == "object" then "1" else "" end), "" ]
   | join("\u001f")' 2>/dev/null)" || true
 # Not a JSON object: nothing to send. A read of the empty text would put its
 # newline into the first field.
 [ -n "$_fields" ] || exit 0
 IFS=$'\x1f' read -r -d '' in_sid in_cwd in_model in_tool in_tpath in_agent in_trigger in_source \
-  in_pmode in_ntype in_gtype in_hook_event in_message in_reason _ <<<"$_fields" || true
+  in_pmode in_ntype in_gtype in_hook_event in_message in_reason in_failed _ <<<"$_fields" || true
 
 # --- session_id — per-harness, reusing each existing capture adapter's ----
 # own extraction rather than re-deriving it.
@@ -290,6 +300,14 @@ case "$harness" in
     ;;
 esac
 [ -n "$session_id" ] || exit 0
+
+# Claude's StopFailure runs instead of Stop when an API error ended the turn. One
+# that names an agent is about a subagent: the session's own turn goes on.
+_beat_stop_failure=0
+if [ "$harness" = "claude" ] && [ "$event" = "turn_end" ] && [ "$in_hook_event" = "StopFailure" ]; then
+  [ -z "$in_agent" ] || exit 0
+  _beat_stop_failure=1
+fi
 
 cwd="$in_cwd"
 model="$in_model"
@@ -334,7 +352,8 @@ fi
 
 # last_line — Claude Stop and omp session_stop (hook_last_line_harness):
 # .last_assistant_message, capped at 240 chars, opt-out via KB_BEAT_CONTENT=0.
-# omp's extension sends a STRING built from the text blocks only.
+# omp's extension sends a STRING built from the text blocks only. On StopFailure
+# the same key holds the error text, so it is not read.
 _beat_last_line_ok=0
 if command -v hook_last_line_harness >/dev/null 2>&1; then
   hook_last_line_harness "$harness" && _beat_last_line_ok=1
@@ -343,7 +362,7 @@ elif [ "$harness" = "claude" ]; then
 fi
 last_line=""
 if [ "$_beat_last_line_ok" -eq 1 ] && [ "$event" = "turn_end" ] \
-   && [ "${KB_BEAT_CONTENT:-}" != "0" ]; then
+   && [ "$_beat_stop_failure" -eq 0 ] && [ "${KB_BEAT_CONTENT:-}" != "0" ]; then
   last_line="$(jq_field '.last_assistant_message // empty' "$input")"
   last_line="${last_line:0:240}"
 fi
@@ -396,6 +415,41 @@ if [ "$event" = "turn_end" ] && [ "${KB_BEAT_BACKGROUND:-}" != "0" ]; then
       ;;
   esac
 fi
+
+# detail.failed - the turn ended in an error: which kind, and until when if the
+# error says so. A closed word and a number, never text, so KB_BEAT_CONTENT=0
+# does not drop it. The extra jq runs on a failed turn only. A time is read only
+# in a form that needs no guess: a retry-after header, or an epoch after a "|".
+# "other" carries no time: waiting does not help there.
+failed_json=null
+case "$harness" in
+  claude | omp)
+    if [ "$event" = "turn_end" ] && [ "$_beat_stop_failure$in_failed" != "0" ]; then
+      failed_json="$(printf '%s' "$input" | jq -c --argjson stop_failure "$_beat_stop_failure" '
+        (now | floor) as $now
+        | (if $stop_failure == 1 then
+            ([.error_details, .last_assistant_message | strings] | join("\n")) as $t
+            | { why: (if .error == "rate_limit" then "limit"
+                      elif .error == "server_error" then "server"
+                      else "other" end),
+                until: ([ ($t | match("\\bretry-after-ms\"?\\s*[:=]\\s*\"?([0-9]{1,15})"; "i")
+                           | .captures[0].string | tonumber | $now + ((. + 999) / 1000 | floor)),
+                          ($t | match("\\bretry-after\"?\\s*[:=]\\s*\"?([0-9]{1,15})s?(?![.:-]?\\w)"; "i")
+                           | .captures[0].string | tonumber | $now + .),
+                          ($t | match("\\|\\s*([0-9]{10})(?![0-9])")
+                           | .captures[0].string | tonumber) ] | .[0]) }
+          else .kb_failed end) as $f
+        | if $f.why == "limit" or $f.why == "server" or $f.why == "other" then
+            { why: $f.why }
+            + (if $f.why != "other" and ($f.until | type) == "number"
+                  and $f.until > $now and $f.until <= ($now + 691200)
+                  and $f.until == ($f.until | floor)
+               then {until: ($f.until | floor)} else {} end)
+          else null end' 2>/dev/null)" || failed_json=null
+      [ -n "$failed_json" ] || failed_json=null
+    fi
+    ;;
+esac
 
 # Blocked-marker helper (claude, codex and grok: the harnesses where
 # hook_inferred_unblock holds). hook_sid_key comes from the shared lib;
@@ -933,6 +987,7 @@ body="$(printf '%s\037%s\037%s\037%s\037%s' "${detail_reason//$_us/}" "${request
   --argjson detail_paths "$detail_paths" \
   --argjson detail_background "$detail_background" \
   --argjson detail_background_known "$detail_background_known" \
+  --argjson failed_json "$failed_json" \
   --arg detail_phase "$detail_phase" \
   --arg detail_root "$detail_root" \
   --arg detail_project "$detail_project" \
@@ -957,6 +1012,7 @@ body="$(printf '%s\037%s\037%s\037%s\037%s' "${detail_reason//$_us/}" "${request
        + (if $detail_phase != "" then {phase: $detail_phase} else {} end)
        + (if $detail_background != null then {background: $detail_background} else {} end)
        + (if $detail_background_known then {background_known: true} else {} end)
+       + (if $failed_json != null then {failed: $failed_json} else {} end)
        + (if $request_json != null then {request: $request_json} else {} end)
        + (if ($detail_paths | length) > 0
           then {paths: $detail_paths, root: $detail_root, project: $detail_project}

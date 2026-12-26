@@ -264,7 +264,7 @@ not both — so kb-memory lives at `plugins/kb-memory/`, not the repo root.)
 
 | Plugin | Surface | What it does |
 |---|---|---|
-| `kb-memory` | hooks on 9 events, 5 skills, `/kb-setup` | Agent memory: recall each turn (`UserPromptSubmit`), wake protocol (`SessionStart`), transcript capture (`Stop`), plus liveness beats, the distill nudge, and the dispatch ask and permission hooks, which do nothing until the daemon enables dispatch. |
+| `kb-memory` | hooks on 10 events, 5 skills, `/kb-setup` | Agent memory: recall each turn (`UserPromptSubmit`), wake protocol (`SessionStart`), transcript capture (`Stop`), plus liveness beats, the distill nudge, and the dispatch ask and permission hooks, which do nothing until the daemon enables dispatch. |
 | `kb-research` | 3 skills + command | The `kb-artifact` authoring skill (the authoring contract) + the `kb-audit` skill (reconcile research docs' status claims against repo truth; `--fix` flips stale markers with a dated note) + the `kb-claims` skill (resolves a PR's normative claims to the tests that pin them) + `/kb-tools` (prints the live `kb` CLI manifest). Author + index in one flow; audit keeps status honest after shipping. |
 | `kb-comments` | 2 commands | `/kb-comments <artifact>` (list → edit source → reply/resolve) + `/kb-comments-watch` (the live SSE triage loop). |
 | `kb-reflect` | 1 command | `/kb-reflect [<session-id>]` — the memory "dream": distil past sessions into durable facts (read digests via `kb sessions show` → dedup via `kb recall --no-floor` → approved dry-run → write via `kb remember`). The one plugin whose reasoning is the live agent's, not mechanical; the daemon stays model-free (#26). |

@@ -3,7 +3,7 @@
 Claude Code memory via the kb daemon. Three surfaces:
 
 - **Hooks** (`hooks/`) — deterministic, **LLM-free** hooks (the plugin's
-  `hooks.json` registers 17 commands on 9 events) that wire kb in
+  `hooks.json` registers 19 commands on 10 events) that wire kb in
   as Claude Code's memory. The core four are: `UserPromptSubmit` recall, `SessionStart` protocol
   re-injection, verbatim `Stop`-hook transcript capture, and a `Stop`-hook
   nudge that suggests `/kb-distill` when a session committed code but kept no

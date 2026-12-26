@@ -2355,7 +2355,7 @@ live_adapters/{codex,grok,opencode}.rs` — the three sibling adapters +
 - **Push wiring is uneven across harnesses by design, and `--local` and
   daemon mode see different subsets as a result.** LSC-3 wires
   `kb-beat.sh` into Claude Code's full lifecycle (`SessionStart`/
-  `UserPromptSubmit`/`Stop`/`SessionEnd`/`Notification` + a throttled
+  `UserPromptSubmit`/`Stop`/`StopFailure`/`SessionEnd`/`Notification` + a throttled
   `PostToolUse` heartbeat), codex's `UserPromptSubmit`/`Stop` only (no
   verified `SessionEnd`/`Notification`-equivalent hook exists yet); opencode's beat
   wiring is a documented TS snippet for the operator-managed
