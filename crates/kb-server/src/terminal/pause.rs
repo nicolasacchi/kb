@@ -104,6 +104,8 @@ pub(crate) struct PauseState {
     pub(crate) nothing_idle: std::sync::atomic::AtomicBool,
     /// The start of the tight spell the operator was warned of.
     pub(crate) warned: std::sync::atomic::AtomicI64,
+    /// With `off`: when memory is looked at next; 0 before the first tick.
+    pub(crate) watch_at: std::sync::atomic::AtomicI64,
     /// The newest candidate list the tick computed (for `GET /terms/memory`).
     pub(crate) candidates: Mutex<Vec<kb_core::terminal_pause::wire::TermPauseCandidate>>,
     /// The note of what runs, for a restart of the machine.
@@ -128,6 +130,7 @@ impl Default for PauseState {
             announced: Mutex::new(None),
             nothing_idle: std::sync::atomic::AtomicBool::new(false),
             warned: std::sync::atomic::AtomicI64::new(0),
+            watch_at: std::sync::atomic::AtomicI64::new(0),
             candidates: Mutex::new(Vec::new()),
             open: Default::default(),
         }
