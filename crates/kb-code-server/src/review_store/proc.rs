@@ -421,11 +421,12 @@ mod tests {
 
     fn alive(pid: i32) -> bool {
         // A zombie is dead for our purposes (it holds no resources and
-        // will be reaped by init).
+        // will be reaped by init), and so is the `X` it shows while init
+        // reaps it.
         match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
             Ok(s) => {
                 let state = s.rsplit(')').next().unwrap_or("").trim_start();
-                !state.starts_with('Z')
+                !state.starts_with(['Z', 'X'])
             }
             Err(_) => false,
         }

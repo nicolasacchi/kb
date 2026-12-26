@@ -123,6 +123,7 @@ async fn boot_state(config: KbCodeConfig, store: Arc<Store>) -> anyhow::Result<S
         config.occurrences.clone(),
         is_rails_by_repo,
         (*comment_keywords).clone(),
+        Arc::new(kb_code_server::search::FileIndex::new()),
         symbol_index.clone(),
         config.indexer.resolved_walk_workers(),
         kb_code_server::security::secrets::SecretPolicy::default(),

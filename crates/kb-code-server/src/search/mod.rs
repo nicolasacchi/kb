@@ -30,6 +30,10 @@
 //! HTTP (a different corpus from every other lane in this crate, which all
 //! read kb-code's OWN store).
 
+use crate::store::{Store, StoreError};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::{Arc, Mutex};
+
 pub mod files;
 pub mod grammar;
 pub mod matcher;
@@ -66,11 +70,13 @@ pub(crate) fn symbol_candidate_paths(
     let rows = symbol_index.cached_snapshot_if_warm(store, repo_id)?;
     let set: std::collections::HashSet<String> = rows
         .iter()
-        .filter(|(_, sym)| {
-            let name_lower = sym.name.to_lowercase();
-            atoms.iter().any(|a| name_lower.contains(a.as_str()))
+        .filter(|file| {
+            file.symbols.iter().any(|sym| {
+                let name_lower = sym.name.to_lowercase();
+                atoms.iter().any(|a| name_lower.contains(a.as_str()))
+            })
         })
-        .map(|(path, _)| path.clone())
+        .map(|file| file.path.clone())
         .collect();
     if set.is_empty() {
         None
@@ -87,14 +93,101 @@ pub const MAX_LIMIT: usize = 200;
 
 /// Generation-gated per-repo cache entry — the shared shape behind both
 /// [`files::FileIndex`] and [`symbols::SymbolIndex`]'s in-memory snapshots.
-/// Rebuilt whenever `Store::generation()` has moved past what this entry was
-/// built from (see `store.rs`'s `generation` field doc for why a lazy,
+/// Out of date once `Store::repo_generation()` has moved past what this entry
+/// was built from (see `store.rs`'s `generation` field doc for why a lazy,
 /// pull-based generation check was chosen over a subscribed `EventBus`
 /// listener: every search-lane call already holds a `&Store`, so this is
 /// strictly simpler with no task lifetime to manage).
 pub(crate) struct GenCached<T> {
     pub(crate) generation: u64,
     pub(crate) value: std::sync::Arc<T>,
+}
+
+/// One entry per file of `repo_id`, by path, as the index has them now. The
+/// entries of files that did not change are carried over from the copy in
+/// `cache`; `read` gives the others: those of the files it is passed, or all.
+pub(crate) fn up_to_date<T: Clone>(
+    cache: &Mutex<HashMap<i64, GenCached<Vec<T>>>>,
+    store: &Store,
+    repo_id: i64,
+    path: fn(&T) -> &str,
+    read: impl FnOnce(Option<&BTreeSet<String>>) -> Result<Vec<T>, StoreError>,
+) -> Result<Arc<Vec<T>>, StoreError> {
+    let lock = || cache.lock().unwrap_or_else(|e| e.into_inner());
+    let kept = lock()
+        .get(&repo_id)
+        .map(|entry| (entry.generation, entry.value.clone()));
+    // Asked before the index is read: a change after this is read twice and
+    // not missed.
+    let now = store.repo_generation(repo_id);
+    let changed = match &kept {
+        Some((made_at, entries)) if *made_at == now => return Ok(entries.clone()),
+        Some((made_at, _)) => store.changed_since(repo_id, *made_at),
+        None => None,
+    };
+    let (generation, entries) = match (kept, changed) {
+        (Some((_, kept)), Some((generation, changed))) => {
+            let mut entries: Vec<T> = kept
+                .iter()
+                .filter(|entry| !changed.contains(path(entry)))
+                .cloned()
+                .collect();
+            entries.extend(read(Some(&changed))?);
+            entries.sort_by(|a, b| path(a).cmp(path(b)));
+            (generation, entries)
+        }
+        _ => (now, read(None)?),
+    };
+    let value = Arc::new(entries);
+    lock().insert(
+        repo_id,
+        GenCached {
+            generation,
+            value: value.clone(),
+        },
+    );
+    Ok(value)
+}
+
+/// How much of a repo is indexed. Files with the same content count their
+/// symbols once.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct RepoCounts {
+    pub(crate) files: u64,
+    pub(crate) symbols: u64,
+}
+
+/// The counts of `repo_id`, from what is in memory. Until the walk at the
+/// start has put the symbols there they are counted in the index, because
+/// reading them all for this takes longer.
+pub(crate) fn repo_counts(
+    files: &FileIndex,
+    symbols: &SymbolIndex,
+    store: &Store,
+    repo_id: i64,
+) -> Result<RepoCounts, StoreError> {
+    if !symbols.holds(repo_id) {
+        return Ok(RepoCounts {
+            files: store.file_count(repo_id)?,
+            symbols: store.symbol_count_for_repo(repo_id)?,
+        });
+    }
+    let files = files.snapshot(store, repo_id)?;
+    let blob_of = |path: &str| {
+        let at = files.binary_search_by(|file| file.path.as_str().cmp(path));
+        at.ok().map(|i| files[i].blob_hash.as_str())
+    };
+    let mut counted = HashSet::new();
+    let symbols = symbols
+        .snapshot(store, repo_id)?
+        .iter()
+        .filter(|file| blob_of(&file.path).is_some_and(|blob| counted.insert(blob)))
+        .map(|file| file.symbols.len() as u64)
+        .sum();
+    Ok(RepoCounts {
+        files: files.len() as u64,
+        symbols,
+    })
 }
 
 /// `path:`/`repo:` PRE-filter (V70-A3X) — `true` if `path` passes an
@@ -315,6 +408,60 @@ pub fn hit_id(lane: &str, repo: &str, path: &str, anchor: &str) -> String {
 #[cfg(test)]
 mod mod_tests {
     use super::*;
+
+    /// Whatever changed, the counts from memory are those of the index, and
+    /// content that two files share counts its symbols once.
+    #[test]
+    fn counts_from_memory_are_those_of_the_index() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::open(&tmp.path().join("index.db")).unwrap();
+        let repo = store.upsert_repo("r", "/tmp/r").unwrap();
+        let (files, symbols) = (FileIndex::new(), SymbolIndex::new());
+        let file = |path: &str, blob: &str| {
+            store.upsert_file(repo, path, blob, "rust", 1).unwrap();
+        };
+        let has = |blob: &str, salt: &str, count: u32| {
+            let named = |ordinal| crate::extract::Symbol {
+                ordinal,
+                name: format!("f{ordinal}"),
+                kind: "fn".into(),
+                line_start: 1,
+                line_end: 1,
+                col_start: 0,
+                col_end: 1,
+                container: None,
+                signature: None,
+                doc: None,
+                param_min: None,
+                param_max: None,
+            };
+            let all: Vec<_> = (0..count).map(named).collect();
+            store.replace_symbols(blob, salt, &all).unwrap();
+        };
+        let counts = || {
+            let new = repo_counts(&files, &SymbolIndex::new(), &store, repo).unwrap();
+            let kept = repo_counts(&files, &symbols, &store, repo).unwrap();
+            assert_eq!(kept, new);
+            (kept.files, kept.symbols)
+        };
+        assert_eq!(counts(), (0, 0));
+        symbols.warm(&store, repo).unwrap();
+
+        file("b.rs", "h1");
+        assert_eq!(counts(), (1, 0));
+        has("h1", "rust@1", 2);
+        assert_eq!(counts(), (1, 2));
+        file("a.rs", "h1");
+        assert_eq!(counts(), (2, 2));
+        // A newer grammar: the old symbols go, and so must their number.
+        has("h1", "rust@2", 3);
+        assert_eq!(counts(), (2, 3));
+        file("a.rs", "h2");
+        has("h2", "rust@2", 1);
+        assert_eq!(counts(), (2, 4));
+        store.delete_file(repo, "b.rs").unwrap();
+        assert_eq!(counts(), (1, 1));
+    }
 
     #[test]
     fn hit_id_is_stable_and_distinguishes_every_part() {

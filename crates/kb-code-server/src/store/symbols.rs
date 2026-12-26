@@ -292,6 +292,12 @@ impl Store {
             salt,
             symbols.len(),
         )?;
+        // The files with this content, in every repo. None when the blob is
+        // new and its row is still to be written, which is a change itself.
+        let shown_by = tx
+            .prepare_cached("SELECT repo_id, path FROM files WHERE blob_hash = ?1")?
+            .query_map(params![blob_hash], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<std::result::Result<Vec<(i64, String)>, _>>()?;
         tx.commit()?;
         // Belt-and-suspenders: `index_file` always calls `upsert_file`
         // first (which already bumps the generation), so this is a
@@ -299,6 +305,7 @@ impl Store {
         // future direct caller (e.g. a "force reindex" verb) can't forget
         // to invalidate the symbols-lane cache.
         self.bump_generation();
+        self.note_changes(shown_by.iter().map(|(id, path)| (*id, path.as_str())));
         Ok(())
     }
 
@@ -323,17 +330,16 @@ impl Store {
     /// `WHERE blob_hash IN (...)` filter rather than a `JOIN` — two files
     /// with IDENTICAL content (same `blob_hash`, e.g. a copy) share one set
     /// of `symbols` rows (ADR-2), and a join would count that shared set
-    /// once per path pointing at it, inflating the total. One remaining
-    /// approximation: a blob re-derived under a NEWER salt (a grammar/query
-    /// version bump) leaves its OLD-salt rows on disk with nothing pruning
-    /// them, so both generations get counted here — acceptable for this
-    /// Wave's "cheap COUNT" identity display; a future wave that prunes
-    /// stale-salt rows on ingest closes it.
+    /// once per path pointing at it, inflating the total.
+    ///
+    /// The number of rows of each blob is written beside its marker in
+    /// `derived_status`, in the transaction that writes the rows, so this
+    /// adds up one row per file and not one per symbol.
     pub fn symbol_count_for_repo(&self, repo_id: i64) -> Result<u64> {
         let n: i64 = self.lock().query_row(
-            "SELECT COUNT(*) FROM symbols
-             WHERE blob_hash IN (SELECT DISTINCT blob_hash FROM files WHERE repo_id = ?1)",
-            params![repo_id],
+            "SELECT COALESCE(SUM(rows), 0) FROM derived_status
+             WHERE family = ?2 AND blob_hash IN (SELECT blob_hash FROM files WHERE repo_id = ?1)",
+            params![repo_id, crate::lang::SaltFamily::Symbol.as_str()],
             |r| r.get(0),
         )?;
         Ok(n as u64)
@@ -370,6 +376,25 @@ impl Store {
             "f.path, s.ordinal",
             &[&repo_id],
         )
+    }
+
+    /// [`Self::symbols_for_repo`] of the files `paths`, one file after the
+    /// other as they are given.
+    pub fn symbols_of_files<'a>(
+        &self,
+        repo_id: i64,
+        paths: impl IntoIterator<Item = &'a String>,
+    ) -> Result<Vec<(String, Symbol)>> {
+        let mut rows = Vec::new();
+        for path in paths {
+            rows.extend(self.symbols_where(
+                "FROM files f JOIN symbols s ON s.blob_hash = f.blob_hash
+                 WHERE f.repo_id = ? AND f.path = ?",
+                "s.ordinal",
+                &[&repo_id, path],
+            )?);
+        }
+        Ok(rows)
     }
 
     /// [`Self::symbols_for_repo`] of one file, or of the files below one

@@ -99,6 +99,7 @@ impl Store {
             params![repo_id, path, blob_hash, lang, size as i64, mtime as i64],
         )?;
         self.bump_generation();
+        self.note_changes([(repo_id, path)]);
         Ok(())
     }
 
@@ -240,6 +241,7 @@ impl Store {
         }
         tx.commit()?;
         self.bump_generation();
+        self.note_changes(paths.iter().map(|path| (repo_id, path.as_ref())));
         Ok(())
     }
 
