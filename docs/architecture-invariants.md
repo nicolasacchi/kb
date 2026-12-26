@@ -774,12 +774,28 @@ reader search. On the way in, a guest drop whose parsed text carries raw HTML
   per-(kb,id)): different kbs run concurrently; same-kb mutations — and the
   stale-anchor sidecar prune in `set_anchor`/`delete_comment`, run INSIDE the
   guard — stay serialised so they can't lost-update the sidecar or race a
-  load→remove→save. (The indexer is a separate unsynchronized sidecar writer that
-  self-heals via its orphaned-key prune.) No client `If-Match`; `GET` emits the
-  `ETag` for cheap revalidation.
+  load→remove→save. The stale-anchor sidecar has writers outside this lock (the
+  indexer), so every change to it also goes through `anchors::update`, which
+  holds a process-wide lock for its load → change → save; nobody keeps the set in
+  memory. A move takes the rows along with the review file, a delete drops them,
+  and `anchors::reconcile` cleans up rows without an open comment at startup.
+  No client `If-Match`; `GET` emits the `ETag` for cheap revalidation.
 - **`reanchor`** (`PATCH …/comments/{cid}/anchor` →
   `ReviewFile::set_comment_anchor`) is the ONLY mutation that rewrites a comment's
   `anchor`; the indexer's fuzzy resolver stays detection-only.
+- **Two resolvers for a `Selection`, for two kinds of text.** On a PAGE
+  (`review::fuzzy_resolve_anchor` and its `_with`/`_in` forms: the indexer's
+  comment pass, `enrich.rs`'s list entries, `kb memory expand`) the selected
+  words are looked for inside the blocks, because a selection is mostly a part
+  of a paragraph; a block that holds them is the answer, and what no reader
+  sees (`review::NOT_SHOWN`: `<template>`, scripts, …) never counts. On SOURCE
+  CODE (`review::resolve_line`, called only by kb-code-server's
+  `annotations::resolve` for annotations, review comments, findings,
+  suggestions, boards, lanes and ref cards) a snippet is a whole line and is
+  compared with whole lines, because a line that merely contains it is another
+  line and `locate_line` needs the text of the line to find its number. Never
+  send code through the page rule: the annotation would stay on its old line
+  and claim to be fresh.
 - **W6 amendment (2026-07-29) — a second RESOLUTION rule, not a second
   rewrite path.** `reanchor` is still the only mutation; but for a
   `memory-session` capture, "detection" no longer means "parse the raw
@@ -1963,9 +1979,8 @@ of whether its target was still there (the verified gap). The fix,
 `SessionView`'s turn ids plus the `SES_OUTCOME_ANCHOR` id; `Selection`
 resolves against the DECODED transcript's prose/text content
 (`Item::Prose`/`Thinking`/`Decision`/… — never the raw escaped characters),
-reusing the generic resolver's Jaro-Winkler scoring primitives
-(`review::{jaro_winkler, fuzzy_threshold, context_chars}`, widened to
-`pub(crate)` for this reuse). `File`/`Chapter` anchors on a capture fall
+reusing the generic resolver's matcher and threshold
+(`review::{SelectionNeedle, fuzzy_threshold}`, `pub(crate)` for this reuse). `File`/`Chapter` anchors on a capture fall
 through unchanged to the generic byte-level resolver (out of this fix's
 scope — a capture's raw HTML has exactly one heading and no other
 structure, so `Chapter` resolution there was already effectively dead;
@@ -3548,8 +3563,7 @@ serialized canonically via `lists::anchor_to_json` (the dedupe index
 compares anchor TEXT byte-wise; never hand-build the JSON) and
 re-resolved by the indexer's `ListAnchorHook` (`enrich.rs`, registered
 last) through `review::fuzzy_resolve_anchor`. Staleness is persisted ON
-THE ROW (`anchor_stale` — restart-safe by construction, unlike the
-comments tracker's in-process map); transitions emit
+THE ROW (`anchor_stale` — restart-safe by construction); transitions emit
 `list.entry.anchor_stale` / `_resolved` only AFTER the
 `ListEntriesSyncResolution` write lands, and that machine write never
 touches `updated_at`. **(c) No list mutation bumps the index
