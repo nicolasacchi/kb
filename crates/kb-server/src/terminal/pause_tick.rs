@@ -100,13 +100,17 @@ pub(crate) async fn tick(state: &Arc<KbHandles>) {
         for id in stale {
             cancel_planned(state, &id, "mode off").await;
         }
-        // `off` pauses nothing. It asks the runner for its exit records to keep a terminal the ledger already knows (a manual pause)
-        // in step, and when one ended nobody has recorded: without its end on
-        // record it could not come back.
+        // `off` pauses nothing. It asks the runner for its exit records to keep a
+        // terminal the ledger already knows (a manual pause) in step, and when one
+        // ended nobody has recorded: without its end on record it could not come
+        // back.
         if knows_a_terminal(state) || crate::terminal::open_terms::has_unsettled(state) {
             ended_tick(state, now, &p).await;
         }
-        memory_tick(state, now, &p).await;
+        // Without a terminal there is none to lose, and nothing to ask.
+        if state.terminals.pause.open.any_runs() {
+            memory_tick(state, now, &p).await;
+        }
         return;
     }
     ended_tick(state, now, &p).await;
