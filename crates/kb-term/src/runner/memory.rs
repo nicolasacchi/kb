@@ -11,8 +11,8 @@
 //!
 //! The cgroup of a terminal is NEVER a hard-coded path. It is resolved from
 //! the live system: from `/proc/<pid>/cgroup` when a pid of the holder is
-//! known, else as the sibling of the runner's own cgroup. Either way the last
-//! path component must be exactly `kb-term@<id>.service`, so a runner in
+//! known, else beside the runner's own unit or in a slice right below. Either
+//! way the last path component must be exactly `kb-term@<id>.service`, so a runner in
 //! direct mode (where every process shares one cgroup) reports `facts: null`
 //! instead of someone else's memory. A file that cannot be read (no
 //! permission, a vanished unit) also degrades to `null`; no read here ever
@@ -174,16 +174,31 @@ pub fn cgroup_dir_of_pid(roots: &Roots, pid: u32, id: &str) -> Option<PathBuf> {
     dir.is_dir().then_some(dir)
 }
 
-/// The cgroup directory of terminal `id`'s holder without any pid: the
-/// sibling of the runner's own unit (both are user services in the same
-/// slice). `None` when the runner's cgroup cannot be read or no such unit
-/// directory exists.
+/// The cgroup directory of terminal `id`'s holder without any pid, looked for
+/// where the runner's own unit is. `None` when the runner's cgroup cannot be
+/// read or no such unit directory exists.
 pub fn cgroup_dir_beside_runner(roots: &Roots, id: &str) -> Option<PathBuf> {
     let text = std::fs::read_to_string(roots.proc.join("self").join("cgroup")).ok()?;
     let rel = parse_cgroup_path(&text)?;
     let parent = Path::new(&rel).parent()?;
-    let dir = roots.cgroup.join(parent).join(holder_unit(id));
-    dir.is_dir().then_some(dir)
+    holder_dir_in(&roots.cgroup.join(parent), id)
+}
+
+/// The holder's unit in `slice`, the directory of the runner's unit, or in a
+/// slice right below it: systemd puts the instances of a template into one of
+/// their own (`app-kb\x2dterm.slice`), and its name is systemd's business.
+pub fn holder_dir_in(slice: &Path, id: &str) -> Option<PathBuf> {
+    let unit = holder_unit(id);
+    let beside = slice.join(&unit);
+    if beside.is_dir() {
+        return Some(beside);
+    }
+    std::fs::read_dir(slice)
+        .ok()?
+        .flatten()
+        .filter(|e| e.file_name().as_encoded_bytes().ends_with(b".slice"))
+        .map(|e| e.path().join(&unit))
+        .find(|dir| dir.is_dir())
 }
 
 fn read(dir: &Path, name: &str) -> Option<String> {
@@ -561,7 +576,21 @@ mod tests {
     #[test]
     fn the_sibling_lookup_finds_the_unit_beside_the_runner() {
         let (_root, roots, unit) = fixture("abcd1234");
-        assert_eq!(cgroup_dir_beside_runner(&roots, "abcd1234"), Some(unit));
+        assert_eq!(
+            cgroup_dir_beside_runner(&roots, "abcd1234"),
+            Some(unit.clone())
+        );
+        assert_eq!(cgroup_dir_beside_runner(&roots, "nope0000"), None);
+
+        // As systemd really lays them out: the instances of kb-term@ in a slice
+        // of their own, with others beside it.
+        let app = unit.parent().unwrap();
+        let own = app.join(r"app-kb\x2dterm.slice");
+        std::fs::create_dir_all(app.join(r"app-kb\x2dtap.slice")).unwrap();
+        std::fs::create_dir_all(&own).unwrap();
+        let moved = own.join("kb-term@abcd1234.service");
+        std::fs::rename(&unit, &moved).unwrap();
+        assert_eq!(cgroup_dir_beside_runner(&roots, "abcd1234"), Some(moved));
         assert_eq!(cgroup_dir_beside_runner(&roots, "nope0000"), None);
     }
 

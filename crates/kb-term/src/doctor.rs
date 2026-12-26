@@ -1315,8 +1315,8 @@ pub struct MemorySubstrateProbe {
     pub prekill_hooks: Option<usize>,
 }
 
-/// Read the memory substrate. `runner_pid` locates the runner's cgroup, whose
-/// parent directory holds the holder units; the path is never assumed.
+/// Read the memory substrate. `runner_pid` locates the runner's cgroup, and the
+/// holder units are looked for from there as the runner does it.
 pub fn probe_memory_substrate(
     roots: &crate::runner::memory::Roots,
     run_root: &Path,
@@ -1338,13 +1338,10 @@ pub fn probe_memory_substrate(
             let name = entry.file_name().to_string_lossy().into_owned();
             if let Some(id) = name.strip_suffix(".sock") {
                 probe.holders += 1;
-                let readable = parent.as_ref().is_some_and(|p| {
-                    std::fs::read_to_string(
-                        p.join(crate::runner::memory::holder_unit(id))
-                            .join("memory.current"),
-                    )
-                    .is_ok()
-                });
+                let readable = parent
+                    .as_ref()
+                    .and_then(|p| crate::runner::memory::holder_dir_in(p, id))
+                    .is_some_and(|dir| std::fs::read_to_string(dir.join("memory.current")).is_ok());
                 if readable {
                     probe.holders_readable += 1;
                 }
@@ -1852,6 +1849,9 @@ mod memory_substrate_tests {
             "1\n",
         )
         .unwrap();
+        let own = cg.join(r"user.slice/app/app-kb\x2dterm.slice/kb-term@dddd4444.service");
+        std::fs::create_dir_all(&own).unwrap();
+        std::fs::write(own.join("memory.current"), "1\n").unwrap();
         std::fs::create_dir_all(proc.join("77")).unwrap();
         std::fs::write(
             proc.join("77/cgroup"),
@@ -1862,11 +1862,12 @@ mod memory_substrate_tests {
         std::fs::write(run.join("s/bbbb2222/exit.json"), "{}").unwrap();
         std::fs::write(run.join("s/aaaa1111.sock"), "").unwrap();
         std::fs::write(run.join("s/cccc3333.sock"), "").unwrap();
+        std::fs::write(run.join("s/dddd4444.sock"), "").unwrap();
         let roots = crate::runner::memory::Roots { proc, cgroup: cg };
         let probe = probe_memory_substrate(&roots, &run, Some(77), &root.path().join("nohooks"));
         assert!(probe.user_slice_psi);
-        assert_eq!(probe.holders, 2);
-        assert_eq!(probe.holders_readable, 1);
+        assert_eq!(probe.holders, 3);
+        assert_eq!(probe.holders_readable, 2);
         assert_eq!(probe.exit_records, 1);
         assert_eq!(probe.prekill_hooks, None);
         let checks = decide_memory_substrate(&probe);
