@@ -94,7 +94,7 @@ function MergeButton({ pull, row }: { pull: PullView; row: HubRow }): ReactEleme
   const tell = async (): Promise<void> => {
     const text = mergeText(pull);
     const title = `Tell ${row.title} to merge #${pull.number}?`;
-    if (confirm === null || !(await confirm({ title, body: text, confirmLabel: "Send" }))) return;
+    if (confirm === null || !(await confirm({ title, body: text, confirmLabel: "Send", danger: false }))) return;
     setBusy(true);
     try {
       const sent = await sendOne(row, text);
