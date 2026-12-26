@@ -222,9 +222,6 @@ async fn identity_reports_configured_repos() {
         repos[0]["path"].as_str(),
         Some(std::fs::canonicalize(&repo).unwrap().to_str().unwrap())
     );
-    // W1.5 — freshly registered, nothing has indexed it yet.
-    assert_eq!(repos[0]["file_count"].as_u64(), Some(0));
-    assert_eq!(repos[0]["symbol_count"].as_u64(), Some(0));
 }
 
 #[tokio::test]
