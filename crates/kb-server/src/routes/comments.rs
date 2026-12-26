@@ -2277,19 +2277,12 @@ pub async fn set_anchor(
         return error_to_problem_json(&e);
     }
     // Prune any stale-anchor sidecar entry for this comment — the old
-    // anchor's flag no longer applies once re-pointed. Done UNDER the
-    // per-kb guard (before drop) so two same-kb comment mutations can't
-    // race a load→remove→save on the shared sidecar and lose an update.
-    // (The indexer is a separate, unsynchronized sidecar writer that
-    // self-heals its in-memory map + re-evaluates the new anchor on the
-    // next reindex; that cross-process write is out of this lock's scope.)
+    // anchor's flag no longer applies once re-pointed. The next reindex
+    // checks the new anchor.
     let review_dir = state.paths.kb_review_dir(&kb_name);
     let sidecar = kb_core::anchors::sidecar_path(&review_dir);
-    let mut stale = kb_core::anchors::load(&sidecar);
-    if stale.remove(&(id.clone(), cid.clone())).is_some() {
-        if let Err(e) = kb_core::anchors::save(&sidecar, &stale) {
-            tracing::warn!(kb = %kb_name, error = %e, "failed to prune anchor-stale sidecar on reanchor");
-        }
+    if let Err(e) = kb_core::anchors::remove(&sidecar, &id, &cid) {
+        tracing::warn!(kb = %kb_name, error = %e, "failed to prune anchor-stale sidecar on reanchor");
     }
     drop(guard);
 
@@ -2344,19 +2337,11 @@ pub async fn delete_comment(
         return error_to_problem_json(&e);
     }
     // Prune the on-disk stale-anchor sidecar entry for the deleted comment
-    // (immediacy for `GET /api/anchors/stale`). Done UNDER the per-kb guard
-    // (before drop) so concurrent same-kb comment mutations can't race a
-    // load→remove→save on the shared sidecar. (The indexer is a separate,
-    // unsynchronized sidecar writer that self-heals the in-memory map on
-    // the next reindex — see indexer.rs orphaned-key prune — so a later
-    // reindex can't re-persist this key.)
+    // (immediacy for `GET /api/anchors/stale`).
     let review_dir = state.paths.kb_review_dir(&kb_name);
     let sidecar = kb_core::anchors::sidecar_path(&review_dir);
-    let mut stale = kb_core::anchors::load(&sidecar);
-    if stale.remove(&(id.clone(), cid.clone())).is_some() {
-        if let Err(e) = kb_core::anchors::save(&sidecar, &stale) {
-            tracing::warn!(kb = %kb_name, error = %e, "failed to prune anchor-stale sidecar on delete");
-        }
+    if let Err(e) = kb_core::anchors::remove(&sidecar, &id, &cid) {
+        tracing::warn!(kb = %kb_name, error = %e, "failed to prune anchor-stale sidecar on delete");
     }
     // Y4 — GC the deleted comment's (and its replies') attachments: now
     // orphaned in the manifest, reaped under this same guard. Skipped when

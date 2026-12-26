@@ -1730,34 +1730,13 @@ pub async fn run_with_ingest(
         })
         .map(|s| s.path)
         .unwrap_or_default();
-    // v0.5 P4 — in-process anchor-stale tracker. Records
-    // `(artifact_id, comment_id)` keys for comments whose last
-    // fuzzy_resolve_anchor returned Stale; clears the key on a
-    // Stale → non-Stale transition and emits `comment.anchor_resolved`
-    // then.
-    //
-    // v0.7.1 P2 — keyed on `(artifact_id, comment_id)`. v0.7 keyed on
-    // `(kb, comment_id)` on the (now-false) assumption that artifact_id
-    // changed with content; since 8f26af0 the id is path-stable, and
-    // the SPA's comment ids are NOT guaranteed unique across artifacts
-    // — so the bare-comment-id key let one artifact's resolve clear a
-    // *different* artifact's stale flag. The indexer is per-kb, so the
-    // kb is implicit (it was always redundant in the key).
-    //
-    // v0.7 P1 — the set is persisted to a per-kb sidecar
-    // (`<state>/<kb>/.anchors-stale.json`), so a comment that went
-    // stale in a previous daemon process can still resolve (and emit
-    // `comment.anchor_resolved`) on the next reindex.
-    // #4 — value carries the v3 metadata (anchor_kind + fuzzy_score)
-    // so cold-loaded entries round-trip back to the sidecar without
-    // losing what the live event captured.
-    let anchor_state: Arc<Mutex<HashMap<(String, String), crate::anchors::StaleAnchorEntry>>> =
-        Arc::new(Mutex::new(HashMap::new()));
+    // The stale-anchor set lives in a per-kb sidecar file (`crate::anchors`),
+    // so a comment that went stale in a previous daemon process can still
+    // resolve. The comment routes, a move and a delete change the same file:
+    // the indexer keeps no copy that could bring a dropped row back.
     if let Some(dir) = review_dir.as_deref() {
-        let sidecar = crate::anchors::sidecar_path(dir);
-        let mut guard = anchor_state.lock().unwrap_or_else(|e| e.into_inner());
-        for (key, meta) in crate::anchors::load(&sidecar) {
-            guard.insert(key, meta);
+        if let Err(e) = crate::anchors::reconcile(&storage, dir).await {
+            tracing::warn!(kb = %kb_name, error = %e, "failed to clean the anchor-stale sidecar");
         }
     }
 
@@ -1921,7 +1900,6 @@ pub async fn run_with_ingest(
                 &quarantine_dir,
                 embedder.as_ref(),
                 review_dir.as_deref(),
-                anchor_state.clone(),
                 indexed_hashes.clone(),
                 &artifact_host_suffix,
                 versions_mode,
@@ -2924,7 +2902,6 @@ async fn process_ingest_batch(
     quarantine_dir: &Path,
     embedder: Option<&Arc<Mutex<Embedder>>>,
     review_dir: Option<&Path>,
-    anchor_state: Arc<Mutex<HashMap<(String, String), crate::anchors::StaleAnchorEntry>>>,
     indexed_hashes: DedupCache,
     artifact_host_suffix: &str,
     versions_mode: crate::vcs::VersionsMode,
@@ -3110,7 +3087,6 @@ async fn process_ingest_batch(
                         bus,
                         quarantine_dir,
                         review_dir,
-                        anchor_state.clone(),
                         indexed_hashes.clone(),
                         artifact_host_suffix,
                         versions_mode,
@@ -3153,7 +3129,6 @@ async fn process_ingest_batch(
             bus,
             quarantine_dir,
             review_dir,
-            anchor_state,
             indexed_hashes,
             artifact_host_suffix,
             versions_mode,
@@ -3300,7 +3275,6 @@ async fn flush_prepared_batch(
     bus: &EventBus,
     quarantine_dir: &Path,
     review_dir: Option<&Path>,
-    anchor_state: Arc<Mutex<HashMap<(String, String), crate::anchors::StaleAnchorEntry>>>,
     indexed_hashes: DedupCache,
     artifact_host_suffix: &str,
     versions_mode: crate::vcs::VersionsMode,
@@ -3331,7 +3305,6 @@ async fn flush_prepared_batch(
             bus,
             quarantine_dir,
             review_dir,
-            anchor_state.clone(),
             indexed_hashes.clone(),
             artifact_host_suffix,
             versions_mode,
@@ -4468,7 +4441,6 @@ async fn finish_indexed_doc(
     bus: &EventBus,
     quarantine_dir: &Path,
     review_dir: Option<&Path>,
-    anchor_state: Arc<Mutex<HashMap<(String, String), crate::anchors::StaleAnchorEntry>>>,
     indexed_hashes: DedupCache,
     artifact_host_suffix: &str,
     versions_mode: crate::vcs::VersionsMode,
@@ -4667,7 +4639,7 @@ async fn finish_indexed_doc(
 
     // v0.3 G2 + v0.5 P4 — re-resolve open comment anchors against the
     // new HTML. Two events fire at the kb_core::review::Resolution
-    // transitions, both keyed on the in-process anchor_state tracker:
+    // transitions, both keyed on the stale set in `.anchors-stale.json`:
     //   - missing → Stale  → insert key + emit `comment.anchor_stale`
     //   - Stale → Exact/Fuzzy → remove key + emit `comment.anchor_resolved`
     //   - missing → Exact/Fuzzy → no event (steady state)
@@ -4687,9 +4659,12 @@ async fn finish_indexed_doc(
         }
         let review_path = dir.join(format!("{}.json", artifact_id.as_str()));
         if let Ok(Some(file)) = crate::review::load(&review_path) {
-            // Set when the stale set gains or loses a key — drives the
-            // single post-loop sidecar write (v0.7 P1).
-            let mut anchor_state_changed = false;
+            let sidecar = crate::anchors::sidecar_path(dir);
+            let stale_before = crate::anchors::load(&sidecar);
+            // What this pass found, written in one go after the loop: the
+            // comments that went stale, and those that resolve again.
+            let mut went_stale = Vec::new();
+            let mut resolved = Vec::new();
             // ONE parse of the html shared across every open comment's
             // re-resolution (the `_with` variant fills the slot on the first
             // DOM-needing anchor; File anchors never parse). `scraper::Html`
@@ -4721,10 +4696,7 @@ async fn finish_indexed_doc(
                         &comment.anchor,
                     ),
                 };
-                let was_stale = anchor_state
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .contains_key(&key);
+                let was_stale = stale_before.contains_key(&key);
                 match (&resolution, was_stale) {
                     (crate::review::Resolution::Stale, false) => {
                         // #4 — kind = anchor scope (file/chapter/section/
@@ -4738,11 +4710,7 @@ async fn finish_indexed_doc(
                             anchor_kind: kind.clone(),
                             fuzzy_score: 0.0,
                         };
-                        anchor_state
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .insert(key, meta);
-                        anchor_state_changed = true;
+                        went_stale.push((key, meta));
                         // v0.44 P2 (A2-6) — a PRIVATE note's staleness is
                         // recorded in the sidecar (operator-readable, a
                         // sanctioned non-filter) but NEVER published on the
@@ -4776,11 +4744,7 @@ async fn finish_indexed_doc(
                         | crate::review::Resolution::Fuzzy(_, _),
                         true,
                     ) => {
-                        anchor_state
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .remove(&key);
-                        anchor_state_changed = true;
+                        resolved.push(key);
                         let score = match &resolution {
                             crate::review::Resolution::Fuzzy(_, s) => Some(*s),
                             _ => None,
@@ -4801,49 +4765,27 @@ async fn finish_indexed_doc(
                     _ => {}
                 }
             }
-            // R5 — drop stale-anchor keys for comments that no longer
-            // exist in the file (deleted via the DELETE endpoint). The
-            // open-comment loop above only visits live open comments, so a
-            // deleted comment's key would otherwise be re-persisted to the
-            // sidecar on every reindex — resurfacing a phantom on the
-            // stale-anchor dashboard after the DELETE handler pruned the
-            // on-disk entry. Only this artifact's keys are pruned; a merely
-            // *resolved* comment is still present in `file.comments`, so it
-            // is not affected here.
-            {
-                let live: std::collections::HashSet<&str> =
-                    file.comments.iter().map(|c| c.id.as_str()).collect();
-                let mut guard = anchor_state.lock().unwrap_or_else(|e| e.into_inner());
-                let before = guard.len();
-                guard.retain(|(aid, cid), _| {
-                    aid != artifact_id.as_str() || live.contains(cid.as_str())
-                });
-                if guard.len() != before {
-                    anchor_state_changed = true;
+            // `retain_open` also drops rows no open comment owns (deleted or
+            // resolved behind this pass's back). A review file that vanished
+            // meanwhile means that a move or a delete took the comments: a row
+            // added now would stay under an id nobody has.
+            let saved = crate::anchors::update(&sidecar, |stale| {
+                let mut changed = crate::anchors::retain_open(stale, artifact_id.as_str(), &file);
+                for key in &resolved {
+                    changed |= stale.remove(key).is_some();
                 }
-            }
-            // Persist the stale set so it survives a daemon restart.
-            // One write per artifact-reindex-that-changed-something —
-            // the file is tiny and this only fires for artifacts that
-            // actually have comments.
-            if anchor_state_changed {
-                let sidecar = crate::anchors::sidecar_path(dir);
-                // The whole map is this kb's (the indexer is per-kb), so
-                // snapshot every entry — including the v3 metadata.
-                let snapshot: HashMap<(String, String), crate::anchors::StaleAnchorEntry> =
-                    anchor_state
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .iter()
-                        .map(|(k, v)| (k.clone(), v.clone()))
-                        .collect();
-                if let Err(e) = crate::anchors::save(&sidecar, &snapshot) {
-                    tracing::warn!(
-                        kb = %kb_name,
-                        error = %e,
-                        "failed to persist anchor-stale sidecar"
-                    );
+                if !went_stale.is_empty() && review_path.exists() {
+                    stale.extend(went_stale);
+                    changed = true;
                 }
+                changed
+            });
+            if let Err(e) = saved {
+                tracing::warn!(
+                    kb = %kb_name,
+                    error = %e,
+                    "failed to persist anchor-stale sidecar"
+                );
             }
         }
     }
@@ -10449,8 +10391,6 @@ mod tests {
         let quarantine = tmp.path().join("quarantine");
         let metrics = crate::metrics::PipelineMetrics::disabled();
         let extensions = crate::extmap::ExtensionMap::default();
-        let anchor_state: Arc<Mutex<HashMap<(String, String), crate::anchors::StaleAnchorEntry>>> =
-            Arc::new(Mutex::new(HashMap::new()));
         let indexed_hashes: DedupCache = Arc::new(Mutex::new(HashMap::new()));
 
         // Four real files through the REAL prepare stage (mirroring the
@@ -10527,7 +10467,6 @@ mod tests {
             &bus,
             &quarantine,
             None,
-            anchor_state.clone(),
             indexed_hashes.clone(),
             crate::iframe::DEFAULT_HOST_SUFFIX,
             crate::vcs::VersionsMode::Off,
@@ -10626,7 +10565,6 @@ mod tests {
             &bus,
             &quarantine,
             None,
-            anchor_state,
             indexed_hashes,
             crate::iframe::DEFAULT_HOST_SUFFIX,
             crate::vcs::VersionsMode::Off,
@@ -10792,7 +10730,6 @@ done
             &bus,
             &quarantine,
             None,
-            Arc::new(Mutex::new(HashMap::new())),
             indexed_hashes,
             crate::iframe::DEFAULT_HOST_SUFFIX,
             crate::vcs::VersionsMode::Off,
@@ -10955,7 +10892,6 @@ done
                         bus,
                         quarantine,
                         None,
-                        Arc::new(Mutex::new(HashMap::new())),
                         hashes,
                         crate::iframe::DEFAULT_HOST_SUFFIX,
                         crate::vcs::VersionsMode::Off,
@@ -11388,9 +11324,8 @@ done
     async fn deleted_comment_pruned_from_anchor_sidecar_on_reindex() {
         // R5 — when a comment is deleted (the DELETE handler removes it
         // from the review file + prunes the on-disk sidecar), the next
-        // reindex must NOT resurrect its stale key from the in-memory
-        // anchor_state map. The self-heal `retain` drops keys for comments
-        // no longer in the file.
+        // reindex must NOT resurrect its stale key. `anchors::retain_open`
+        // drops keys for comments no longer in the file.
         use crate::review::{Anchor, Author, Comment, CommentStatus, ReviewFile};
         use chrono::Utc;
         let (bus, storage, kb, slug, tmp) = setup().await;
@@ -11496,6 +11431,47 @@ done
             !crate::anchors::load(&sidecar).contains_key(&key),
             "self-heal must prune the deleted comment's stale key on reindex"
         );
+    }
+
+    #[tokio::test]
+    async fn the_indexer_does_not_bring_back_a_stale_mark_that_moved() {
+        use crate::anchors::{rekey, sidecar_path, stale_keys, write_review};
+        let rig = setup().await;
+        let (bus, storage, kb, slug, tmp) = &rig;
+        let review_dir = tmp.path().join(".review");
+        let ids = ["one.html", "two.html"].map(id_of);
+        for id in &ids {
+            write_review(&review_dir, id, &[("c_1", "open")]);
+        }
+        let _indexer = tokio::spawn(run(
+            kb.clone(),
+            slug.clone(),
+            storage.clone(),
+            bus.clone(),
+            tmp.path().join("quarantine"),
+            bus.subscribe(),
+            None,
+            Some(review_dir.clone()),
+            crate::iframe::DEFAULT_HOST_SUFFIX.to_string(),
+            crate::vcs::VersionsMode::Off,
+            0,
+            Vec::new(),
+        ));
+        let mut rx = bus.subscribe();
+        for (name, id) in ["one.html", "two.html"].iter().zip(&ids) {
+            let page = tmp.path().join(name);
+            std::fs::write(&page, format!("<html><p>{name}</p></html>")).unwrap();
+            let path = page.to_string_lossy();
+            bus.emit("watch.create", json!({"kb": kb.as_str(), "path": path}));
+            wait_for_indexed(&mut rx, id).await;
+            if name == &"one.html" {
+                rekey(&sidecar_path(&review_dir), id, "moved").unwrap();
+            }
+        }
+        let mut want = [("moved", "c_1"), (ids[1].as_str(), "c_1")]
+            .map(|(a, c)| (a.to_string(), c.to_string()));
+        want.sort();
+        assert_eq!(stale_keys(&review_dir), want);
     }
 
     #[tokio::test]
@@ -12959,12 +12935,20 @@ done
 
     // --- RL3 — reading-list entry anchor lifecycle -------------------------
 
-    /// Insert one list + one section-anchored entry for `rel_path` through
-    /// the storage handle, returning the entry id.
+    fn section_anchor(id: &str) -> crate::review::Anchor {
+        crate::review::Anchor::Section {
+            id: id.to_string(),
+            tag: None,
+            snippet: None,
+        }
+    }
+
+    /// Insert one list + one entry anchored in `rel_path` through the storage
+    /// handle, returning the list id and the entry id.
     async fn seed_list_entry(
         storage: &StorageHandle,
         rel_path: &str,
-        section_id: &str,
+        anchor: crate::review::Anchor,
     ) -> (String, String) {
         let list = storage
             .list_create(
@@ -12976,11 +12960,6 @@ done
             )
             .await
             .unwrap();
-        let anchor = crate::review::Anchor::Section {
-            id: section_id.to_string(),
-            tag: None,
-            snippet: None,
-        };
         let entry = storage
             .list_entry_add(
                 crate::lists::NewListEntry {
@@ -13047,7 +13026,8 @@ done
             "<html><body><h2 id=\"vanishing-id\">Held</h2><p>one two three</p></body></html>",
         )
         .unwrap();
-        let (list_id, entry_id) = seed_list_entry(&storage, "listed.html", "vanishing-id").await;
+        let (list_id, entry_id) =
+            seed_list_entry(&storage, "listed.html", section_anchor("vanishing-id")).await;
 
         // First index: the anchor binds → no stale event, words refreshed.
         let _indexer = spawn_indexer(&bus, &storage, &kb, &slug, &quarantine);
@@ -13104,6 +13084,51 @@ done
         assert!(rows[0].anchor_stale);
     }
 
+    /// A list entry on a part of a paragraph follows the same rule as a
+    /// comment there: it holds while the words are in the page, also a little
+    /// edited, and not when only the page's own prompt still has them.
+    #[tokio::test]
+    async fn list_entry_on_selected_words_goes_stale_with_them() {
+        let (bus, storage, kb, slug, tmp) = setup().await;
+        let quarantine = tmp.path().join("quarantine");
+        let html_path = tmp.path().join("words.html");
+        let words = "never deletes the original text";
+        let anchor = crate::review::Anchor::Selection {
+            css_path: "body > p:nth-of-type(1)".into(),
+            offset: 12,
+            snippet: words.into(),
+        };
+        seed_list_entry(&storage, "words.html", anchor).await;
+        let id = ArtifactId::from_path("words.html").as_str().to_string();
+        let _indexer = spawn_indexer(&bus, &storage, &kb, &slug, &quarantine);
+        let prompt = format!("<template id=\"kb-prompt\"><p>It {words}.</p></template>");
+        for (event, paragraph, stale) in [
+            (
+                "watch.create",
+                "The cleaner never deletes the original text.",
+                false,
+            ),
+            (
+                "watch.modify",
+                "Whatever else it does, the cleaner never deletes the origin text, it only \
+                 writes a second file beside it.",
+                false,
+            ),
+            ("watch.modify", "Completely other words here.", true),
+        ] {
+            let html = format!("<html><body>{prompt}<p>{paragraph}</p></body></html>");
+            std::fs::write(&html_path, html).unwrap();
+            let mut rx = bus.subscribe();
+            bus.emit(
+                event,
+                json!({"kb": kb.as_str(), "path": html_path.to_string_lossy()}),
+            );
+            wait_for_indexed(&mut rx, &id).await;
+            let rows = storage.list_entries_for_artifact(id.clone()).await.unwrap();
+            assert_eq!(rows[0].anchor_stale, stale, "{paragraph}");
+        }
+    }
+
     #[tokio::test]
     async fn list_entry_anchor_resolved_fires_on_restore_via_fresh_indexer() {
         let (bus, storage, kb, slug, tmp) = setup().await;
@@ -13116,7 +13141,8 @@ done
             "<html><body><h2 id=\"other\">Other</h2></body></html>",
         )
         .unwrap();
-        let (_list_id, entry_id) = seed_list_entry(&storage, "restore.html", "wanted").await;
+        let (_list_id, entry_id) =
+            seed_list_entry(&storage, "restore.html", section_anchor("wanted")).await;
 
         let indexer_a = spawn_indexer(&bus, &storage, &kb, &slug, &quarantine);
         let mut rx = bus.subscribe();

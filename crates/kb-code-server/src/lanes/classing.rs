@@ -13,7 +13,7 @@
 //!
 //! There is exactly one re-anchoring ladder in this crate and this module
 //! calls it rather than growing a second: `annotations::anchor_for_line` +
-//! `annotations::resolve` (kb-core's `fuzzy_resolve_anchor_with` under the
+//! `annotations::resolve` (kb-core's `review::resolve_line` under the
 //! hood) with `review_comments::line_matches_snippet` as the snippet
 //! guard — the same three calls review comments, findings and the GitHub
 //! thread mapper make.
