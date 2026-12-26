@@ -698,7 +698,6 @@ fn enrich(
     }
 
     // --- per-file enrichment (one parse / one symbol load per PATH) ------
-    let mut files: HashMap<String, FileFacts> = HashMap::new();
     let mut positions: BTreeMap<String, Vec<(u32, u32)>> = BTreeMap::new();
     for (_, rows) in groups.iter() {
         for r in rows {
@@ -711,21 +710,19 @@ fn enrich(
     let test_globs = crate::impact_analysis::test_scope_patterns(scopes);
     let vendor_globs = scope_globs(scopes, "vendor", DEFAULT_VENDOR_GLOBS);
     let generated_globs = scope_globs(scopes, "generated", DEFAULT_GENERATED_GLOBS);
-    for (p, pos) in &positions {
-        let facts = file_facts(
+    let positions: Vec<_> = positions.into_iter().collect();
+    let facts = crate::fanout::map_in_parallel(&positions, |(p, pos)| {
+        file_facts(
             store,
             repo,
             repo_id,
             p,
             pos,
-            if p == path {
-                Some((read.bytes.clone(), read.blob_hash.clone()))
-            } else {
-                None
-            },
-        );
-        files.insert(p.clone(), facts);
-    }
+            (p == path).then(|| (read.bytes.clone(), read.blob_hash.clone())),
+        )
+    });
+    let files: HashMap<String, FileFacts> =
+        positions.into_iter().map(|(p, _)| p).zip(facts).collect();
 
     let mut out_groups: Vec<Vec<UsageRow2>> = Vec::new();
     let mut totals = Totals {

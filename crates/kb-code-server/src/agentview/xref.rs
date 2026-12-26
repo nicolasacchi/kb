@@ -119,17 +119,15 @@ pub(crate) fn resolve_defs(
 ) -> Result<DefsOut, ApiError> {
     let mut exact: Vec<DefHit> = Vec::new();
     for (repo_name, repo_id) in repos {
-        for (path, sym) in store.symbols_for_repo(*repo_id)? {
-            if sym.name == symbol {
-                exact.push(DefHit {
-                    repo: repo_name.clone(),
-                    path,
-                    symbol: sym,
-                    approximate: false,
-                    // Name-table match only — not scope-proven.
-                    class: crate::resolve::CLASS_CANDIDATE,
-                });
-            }
+        for (path, sym) in store.symbols_named_in_repo(*repo_id, symbol)? {
+            exact.push(DefHit {
+                repo: repo_name.clone(),
+                path,
+                symbol: sym,
+                approximate: false,
+                // Name-table match only — not scope-proven.
+                class: crate::resolve::CLASS_CANDIDATE,
+            });
         }
     }
     exact.sort_by(|a, b| a.repo.cmp(&b.repo).then_with(|| a.path.cmp(&b.path)));

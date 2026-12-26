@@ -19,6 +19,10 @@ impl Store {
     }
 
     /// `INSERT … ON CONFLICT(kb, doc_id) DO UPDATE` — last write wins.
+    ///
+    /// No pin write calls `bump_generation()`: the search lanes' caches do
+    /// not see this table, and a bump would throw away every repo's cached
+    /// paths and symbols on a pin click.
     pub fn put_doc_lens_pin(&self, pin: &DocLensPin) -> Result<()> {
         self.lock().execute(
             "INSERT INTO doc_lens_pins (kb, doc_id, repo, repo_root, doc_hash, pinned_at)

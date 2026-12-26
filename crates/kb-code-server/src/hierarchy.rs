@@ -18,7 +18,7 @@ use crate::extract::Symbol;
 use crate::intel::{arity, cross_file};
 use crate::lang;
 use crate::resolve::{
-    resolve_position, word_at, CLASS_CANDIDATE, CLASS_EXACT, CLASS_LIKELY, MAX_CANDIDATES,
+    resolve_in, word_at, CLASS_CANDIDATE, CLASS_EXACT, CLASS_LIKELY, MAX_CANDIDATES,
 };
 use crate::routes::{find_repo, read_repo_file, ApiError};
 use crate::state::SharedState;
@@ -891,14 +891,17 @@ pub fn callees_at(
     let mut callees: Vec<CalleeSite> = Vec::new();
     // PF-K1 — every site in this loop reads the SAME (path, rev) blob for
     // its dynamic-call check; one function-scoped cache turns N tree-walk
-    // reads into one.
+    // reads into one. The file is read and parsed once for the resolves too.
     let mut blob_cache = BlobReadCache::new();
+    let read = read_repo_file(repo, path, crate::routes::RevResolver::lookup(store, rev))?;
+    let lang = lang::detect(path, Some(&read.bytes));
+    let _tree = lang.map(|l| lang::share_tree(l.id, &read.bytes));
     for site in sites
         .into_iter()
         .filter(|s| s.caller_ordinal == Some(sym.ordinal))
     {
-        let resolved = resolve_position(
-            store, repos, repo_ids, repo, repo_id, path, site.line, site.col, rev,
+        let resolved = resolve_in(
+            store, repos, repo_ids, repo, repo_id, path, site.line, site.col, &read,
         )
         .ok();
         let dynamic = is_dynamic_call(
@@ -1395,12 +1398,9 @@ fn is_dynamic_call(
         return Ok(false);
     }
     // Look at locals / line text for type of receiver.
-    if let Ok(occs) = store.occurrences_for_blob(blob_hash, salt) {
+    if let Ok(defs) = store.def_occurrences_by_name(blob_hash, salt, &receiver) {
         // Find a def for receiver in this blob and inspect its line for dyn/interface.
-        if let Some(def) = occs
-            .iter()
-            .find(|o| o.role == "def" && o.name == receiver && o.line <= site.line)
-        {
+        if let Some(def) = defs.iter().find(|o| o.line <= site.line) {
             if let Ok(content) = std::str::from_utf8(&bytes) {
                 if let Some(line_text) = content.lines().nth((def.line.saturating_sub(1)) as usize)
                 {
