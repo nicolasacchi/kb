@@ -180,6 +180,17 @@ pub(crate) async fn rebind_for(
     out
 }
 
+/// What the runner attests for `term`, without binding anything. `Err`: it did
+/// not answer.
+pub(super) async fn attested(
+    state: &Arc<KbHandles>,
+    term: &str,
+) -> Result<Option<TermSessionEntry>, Reason> {
+    let _one = state.terminals.rebind.lock.lock().await;
+    let entries = attestations(state, REUSE).await.ok_or(Reason::Runner)?;
+    Ok(entries.into_iter().find(|e| e.id == term))
+}
+
 fn cooling(state: &KbHandles, sid: &str, cooldown: Duration) -> bool {
     state
         .terminals

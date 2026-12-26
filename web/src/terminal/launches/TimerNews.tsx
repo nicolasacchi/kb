@@ -6,7 +6,7 @@ import { useState, type ReactElement } from "react";
 import { Link } from "react-router-dom";
 import { Icon } from "@kb/ui/icons";
 import { FROM_HUB_STATE } from "../hub/termHub";
-import { runWords, unreadRuns } from "./timer";
+import { runTerm, runWords, unreadRuns } from "./timer";
 import { useLaunchActions, useTermLaunches, writeRefusal } from "./useLaunches";
 import "./launches.css";
 
@@ -14,7 +14,7 @@ export function TimerNews({ now }: { now: number }): ReactElement | null {
   const { items } = useTermLaunches();
   const acts = useLaunchActions();
   const [refusal, setRefusal] = useState<string | null>(null);
-  const news = unreadRuns(items);
+  const news = unreadRuns(items).map((l) => ({ ...l, opens: runTerm(l.last) }));
   if (news.length === 0) return null;
   const read = async (id: string): Promise<void> => {
     setRefusal(null);
@@ -37,10 +37,10 @@ export function TimerNews({ now }: { now: number }): ReactElement | null {
               {runWords(l.last, now, true)}
             </span>
             <span className="kb-timernews__acts">
-              {l.last.term !== undefined && (
+              {l.opens !== undefined && (
                 <Link
                   className="kb-timernews__btn"
-                  to={`/terminals/${encodeURIComponent(l.last.term)}`}
+                  to={`/terminals/${encodeURIComponent(l.opens)}`}
                   state={FROM_HUB_STATE}
                   data-testid="timer-news-open"
                 >

@@ -12,7 +12,10 @@
 //! - **Not late.** A time that passed while the daemon did not run is made up for
 //!   within [`LATE_SECS`]; after that it is reported as missed.
 //! - **Not on top of itself.** While the terminal of the time before still works
-//!   or asks something, this one is left out.
+//!   or asks something, this one is left out. When no beat of it was heard since
+//!   the daemon started, or none for hours, its transcript says how it stands
+//!   ([`before`]). What cannot be told is left out too: a second agent on the
+//!   same work does damage, a run that is left out is told.
 //! - **The launch** is that of `POST /api/terms`: the same checks, the same cap,
 //!   the same audit line, under the name `timer`.
 //! - **The prompt** waits until the agent is ready, by the rule of a dispatch
@@ -36,15 +39,21 @@ use jiff::tz::{AmbiguousOffset, TimeZone};
 use jiff::{Span, Timestamp};
 use tokio::sync::Notify;
 use tokio::task::JoinSet;
+use tokio::time::Instant;
 
 use super::launches::{
     self, Op, TermLaunch, TermLaunchOutcome as Outcome, TermLaunchRun, TermLaunchTimer,
 };
+use super::open_terms::is_over;
+use super::pause::{self, RunnerFail};
+use super::rebind;
 use super::say::{say, NotSaid};
+use super::wire::{FsTailData, Harness, RunnerRequest};
 use crate::dispatch_delivery::{START_READY_SECS, START_SETTLE_SECS};
-use crate::routes::terms::{launch_by_timer, name_terminal};
+use crate::routes::terms::{launch_by_timer, name_terminal, parse_term_items_counted};
 use crate::state::KbHandles;
 use kb_core::sessions::live::LiveState;
+use kb_core::sessions::turn_open::turn_open;
 
 /// A time that passed longer ago than this is not made up for: who asked for
 /// 08:00 does not want it at noon. Long enough for a restart of the daemon.
@@ -54,6 +63,11 @@ const LATE_SECS: i64 = 15 * 60;
 const LOOK: Duration = Duration::from_secs(60);
 /// How often a started agent is asked whether it is ready.
 const READY_TICK: Duration = Duration::from_secs(1);
+/// How often a runner that does not answer is asked again about the terminal of
+/// the time before. After a restart of the machine it comes up when it comes up.
+const ASK_AGAIN: Duration = Duration::from_secs(3);
+/// So much of the end of a transcript is read for the state of its turn.
+const TAIL_BYTES: u64 = 2 * 1024 * 1024;
 
 /// Wakes the task when the saved launches changed.
 #[derive(Debug, Default)]
@@ -225,7 +239,7 @@ async fn pass(state: &Arc<KbHandles>, runs: &mut JoinSet<()>) -> Option<Duration
             } else {
                 Outcome::Starting
             },
-            term: None,
+            term: item.last.as_ref().and_then(|l| l.term.clone()),
             why: missed.then(|| "The kb server was not running at that time.".to_string()),
             seen: None,
         };
@@ -293,10 +307,19 @@ pub(super) fn is_news(item: &TermLaunch) -> bool {
     last.is_some_and(|l| went_wrong(l.outcome) && l.seen != Some(true))
 }
 
+/// The terminal a message about `run` leads to. One that was missed or cut off
+/// only carries the one of the time before, which did nothing wrong.
+fn told_term(run: &TermLaunchRun) -> Option<&str> {
+    match run.outcome {
+        Outcome::Missed | Outcome::Interrupted => None,
+        _ => run.term.as_deref(),
+    }
+}
+
 async fn tell(state: &Arc<KbHandles>, item: &TermLaunch, run: &TermLaunchRun) {
     if went_wrong(run.outcome) {
         let unsent = run.outcome == Outcome::Unsent;
-        super::push::say_timer(state, &item.name, run.term.as_deref(), unsent).await;
+        super::push::say_timer(state, &item.name, told_term(run), unsent).await;
     }
 }
 
@@ -312,15 +335,118 @@ fn is_busy(state: &KbHandles, term: &str) -> bool {
     gate.blocked || matches!(gate.state, Some(LiveState::Working | LiveState::Stalled))
 }
 
+/// How the terminal of the time before stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Before {
+    /// It works or asks something.
+    Busy,
+    /// Its turn is over, or it is gone.
+    Free,
+    Unknown,
+    /// The runner did not answer: ask again.
+    Silent,
+}
+
+impl From<RunnerFail> for Before {
+    fn from(fail: RunnerFail) -> Self {
+        match fail {
+            // One that hangs up halfway gives a bad reply.
+            RunnerFail::Down | RunnerFail::BadReply => Before::Silent,
+            _ => Before::Unknown,
+        }
+    }
+}
+
+/// The beats say it, when some were heard. An agent that asks sends none, so
+/// after a restart of the daemon, and after hours of silence, it is the runner
+/// that says whether the terminal runs and which session is in it, and the
+/// transcript of that session whether its turn is open.
+async fn before(state: &Arc<KbHandles>, term: &str) -> Before {
+    if is_busy(state, term) {
+        return Before::Busy;
+    }
+    let row = state.live_registry.session_for_term(term, now_unix());
+    if row.is_some_and(|(r, _, _)| state.terminals.when_done.has_heard(&r.session_id)) {
+        return Before::Free;
+    }
+    match runs(state, term).await {
+        Ok(true) => open_turn(state, term).await.unwrap_or_else(|b| b),
+        Ok(false) => Before::Free,
+        Err(b) => b,
+    }
+}
+
+/// Whether the program in `term` runs.
+async fn runs(state: &Arc<KbHandles>, term: &str) -> Result<bool, Before> {
+    let mut data = pause::run(state, &RunnerRequest::List {}).await?;
+    let facts = pause::split_pause_facts(&mut data);
+    let (items, dropped) = parse_term_items_counted(&data).ok_or(Before::Unknown)?;
+    match items.iter().find(|i| i.id == term) {
+        Some(item) if is_over(item, &facts) => Ok(false),
+        // Its holder does not answer.
+        Some(item) if item.stale => Err(Before::Unknown),
+        Some(_) => Ok(true),
+        // The row that could not be read may be this one.
+        None if dropped > 0 => Err(Before::Unknown),
+        None => Ok(false),
+    }
+}
+
+/// What the transcript of the session in `term` says.
+async fn open_turn(state: &Arc<KbHandles>, term: &str) -> Result<Before, Before> {
+    let entry = rebind::attested(state, term).await;
+    let entry = entry.map_err(|_| Before::Silent)?.ok_or(Before::Unknown)?;
+    let harness = match entry.harness.as_deref() {
+        Some("claude") => Harness::Claude,
+        Some("omp") => Harness::Omp,
+        _ => return Err(Before::Unknown),
+    };
+    let tail = RunnerRequest::FsTail {
+        harness,
+        session_id: entry.session_id.ok_or(Before::Unknown)?,
+        cwd: entry.cwd.unwrap_or_default(),
+        from: None,
+        inode: None,
+        max_bytes: Some(TAIL_BYTES),
+    };
+    let data = pause::run(state, &tail).await?;
+    let tail: FsTailData = serde_json::from_value(data).map_err(|_| Before::Unknown)?;
+    match turn_open(harness.as_str(), &tail.lines) {
+        Some(true) => Ok(Before::Busy),
+        Some(false) => Ok(Before::Free),
+        None => Err(Before::Unknown),
+    }
+}
+
+/// Why nothing may start beside `term`; `None`: it may.
+async fn held_back(state: &Arc<KbHandles>, term: &str) -> Option<&'static str> {
+    let give_up = Instant::now() + Duration::from_secs(START_READY_SECS.unsigned_abs());
+    loop {
+        match before(state, term).await {
+            Before::Free => return None,
+            Before::Busy => {
+                return Some("The terminal of the last time still works or asks something.")
+            }
+            Before::Unknown => {
+                return Some(
+                    "kb could not tell whether the terminal of the last time still works. \
+                     End it, or start this one by hand.",
+                )
+            }
+            Before::Silent if Instant::now() >= give_up => {
+                return Some("The terminals did not answer.")
+            }
+            Before::Silent => tokio::time::sleep(ASK_AGAIN).await,
+        }
+    }
+}
+
 async fn start(state: &Arc<KbHandles>, item: &TermLaunch) -> Came {
-    let before = item.last.as_ref().and_then(|l| l.term.as_deref());
-    if before.is_some_and(|term| is_busy(state, term)) {
-        let why = "The terminal of the last time still works or asks something.";
-        return (
-            Outcome::Skipped,
-            before.map(str::to_string),
-            Some(why.to_string()),
-        );
+    if let Some(term) = item.last.as_ref().and_then(|l| l.term.as_deref()) {
+        if let Some(why) = held_back(state, term).await {
+            let (term, why) = (term.to_string(), why.to_string());
+            return (Outcome::Skipped, Some(term), Some(why));
+        }
     }
     let term =
         match launch_by_timer(state, &item.harness, &item.cwd, item.renderer.as_deref()).await {
@@ -407,7 +533,7 @@ async fn ready(state: &Arc<KbHandles>, term: &str, harness: &str) -> Option<()> 
 mod tests {
     use super::*;
     use crate::terminal::launches::TermLaunchAdd;
-    use crate::terminal::when_done::tests::{beat, rig, Rig, SID, TERM};
+    use crate::terminal::when_done::tests::{beat, later, rig, Rig, SID, TERM};
 
     fn timer(at: &str, days: &[u8]) -> TermLaunchTimer {
         TermLaunchTimer {
@@ -580,7 +706,7 @@ mod tests {
     async fn nothing_starts_while_the_one_before_works_or_long_after_the_time() {
         let before = serde_json::json!({"due_unix": 1, "outcome": "sent", "term": TERM});
         let busy = rig().await;
-        due(&busy, 60, before).await;
+        due(&busy, 60, before.clone()).await;
         busy.refuses("launch", "must-not-be-asked");
         beat(&busy.state, SID, "prompt");
         let run = runs_through(&busy.state).await;
@@ -588,16 +714,161 @@ mod tests {
         assert_eq!(run.term.as_deref(), Some(TERM));
 
         let late = rig().await;
-        due(&late, 2 * 3600, serde_json::Value::Null).await;
+        due(&late, 2 * 3600, before).await;
         late.refuses("launch", "must-not-be-asked");
-        assert_eq!(runs_through(&late.state).await.outcome, Outcome::Missed);
+        let run = runs_through(&late.state).await;
+        assert_eq!(run.outcome, Outcome::Missed);
+        assert_eq!(run.term.as_deref(), Some(TERM), "the next one looks at it");
+        assert_eq!(told_term(&run), None, "it is not what went wrong");
+    }
+
+    /// Due now; the runner lists the terminal of the time before, with the
+    /// session `SID` in it, and no beat of it was heard. `launch` is refused.
+    async fn unheard(transcript: serde_json::Value) -> Rig {
+        let rig = rig().await;
+        due(
+            &rig,
+            60,
+            serde_json::json!({"due_unix": 1, "outcome": "sent", "term": TERM}),
+        )
+        .await;
+        rig.refuses("launch", "it-was-asked");
+        let term = serde_json::json!({
+            "id": TERM, "pane_pid": 7, "harness": "claude", "cwd": "/srv/demo", "session_id": SID,
+        });
+        rig.answers("list", &format!("[{term}]"));
+        rig.answers("term_sessions", &format!("[{term}]"));
+        let tail = serde_json::json!({
+            "inode": 1, "size": 1, "start_offset": 0, "next_offset": 1,
+            "truncated_restart": false, "lines": format!("{transcript}\n"),
+        });
+        rig.answers("fs_tail", &tail.to_string());
+        rig
+    }
+
+    fn stops_for(reason: &str) -> serde_json::Value {
+        serde_json::json!({"type": "assistant", "message": {"stop_reason": reason}})
+    }
+
+    async fn is_left_out(rig: &Rig, why: &str) {
+        let run = runs_through(&rig.state).await;
+        assert_eq!(run.outcome, Outcome::Skipped);
+        assert_eq!(run.term.as_deref(), Some(TERM));
+        let said = run.why.unwrap();
+        assert!(said.contains(why), "{said}");
+    }
+
+    async fn is_started(rig: &Rig) {
+        let run = runs_through(&rig.state).await;
+        assert_eq!(run.outcome, Outcome::Refused, "the launch was asked for");
+    }
+
+    const BUSY: &str = "still works or asks";
+    const UNKNOWN: &str = "could not tell";
+
+    /// What the sweep after a start of the daemon makes of it: a row that waits.
+    fn swept(rig: &Rig) {
+        let live = &rig.state.live_registry;
+        live.bind_attested(TERM, 7, SID, "claude", Some("/srv/demo"), now_unix())
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn after_a_restart_one_that_works_or_asks_holds_the_next_back() {
+        let rig = unheard(stops_for("tool_use")).await;
+        is_left_out(&rig, BUSY).await;
+        let rig = unheard(stops_for("tool_use")).await;
+        swept(&rig);
+        is_left_out(&rig, BUSY).await;
+    }
+
+    #[tokio::test]
+    async fn after_a_restart_one_that_finished_does_not() {
+        let rig = unheard(stops_for("end_turn")).await;
+        is_started(&rig).await;
+        let rig = unheard(stops_for("end_turn")).await;
+        swept(&rig);
+        is_started(&rig).await;
+    }
+
+    #[tokio::test]
+    async fn the_beats_that_were_heard_are_believed() {
+        let rig = unheard(stops_for("tool_use")).await;
+        beat(&rig.state, SID, "turn_end");
+        is_started(&rig).await;
+    }
+
+    #[tokio::test]
+    async fn a_question_older_than_eight_hours_still_holds_it_back() {
+        let rig = unheard(stops_for("tool_use")).await;
+        let state = &rig.state;
+        later(state, -9 * 3600);
+        beat(state, SID, "prompt");
+        beat(state, SID, "blocked");
+        later(state, 9 * 3600);
+        let row = state.live_registry.session_for_term(TERM, now_unix());
+        assert!(row.is_none(), "it was silent for too long");
+        is_left_out(&rig, BUSY).await;
+    }
+
+    #[tokio::test]
+    async fn what_cannot_be_told_is_not_started() {
+        let quiet = serde_json::json!({"type": "system"});
+        is_left_out(&unheard(quiet).await, UNKNOWN).await;
+
+        let rig = unheard(stops_for("end_turn")).await;
+        rig.answers("term_sessions", &format!("[{{\"id\":\"{TERM}\"}}]"));
+        is_left_out(&rig, UNKNOWN).await;
+
+        for op in ["fs_tail", "list"] {
+            let rig = unheard(stops_for("end_turn")).await;
+            rig.refuses(op, "not-found");
+            is_left_out(&rig, UNKNOWN).await;
+        }
+
+        let rig = unheard(stops_for("end_turn")).await;
+        let row = format!("[{{\"id\":\"{TERM}\",\"stale\":true,\"unresponsive\":true}}]");
+        rig.answers("list", &row);
+        is_left_out(&rig, UNKNOWN).await;
+    }
+
+    #[tokio::test]
+    async fn one_that_is_gone_holds_nothing_back() {
+        for list in [
+            "[]".to_string(),
+            format!("[{{\"id\":\"{TERM}\",\"pane_dead\":true}}]"),
+            format!("[{{\"id\":\"{TERM}\",\"stale\":true}}]"),
+        ] {
+            let rig = unheard(stops_for("tool_use")).await;
+            rig.answers("list", &list);
+            is_started(&rig).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_runner_that_comes_up_late_is_asked_again() {
+        let rig = unheard(stops_for("end_turn")).await;
+        rig.is_silent("list");
+        let up = async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            rig.answers("list", "[]");
+        };
+        tokio::join!(is_started(&rig), up);
+    }
+
+    #[tokio::test]
+    async fn one_that_stays_silent_is_given_up() {
+        let rig = unheard(stops_for("end_turn")).await;
+        rig.is_silent("term_sessions");
+        tokio::time::pause();
+        is_left_out(&rig, "did not answer").await;
     }
 
     #[tokio::test]
     async fn one_cut_off_by_a_restart_is_told_and_not_started_again() {
         let rig = rig().await;
         let state = &rig.state;
-        let cut = serde_json::json!({"due_unix": now_unix(), "outcome": "starting"});
+        let cut = serde_json::json!({"due_unix": now_unix(), "outcome": "starting", "term": TERM});
         due(&rig, 60, cut).await;
         interrupted(state).await;
         let mut runs = JoinSet::new();
@@ -605,5 +876,7 @@ mod tests {
         assert!(runs.is_empty());
         let run = items(state).await[0].last.clone().unwrap();
         assert_eq!(run.outcome, Outcome::Interrupted);
+        assert_eq!(run.term.as_deref(), Some(TERM), "the next one looks at it");
+        assert_eq!(told_term(&run), None);
     }
 }

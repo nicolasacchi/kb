@@ -493,6 +493,25 @@ describe("starting by itself", () => {
     await waitFor(() => expect(screen.queryByTestId("timer-news")).toBeNull());
     expect(writes().map((c) => [c.body, c.ifMatch])).toEqual([[{ seen: true }, '"4"']]);
   });
+
+  it("one that was missed or cut off does not lead to the terminal of the time before", async () => {
+    const last = (outcome: "missed" | "interrupted" | "skipped") => ({ due_unix: 1_000, outcome, term: "t7", why: "Why." });
+    store = {
+      rev: 4,
+      items: [
+        { ...TIMED, id: "l_1", last: last("missed") },
+        { ...TIMED, id: "l_2", last: last("interrupted") },
+        { ...TIMED, id: "l_3", last: last("skipped") },
+      ],
+    };
+    wrap(
+      <MemoryRouter>
+        <TimerNews now={Date.now()} />
+      </MemoryRouter>,
+    );
+    const rows = await screen.findAllByTestId("timer-news-row");
+    expect(rows.map((r) => within(r).queryByTestId("timer-news-open") !== null)).toEqual([false, false, true]);
+  });
 });
 
 describe("a change on another device", () => {
