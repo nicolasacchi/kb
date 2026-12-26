@@ -5708,6 +5708,13 @@ persisted — a restart re-derives the same state from a fresh boot walk):
   "nothing to catch up on", never a missing value standing in for
   "settled").
 
+A boot walk begins with a sweep: rows of files that went away while the daemon
+was stopped are deleted, and so are rows of files git ignores and does not
+track. A file that `HEAD` has keeps its row, also when a sparse checkout leaves
+it out. The sweep works in small steps, and deletes nothing when git cannot
+list the working tree, or when the configured directory has no `.git` of its
+own (a directory inside another repository).
+
 The web UI shows a "catching up…" chip beside the existing watcher badge
 (`RepoCard`/`RepoPill`, `data-kbc-catching-up`) whenever `catching_up` is
 `true`; it disappears once the repo settles. Home also names the repos that are
@@ -5716,6 +5723,28 @@ still indexing in one line beside its "Repos" title.
 After a restart `file_count` and `symbol_count` are those of the previous
 start (`<state>/kb-code/repo-counts.json`) until the walk of the repo ends:
 counting them in an index that is not in the page cache can take minutes.
+
+### Cleanup of unused derived data
+
+The blob-keyed tables keep the rows of a file version after the file changed
+or went away, so a branch switch extracts nothing again. A background pass
+deletes the rows of a version that has been unused for 14 days. A version is
+in use while a file of any repo has that content, or while it is in a tree of
+a review's patchset or base, of a local branch, or of `HEAD`. The 14 days
+start with the first pass that finds it in none of these. The first pass
+starts ten minutes after the daemon, then one runs every six hours. It works
+in short transactions with pauses, so searches go on. If git does not answer
+for a repo the daemon loaded, that pass deletes nothing. A repo that was missing
+when the daemon started is not asked. Once its rows are deleted, an old version
+opened at a commit has no highlighting and no outline. When a version became
+unused is kept in `<state>/kb-code/unused-blobs.tsv`; deleting that file only
+starts the 14 days over.
+
+SQLite reuses the freed pages, so the database stops growing but does not get
+smaller. To shrink the file, stop the daemon, run `kb-code backup`, which
+writes a compact copy, delete `index.db-wal` and `index.db-shm`, and put the
+copy in the place of `index.db`. Do not take the copy while the daemon runs:
+what it writes afterwards would be lost.
 
 ### `@ref` frames (D14)
 

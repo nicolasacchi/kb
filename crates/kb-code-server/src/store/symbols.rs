@@ -1236,7 +1236,7 @@ impl Store {
     /// rows that are BOTH (a) reachable from a live `files` row
     /// (`blob_hash IN (SELECT blob_hash FROM files)` — an orphaned blob's
     /// rows are ADR-2's own deliberate "never pruned on file delete"
-    /// territory, untouched here, see `delete_file`'s doc) AND (b)
+    /// territory, left to `derived_gc`, see `delete_file`'s doc) AND (b)
     /// genuinely SUPERSEDED: not a current salt, AND a current-salt sibling
     /// for the SAME blob_hash already exists in that table — the identical
     /// fallback-safe condition [`current_salt_cte`]'s callers read under,

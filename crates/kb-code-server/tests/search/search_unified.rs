@@ -391,12 +391,11 @@ async fn lang_and_path_filters_narrow_the_files_and_text_lanes() {
 async fn non_loopback_caller_never_sees_a_transcripts_section() {
     // A bearer token so the spoofed non-loopback requests below actually
     // REACH `routes::search_unified` (`auth_bearer` itself 401s a
-    // token-less non-loopback caller, invariant #4 — same
-    // `ENV_TEST_LOCK`-style env-mutation discipline `tests/boot.rs` uses;
-    // `SERIAL` already serializes every test in this file, so mutating the
-    // process-global env var here is safe without a second lock).
+    // token-less non-loopback caller, invariant #4). `SERIAL` only covers
+    // this file, and another one sets the same variable.
     const FIXTURE_TOKEN: &str = "kb-code-search-unified-test-token";
     let _guard = SERIAL.lock().await;
+    let _env = crate::ENV_SERIAL.lock().await;
     std::env::remove_var("KB_ALLOW_NO_AUTH");
     std::env::set_var("KB_CODE_TOKEN", FIXTURE_TOKEN);
     let repo_tmp = fixture_repo();
