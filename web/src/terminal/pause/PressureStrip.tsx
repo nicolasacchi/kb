@@ -136,7 +136,7 @@ export function PressureStrip({ rows, phone }: { rows: readonly HubRow[]; phone:
         </button>
       ) : null}
       {open && !phone ? (
-        <div id={regionId}>
+        <div id={regionId} className="kb-pause__region">
           <Queue rows={rows} cands={mem.candidates} phone={false} />
         </div>
       ) : null}
