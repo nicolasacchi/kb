@@ -288,10 +288,13 @@ kb status [--json | --watch SECS] [--daemon URL]
                                     is the fallback for `--daemon`. --watch
                                     loops with ANSI clear (mutually exclusive
                                     with --json)
-kb metrics [--daemon URL] [--json]  print the daemon's request + pipeline
+kb metrics [--memory] [--daemon URL] [--json]
+                                    print the daemon's request + pipeline
                                     timing tables, with the routes that took
                                     the most time (GET /api/metrics). Detailed
                                     tables need [server] metrics = true.
+                                    --memory adds its size, what of it is in use
+                                    and what its allocator only keeps
 kb queries --zero-hit [--kb NAME] [--scope one|all] [--min-count N] [--daemon URL] [--json]
                                     GC-B3: zero-hit search queries as a
                                     corpus-gap signal — the daemon's per-kb

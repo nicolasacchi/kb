@@ -1,0 +1,85 @@
+//! How much memory this process has, how much of it is in use, and how much the
+//! allocator only keeps for later.
+//!
+//! The allocator of glibc gives most of what is freed back to itself, not to the
+//! system: after a day the process can be several times larger than what it
+//! holds. The size alone cannot tell a cache that is too big from that, and the
+//! two need different cures.
+
+use serde::Serialize;
+
+/// All in bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct ProcessMemory {
+    /// What the system counts for this process, mapped files included.
+    pub resident_bytes: u64,
+    /// The part of it that is the process's own data.
+    pub anonymous_bytes: u64,
+    /// What the code holds right now, over all arenas.
+    pub in_use_bytes: u64,
+    /// Freed by the code and kept by the allocator. Part of it may already be
+    /// back with the system, so it can exceed the difference of the others.
+    pub kept_free_bytes: u64,
+}
+
+/// `None` where the allocator or the system does not say (not Linux with glibc).
+///
+/// Takes the lock of every arena for a moment and walks its free lists, so it is
+/// for a question somebody asks, not for a timer. Blocking.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+pub fn read() -> Option<ProcessMemory> {
+    let (resident_bytes, anonymous_bytes) =
+        parse_status(&std::fs::read_to_string("/proc/self/status").ok()?)?;
+    // SAFETY: no arguments, returns a plain struct of counters; glibc takes its
+    // own locks.
+    let heap = unsafe { libc::mallinfo2() };
+    Some(ProcessMemory {
+        resident_bytes,
+        anonymous_bytes,
+        in_use_bytes: (heap.uordblks as u64).saturating_add(heap.hblkhd as u64),
+        kept_free_bytes: heap.fordblks as u64,
+    })
+}
+
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+pub fn read() -> Option<ProcessMemory> {
+    None
+}
+
+/// `VmRSS` and `RssAnon` of `/proc/<pid>/status`, in bytes.
+#[cfg_attr(not(all(target_os = "linux", target_env = "gnu")), allow(dead_code))]
+fn parse_status(text: &str) -> Option<(u64, u64)> {
+    let kib = |key: &str| {
+        let rest = text.lines().find_map(|l| l.strip_prefix(key))?;
+        rest.trim().strip_suffix("kB")?.trim().parse::<u64>().ok()
+    };
+    Some((kib("VmRSS:")? * 1024, kib("RssAnon:")? * 1024))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_the_two_sizes_of_a_status_file() {
+        let text = "Name:\tkb\nVmHWM:\t 9 kB\nVmRSS:\t  3203404 kB\nRssAnon:\t 3052820 kB\n";
+        assert_eq!(
+            parse_status(text),
+            Some((3_203_404 * 1024, 3_052_820 * 1024))
+        );
+        assert_eq!(parse_status("Name:\tkb\nVmRSS:\t12 kB\n"), None);
+    }
+
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[test]
+    fn what_is_held_is_counted_as_in_use() {
+        const HELD: usize = 64 << 20;
+        let before = read().unwrap();
+        let held = std::hint::black_box(vec![1u8; HELD]);
+        let during = read().unwrap();
+        // Other tests run beside this one: half of it is proof enough.
+        assert!(during.in_use_bytes >= before.in_use_bytes + (HELD as u64) / 2);
+        assert!(during.anonymous_bytes <= during.resident_bytes);
+        drop(held);
+    }
+}
