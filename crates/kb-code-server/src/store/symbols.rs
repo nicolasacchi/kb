@@ -512,63 +512,64 @@ impl Store {
             salts.iter().map(|s| Box::new(*s) as _).collect();
         bind.push(Box::new(repo_id));
 
-        let conn = self.lock();
-        let mut hits: Vec<Hit> = Vec::new();
-        let mut stmt = conn.prepare(&sql)?;
-        let mut rows = stmt.query(rusqlite::params_from_iter(bind.iter()))?;
-        while let Some(r) = rows.next()? {
-            let path: String = r.get(1)?;
-            let name: String = r.get(2)?;
-            let folded = name.to_lowercase();
-            let mut folded_path: Option<String> = None;
-            let wanted = words.iter().all(|&w| {
-                folded.contains(w)
-                    || folded_path
-                        .get_or_insert_with(|| path.to_lowercase())
-                        .contains(w)
-            });
-            if !wanted {
-                continue;
+        self.aside(|conn| {
+            let mut hits: Vec<Hit> = Vec::new();
+            let mut stmt = conn.prepare(&sql)?;
+            let mut rows = stmt.query(rusqlite::params_from_iter(bind.iter()))?;
+            while let Some(r) = rows.next()? {
+                let path: String = r.get(1)?;
+                let name: String = r.get(2)?;
+                let folded = name.to_lowercase();
+                let mut folded_path: Option<String> = None;
+                let wanted = words.iter().all(|&w| {
+                    folded.contains(w)
+                        || folded_path
+                            .get_or_insert_with(|| path.to_lowercase())
+                            .contains(w)
+                });
+                if !wanted {
+                    continue;
+                }
+                hits.push(Hit {
+                    not_type: r.get(4)?,
+                    folded,
+                    name,
+                    path,
+                    line: r.get(3)?,
+                    rowid: r.get(0)?,
+                });
             }
-            hits.push(Hit {
-                not_type: r.get(4)?,
-                folded,
-                name,
-                path,
-                line: r.get(3)?,
-                rowid: r.get(0)?,
+
+            hits.sort_unstable_by(|a, b| {
+                a.path
+                    .cmp(&b.path)
+                    .then_with(|| a.name.cmp(&b.name))
+                    .then(a.not_type.cmp(&b.not_type))
+                    .then(a.line.cmp(&b.line))
             });
-        }
+            hits.dedup_by(|later, kept| later.path == kept.path && later.name == kept.name);
+            hits.sort_unstable_by(|a, b| {
+                a.not_type
+                    .cmp(&b.not_type)
+                    .then_with(|| a.folded.cmp(&b.folded))
+                    .then_with(|| a.name.cmp(&b.name))
+                    .then_with(|| a.path.cmp(&b.path))
+            });
+            let total = hits.len();
+            hits.truncate(cap);
 
-        hits.sort_unstable_by(|a, b| {
-            a.path
-                .cmp(&b.path)
-                .then_with(|| a.name.cmp(&b.name))
-                .then(a.not_type.cmp(&b.not_type))
-                .then(a.line.cmp(&b.line))
-        });
-        hits.dedup_by(|later, kept| later.path == kept.path && later.name == kept.name);
-        hits.sort_unstable_by(|a, b| {
-            a.not_type
-                .cmp(&b.not_type)
-                .then_with(|| a.folded.cmp(&b.folded))
-                .then_with(|| a.name.cmp(&b.name))
-                .then_with(|| a.path.cmp(&b.path))
-        });
-        let total = hits.len();
-        hits.truncate(cap);
-
-        let mut full = conn.prepare(
-            "SELECT ordinal, name, kind, line_start, line_end, col_start, col_end,
-                    container, signature, doc, param_min, param_max
-             FROM symbols WHERE rowid = ?1",
-        )?;
-        let mut out = Vec::with_capacity(hits.len());
-        for hit in hits {
-            let symbol = full.query_row(params![hit.rowid], |r| symbol_from_row(r, 0))?;
-            out.push((hit.path, symbol));
-        }
-        Ok((out, total))
+            let mut full = conn.prepare(
+                "SELECT ordinal, name, kind, line_start, line_end, col_start, col_end,
+                        container, signature, doc, param_min, param_max
+                 FROM symbols WHERE rowid = ?1",
+            )?;
+            let mut out = Vec::with_capacity(hits.len());
+            for hit in hits {
+                let symbol = full.query_row(params![hit.rowid], |r| symbol_from_row(r, 0))?;
+                out.push((hit.path, symbol));
+            }
+            Ok((out, total))
+        })
     }
 
     // --- import graph (V3.G2) ----------------------------------------------
@@ -940,48 +941,54 @@ impl Store {
     /// Zero means import resolution has not landed (or no resolvable
     /// imports exist); callers use this for honest `inputs_missing`.
     pub fn import_edge_count_for_repo(&self, repo_id: i64) -> Result<u64> {
-        let n: i64 = self.lock().query_row(
-            "SELECT COUNT(*)
-             FROM import_edges e
-             JOIN files f ON f.id = e.file_id
-             WHERE f.repo_id = ?1",
-            params![repo_id],
-            |r| r.get(0),
-        )?;
-        Ok(n as u64)
+        self.aside(|conn| {
+            let n: i64 = conn.query_row(
+                "SELECT COUNT(*)
+                 FROM import_edges e
+                 JOIN files f ON f.id = e.file_id
+                 WHERE f.repo_id = ?1",
+                params![repo_id],
+                |r| r.get(0),
+            )?;
+            Ok(n as u64)
+        })
     }
 
     /// V3.3-S1 — count of content-addressed `import_specs` for blobs
     /// currently pointed at by `repo_id`'s files (any salt).
     pub fn import_spec_count_for_repo(&self, repo_id: i64) -> Result<u64> {
-        let n: i64 = self.lock().query_row(
-            "SELECT COUNT(*)
-             FROM import_specs s
-             WHERE EXISTS (
-               SELECT 1 FROM files f
-               WHERE f.repo_id = ?1 AND f.blob_hash = s.blob_hash
-             )",
-            params![repo_id],
-            |r| r.get(0),
-        )?;
-        Ok(n as u64)
+        self.aside(|conn| {
+            let n: i64 = conn.query_row(
+                "SELECT COUNT(*)
+                 FROM import_specs s
+                 WHERE EXISTS (
+                   SELECT 1 FROM files f
+                   WHERE f.repo_id = ?1 AND f.blob_hash = s.blob_hash
+                 )",
+                params![repo_id],
+                |r| r.get(0),
+            )?;
+            Ok(n as u64)
+        })
     }
 
     /// V3.3-S1 — count of non-sentinel `call_sites` for blobs currently
     /// pointed at by `repo_id`'s files.
     pub fn call_site_count_for_repo(&self, repo_id: i64) -> Result<u64> {
-        let n: i64 = self.lock().query_row(
-            "SELECT COUNT(*)
-             FROM call_sites c
-             WHERE c.ordinal >= 0
-               AND EXISTS (
-                 SELECT 1 FROM files f
-                 WHERE f.repo_id = ?1 AND f.blob_hash = c.blob_hash
-               )",
-            params![repo_id],
-            |r| r.get(0),
-        )?;
-        Ok(n as u64)
+        self.aside(|conn| {
+            let n: i64 = conn.query_row(
+                "SELECT COUNT(*)
+                 FROM call_sites c
+                 WHERE c.ordinal >= 0
+                   AND EXISTS (
+                     SELECT 1 FROM files f
+                     WHERE f.repo_id = ?1 AND f.blob_hash = c.blob_hash
+                   )",
+                params![repo_id],
+                |r| r.get(0),
+            )?;
+            Ok(n as u64)
+        })
     }
 
     /// V3.3-S1 — direct import edges among a set of repo-relative paths
@@ -1196,38 +1203,39 @@ impl Store {
             "name IN ({})",
             names.iter().map(|_| "?").collect::<Vec<_>>().join(",")
         );
-        let conn = self.lock();
-        let mut under_salt = conn.prepare(&format!("{ROW} AND salt = ? AND {names_in}"))?;
-        let mut under_any = conn.prepare(&format!("{ROW} AND {names_in}"))?;
-        let mut has_salt = conn.prepare(
-            "SELECT EXISTS (SELECT 1 FROM occurrences WHERE blob_hash = ? AND salt = ?)",
-        )?;
-        let mut out = Vec::new();
-        for file in files {
-            let salt = crate::lang::for_id(&file.lang).map_or("", |l| l.symbol_salt);
-            let blob = &file.blob_hash;
-            let before = out.len();
-            let key = [blob.as_str(), salt];
-            let current = key.into_iter().chain(names.iter().map(String::as_str));
-            let mut rows = under_salt.query(rusqlite::params_from_iter(current))?;
-            while let Some(r) = rows.next()? {
-                out.push((file.path.clone(), occurrence_row_from_offset(r, 0)?));
+        self.aside(|conn| {
+            let mut under_salt = conn.prepare(&format!("{ROW} AND salt = ? AND {names_in}"))?;
+            let mut under_any = conn.prepare(&format!("{ROW} AND {names_in}"))?;
+            let mut has_salt = conn.prepare(
+                "SELECT EXISTS (SELECT 1 FROM occurrences WHERE blob_hash = ? AND salt = ?)",
+            )?;
+            let mut out = Vec::new();
+            for file in files {
+                let salt = crate::lang::for_id(&file.lang).map_or("", |l| l.symbol_salt);
+                let blob = &file.blob_hash;
+                let before = out.len();
+                let key = [blob.as_str(), salt];
+                let current = key.into_iter().chain(names.iter().map(String::as_str));
+                let mut rows = under_salt.query(rusqlite::params_from_iter(current))?;
+                while let Some(r) = rows.next()? {
+                    out.push((file.path.clone(), occurrence_row_from_offset(r, 0)?));
+                }
+                if out.len() > before || has_salt.query_row(params![blob, salt], |r| r.get(0))? {
+                    continue;
+                }
+                let any = [blob.as_str()]
+                    .into_iter()
+                    .chain(names.iter().map(String::as_str));
+                let mut rows = under_any.query(rusqlite::params_from_iter(any))?;
+                while let Some(r) = rows.next()? {
+                    out.push((file.path.clone(), occurrence_row_from_offset(r, 0)?));
+                }
             }
-            if out.len() > before || has_salt.query_row(params![blob, salt], |r| r.get(0))? {
-                continue;
-            }
-            let any = [blob.as_str()]
-                .into_iter()
-                .chain(names.iter().map(String::as_str));
-            let mut rows = under_any.query(rusqlite::params_from_iter(any))?;
-            while let Some(r) = rows.next()? {
-                out.push((file.path.clone(), occurrence_row_from_offset(r, 0)?));
-            }
-        }
-        out.sort_by(|(pa, a), (pb, b)| {
-            (&a.name, pa, a.line, a.col_start).cmp(&(&b.name, pb, b.line, b.col_start))
-        });
-        Ok(out)
+            out.sort_by(|(pa, a), (pb, b)| {
+                (&a.name, pa, a.line, a.col_start).cmp(&(&b.name, pb, b.line, b.col_start))
+            });
+            Ok(out)
+        })
     }
 
     // --- stale-salt sweep (V70-A3X) ---------------------------------------
@@ -1716,36 +1724,37 @@ impl Store {
         &self,
         repo_id: i64,
     ) -> Result<Vec<(String, crate::hierarchy::CallSite, String, String)>> {
-        let conn = self.lock();
-        let mut stmt = conn.prepare(
-            "SELECT f.path, c.ordinal, c.callee_name, c.callee_qualifier, c.line, c.col,
-                    c.arg_count, c.caller_ordinal, f.blob_hash, c.salt
-             FROM files f
-             JOIN call_sites c ON c.blob_hash = f.blob_hash
-             WHERE f.repo_id = ?1 AND c.ordinal >= 0
-             ORDER BY f.path, c.line, c.col",
-        )?;
-        let rows = stmt
-            .query_map(params![repo_id], |r| {
-                let arg_count: Option<i64> = r.get(6)?;
-                let caller_ordinal: Option<i64> = r.get(7)?;
-                Ok((
-                    r.get::<_, String>(0)?,
-                    crate::hierarchy::CallSite {
-                        ordinal: r.get::<_, i64>(1)? as u32,
-                        callee_name: r.get(2)?,
-                        callee_qualifier: r.get(3)?,
-                        line: r.get::<_, i64>(4)? as u32,
-                        col: r.get::<_, i64>(5)? as u32,
-                        arg_count: arg_count.map(|n| n as u32),
-                        caller_ordinal: caller_ordinal.map(|n| n as u32),
-                    },
-                    r.get::<_, String>(8)?,
-                    r.get::<_, String>(9)?,
-                ))
-            })?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        Ok(rows)
+        self.aside(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT f.path, c.ordinal, c.callee_name, c.callee_qualifier, c.line, c.col,
+                        c.arg_count, c.caller_ordinal, f.blob_hash, c.salt
+                 FROM files f
+                 JOIN call_sites c ON c.blob_hash = f.blob_hash
+                 WHERE f.repo_id = ?1 AND c.ordinal >= 0
+                 ORDER BY f.path, c.line, c.col",
+            )?;
+            let rows = stmt
+                .query_map(params![repo_id], |r| {
+                    let arg_count: Option<i64> = r.get(6)?;
+                    let caller_ordinal: Option<i64> = r.get(7)?;
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        crate::hierarchy::CallSite {
+                            ordinal: r.get::<_, i64>(1)? as u32,
+                            callee_name: r.get(2)?,
+                            callee_qualifier: r.get(3)?,
+                            line: r.get::<_, i64>(4)? as u32,
+                            col: r.get::<_, i64>(5)? as u32,
+                            arg_count: arg_count.map(|n| n as u32),
+                            caller_ordinal: caller_ordinal.map(|n| n as u32),
+                        },
+                        r.get::<_, String>(8)?,
+                        r.get::<_, String>(9)?,
+                    ))
+                })?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
     }
 
     /// V3.3-Q1 — every (path, lang, symbol) for the repo's current files.
@@ -1754,26 +1763,27 @@ impl Store {
         &self,
         repo_id: i64,
     ) -> Result<Vec<(String, String, Symbol)>> {
-        let conn = self.lock();
-        let mut stmt = conn.prepare(
-            "SELECT f.path, f.lang, s.ordinal, s.name, s.kind, s.line_start, s.line_end,
-                    s.col_start, s.col_end, s.container, s.signature, s.doc,
-                    s.param_min, s.param_max
-             FROM files f
-             JOIN symbols s ON s.blob_hash = f.blob_hash
-             WHERE f.repo_id = ?1
-             ORDER BY f.path, s.ordinal",
-        )?;
-        let rows = stmt
-            .query_map(params![repo_id], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    symbol_from_row(r, 2)?,
-                ))
-            })?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        Ok(rows)
+        self.aside(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT f.path, f.lang, s.ordinal, s.name, s.kind, s.line_start, s.line_end,
+                        s.col_start, s.col_end, s.container, s.signature, s.doc,
+                        s.param_min, s.param_max
+                 FROM files f
+                 JOIN symbols s ON s.blob_hash = f.blob_hash
+                 WHERE f.repo_id = ?1
+                 ORDER BY f.path, s.ordinal",
+            )?;
+            let rows = stmt
+                .query_map(params![repo_id], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        symbol_from_row(r, 2)?,
+                    ))
+                })?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
     }
 
     /// `COUNT(DISTINCT path)` among `repo_id`'s CURRENT `files` rows whose
@@ -1785,16 +1795,18 @@ impl Store {
     /// counts once per path, matching `count_files_by_langs`'s per-path
     /// unit.
     pub fn count_scip_covered_files(&self, repo_id: i64) -> Result<u64> {
-        let n: i64 = self.lock().query_row(
-            "SELECT COUNT(DISTINCT f.path) FROM files f
-             WHERE f.repo_id = ?1 AND EXISTS (
-                 SELECT 1 FROM occurrences o
-                 WHERE o.blob_hash = f.blob_hash AND o.source = 'scip'
-             )",
-            params![repo_id],
-            |r| r.get(0),
-        )?;
-        Ok(n as u64)
+        self.aside(|conn| {
+            let n: i64 = conn.query_row(
+                "SELECT COUNT(DISTINCT f.path) FROM files f
+                 WHERE f.repo_id = ?1 AND EXISTS (
+                     SELECT 1 FROM occurrences o
+                     WHERE o.blob_hash = f.blob_hash AND o.source = 'scip'
+                 )",
+                params![repo_id],
+                |r| r.get(0),
+            )?;
+            Ok(n as u64)
+        })
     }
 }
 
