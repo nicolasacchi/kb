@@ -44,6 +44,8 @@ pub(crate) const TICK: Duration = Duration::from_secs(5);
 const ENDED_EVERY: i64 = 15;
 /// After an old runner refused `ended`, do not ask again for this long.
 const OLD_RUNNER_BACKOFF: i64 = 300;
+/// How often memory is looked at while nothing is paused for it.
+const WATCH_EVERY: i64 = 15;
 /// The retention sweep's period.
 const SWEEP_EVERY: i64 = 60;
 /// A dispatch act older than this is never "in flight".
@@ -107,9 +109,14 @@ pub(crate) async fn tick(state: &Arc<KbHandles>) {
         if knows_a_terminal(state) || crate::terminal::open_terms::has_unsettled(state) {
             ended_tick(state, now, &p).await;
         }
-        // Without a terminal there is none to lose, and nothing to ask.
-        if state.terminals.pause.open.any_runs() {
-            memory_tick(state, now, &p).await;
+        let watch_at = &state.terminals.pause.watch_at;
+        let due = watch_at.load(Ordering::Relaxed);
+        if now >= due {
+            watch_at.store(now + WATCH_EVERY, Ordering::Relaxed);
+            // Without a terminal there is none to lose, and nothing to ask.
+            if due > 0 && state.terminals.pause.open.any_runs() {
+                memory_tick(state, now, &p).await;
+            }
         }
         return;
     }
