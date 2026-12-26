@@ -58,6 +58,28 @@ function spoken(row: HTMLElement): string {
 
 afterEach(cleanup);
 
+describe("a session nobody saves", () => {
+  const save = { state: "missing", since: 999_000_000, copy: false } as const;
+  const show = (o: Partial<TermRow>): void => {
+    const [row] = joinHub([mkTerm("a", o)], [mkLive("s-a", { status: { save } })], { labels: {}, pins: new Set() });
+    render(
+      <MemoryRouter>
+        <ul>
+          <HubItem row={row} now={1_000_000_000_000} phone onBusy={() => {}} />
+        </ul>
+      </MemoryRouter>,
+    );
+  };
+  it("is said on its row while it runs", () => {
+    show({});
+    expect(screen.getByTestId("hub-unsaved").textContent).toMatch(/^Not saved since /);
+    cleanup();
+    show({ pane_dead: true });
+    expect(screen.queryByTestId("hub-unsaved")).toBeNull();
+  });
+});
+
+
 describe("HubItem", () => {
   it("a terminal with no known harness has no harness chip and no empty piece in its name", () => {
     const row = mount(staleWire("nv1"));

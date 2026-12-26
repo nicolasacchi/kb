@@ -754,16 +754,18 @@ impl CaptureNote {
 
 /// Whether the agent still writes a running session to its own file.
 /// `saved` is stored on purpose: it is what clears an earlier `behind`.
+/// `missing` is the daemon's own finding: turns end and kb gets no capture.
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SaveState {
     Saved,
     Behind,
+    Missing,
 }
 
 impl SaveState {
-    /// Parse one of the two lowercase words; anything else is `None`.
+    /// Parse one of the two words a hook may send; anything else is `None`.
     pub fn parse(s: &str) -> Option<Self> {
         match s {
             "saved" => Some(Self::Saved),
@@ -811,18 +813,18 @@ impl SaveNote {
     /// Re-run the validators over an already-typed note (the non-loopback
     /// scrub floor). A `saved` note carries nothing but its state.
     pub fn sanitized(&self) -> Self {
-        let behind = self.state == SaveState::Behind;
+        let behind = self.state != SaveState::Saved;
         Self {
             state: self.state,
             since: self.since.filter(|_| behind).and_then(capture_at),
-            copy: behind && self.copy,
+            copy: self.state == SaveState::Behind && self.copy,
         }
     }
 
     /// The one sentence every text surface prints; `None` when the file is
     /// up to date.
     pub fn text(&self) -> Option<String> {
-        if self.state != SaveState::Behind {
+        if self.state == SaveState::Saved {
             return None;
         }
         let since = self
@@ -830,6 +832,9 @@ impl SaveNote {
             .and_then(|s| chrono::DateTime::from_timestamp(s, 0))
             .map(|d| format!(" since {}", d.format("%Y-%m-%d %H:%M UTC")))
             .unwrap_or_default();
+        if self.state == SaveState::Missing {
+            return Some(format!("not saved: kb gets nothing of this session{since}"));
+        }
         let copy = if self.copy {
             "kb keeps a copy"
         } else {

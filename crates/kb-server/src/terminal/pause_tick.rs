@@ -35,6 +35,7 @@ use crate::terminal::pause::{
     self, knows_a_terminal, ledger, now_unix, sample_memory, view, MemoryReply, PlannedPause,
     RunnerEnded, RunnerFail, Trigger,
 };
+use crate::terminal::push::Kind as PushKind;
 use crate::terminal::wire::RunnerRequest;
 
 /// The tick period.
@@ -84,16 +85,9 @@ pub(crate) async fn tick(state: &Arc<KbHandles>) {
         return;
     }
     crate::terminal::open_terms::tick(state, now).await;
+    crate::terminal::unsaved::tick(state, now).await;
     if p.mode == PauseMode::Off {
-        // The kill switch: nothing is decided, nothing is planned, and the
-        // monitor forgets so a later `on` starts from calm.
-        state
-            .terminals
-            .pause
-            .monitor
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .reset();
+        // The kill switch: nothing is decided and nothing is planned.
         let stale: Vec<String> = state
             .terminals
             .pause
@@ -106,13 +100,13 @@ pub(crate) async fn tick(state: &Arc<KbHandles>) {
         for id in stale {
             cancel_planned(state, &id, "mode off").await;
         }
-        // `off` decides and announces nothing. It asks the runner for its exit
-        // records to keep a terminal the ledger already knows (a manual pause)
+        // `off` pauses nothing. It asks the runner for its exit records to keep a terminal the ledger already knows (a manual pause)
         // in step, and when one ended nobody has recorded: without its end on
         // record it could not come back.
         if knows_a_terminal(state) || crate::terminal::open_terms::has_unsettled(state) {
             ended_tick(state, now, &p).await;
         }
+        memory_tick(state, now, &p).await;
         return;
     }
     ended_tick(state, now, &p).await;
@@ -549,6 +543,45 @@ fn trigger_of(sample: &Sample, p: &Params) -> Trigger {
     }
 }
 
+fn observe(state: &KbHandles, now: i64, sample: &Sample, p: &Params) -> policy::Observation {
+    let monitor = &state.terminals.pause.monitor;
+    let mut m = monitor.lock().unwrap_or_else(|e| e.into_inner());
+    m.observe(now, sample, p)
+}
+
+/// With `off`: whether memory runs out is still looked at and said, or the first
+/// thing anybody hears of it is the terminal the host stopped.
+async fn memory_tick(state: &Arc<KbHandles>, now: i64, p: &Params) {
+    let Ok(mem) = sample_memory(state, now).await else {
+        return;
+    };
+    let sample = mem.sample();
+    let obs = observe(state, now, &sample, p);
+    announce(state, obs.state, p.mode.as_str(), false, false);
+    warn_of_kill(state, now, &mem, p).await;
+}
+
+/// Tell the operator once in a tight spell which terminal the host would stop.
+/// Only where kb frees no memory by itself: he has to choose one then.
+async fn warn_of_kill(state: &Arc<KbHandles>, now: i64, mem: &MemoryReply, p: &Params) {
+    let tight_since = {
+        let monitor = &state.terminals.pause.monitor;
+        let m = monitor.lock().unwrap_or_else(|e| e.into_inner());
+        m.tight_since()
+    };
+    let Some(since) = tight_since else {
+        return;
+    };
+    if state.terminals.pause.warned.swap(since, Ordering::Relaxed) == since {
+        return;
+    }
+    let notify = state.config.read().await.terminal.pause().notify();
+    let Some(risk) = mem.at_risk(mem.sample().swap_armed(p)).filter(|_| notify) else {
+        return;
+    };
+    crate::terminal::push::say_of_terminal(state, PushKind::Memory, &risk.id, now).await;
+}
+
 async fn policy_tick(state: &Arc<KbHandles>, now: i64, p: &Params) {
     let mem = match sample_memory(state, now).await {
         Ok(m) => m,
@@ -556,13 +589,7 @@ async fn policy_tick(state: &Arc<KbHandles>, now: i64, p: &Params) {
     };
     let sample = mem.sample();
     let mode: &'static str = p.mode.as_str();
-    let obs = state
-        .terminals
-        .pause
-        .monitor
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .observe(now, &sample, p);
+    let obs = observe(state, now, &sample, p);
     let facts = build_facts(state, &mem, now, p).await;
 
     // Warning windows: cancel on calm, Keep, input, a beat or a vanished
@@ -680,6 +707,9 @@ async fn policy_tick(state: &Arc<KbHandles>, now: i64, p: &Params) {
         .nothing_idle
         .store(nothing_idle, Ordering::Relaxed);
     announce(state, obs.state, mode, obs.brake, nothing_idle);
+    if p.mode != PauseMode::On || nothing_idle || obs.brake {
+        warn_of_kill(state, now, &mem, p).await;
+    }
 
     let Plan::Pause {
         id,

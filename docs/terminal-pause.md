@@ -51,6 +51,25 @@ What it never does:
 - It never reads prompt or transcript text to decide. Only ids, enums, counts
   and bytes are used.
 
+## When memory runs out
+
+Whatever the mode, kb looks at the memory of the host. When it is tight and kb frees
+none by itself (the mode is not `on`, or nothing idle can be paused), the hub names the
+terminal the host's killer would stop next and how much it holds, with **Pause now**
+beside it, and every device with [push messages](kb-term.md#push-messages) gets one
+message with its name. Once per spell, not again until memory was calm in between.
+`notify = false` turns the message off.
+
+- **Tight** follows systemd-oomd, which stops a unit when more than 80 or 90 percent of
+  the memory AND of the swap are used, or when everything waits for memory too long.
+  kb's own levels are a little lower, so that there is time to choose.
+- **Which one.** By swap, oomd stops the unit with the most swap in use; kb names the
+  same one.
+- **Its own limit.** Each terminal may use a share of the memory before the kernel slows
+  it down (`MemoryHigh` of `kb-term@.service`, 16 percent as shipped; at 24 percent,
+  `MemoryMax`, the kernel stops a program in it). From 80 percent of that on, the hub
+  says which terminal it is and what it uses.
+
 ## When a terminal is eligible
 
 All of these must hold (the daemon decides from its own data, and the runner
@@ -130,7 +149,7 @@ restart is needed (invariant #13).
 
 | Mode | What happens |
 |---|---|
-| `off` | No policy acts. Manual Pause, Resume and the honest ended rows still work. The kill switch. |
+| `off` | No policy acts. Manual Pause, Resume, the honest ended rows and the warning below still work. The kill switch. |
 | `dry_run` | The policy decides and records `would_pause` rows and `Would pause` suggestions, and stops there. Use it to look before you leap, or any time you retune. |
 | `on` | The policy pauses one idle terminal at a time while memory is tight, after a 20 s warning with a Keep button. |
 

@@ -239,6 +239,11 @@ pub(crate) enum Kind {
     Notstarted,
     /// It started, and its first message did not go.
     Unsent,
+    /// Nothing of the session in this terminal comes in any more
+    /// ([`super::unsaved`]).
+    Unsaved,
+    /// The machine runs out of memory, and this terminal would be stopped.
+    Memory,
     Test,
     /// The one message at the end of the quiet hours ([`Digest`]).
     Quiet,
@@ -262,6 +267,8 @@ impl Kind {
             Kind::Restarted => "restarted",
             Kind::Notstarted => "notstarted",
             Kind::Unsent => "unsent",
+            Kind::Unsaved => "unsaved",
+            Kind::Memory => "memory",
             Kind::Test => "test",
             Kind::Quiet => "quiet",
             Kind::Unknown => "unknown",
@@ -445,6 +452,8 @@ fn still_true(state: &KbHandles, news: &News) -> Option<String> {
         Kind::Restarted
         | Kind::Notstarted
         | Kind::Unsent
+        | Kind::Unsaved
+        | Kind::Memory
         | Kind::Test
         | Kind::Quiet
         | Kind::Unknown => false,
@@ -646,6 +655,24 @@ async fn tell_restarted(state: &Arc<KbHandles>) {
         project: String::new(),
         count: Some(count),
         at_unix: now_unix(),
+    };
+    say(state, note).await;
+}
+
+/// Something about a terminal that is no event of its session.
+pub(super) async fn say_of_terminal(state: &Arc<KbHandles>, kind: Kind, term: &str, now: i64) {
+    let row = state.live_registry.session_for_term(term, now);
+    let row = row.map(|(row, _, _)| row);
+    let project =
+        crate::routes::sessions::derive_project(row.as_ref().and_then(|r| r.cwd.as_deref()));
+    let note = Note {
+        kind,
+        term: Some(term.to_string()),
+        project: project.unwrap_or_default(),
+        session: row.map(|r| r.session_id),
+        name: None,
+        count: None,
+        at_unix: now,
     };
     say(state, note).await;
 }

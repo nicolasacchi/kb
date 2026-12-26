@@ -46,6 +46,7 @@ pub mod search;
 pub mod share_file;
 pub mod ticket;
 pub(crate) mod timers;
+pub(crate) mod unsaved;
 pub mod upload;
 pub mod usage_by_session;
 pub mod usage_limits;
@@ -127,6 +128,9 @@ pub struct TerminalState {
     /// queues hold one, why each waits, whose turn is over. In memory only; the
     /// marks are in the prompt queue. See [`when_done`].
     pub(crate) when_done: when_done::WhenDoneBook,
+    /// When the turns of each session ended, and whether a capture brought
+    /// them. In memory only; see [`unsaved`].
+    pub(crate) unsaved: unsaved::UnsavedBook,
     /// BPH-S2 — the pause policy's in-memory state (monitor, warning
     /// windows, the lazily opened ledger). The ledger is the record; this is
     /// rebuilt on restart.
