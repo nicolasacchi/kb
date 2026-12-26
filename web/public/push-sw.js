@@ -22,6 +22,8 @@ function digest(m) {
   if (finished) said.push(`${finished} finished`);
   if (asks) said.push(asks === 1 ? "1 asks you something" : `${asks} ask you something`);
   if (reopen) said.push(`the machine restarted (${reopen === 1 ? "1 terminal" : `${reopen} terminals`} can be reopened)`);
+  const stopped = number(m.stopped);
+  if (stopped) said.push(`${stopped} stopped on a limit or an error`);
   const unsaved = number(m.unsaved);
   if (unsaved) said.push(unsaved === 1 ? "1 is not saved" : `${unsaved} are not saved`);
   if (m.timer === true) said.push("a timed launch went wrong");
@@ -31,7 +33,7 @@ function digest(m) {
 /** The names it has, and how many more there are. */
 function named(m) {
   const names = Array.isArray(m.names) ? m.names.filter((n) => typeof n === "string" && n) : [];
-  const more = number(m.finished) + number(m.asks) + number(m.unsaved) - names.length;
+  const more = number(m.finished) + number(m.asks) + number(m.unsaved) + number(m.stopped) - names.length;
   return names.join(", ") + (names.length && more > 0 ? ` and ${more} more` : "");
 }
 
@@ -42,6 +44,10 @@ function sentence(m) {
       return `${name} needs you`;
     case "finished":
       return `${name} finished its turn`;
+    case "limit":
+      return `${name} stopped: a limit of the plan is reached`;
+    case "failed":
+      return `${name} stopped on an error`;
     case "restarted": {
       const n = Number.isInteger(m.count) && m.count > 0 ? m.count : null;
       const what = n === null ? "its terminals" : n === 1 ? "1 terminal" : `${n} terminals`;
@@ -79,7 +85,7 @@ async function show(event) {
   const term = m && typeof m.term === "string" ? m.term : null;
   const quiet = m !== null && m.kind === "quiet";
   // Several terminals: the page that shows them one under the other.
-  const review = quiet && term === null && number(m.finished) + number(m.asks) > 0;
+  const review = quiet && term === null && number(m.finished) + number(m.asks) + number(m.stopped) > 0;
   await self.registration.showNotification(sentence(m), {
     body: quiet ? named(m) : (m && typeof m.project === "string" && m.project) || "",
     // One per terminal: a newer one takes the place of the older, and rings again.

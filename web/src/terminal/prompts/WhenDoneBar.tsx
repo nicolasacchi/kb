@@ -1,9 +1,13 @@
 // The messages marked "Send when done" (`whenDone.ts`): the chip of a terminal, over the pane or at the foot of a
 // conversation, and the ones that did not go, on the To review page. Each says its first words, where it stands and
-// what can be decided about it. Prompt text is a text node and is in no address.
+// what can be decided about it. Prompt text is a text node and is in no address. A turn that failed stands before them
+// (`goOn.ts`): they share the place, and the agent goes on with it first.
 
 import { useId, useState, type ReactElement } from "react";
 import { Icon } from "@kb/ui/icons";
+import type { TermGoOn } from "../../api/generated/TermGoOn";
+import { useNowTick } from "../../hooks/useNowTick";
+import { GO_ON_LABEL, GO_ON_OFF_LABEL, GO_ON_TITLE, stopNote, useGoOnSwitch } from "../goOn/goOn";
 import type { MarkedPrompt } from "./promptsApi";
 import { needsLook, useMarked, useWhenDoneAct, whenDoneNote, type WhenDoneAct } from "./whenDone";
 import "./whenDone.css";
@@ -88,25 +92,68 @@ function Rows({ items }: { items: readonly MarkedPrompt[] }): ReactElement {
   );
 }
 
+const OFFERS = { on: GO_ON_LABEL, off: GO_ON_OFF_LABEL, again: "Try again" } as const;
+
+/** The turn that failed, with the one thing to decide about it. */
+function Stopped({ termId, goOn }: { termId: string; goOn: TermGoOn }): ReactElement | null {
+  const { busy, set } = useGoOnSwitch(termId);
+  const note = stopNote(goOn, useNowTick());
+  const noteId = useId();
+  if (note === null) return null;
+  const { offer } = note;
+  return (
+    <div className="kb-whendone__mark" data-testid="term-stopped">
+      <p className="kb-whendone__note kb-whendone__note--stop" id={noteId} role="status">
+        {note.text}
+      </p>
+      {offer === null ? null : (
+        <button
+          type="button"
+          className="kb-whendone__btn"
+          data-testid={`go-on-${offer}`}
+          aria-disabled={busy}
+          aria-describedby={noteId}
+          title={GO_ON_TITLE}
+          onClick={() => {
+            if (!busy) void set(offer !== "off");
+          }}
+        >
+          {OFFERS[offer]}
+        </button>
+      )}
+    </div>
+  );
+}
+
 export interface WhenDoneBarProps {
   termId: string;
   /** How many the terminal's row in the list counts. */
   count: number | undefined;
+  /** `go_on` of its row. */
+  goOn?: TermGoOn | undefined;
   /** `foot`: a row above a composer. `over`: a chip over the top corner of the pane, which it takes no room from. */
   place: "foot" | "over";
 }
 
-/** The messages that wait for this terminal, the next one first. Nothing without one. */
-export function WhenDoneBar({ termId, count = 0, place }: WhenDoneBarProps): ReactElement | null {
+/** The turn that failed and the messages that wait for this terminal, the next one first. Nothing without either. */
+export function WhenDoneBar({ termId, count = 0, goOn, place }: WhenDoneBarProps): ReactElement | null {
   const marked = useMarked(count > 0);
   const [all, setAll] = useState(false);
   const mine = marked.filter((m) => m.item.when_done?.term_id === termId);
-  if (mine.length === 0) return null;
+  const stopped = goOn?.stop === undefined ? null : goOn;
+  if (mine.length === 0 && stopped === null) return null;
   return (
-    <section className={`kb-whendone kb-whendone--${place}`} aria-label="Messages that wait" data-testid="when-done">
+    <section
+      className={`kb-whendone kb-whendone--${place}`}
+      aria-label={mine.length === 0 ? "The turn failed" : "Messages that wait"}
+      data-testid="when-done"
+    >
       <div className="kb-whendone__box">
         <Icon.Clock className="kb-whendone__icon" aria-hidden="true" width={14} height={14} />
-        <Rows items={all ? mine : mine.slice(0, 1)} />
+        <div className="kb-whendone__col">
+          {stopped === null ? null : <Stopped termId={termId} goOn={stopped} />}
+          {mine.length > 0 ? <Rows items={all ? mine : mine.slice(0, 1)} /> : null}
+        </div>
         {mine.length > 1 ? (
           <button type="button" className="kb-whendone__btn" data-testid="when-done-all" aria-expanded={all} onClick={() => setAll(!all)}>
             {all ? "Show one" : `Show all ${mine.length}`}

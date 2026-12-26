@@ -296,6 +296,12 @@ impl KbPaths {
         self.state.join("term-launches.json")
     }
 
+    /// `<state>/term-go-on.json` — the terminals that go on by themselves after a
+    /// turn that failed, and what each waits for (`kb-term-go-on/1`).
+    pub fn term_go_on_file(&self) -> PathBuf {
+        self.state.join("term-go-on.json")
+    }
+
     /// `<state>/term-looked.json` — when each session was last looked at, on
     /// any device (`kb-term-looked/1`).
     pub fn term_looked_file(&self) -> PathBuf {
@@ -601,6 +607,13 @@ impl KbPaths {
             ),
             // Not packed: it says what runs on this machine at this moment.
             member("term-open.json", self.term_open_file(), Daemon, Regenerable),
+            // Not packed, for the same reason.
+            member(
+                "term-go-on.json",
+                self.term_go_on_file(),
+                Daemon,
+                Regenerable,
+            ),
             member("guest", self.guest_dir(), Daemon, Persistent(Copy)),
             // The access log: an operational audit window. Kept across
             // restarts (nothing deletes it), never packed, never an input of

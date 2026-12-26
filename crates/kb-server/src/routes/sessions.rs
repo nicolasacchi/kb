@@ -9564,6 +9564,10 @@ pub struct BeatDetail {
     /// [`sanitize_request`], never a reason to 400 the beat.
     #[serde(default)]
     pub request: Option<serde_json::Value>,
+    /// Why the turn of a `turn_end` beat failed: `{why, until?}`. A `Value` for
+    /// the same reason `background` is; read by `terminal::go_on`.
+    #[serde(default)]
+    pub failed: Option<serde_json::Value>,
 }
 
 /// Longest path/root/project string a beat may carry (bytes).
@@ -10148,6 +10152,23 @@ pub async fn beat(State(state): State<Arc<KbHandles>>, Json(body): Json<BeatBody
     } else {
         None
     };
+
+    // How the turn ended, for the row of its terminal and for one that goes on
+    // by itself after a failure.
+    let bound = state
+        .live_registry
+        .term_for_session(&outcome.row.session_id, now_unix);
+    if let Some(term) = bound {
+        let failed = body.detail.as_ref().and_then(|d| d.failed.as_ref());
+        let failed = failed.and_then(|f| crate::terminal::go_on::Failed::from_wire(f, now_unix));
+        let sid = &outcome.row.session_id;
+        // A clock that runs ahead must not make every later beat an old one.
+        let at = at_unix.min(now_unix);
+        let go_on = &state.terminals.go_on;
+        if go_on.heard(&term, sid, &body.event, failed, at) {
+            crate::terminal::events::emit_row_changed(&state, &term);
+        }
+    }
 
     // A new question takes one more key that is no text. A `prompt` beat says
     // nothing of the input line: in omp a wake or a claimed message sends one
@@ -12359,6 +12380,7 @@ mod lsc2_tests {
             background: None,
             background_known: None,
             request: None,
+            failed: None,
         }
     }
 

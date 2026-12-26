@@ -620,6 +620,11 @@ fn judge(state: &KbHandles, mark: &WhenDone, asked: bool) -> Verdict {
                 Ok(()) if dispatch_text_in(state, term) => {
                     Verdict::Wait(Some(WhenDoneWhy::OtherText))
                 }
+                // The turn failed: this would run into the same trouble, and it was
+                // meant for work that is done.
+                Ok(()) if !asked && state.terminals.go_on.has_failed(term) => {
+                    Verdict::Wait(Some(WhenDoneWhy::Stopped))
+                }
                 Ok(()) => Verdict::Go,
             }
         }
@@ -627,7 +632,7 @@ fn judge(state: &KbHandles, mark: &WhenDone, asked: bool) -> Verdict {
 }
 
 /// Whether a text of dispatch may stand in the input line of `term`.
-fn dispatch_text_in(state: &KbHandles, term: &str) -> bool {
+pub(super) fn dispatch_text_in(state: &KbHandles, term: &str) -> bool {
     let svc = state.dispatch_start.current();
     svc.is_some_and(|svc| svc.has_text_in(term))
 }
@@ -642,7 +647,7 @@ fn in_doubt(mark: &WhenDone) -> bool {
 }
 
 /// Whether another marked item than `item` may have left its text in `term`.
-async fn is_behind_another(state: &Arc<KbHandles>, item: &str, term: &str) -> bool {
+pub(super) async fn is_behind_another(state: &Arc<KbHandles>, item: &str, term: &str) -> bool {
     let lists = lists(state).await;
     let mut marked = lists.iter().flat_map(|l| &l.items);
     marked.any(|i| {
@@ -1120,8 +1125,17 @@ pub(super) mod tests {
         done
     }
 
+    /// The end that was heard last has settled.
+    pub(in crate::terminal) fn turn_settles(state: &KbHandles) {
+        later(state, SETTLE_SECS);
+    }
+
     /// A beat of an omp session in the terminal, over its route.
-    async fn hears(state: &Arc<KbHandles>, event: &str, detail: serde_json::Value) {
+    pub(in crate::terminal) async fn hears(
+        state: &Arc<KbHandles>,
+        event: &str,
+        detail: serde_json::Value,
+    ) {
         use axum::extract::{Json, State};
         state.terminals.term_dir.insert(TERM, 7);
         let beat = serde_json::json!({
@@ -1192,7 +1206,7 @@ pub(super) mod tests {
         later(state, SETTLE_SECS);
     }
 
-    async fn arm(state: &Arc<KbHandles>, text: &str) -> String {
+    pub(in crate::terminal) async fn arm(state: &Arc<KbHandles>, text: &str) -> String {
         let op = Op::Add {
             text: text.to_string(),
             arm: Some(target(state, TERM).expect("a linked session")),
@@ -1207,7 +1221,10 @@ pub(super) mod tests {
         list.items.into_iter().find(|i| i.id == id).unwrap()
     }
 
-    fn stands(state: &KbHandles, id: &str) -> (WhenDoneState, Option<WhenDoneWhy>) {
+    pub(in crate::terminal) fn stands(
+        state: &KbHandles,
+        id: &str,
+    ) -> (WhenDoneState, Option<WhenDoneWhy>) {
         let mark = item(state, id).when_done.expect("a mark");
         (mark.state, mark.why)
     }

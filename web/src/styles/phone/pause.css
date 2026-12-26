@@ -21,8 +21,9 @@
   :root:root .kb-pause__group > summary {
     min-height: var(--touch-min);
   }
-  :root:root .kb-pause__strip {
-    flex-wrap: nowrap;
+  /* The words and the arrow share the first line, whatever stands below them. */
+  :root:root .kb-pause__striptext {
+    flex: 1 1 0;
   }
   :root:root .kb-pause__queue--phone {
     padding: var(--pad-3);

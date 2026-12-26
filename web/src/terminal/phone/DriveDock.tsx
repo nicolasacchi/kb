@@ -257,7 +257,7 @@ export function DriveDock(props: DriveDockProps) {
         Fit to phone
       </button>
       <ChoiceBar drive={drive} onTyped={onTyped} />
-      <WhenDoneBar termId={termId} count={row?.when_done} place="foot" />
+      <WhenDoneBar termId={termId} count={row?.when_done} goOn={row?.go_on} place="foot" />
       <div className="kb-drive__guard-slot" ref={setGuardSlot} />
       {directEffective && !longOpen && caption !== null ? (
         // Direct typing has no composer to show a key's answer ("hold Ctrl-C", a refused Enter): the dock does.

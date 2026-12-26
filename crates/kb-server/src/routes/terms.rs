@@ -43,6 +43,7 @@ use crate::terminal::gate::{
     ERR_TERMINAL_REFUSED, ERR_TERMINAL_RUNNER_UNAVAILABLE, ERR_TERMINAL_TICKET_FULL,
     ERR_TERMINAL_TICKET_UNAVAILABLE,
 };
+use crate::terminal::go_on::TermGoOn;
 use crate::terminal::grid_browser::{browser_of, GridBrowser};
 use crate::terminal::keys_allow::{
     is_named_key, is_valid_viewer_id, ERR_TERMINAL_BAD_KEY, MAX_KEYS_PER_REQUEST,
@@ -225,6 +226,15 @@ pub(crate) struct TermItem {
     )]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub(crate) when_done: Option<u32>,
+    // Whether it goes on by itself after a turn that failed, and how the last one
+    // did (`terminal::go_on`); absent for neither.
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub(crate) go_on: Option<TermGoOn>,
     // A newer runner's fields stay additive-readable on the wire but are
     // not part of the generated type.
     #[serde(flatten)]
@@ -712,6 +722,7 @@ fn enrich_terms(state: &KbHandles, items: &mut [TermItem], now_unix: i64) {
             .then(|| state.terminals.grid_browsers.holder(&item.id, now))
             .flatten();
         item.when_done = Some(state.terminals.when_done.marks_of(&item.id)).filter(|n| *n > 0);
+        item.go_on = state.terminals.go_on.of(&item.id);
     }
 }
 

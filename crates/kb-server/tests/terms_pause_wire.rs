@@ -402,6 +402,45 @@ async fn keep_pins_and_unpins_a_terminal() {
 }
 
 #[tokio::test]
+async fn go_on_is_a_switch_of_the_row_and_survives_the_daemon() {
+    let mut replies = HashMap::new();
+    replies.insert(
+        "list".to_string(),
+        list_reply(&[runner_row("list_live_row_with_memory")]),
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path(), replies);
+    let (state, addr) = boot(&fake, |_| {}).await;
+    let switch = |method: reqwest::Method, intent: bool| {
+        let url = format!("http://{addr}/api/terms/abcd1234/go-on");
+        let mut req = reqwest::Client::new()
+            .request(method, url)
+            .header("Origin", format!("http://{addr}"));
+        if intent {
+            req = req.header("x-kb-intent", "terminal");
+        }
+        async move { req.send().await.unwrap().status().as_u16() }
+    };
+    let row = || async {
+        let body: serde_json::Value = get_terms(addr).send().await.unwrap().json().await.unwrap();
+        row_of(&body, "abcd1234").unwrap()["go_on"].clone()
+    };
+    assert_eq!(switch(reqwest::Method::PUT, false).await, 403);
+    assert!(row().await.is_null());
+    assert_eq!(switch(reqwest::Method::PUT, true).await, 204);
+    assert_eq!(row().await, serde_json::json!({"on": true}));
+    let kept = walkdir::WalkDir::new(state.path())
+        .into_iter()
+        .filter_map(Result::ok)
+        .find(|e| e.file_name() == "term-go-on.json")
+        .expect("the switch is on disk");
+    let kept = std::fs::read_to_string(kept.path()).unwrap();
+    assert!(kept.contains("abcd1234"), "{kept}");
+    assert_eq!(switch(reqwest::Method::DELETE, true).await, 204);
+    assert!(row().await.is_null());
+}
+
+#[tokio::test]
 async fn resume_relaunches_under_the_same_id_with_the_recorded_session() {
     let paused = golden("paused_memory_survives_reload");
     let mut replies = HashMap::new();

@@ -332,7 +332,7 @@ export function ConvPanel(props: ConvPanelProps): ReactElement {
   const dock = alive ? (
     <div className="kb-drive kb-convpanel__dock" data-testid="kb-drive">
       {blocked && hubRow ? <Ask row={hubRow} harness={harness} onTerminal={showTerminal} /> : null}
-      <WhenDoneBar termId={termId} count={row.when_done} place="foot" />
+      <WhenDoneBar termId={termId} count={row.when_done} goOn={row.go_on} place="foot" />
       <Composer
         drive={drive}
         bracketPaste={row.bracket_paste_flag}

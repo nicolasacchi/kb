@@ -746,6 +746,24 @@ describe("the menu", () => {
     await waitFor(() => expect(document.activeElement).toBe(btn));
   });
 
+  it("turns going on by itself on and off, for the agents that say when a turn failed", async () => {
+    mount(rowOf(term("a1")));
+    openMenu();
+    const item = screen.getByTestId("hub-act-go-on");
+    expect(item.textContent).toBe("Go on by itself");
+    fireEvent.click(item);
+    await waitFor(() => expect(calls.map((c) => [c.method, c.url])).toContainEqual(["PUT", "/api/terms/a1/go-on"]));
+    cleanup();
+    mount(rowOf(term("a1", { go_on: { on: true } })));
+    openMenu();
+    fireEvent.click(screen.getByTestId("hub-act-go-on"));
+    await waitFor(() => expect(calls.map((c) => [c.method, c.url])).toContainEqual(["DELETE", "/api/terms/a1/go-on"]));
+    cleanup();
+    mount(rowOf(term("a1", { harness: "shell" })));
+    openMenu();
+    expect(screen.queryByTestId("hub-act-go-on")).toBeNull();
+  });
+
   it("an outside pointer press closes it", () => {
     mount(rowOf(term("a1")));
     openMenu();
