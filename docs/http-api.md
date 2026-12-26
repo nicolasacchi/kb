@@ -5705,7 +5705,10 @@ GET    /api/term-launches                   the saved launches {rev, items:[{id,
                                             last time; outcome `starting`,
                                             `sent`, `unsent` (started, the prompt
                                             did not go), `refused`, `missed`,
-                                            `skipped`, `interrupted` [terminal]
+                                            `skipped`, `interrupted`; of the last three
+                                            `term` is the terminal of the time
+                                            before, which the next run looks at
+                                            first [terminal]
 POST   /api/term-launches                   append {name, harness, cwd,
                                             renderer?, prompt?, timer?}: 201 +
                                             the list.

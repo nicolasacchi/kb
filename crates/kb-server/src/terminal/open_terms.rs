@@ -145,7 +145,7 @@ pub(crate) fn meta_of(item: &TermItem) -> (Option<String>, Option<bool>) {
 
 /// The program ended, or the holder went. One that only does not answer may
 /// still run.
-fn is_over(item: &TermItem, facts: &HashMap<String, RunnerRowFacts>) -> bool {
+pub(super) fn is_over(item: &TermItem, facts: &HashMap<String, RunnerRowFacts>) -> bool {
     let silent = || facts.get(&item.id).is_some_and(|f| f.unresponsive);
     item.pane_dead || (item.stale && !silent())
 }

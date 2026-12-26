@@ -12,7 +12,7 @@ import { canChoose, resultNote } from "../many/manyModel";
 import { sendOne } from "../many/manyStore";
 import { httpCodeUrls } from "./codeUrls";
 import { fetchStandings, fetchTermPulls, noteMergeAsked, pullKey, TERM_PULLS_KEY } from "./pullsApi";
-import { mergeOffer, mergeText, pullUrl, pullWords, SHOWN, shownPulls, toAsk, type PullView } from "./pullModel";
+import { mergeOffer, mergeText, pullUrl, pullWords, restedSecs, SHOWN, shownPulls, toAsk, type PullView } from "./pullModel";
 import "./pulls.css";
 
 /** While checks run. kb-code asks GitHub no oftener than this. */
@@ -73,7 +73,7 @@ export function PullList({ row, now }: { row: HubRow; now: number }): ReactEleme
   return (
     <ul className="kb-pulls" data-testid="pulls" aria-label={`Pull requests of ${row.title}`}>
       {shown.slice(0, SHOWN).map((p) => (
-        <PullItem key={pullKey(p)} pull={p} row={row} />
+        <PullItem key={pullKey(p)} pull={p} row={row} now={now} />
       ))}
       {more > 0 ? <li className="kb-pulls__more">{`and ${more} more`}</li> : null}
     </ul>
@@ -83,11 +83,11 @@ export function PullList({ row, now }: { row: HubRow; now: number }): ReactEleme
 const ASK = { now: "Merge", green: "Merge when green" } as const;
 
 /** One tap tells the agent to merge it; the agent waits for the checks and does it. */
-function MergeButton({ pull, row }: { pull: PullView; row: HubRow }): ReactElement | null {
+function MergeButton({ pull, row, now }: { pull: PullView; row: HubRow; now: number }): ReactElement | null {
   const confirm = useConfirmOptional();
   const qc = useQueryClient();
   const [busy, setBusy] = useState(false);
-  const offer = mergeOffer(pull);
+  const offer = mergeOffer(pull, restedSecs(row, now));
   const sid = row.term.session_id;
   if (offer === null || sid == null || !canChoose(row)) return null;
   if (offer === "asked") return <span className="kb-pulls__asked">told to merge it</span>;
@@ -125,7 +125,7 @@ function MergeButton({ pull, row }: { pull: PullView; row: HubRow }): ReactEleme
   );
 }
 
-function PullItem({ pull, row }: { pull: PullView; row: HubRow }): ReactElement {
+function PullItem({ pull, row, now }: { pull: PullView; row: HubRow; now: number }): ReactElement {
   const { standing } = pull;
   const said = standing === null ? null : pullWords(standing);
   const failed = standing?.checks?.failed_names ?? [];
@@ -150,7 +150,7 @@ function PullItem({ pull, row }: { pull: PullView; row: HubRow }): ReactElement 
         ) : null}
         {said !== null ? <span className="kb-pulls__words">{said.words}</span> : null}
       </a>
-      <MergeButton pull={pull} row={row} />
+      <MergeButton pull={pull} row={row} now={now} />
     </li>
   );
 }

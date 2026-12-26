@@ -11,7 +11,7 @@ vi.mock("../../hooks/useKbs", () => ({ useKbs: () => kbs }));
 const confirm = vi.hoisted(() => vi.fn(async (_: { body: unknown }) => true));
 vi.mock("../../components/ConfirmProvider", () => ({ useConfirm: () => confirm, useConfirmOptional: () => confirm }));
 
-import { mkTerm } from "../hub/switchTestKit";
+import { mkLive, mkTerm } from "../hub/switchTestKit";
 import { joinHub, type HubRow } from "../hub/termHub";
 import { mergeText } from "./pullModel";
 import { PullList, PullsProvider } from "./Pulls";
@@ -114,6 +114,28 @@ describe("the pull requests of a terminal", () => {
     expect(confirm.mock.calls[0]?.[0].body).toBe(text);
     expect(posts[0]).toMatchObject({ path: "/api/terms/t-shop/paste", body: { text, enter: true, if_free: true } });
     expect(posts[1]).toEqual({ path: "/api/term-pulls/merge", body: { session: "s-1", repo: "acme/shop", number: 815 } });
+  });
+
+  it("one its agent was told to merge and does not can be asked for again", async () => {
+    const green = { ...open(815), checks: { passed: 5, failed: 0, running: 0, failed_names: [] } };
+    answers["https://code.example/api/pulls"] = { schema: "kbc-pulls/1", pulls: [green], unread: [] };
+    answers["/api/term-pulls"] = { sessions: [{ session: "s-1", pulls: [{ repo: "acme/shop", number: 815, asked: true }] }] };
+    const since = (secs: number) => mkLive("s-1", { state: "waiting", since_unix: NOW / 1000 - secs });
+    const at = (secs: number) => joinHub([mkTerm("t-shop", { session_id: "s-1" })], [since(secs)], { labels: {}, pins: new Set() })[0];
+    const page = (secs: number) => (
+      <QueryClientProvider client={qc}>
+        <PullsProvider>
+          <PullList row={at(secs)} now={NOW} />
+        </PullsProvider>
+      </QueryClientProvider>
+    );
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { rerender } = render(page(30));
+    expect(await screen.findByText("told to merge it")).toBeTruthy();
+    expect(screen.queryByTestId("pull-merge")).toBeNull();
+    rerender(page(600));
+    fireEvent.click(await screen.findByTestId("pull-merge"));
+    await waitFor(() => expect(posts.map((p) => p.path)).toEqual(["/api/terms/t-shop/paste", "/api/term-pulls/merge"]));
   });
 
   it("without a kb-code that answers, the newest one is still a link", async () => {

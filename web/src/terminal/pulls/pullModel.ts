@@ -2,6 +2,8 @@
 
 import type { TermPull } from "../../api/generated/TermPull";
 import type { TermPulls } from "../../api/generated/TermPulls";
+import { finishedSince } from "../hub/activity";
+import type { HubRow } from "../hub/termHub";
 import { MAX_ASKED, pullKey, type PullStanding } from "./pullsApi";
 
 /** One that is merged or closed is told for a day. */
@@ -57,11 +59,28 @@ export function pullWords(s: PullStanding): { words: string; tone: PullTone } {
 /** What can be asked of the agent: to merge it now, or once its checks have passed. `asked`: it was. */
 export type MergeOffer = "now" | "green" | "asked";
 
-export function mergeOffer(p: PullView): MergeOffer | null {
+/**
+ * An agent at rest this long after its checks passed is not merging. GitHub's word that it did can take two minutes to
+ * get here: kb-code keeps an answer for one, and the page asks once in another.
+ */
+export const RESTED_SECS = 180;
+
+/** For how long the agent has done nothing, or null: it works, asks, or something of its own still runs. */
+export function restedSecs(row: Pick<HubRow, "run" | "live" | "activity">, now: number): number | null {
+  const ended = row.activity.background > 0 ? null : finishedSince(row.run, row.live, 0);
+  return ended === null ? null : now / 1000 - ended;
+}
+
+export function mergeOffer(p: PullView, rested: number | null): MergeOffer | null {
   const s = p.standing;
   if (s === null || s.state !== "open" || s.draft) return null;
-  if (p.asked === true) return "asked";
   const c = s.checks;
+  if (p.asked === true) {
+    // It was told to stop then, and the row says that they failed.
+    if (c !== undefined && c.failed > 0) return null;
+    const passed = c !== undefined && c.running === 0 && c.passed > 0;
+    return passed && rested !== null && rested >= RESTED_SECS ? "now" : "asked";
+  }
   if (c === undefined || c.failed > 0 || c.passed + c.running === 0) return null;
   return c.running > 0 ? "green" : "now";
 }

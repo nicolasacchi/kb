@@ -105,7 +105,8 @@ pub(super) fn until(rule: &TermPushQuiet, device: &Device, now_unix: i64) -> Opt
 }
 
 /// Of the devices that want this kind: those that are told now, and the ids of
-/// those for which it is kept, each with the end of its quiet hours.
+/// those for which it is kept, each with the end of its quiet hours. One in its
+/// quiet hours is in neither when the kind is not kept.
 pub(super) fn split(
     rule: &TermPushQuiet,
     kind: Kind,
@@ -117,7 +118,8 @@ pub(super) fn split(
     let mut kept = Vec::new();
     for device in devices.into_iter().filter(|d| kind.wanted_by(d)) {
         match until(rule, &device, now_unix).filter(|_| !rings) {
-            Some(end) => kept.push((device.id, end)),
+            Some(end) if kind.is_kept() => kept.push((device.id, end)),
+            Some(_) => {}
             None => told.push(device),
         }
     }
@@ -142,9 +144,16 @@ pub(crate) struct Held {
 
 /// Keep one more. Of one terminal only the newest: five turns that ended in it
 /// are one terminal that finished, and a question ends with the turn after it.
+/// That a session is not saved is said once, and that a launch went wrong is not
+/// about the turn: neither takes the place of another thing, or loses its own.
 pub(super) fn keep(held: &mut Vec<Held>, new: Held) {
+    let about = |kind: Kind| match kind {
+        Kind::Notstarted | Kind::Unsent => 0,
+        Kind::Unsaved => 1,
+        _ => 2,
+    };
     held.retain(|h| match &new.term {
-        Some(_) => h.term != new.term,
+        Some(_) => h.term != new.term || about(h.kind) != about(new.kind),
         None => h.term.is_some() || h.kind != new.kind,
     });
     held.push(new);
@@ -182,8 +191,7 @@ impl Facts {
             Kind::Asks | Kind::Finished | Kind::Limit | Kind::Failed | Kind::Unsaved => {}
             Kind::Restarted => return self.reopen > 0,
             Kind::Notstarted | Kind::Unsent => return self.timer,
-            // The spell is over, or the terminal's row says what became of it.
-            // That the terminal finished is told anyway.
+            // Kept by an earlier daemon.
             Kind::Memory | Kind::Merged => return false,
             Kind::Test | Kind::Quiet | Kind::Unknown => return false,
         }
@@ -281,8 +289,11 @@ impl Digest {
                 )
             })
             .collect();
-        // Who asks is named first.
-        terms.sort_by_key(|h| (h.kind != Kind::Asks, h.at_unix));
+        // Who asks is named first, then whose session is not saved. A terminal
+        // counts once, as the first of these it is.
+        terms.sort_by_key(|h| (h.kind != Kind::Asks, h.kind != Kind::Unsaved, h.at_unix));
+        let mut seen = HashSet::new();
+        terms.retain(|h| h.term.is_none() || seen.insert(&h.term));
         let of_kind = |kind: Kind| terms.iter().filter(|h| h.kind == kind).count();
         let (asks, unsaved) = (of_kind(Kind::Asks), of_kind(Kind::Unsaved));
         let stopped = of_kind(Kind::Limit) + of_kind(Kind::Failed);
@@ -485,6 +496,17 @@ mod tests {
         };
         assert_eq!(told(&questions, Kind::Asks, phone()), (1, 0));
         assert_eq!(told(&questions, Kind::Finished, phone()), (0, 1));
+        // By the morning these are no news: they are not kept, and take the place
+        // of nothing that is.
+        for kind in [Kind::Memory, Kind::Merged] {
+            assert_eq!(told(&night(), kind, phone()), (0, 0), "{kind:?}");
+            assert_eq!(told(&off, kind, phone()), (1, 0), "{kind:?}");
+            let always = Device {
+                always: true,
+                ..phone()
+            };
+            assert_eq!(told(&night(), kind, always), (1, 0), "{kind:?}");
+        }
         // What it would not have been told by day is not kept either.
         let asks_only = Device {
             finished: false,
@@ -524,6 +546,49 @@ mod tests {
         }
         assert_eq!(list.len(), MAX_HELD);
         assert_eq!(list[0].term.as_deref(), Some("other-100"));
+    }
+
+    #[test]
+    fn what_is_not_about_the_turn_is_kept_beside_it() {
+        let kept = |kinds: &[Kind]| {
+            let mut list = Vec::new();
+            for (kind, at) in kinds.iter().zip(100..) {
+                keep(&mut list, held(*kind, 1, at));
+            }
+            list
+        };
+        let kinds = |list: &[Held]| list.iter().map(|h| h.kind).collect::<Vec<_>>();
+        for turn in [Kind::Asks, Kind::Finished, Kind::Limit, Kind::Failed] {
+            for other in [Kind::Unsaved, Kind::Notstarted, Kind::Unsent] {
+                assert_eq!(kinds(&kept(&[turn, other])), [turn, other]);
+                assert_eq!(kinds(&kept(&[other, turn])), [other, turn]);
+            }
+        }
+        assert_eq!(
+            kinds(&kept(&[Kind::Notstarted, Kind::Unsent])),
+            [Kind::Unsent]
+        );
+
+        // In the morning the terminal counts once, and is named once.
+        let morning = |list: Vec<Held>, stand| {
+            let facts = Facts {
+                sessions: stands(&[("s1", stand)]),
+                ..Facts::default()
+            };
+            let when = at("2026-12-25T07:00:00+01:00");
+            let Step::Tell(left) = step(&night(), &after_a_night(list), &facts, when) else {
+                panic!("something is left");
+            };
+            let digest = Digest::of(&left, 0, |_| "Task".to_string());
+            assert_eq!(digest.names, ["Task"]);
+            assert_eq!(digest.term.as_deref(), Some("t1"));
+            (digest.asks, digest.unsaved, digest.finished)
+        };
+        let asked = || kept(&[Kind::Asks, Kind::Unsaved]);
+        assert_eq!(morning(asked(), STAND_ASKS), (1, 0, 0));
+        assert_eq!(morning(asked(), STAND_WORKS), (0, 1, 0), "answered");
+        let finished = kept(&[Kind::Unsaved, Kind::Finished]);
+        assert_eq!(morning(finished, STAND_RESTS), (0, 1, 0));
     }
 
     const STAND_ASKS: Stand = Stand {

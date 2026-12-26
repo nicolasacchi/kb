@@ -93,8 +93,8 @@ pub struct TermLaunchTimer {
 // What came of the last time it was due. `sent`: the terminal started and its
 // first prompt went. `unsent`: it started, the prompt did not go for sure.
 // `refused`: no terminal started. `missed`: the daemon did not run then.
-// `skipped`: the terminal of the time before still works. `interrupted`: the
-// daemon stopped while it started.
+// `skipped`: the terminal of the time before still works, or kb could not tell.
+// `interrupted`: the daemon stopped while it started.
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -109,7 +109,9 @@ pub enum TermLaunchOutcome {
 }
 
 // `why`: a sentence, for every outcome that is not as wanted. `seen`: the
-// operator has read it.
+// operator has read it. `term`: the terminal the next run looks at first, whether
+// it still works. That is the one this run started or, when it started none
+// (`starting`, `missed`, `skipped`, `interrupted`), the one of the time before.
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TermLaunchRun {

@@ -77,6 +77,9 @@ pub use resume::resume_command;
 /// nothing here talks to the daemon.
 pub mod live;
 
+/// Whether a turn is still open, from the last lines of a transcript.
+pub mod turn_open;
+
 pub use constants::{
     ABANDON_AFTER_SECS, ACTIVE_DELTA_CLAMP_SECS, ACTIVE_WINDOW_SECS, COLD_AFTER_SECS, HARNESSES,
     HARNESS_DEFAULT, LAST_ASSISTANT_TEXT_MAX_CHARS, LIVE_TAIL_BYTES, LIVE_WINDOW_SECS,

@@ -229,8 +229,8 @@ struct Message<'a> {
 }
 
 /// What a message is about. A new kind needs its sentence in the service worker
-/// and, for the end of the quiet hours, a line in [`Facts`] (is it still news)
-/// and in [`Digest`] (how it is counted).
+/// and, for the quiet hours, a line in [`Kind::is_kept`] and, when it is kept, in
+/// [`Facts`] (is it still news) and in [`Digest`] (how it is counted).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Kind {
@@ -264,6 +264,22 @@ impl Kind {
     /// Whether the device asked to hear of it.
     fn wanted_by(self, device: &Device) -> bool {
         self != Kind::Finished || device.finished
+    }
+
+    /// Whether it waits for the end of the quiet hours. A spell without memory is
+    /// over by then, and of a merge the terminal's row tells.
+    fn is_kept(self) -> bool {
+        match self {
+            Kind::Asks
+            | Kind::Finished
+            | Kind::Limit
+            | Kind::Failed
+            | Kind::Restarted
+            | Kind::Notstarted
+            | Kind::Unsent
+            | Kind::Unsaved => true,
+            Kind::Merged | Kind::Memory | Kind::Test | Kind::Quiet | Kind::Unknown => false,
+        }
     }
 
     /// The name under which a message about no terminal takes the place of an

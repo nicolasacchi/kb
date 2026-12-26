@@ -86,6 +86,10 @@ export function runWords(run: TermLaunchRun, nowMs: number, afterName = false): 
 
 export const wentWrong = (run: TermLaunchRun): boolean => run.outcome !== "starting" && run.outcome !== "sent";
 
+/** The terminal the message about a run leads to. A run that was missed or cut off only carries the one of the time before. */
+export const runTerm = (run: TermLaunchRun): string | undefined =>
+  run.outcome === "missed" || run.outcome === "interrupted" ? undefined : run.term;
+
 /** The saved launches whose last run went wrong, as long as nobody has read it. */
 export const unreadRuns = (items: readonly TermLaunch[]): (TermLaunch & { last: TermLaunchRun })[] =>
   items.filter((l): l is TermLaunch & { last: TermLaunchRun } => l.last !== undefined && wentWrong(l.last) && l.last.seen !== true);
