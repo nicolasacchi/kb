@@ -5,6 +5,7 @@ import type { DiagnosticGutterMark } from "../../lib/diagnostics";
 import { paintLine, spansForLine, type DiffHighlights, type LineSpan } from "../../lib/diffHighlight";
 import { severityRank, threadVisibleInOverlay } from "../../lib/diffFindings";
 import {
+  composeKeepKey,
   orphansAt,
   threadLineKey,
   threadsAt,
@@ -446,7 +447,8 @@ export default function UnifiedHunks({
                   <DiffLineComposerV2
                     side={compose.side}
                     line={compose.line}
-                    keepKey={`${comments.reviewId}:${path}:${compose.side}:${compose.line}`}
+                    key={composeKeepKey(comments.reviewId, path, compose, line)}
+                    keepKey={composeKeepKey(comments.reviewId, path, compose, line)}
                     onSubmit={(body, intent) => comments.onCreate(compose.side, compose.line, undefined, body, intent)}
                     onSubmitFinding={(draft) => comments.onCreateFinding(compose.side, compose.line, draft)}
                     onDone={() => setCompose(null)}

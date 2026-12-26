@@ -381,21 +381,22 @@ impl Store {
     /// allotment no longer depends on where some other language happens to
     /// sit in the alphabet.
     pub fn files_by_lang(&self, repo_id: i64) -> Result<Vec<(String, u64, u64)>> {
-        let conn = self.lock();
-        let mut stmt = conn.prepare(
-            "SELECT lang, COUNT(*), COALESCE(SUM(size), 0) FROM files \
-             WHERE repo_id = ?1 GROUP BY lang ORDER BY COALESCE(SUM(size), 0) DESC, lang ASC",
-        )?;
-        let rows = stmt
-            .query_map(params![repo_id], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, i64>(1)? as u64,
-                    r.get::<_, i64>(2)? as u64,
-                ))
-            })?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        Ok(rows)
+        self.aside(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT lang, COUNT(*), COALESCE(SUM(size), 0) FROM files \
+                 WHERE repo_id = ?1 GROUP BY lang ORDER BY COALESCE(SUM(size), 0) DESC, lang ASC",
+            )?;
+            let rows = stmt
+                .query_map(params![repo_id], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, i64>(1)? as u64,
+                        r.get::<_, i64>(2)? as u64,
+                    ))
+                })?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
     }
 
     /// The first `limit` paths of one language in `repo_id`, in `path`
@@ -448,22 +449,24 @@ impl Store {
         if langs.is_empty() {
             return Ok(0);
         }
-        let conn = self.lock();
-        let placeholders = langs
-            .iter()
-            .enumerate()
-            .map(|(i, _)| format!("?{}", i + 2))
-            .collect::<Vec<_>>()
-            .join(",");
-        let sql =
-            format!("SELECT COUNT(*) FROM files WHERE repo_id = ?1 AND lang IN ({placeholders})");
-        let mut stmt = conn.prepare(&sql)?;
-        let mut params_vec: Vec<rusqlite::types::Value> = Vec::with_capacity(1 + langs.len());
-        params_vec.push(repo_id.into());
-        for l in langs {
-            params_vec.push(l.clone().into());
-        }
-        let n: i64 = stmt.query_row(rusqlite::params_from_iter(params_vec), |r| r.get(0))?;
-        Ok(n as u64)
+        self.aside(|conn| {
+            let placeholders = langs
+                .iter()
+                .enumerate()
+                .map(|(i, _)| format!("?{}", i + 2))
+                .collect::<Vec<_>>()
+                .join(",");
+            let sql = format!(
+                "SELECT COUNT(*) FROM files WHERE repo_id = ?1 AND lang IN ({placeholders})"
+            );
+            let mut stmt = conn.prepare(&sql)?;
+            let mut params_vec: Vec<rusqlite::types::Value> = Vec::with_capacity(1 + langs.len());
+            params_vec.push(repo_id.into());
+            for l in langs {
+                params_vec.push(l.clone().into());
+            }
+            let n: i64 = stmt.query_row(rusqlite::params_from_iter(params_vec), |r| r.get(0))?;
+            Ok(n as u64)
+        })
     }
 }

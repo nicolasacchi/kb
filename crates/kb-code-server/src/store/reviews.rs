@@ -998,19 +998,20 @@ impl Store {
         basename: &str,
         limit: usize,
     ) -> Result<Vec<String>> {
-        let conn = self.lock();
-        let mut stmt = conn.prepare(
-            "SELECT path FROM files
-             WHERE repo_id = ?1 AND (path = ?2 OR path LIKE '%/' || ?3 ESCAPE '\\')
-             ORDER BY path LIMIT ?4",
-        )?;
-        let rows = stmt
-            .query_map(
-                params![repo_id, basename, like_escape(basename), limit as i64],
-                |r| r.get::<_, String>(0),
-            )?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        Ok(rows)
+        self.aside(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT path FROM files
+                 WHERE repo_id = ?1 AND (path = ?2 OR path LIKE '%/' || ?3 ESCAPE '\\')
+                 ORDER BY path LIMIT ?4",
+            )?;
+            let rows = stmt
+                .query_map(
+                    params![repo_id, basename, like_escape(basename), limit as i64],
+                    |r| r.get::<_, String>(0),
+                )?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
     }
 
     /// A5 (`kbc-session-card/1`) — reviews whose `session_id` column names

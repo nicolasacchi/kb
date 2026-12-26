@@ -200,23 +200,26 @@ struct Home {
     client: GithubClient,
 }
 
-/// The project behind the repo `name` and the client that may read it, or why
-/// it cannot be read.
-async fn access(state: &SharedState, name: &str) -> Result<Home, String> {
-    let gone = |_| NOT_CONFIGURED.to_string();
-    let (repo, _) = find_repo(state, name).map_err(gone)?;
-    match forge_access(state, repo).await.map_err(gone)? {
-        ForgeAccess::Ready { repo, client } => Ok(Home {
+/// The project behind the repo `name` and the client that may read it, `None`
+/// when it has no project on the forge, or why that cannot be told now.
+async fn access(state: &SharedState, name: &str) -> Result<Option<Home>, String> {
+    let Ok((repo, _)) = find_repo(state, name) else {
+        return Ok(None);
+    };
+    match forge_access(state, repo).await {
+        Ok(ForgeAccess::Ready { repo, client }) => Ok(Some(Home {
             name: name.to_string(),
             project: repo,
             client,
-        }),
-        ForgeAccess::Unavailable(reason) => Err(reason),
+        })),
+        Ok(ForgeAccess::Unavailable(reason)) => Err(reason),
+        Err(_) => Ok(None),
     }
 }
 
 /// The homes of `projects` (in lower case). A repo is asked for its project only
-/// when it is not known yet where one of them belongs.
+/// when it is not known yet where one of them belongs. That none has it is
+/// remembered only when every repo could be asked.
 async fn homes(
     state: &SharedState,
     projects: HashSet<String>,
@@ -233,22 +236,35 @@ async fn homes(
             }
             Some(Some(name)) => {
                 let home = access(state, &name).await;
+                let home = home.and_then(|h| h.ok_or_else(|| NOT_CONFIGURED.to_string()));
                 found.insert(project, home);
             }
         }
     }
+    let mut unread: Option<String> = None;
     for repo in &state.repos {
         if unknown.is_empty() {
             break;
         }
-        let Ok(home) = access(state, &repo.name).await else {
-            continue;
+        let home = match access(state, &repo.name).await {
+            Ok(Some(home)) => home,
+            Ok(None) => continue,
+            Err(reason) => {
+                unread.get_or_insert_with(|| {
+                    format!("the configured repo {} cannot be read: {reason}", repo.name)
+                });
+                continue;
+            }
         };
         let key = format!("{}/{}", home.project.owner, home.project.name).to_ascii_lowercase();
         if unknown.remove(&key) {
             locked(&book.homes).insert(key.clone(), (now, Some(home.name.clone())));
             found.insert(key, Ok(home));
         }
+    }
+    if let Some(reason) = unread {
+        found.extend(unknown.into_iter().map(|p| (p, Err(reason.clone()))));
+        return found;
     }
     let mut g = locked(&book.homes);
     if g.len() >= MAX_KEPT {
@@ -357,6 +373,62 @@ pub async fn pulls_route(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A repo that cannot be read now may be the home of any project no other
+    /// repo has. One that has no project on the forge is not in the way.
+    #[tokio::test]
+    async fn a_repo_that_cannot_be_read_is_not_taken_for_an_absent_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut repos = Vec::new();
+        let origin = "[remote \"origin\"]\n\turl = https://github.com/acme/widget.git\n";
+        for (name, config) in [("local", ""), ("fixture", origin)] {
+            let path = tmp.path().join(name);
+            for dir in ["objects", "refs"] {
+                std::fs::create_dir_all(path.join(".git").join(dir)).unwrap();
+            }
+            std::fs::write(path.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+            std::fs::write(path.join(".git/config"), config).unwrap();
+            repos.push(crate::config::RepoEntry {
+                name: name.into(),
+                path,
+                projects: Vec::new(),
+            });
+        }
+        let cfg = crate::config::KbCodeConfig {
+            repos,
+            kb_daemon: crate::config::KbDaemonSection {
+                enabled: false,
+                url: Some("http://127.0.0.1:0".to_string()),
+                token_file: None,
+                public_url: None,
+            },
+            ..Default::default()
+        };
+        let paths = kb_core::paths::KbPaths::rooted_at(&tmp.path().join("state"), "kb-code");
+        let state = crate::build_state_for_test(cfg, paths).await.unwrap();
+        let ask = || {
+            let projects = ["acme/widget", "other/project"].map(String::from);
+            homes(&state, HashSet::from(projects))
+        };
+
+        state
+            .store
+            .exec_sql_for_test("ALTER TABLE review_stores RENAME TO hidden");
+        let found = ask().await;
+        for project in ["acme/widget", "other/project"] {
+            let reason = found[project].as_ref().err().unwrap();
+            assert!(reason.contains("cannot be read"), "{reason}");
+        }
+
+        state
+            .store
+            .exec_sql_for_test("ALTER TABLE hidden RENAME TO review_stores");
+        let found = ask().await;
+        assert_eq!(found["acme/widget"].as_ref().ok().unwrap().name, "fixture");
+        assert!(!found.contains_key("other/project"));
+        let kept = state.pulls.home("other/project", Instant::now());
+        assert_eq!(kept, Some(None), "no repo has it, and that is remembered");
+    }
 
     fn pull(state: &'static str, running: usize) -> Answer {
         Ok(Pull {
