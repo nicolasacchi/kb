@@ -93,7 +93,7 @@ pub struct TermGoOn {
     pub stop: Option<TermStop>,
 }
 
-// `until_unix`: when the limit ends, if the agent was told. `next_unix`: when kb
+// `until_unix`: when the limit or the outage ends, if the agent was told. `next_unix`: when kb
 // tells it to go on; absent when it does not. `tries`: how often it has.
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -127,7 +127,7 @@ impl Failed {
         let until = until.filter(|u| *u > now && *u - now <= LIMIT_MAX_SECS);
         Some(Failed {
             why,
-            until: until.filter(|_| why == TermStopWhy::Limit),
+            until: until.filter(|_| why != TermStopWhy::Other),
         })
     }
 }
@@ -648,8 +648,8 @@ mod tests {
             let json = serde_json::json!({"why": "limit", "until": until});
             assert_eq!(read(json), limit(None), "{until}");
         }
-        let later = read(serde_json::json!({"why": "a later word"})).unwrap();
-        assert_eq!(later.why, TermStopWhy::Other);
+        let later = read(serde_json::json!({"why": "a later word", "until": 5_000})).unwrap();
+        assert_eq!((later.why, later.until), (TermStopWhy::Other, None));
         for bad in [
             serde_json::json!({}),
             serde_json::json!({"why": 7}),

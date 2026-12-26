@@ -2263,8 +2263,8 @@ POST /api/sessions/beat                     LSC-2/3 (live-sessions cockpit
                                             says that the turn failed; absent for a
                                             normal end and for one that was
                                             interrupted. `until` (epoch seconds) is
-                                            the end of a limit, when the harness
-                                            was told it; one that is over or more
+                                            the end of a limit or an outage, when
+                                            the harness was told it; one that is over or more
                                             than 8 days away is dropped, and an
                                             unknown `why` reads as `other`. Kept
                                             for the terminal of the session only

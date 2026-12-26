@@ -2168,7 +2168,8 @@ you turn it on. kb then writes "Continue where you stopped." for you:
 
 - **After a limit** one minute after its end. When the agent was not told the end, after
   half an hour, then one, two, three and four hours.
-- **After an error of the service** after 1, 5, 15, 30 and 60 minutes.
+- **After an error of the service** after 1, 5, 15, 30 and 60 minutes, or when the service
+  said it would be back.
 - Then it gives up, and every device with [push messages](#push-messages) hears of it.
   A turn that ends well, or in which the agent worked for two minutes, starts the count
   anew. **Try again** does so as well.
