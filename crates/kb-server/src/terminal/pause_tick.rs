@@ -490,6 +490,9 @@ async fn build_facts(
                 .get(&t.id)
                 .and_then(|r| r.refused_at)
                 .map(|at| (now - at).max(0)),
+            saved: sid
+                .as_deref()
+                .is_some_and(|s| crate::terminal::unsaved::is_saved(state, s)),
             resume_ok,
             anon_bytes: t.anon_bytes().unwrap_or(0),
             swap_bytes: t.swap_bytes().unwrap_or(0),
@@ -840,6 +843,37 @@ mod tests {
         change(&state, &slug, None, written).await.unwrap();
         let facts = build_facts(&state, &mem, now_unix(), &params).await;
         assert_eq!(vetoes(facts), [false, false]);
+    }
+
+    /// What the policy may stop is started again from its file.
+    #[tokio::test]
+    async fn a_session_that_is_not_saved_is_never_a_candidate() {
+        use crate::terminal::unsaved::is_saved;
+        use crate::terminal::when_done::tests::{beat, rig, SID};
+        use kb_core::sessions::live::{LiveStatusInfo, SaveNote, SaveState};
+        let rig = rig().await;
+        beat(&rig.state, SID, "turn_end");
+        assert!(
+            is_saved(&rig.state, SID),
+            "no captures here: no proof asked"
+        );
+        for (state, saved) in [
+            (SaveState::Missing, false),
+            (SaveState::Saved, true),
+            (SaveState::Behind, false),
+        ] {
+            let save = SaveNote {
+                state,
+                since: None,
+                copy: false,
+            };
+            let status = LiveStatusInfo {
+                save: Some(save),
+                ..LiveStatusInfo::default()
+            };
+            rig.state.live_registry.record_status(SID, "omp", status);
+            assert_eq!(is_saved(&rig.state, SID), saved, "{state:?}");
+        }
     }
 
     #[tokio::test]

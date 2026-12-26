@@ -64,7 +64,8 @@ message with its name. Once per spell, not again until memory was calm in betwee
   the memory AND of the swap are used, or when everything waits for memory too long.
   kb's own levels are a little lower, so that there is time to choose.
 - **Which one.** By swap, oomd stops the unit with the most swap in use; kb names the
-  same one.
+  same one. When its session is not saved, the line says so instead of promising a
+  Resume that brings everything back.
 - **Its own limit.** Each terminal may use a share of the memory before the kernel slows
   it down (`MemoryHigh` of `kb-term@.service`, 16 percent as shipped; at 24 percent,
   `MemoryMax`, the kernel stops a program in it). From 80 percent of that on, the hub
@@ -87,10 +88,15 @@ re-checks the host-side half at the moment of the pause):
    that waits to be [sent when done](kb-term.md#send-when-done) counts as one.
 6. It is not pinned (Keep running), was not resumed in the last hour, and has
    been up at least 10 minutes.
-7. Resume is provable (a harness with resume arguments, a verified session id,
+7. **Its last turn is proved saved**, because Resume starts the session again from its
+   file: a capture holds something that came after that turn began. A session that is
+   [not saved](kb-term.md#a-session-that-is-not-saved), and one kb cannot tell of yet
+   (for about five minutes after each turn), is left alone (`not_saved`). On a host
+   where no session was ever captured only the hook's own word counts.
+8. Resume is provable (a harness with resume arguments, a verified session id,
    a working directory that exists). A plain shell terminal is never eligible.
-8. Pausing would free at least `min_gain_mib` (512) of anonymous memory.
-9. Runner side: nobody is looking at it or typing in it (5 min), it is not
+9. Pausing would free at least `min_gain_mib` (512) of anonymous memory.
+10. Runner side: nobody is looking at it or typing in it (5 min), it is not
    burning CPU, the foreground command in the pane is the harness itself
    (a shell or `tail -f` in the pane vetoes), exactly one pane, an empty prompt
    line. The daemon already skips a terminal with a viewer attached (`viewed`).
@@ -188,7 +194,8 @@ kb never infers oom from the absence of an exit record.
   menu, the Keep button in the 20 s warning, or `PUT /api/terms/{id}/keep` (and
   `DELETE` to unpin). Pins die with the row.
 - **Pause now** (row menu): a manual pause asks to confirm when the session looks
-  busy; it skips the idle checks but keeps the host-side guards.
+  busy, and when it is not saved; it skips the idle checks but keeps the host-side
+  guards.
 - **Remove** deletes the record of an ended row. Ended rows are also swept after
   `retention_days` (14).
 

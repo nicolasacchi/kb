@@ -13,7 +13,7 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
-use kb_core::sessions::live::LiveState;
+use kb_core::sessions::live::{LiveState, SaveState};
 use kb_core::terminal_pause::ledger::{Kind, Row};
 use kb_core::terminal_pause::policy::Params;
 use kb_core::terminal_pause::wire::{
@@ -36,6 +36,7 @@ const ERR_RESUME_UNAVAILABLE: &str = "urn:kb:errors:resume-unavailable";
 const ERR_RESUME_CWD_MISSING: &str = "urn:kb:errors:resume-cwd-missing";
 const ERR_PAUSE_LEDGER: &str = "urn:kb:errors:pause-ledger";
 const ERR_CONFIRM_WORKING: &str = "urn:kb:errors:confirm-working";
+const ERR_CONFIRM_UNSAVED: &str = "urn:kb:errors:confirm-unsaved";
 
 /// The most a pause body may be (it carries one flag).
 const MAX_BODY_BYTES: usize = 4 * 1024;
@@ -125,13 +126,16 @@ pub(crate) struct TermPauseReply {
     pub(crate) deadline_unix: i64,
 }
 
-// The pause request body: nothing but the operator's confirmation that a
-// working session may be stopped.
+// The pause request body: nothing but the operator's confirmations, that a
+// working session may be stopped and that one which is not saved may lose what
+// was said since.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PauseBody {
     #[serde(default)]
     confirm_working: bool,
+    #[serde(default)]
+    confirm_unsaved: bool,
 }
 
 // A resumed terminal's reply. `already_running` is the idempotent repeat;
@@ -184,6 +188,17 @@ pub async fn pause_term(
                 ERR_CONFIRM_WORKING,
                 "Confirm Working",
                 "the session is working; send confirm_working to pause it".to_string(),
+            );
+        }
+        let save = state.live_registry.save_of(&row.session_id);
+        let unsaved = matches!(save, Some(SaveState::Behind | SaveState::Missing));
+        if unsaved && !parsed.confirm_unsaved {
+            return conflict(
+                ERR_CONFIRM_UNSAVED,
+                "Confirm Unsaved",
+                "the session is not saved: what was said since is lost when it stops; send \
+                 confirm_unsaved to pause it"
+                    .to_string(),
             );
         }
     }
