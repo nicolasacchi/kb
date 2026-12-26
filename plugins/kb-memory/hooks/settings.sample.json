@@ -23,6 +23,13 @@
           { "type": "command", "command": "~/.claude/hooks/kb-distill-nudge.sh", "timeout": 10 }
         ]
       }
+    ],
+    "StopFailure": [
+      {
+        "hooks": [
+          { "type": "command", "command": "~/.claude/hooks/kb-capture.sh", "timeout": 30 }
+        ]
+      }
     ]
   }
 }
