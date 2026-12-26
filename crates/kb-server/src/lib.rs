@@ -27,6 +27,8 @@ pub mod scrub;
 pub mod slate_registry;
 pub mod state;
 pub mod terminal;
+#[cfg(test)]
+mod test_log;
 pub mod touches_cache;
 pub mod touches_scan;
 
