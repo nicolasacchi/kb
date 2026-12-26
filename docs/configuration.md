@@ -1202,11 +1202,18 @@ but not sent. Guide: [`ebooks.md`](ebooks.md).
 | `language` | string | none | Language (`it`, `en`) of a text whose language cannot be told. |
 | `folio_url` | string | none | Address of the Folio that receives the books, `http://` or `https://`. Redirects are not followed. |
 | `folio_token_file` | path | none | File whose first line is Folio's import token, made on its Users page. It is read at each send, so a new token needs no restart. The token is never shown or logged. |
+| `new_skip` | [string] | `[]` | What stays out of [a book of what is new](ebooks.md#choose-what-goes-in). An entry is a pattern for `<kb>/<path>`, `tag:<tag>` or `category:<category>`. It wins over `new_only`. |
+| `new_only` | [string] | `[]` | When it is not empty, only what one of its entries matches goes into such a book. The entries are written as in `new_skip`. |
+| `new_kindle_days` | integer | none | After so many days, 1 to 365, a book of what is new [leaves the Kindle by itself](ebooks.md#a-book-that-leaves-the-kindle-by-itself). Without the key it stays. |
 | `notes_for` | string | none | Whose Folio token this is: a user of `[identity]` (`operator` or one of `users`). What this person underlines and writes in a book comes back as their comments on the documents, every five minutes. Another name is an error, and the daemon does not start with it. Blank or absent: no notes come back. Without a Folio it does nothing, with a warning. |
 
 A send needs both `folio_url` and `folio_token_file`; `kb config validate`
 warns when only one is set. The `[kb.<name>.outbound]` rules apply to every
 book, also for a caller on the daemon's own machine.
+
+An entry of `new_skip` or `new_only` that is written wrong is an error, and no
+book of what is new is made while it is there. A pattern that starts with the
+name of a kb this file does not have is a warning.
 
 ```toml
 [ebook]
@@ -1214,6 +1221,8 @@ author = "Serena Bianchi"
 language = "it"
 folio_url = "https://folio.example.com"
 folio_token_file = "/etc/kb/folio-token"
+new_skip = ["books/**/drafts/**", "tag:draft", "category:notes"]
+new_kindle_days = 14
 ```
 
 ## `[webhooks]`

@@ -18,6 +18,11 @@ struct Stack {
 
 /// A daemon over one folder of two chapters, sending to `folio` if given.
 async fn boot(folio: Option<&Fake>) -> Stack {
+    boot_without(&[], folio).await
+}
+
+/// The same, with `[ebook] new_skip`.
+async fn boot_without(skip: &[&str], folio: Option<&Fake>) -> Stack {
     let tmp = tempfile::tempdir().unwrap();
     let source = tmp.path().join("corpus");
     std::fs::create_dir_all(source.join("faro")).unwrap();
@@ -46,6 +51,7 @@ async fn boot(folio: Option<&Fake>) -> Stack {
         EbookSection {
             folio_url: Some(folio.url.clone()),
             folio_token_file: Some(token_file),
+            new_skip: skip.iter().map(|entry| entry.to_string()).collect(),
             ..Default::default()
         }
     });
@@ -306,4 +312,44 @@ async fn nothing_new_has_an_exit_code_of_its_own() {
     assert_eq!((code, stdout.len()), (3, 0));
     assert_eq!(st.kb_ebook(&["--new", "ieri"]).0, 1, "a mistake is one");
     assert_eq!(folio.calls().len(), calls);
+}
+
+/// The timer shows only what the send prints.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_send_of_what_is_new_says_what_was_left_out() {
+    let taken = json!({
+        "status": "created",
+        "book": { "public_id": "abc", "title": "Novità", "url": PAGE },
+        "kindle": { "status": "queued", "device": "Kindle di Egon" },
+    });
+    let folio = fake(vec![("put /api/v1/library/", 201, taken.to_string())]).await;
+    let st = boot_without(&["libri/faro/**"], Some(&folio)).await;
+    common::poll_until("both chapters are left out", || async {
+        let (code, stdout, stderr) = st.kb_ebook(&["--new", "7d", "--kindle"]);
+        assert_eq!((code, stdout.len()), (3, 0), "{stderr}");
+        let both = "Left out by [ebook] new_skip: 2 documents (libri/faro/1.md, libri/faro/2.md)";
+        stderr.contains(both).then_some(())
+    })
+    .await;
+    assert!(folio.calls().is_empty());
+
+    let (code, stdout, stderr) = st.kb_ebook(&["--new", "7d", "--all"]);
+    assert_eq!(code, 0, "{stderr}");
+    let plan = String::from_utf8(stdout).unwrap();
+    assert!(plan.contains("La partenza"), "{plan}");
+    assert!(plan.contains("`kb ebook --new 7d --all -o"), "{plan}");
+
+    let page = st.tmp.path().join("corpus/porto.md");
+    std::fs::write(page, "# Il porto\n\nLe barche erano tornate.\n").unwrap();
+    let printed = common::poll_until("the harbour is new", || async {
+        let args = ["--new", "7d", "--kindle", "--kindle-days", "3"];
+        let (code, stdout, _) = st.kb_ebook(&args);
+        (code == 0).then(|| String::from_utf8(stdout).unwrap())
+    })
+    .await;
+    assert!(printed.contains("new_skip: 2 documents"), "{printed}");
+    assert!(printed.contains("stays on the Kindle"), "{printed}");
+    let calls = folio.calls();
+    let line = calls[0].0.lines().next().unwrap();
+    assert!(line.contains("kindle=1&keep_days=3"), "{line}");
 }

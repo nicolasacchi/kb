@@ -16,6 +16,7 @@ kb ebook novel/ --kb books --kindle                      # and on to the Kindle
 kb ebook novel/ --kb books --kindle --keep               # and again when the text changes
 kb ebook --list "To read" --kindle                       # a reading list
 kb ebook --new 7d --kindle                               # what is new in the last seven days
+kb ebook --new 7d --kindle --kindle-days 14              # and off the Kindle again after two weeks
 kb ebook --sent                                          # the books that were sent
 ```
 
@@ -150,6 +151,40 @@ The days are whole, by the clock of the daemon's machine. The same days asked fo
 again are the same book, which replaces the earlier one. When nothing is new
 there is no book, nothing is sent, and the exit code is 3.
 
+### Choose what goes in
+
+Two lists in [`kb.toml`](configuration.md#ebook) say what such a book is made of:
+
+```toml
+[ebook]
+new_skip = ["books/**/drafts/**", "tag:draft", "category:notes"]
+new_only = ["books/**", "work/reports/*"]
+```
+
+A document goes in when an entry of `new_only` matches it, or when that list is
+empty, and no entry of `new_skip` does. An entry is one of these:
+
+* A pattern for the name of the kb and the path of the document, such as
+  `books/novel/drafts/*`. The signs are those of an [`ebook.toml`](#ebooktoml);
+  all of a folder is `books/drafts/**`.
+* `tag:draft`: the documents with this tag. A document that names no tags has
+  those of its two nearest folders, in small letters with `-` between the words.
+* `category:notes`: the documents with this `kb-category`.
+
+A document with the tag `no-book` never goes in, with or without these lists.
+
+What was left out is counted and named in the notes of the plan and in what the
+send prints. When nothing is left there is no book: the exit code is 3, and the
+message says how many documents were left out. The lists change what is in the
+book, not which book it is: after a change of them the same days replace the
+earlier copy.
+
+`kb ebook --new 7d --all` leaves the two lists aside this once. A book that is
+[kept up to date](#a-book-that-keeps-itself-up-to-date) and was sent with `--all`
+stays without them.
+
+### Every week
+
 kb never makes such a book on its own. To have one every week, let a timer of
 the system run the command. With systemd, in `~/.config/systemd/user/`:
 
@@ -214,6 +249,20 @@ place on its website and for the notes. The Kindle does the same when its sync
 program is told to (`KEEP_PLACES`, see Folio's documentation). Otherwise it opens
 the book at the place it had, a little off when text was added or removed before
 it.
+
+### A book that leaves the Kindle by itself
+
+`--kindle-days 14` with `--kindle`, for any book: 14 days after it arrived, the
+book leaves the Kindle and stays in Folio. For the books of what is new
+`new_kindle_days = 14` under `[ebook]` does the same without the flag; a flag
+wins over it. The number is 1 to 365.
+
+Folio takes no book away in which somebody underlined or wrote something: that
+one stays for good. While somebody is in the middle of it, Folio waits. Sent to
+the Kindle again without a number of days, a book stays.
+
+An older Folio does not know the days. The book is sent all the same, and the
+answer says that it stays on the Kindle.
 
 ## A book that keeps itself up to date
 

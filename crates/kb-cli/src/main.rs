@@ -9298,10 +9298,22 @@ mod tests {
         for enough in [
             &["--list", "Da leggere", "--folio"][..],
             &["--new", "7d", "--kb", "a,b", "--kindle"],
+            &["--new", "7d", "--all", "--kindle", "--kindle-days", "14"],
+            &["faro", "--kindle", "--kindle-days", "365"],
             &["--sent", "--json"],
         ] {
             let args = ["kb", "ebook"].iter().chain(enough);
             assert!(Cli::try_parse_from(args).is_ok(), "{enough:?}");
+        }
+        for wrong in [
+            &["faro", "--all"][..],
+            &["--list", "Da leggere", "--all"],
+            &["faro", "--folio", "--kindle-days", "14"],
+            &["faro", "--kindle", "--kindle-days", "0"],
+            &["faro", "--kindle", "--kindle-days", "366"],
+        ] {
+            let args = ["kb", "ebook"].iter().chain(wrong);
+            assert!(Cli::try_parse_from(args).is_err(), "{wrong:?}");
         }
     }
 

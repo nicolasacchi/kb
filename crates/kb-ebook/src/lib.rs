@@ -28,6 +28,8 @@ mod package;
 mod pictures;
 mod text;
 
+pub use manifest::Glob;
+
 use cover::Cover;
 use kb_core::reader_html::redact_text;
 use kb_core::scrub::OutboundCache;
