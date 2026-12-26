@@ -111,7 +111,7 @@ function usePauseNotifications(admitted: boolean, settled: boolean, terms: reado
       toast.info(memNoteText(n, name), {
         label: pauseCopy.notifyAction.pauseIt,
         onClick: () => {
-          void pauseTerm(n.id, false)
+          void pauseTerm(n.id, {})
             .then(() => qc.invalidateQueries({ queryKey: ["terms"] }))
             .then(() => qc.invalidateQueries({ queryKey: TERM_MEMORY_KEY }))
             .catch((e: unknown) => toast.err(`could not pause: ${e instanceof Error ? e.message : String(e)}`));

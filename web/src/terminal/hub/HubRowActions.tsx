@@ -85,7 +85,7 @@ export function HubRowActions({
   const doResume = (): Promise<void> => resumeAndReport(pauseCtl, term.id);
   const doKeep = (): Promise<void> => pauseCtl.keep(term.id, !kept);
   const doPause = (): Promise<void> =>
-    pauseCtl.pause(term, { state: row.live?.state ?? null, blocked: row.live?.blocked === true });
+    pauseCtl.pause(term, row.live ?? undefined);
   const openConversation = (): void => void navigate(`/sessions/${encodeURIComponent(convSid ?? "")}`);
   const showConversation = kind !== null && kind !== "ended" && convSid !== null;
   // A resumable row restarts through Resume, not through the old Restart.

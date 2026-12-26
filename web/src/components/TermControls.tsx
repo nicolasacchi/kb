@@ -34,6 +34,8 @@ export type EndTarget = {
   /// BPH-S3: the row is paused to free memory (or stopped by the out-of-memory killer) and is still
   /// resumable: Remove says that the conversation stays in Sessions.
   paused?: boolean;
+  /// What ending a live one loses, when its session is not saved (`unsavedLoss`).
+  loss?: string | null;
 };
 
 /** What a terminal that does not answer is, in one sentence, wherever its removal is confirmed. */
@@ -67,7 +69,7 @@ export function endConfirm(t: EndTarget): ConfirmOptions {
   }
   return {
     title: "End terminal",
-    body: `Ends ${t.name ? `“${t.name}” (${what})` : `the ${what}`}: its process stops and the terminal cannot be reopened. Close only disconnects.`,
+    body: `Ends ${t.name ? `“${t.name}” (${what})` : `the ${what}`}: its process stops and the terminal cannot be reopened. Close only disconnects.${t.loss ? ` ${t.loss}` : ""}`,
     confirmLabel: "End terminal",
   };
 }

@@ -498,6 +498,8 @@ pub struct Facts {
     pub since_resume_secs: Option<i64>,
     /// Seconds since the runner refused a policy pause of it, if it did.
     pub since_refusal_secs: Option<i64>,
+    /// A capture is proved to hold the last turn: the resume brings all of it.
+    pub saved: bool,
     /// The harness has resume args, the sid is verified and the cwd is known.
     pub resume_ok: bool,
     pub anon_bytes: u64,
@@ -559,6 +561,10 @@ pub fn evaluate(f: &Facts, p: &Params, idle_floor_secs: i64, swap_armed: bool) -
     }
     if f.silent_secs < idle_floor_secs {
         return Verdict::Vetoed(V::RecentlyActive);
+    }
+    // It is started again from its file: what is not in there would be gone.
+    if !f.saved {
+        return Verdict::Vetoed(V::NotSaved);
     }
     if f.age_secs < MIN_TERM_AGE_SECS {
         return Verdict::Vetoed(V::TooNew);
@@ -746,6 +752,7 @@ mod tests {
             age_secs: 7200,
             since_resume_secs: None,
             since_refusal_secs: None,
+            saved: true,
             resume_ok: true,
             anon_bytes: 4 * GIB,
             swap_bytes: 0,
@@ -1104,6 +1111,10 @@ mod tests {
         let mut f = facts("a");
         f.silent_secs = 1799;
         assert_eq!(veto_of(&f), Some(V::RecentlyActive));
+
+        let mut f = facts("a");
+        f.saved = false;
+        assert_eq!(veto_of(&f), Some(V::NotSaved));
 
         let mut f = facts("a");
         f.age_secs = MIN_TERM_AGE_SECS - 1;

@@ -715,7 +715,8 @@ named as what it is ("Stopped by the out-of-memory killer").
 - **Hub.** Groups: Paused to free memory (open while any row is under 24 h old, with Resume all only while
   memory is calm), Stopped by the out-of-memory killer, Ended. A row in its warn window (`pausing.phase` `planned`) reads "Pausing in N s
   to free memory" with Keep; once the stop is under way (`pausing`) it reads "Pausing to free memory"; Keep running is also in the row menu, next to Pause to free memory (asks first when the
-  session is working or blocked, and again when the daemon answers 409 `confirm-working`; a 409 `runner-too-old` says to
+  session is working or blocked, and again when the daemon answers 409 `confirm-working`; when the session is not saved it says what is lost, also after a
+  409 `confirm-unsaved`; a 409 `runner-too-old` says to
   update the terminal runner). The pressure strip shows memory use and what would pause next; in Show
   only mode it says nothing is paused.
 - **Ended card.** `/terminals/<id>` shows the card instead of a dead pane: what it was doing, why it stopped,

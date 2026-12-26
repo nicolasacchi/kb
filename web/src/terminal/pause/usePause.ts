@@ -8,11 +8,13 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { queryOptions, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
 import type { TermMemoryView } from "../../api/generated/TermMemoryView";
-import { fetchTermMemory, isConfirmWorking, isRunnerTooOld, pauseTerm, ResumeError, resumeTerm, setKeepRunning } from "../../api/pause";
+import { fetchTermMemory, isConfirmUnsaved, isConfirmWorking, isRunnerTooOld, pauseTerm, ResumeError, resumeTerm, setKeepRunning } from "../../api/pause";
 import { TermsApiError, type TermRow } from "../../api/terms";
 import { useConfirmOptional } from "../../components/ConfirmProvider";
 import { toast } from "../../lib/toast";
+import { unsavedLoss } from "../../lib/unsaved";
 import { pauseCopy } from "./pauseCopy";
 import { pauseNeedsConfirm } from "./pauseModel";
 
@@ -83,12 +85,19 @@ export interface ResumeAllState {
   total: number;
 }
 
+/** What is known of the session in the terminal, of its live-status row. */
+export interface PauseLive {
+  state?: string | null;
+  blocked?: boolean;
+  status?: LiveStatusRow["status"];
+}
+
 export interface PauseActions {
   /** Ids with a resume or a pause in flight from this hook. */
   busy: ReadonlySet<string>;
   resume: (id: string) => Promise<ResumeResult | null>;
-  /** Manual pause; asks first when the session is working or blocked. */
-  pause: (term: TermRow, live?: { state?: string | null; blocked?: boolean }) => Promise<void>;
+  /** Manual pause; asks first when the session is working or blocked, and when it is not saved. */
+  pause: (term: TermRow, live?: PauseLive) => Promise<void>;
   keep: (id: string, on: boolean) => Promise<void>;
   resumeAll: (ids: readonly string[], isCalm: () => boolean) => Promise<void>;
   all: ResumeAllState;
@@ -140,29 +149,36 @@ export function usePauseActions(opts: { gapMs?: number } = {}): PauseActions {
   );
 
   const pause = useCallback(
-    async (term: TermRow, live?: { state?: string | null; blocked?: boolean }): Promise<void> => {
-      const askFirst = async (): Promise<boolean> => {
+    async (term: TermRow, live?: PauseLive): Promise<void> => {
+      const loss = unsavedLoss(live?.status?.save);
+      const confirmed = { working: false, unsaved: false };
+      const ask = async (what: keyof typeof confirmed): Promise<boolean> => {
         if (confirm === null) return false;
-        return confirm({
-          title: pauseCopy.pauseConfirmTitle,
-          body: pauseCopy.pauseConfirmBody,
-          confirmLabel: pauseCopy.pauseConfirmLabel,
+        const working = what === "working";
+        confirmed[what] = await confirm({
+          title: working ? pauseCopy.pauseConfirmTitle : pauseCopy.unsavedConfirmTitle,
+          body: working ? pauseCopy.pauseConfirmBody : (loss ?? pauseCopy.unsavedConfirmBody),
+          confirmLabel: working ? pauseCopy.pauseConfirmLabel : pauseCopy.unsavedConfirmLabel,
           danger: true,
         });
+        return confirmed[what];
       };
-      // What this browser knows says the session is busy: ask first. The daemon has the final word: a working
-      // session without `confirm_working` answers 409 `confirm-working` (nothing planned), and the same ask follows.
-      let confirmed = pauseNeedsConfirm(term, live?.state ?? null, live?.blocked === true);
-      if (confirmed && !(await askFirst())) return;
+      // What this browser knows says the session is busy, or not saved: ask first. The daemon has the final word: it
+      // answers 409 `confirm-working` or `confirm-unsaved` (nothing planned) to what was not confirmed, and the same
+      // ask follows, once for each.
+      if (pauseNeedsConfirm(term, live?.state ?? null, live?.blocked === true) && !(await ask("working"))) return;
+      if (loss !== null && !(await ask("unsaved"))) return;
       mark(term.id, true);
       try {
-        try {
-          await pauseTerm(term.id, confirmed);
-        } catch (e) {
-          if (confirmed || !isConfirmWorking(e)) throw e;
-          confirmed = true;
-          if (!(await askFirst())) return;
-          await pauseTerm(term.id, true);
+        for (;;) {
+          try {
+            await pauseTerm(term.id, confirmed);
+            break;
+          } catch (e) {
+            const what = isConfirmWorking(e) ? "working" : isConfirmUnsaved(e) ? "unsaved" : null;
+            if (what === null || confirmed[what]) throw e;
+            if (!(await ask(what))) return;
+          }
         }
         void qc.invalidateQueries({ queryKey: ["terms"] });
         void qc.invalidateQueries({ queryKey: TERM_MEMORY_KEY });

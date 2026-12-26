@@ -3,9 +3,13 @@
 // knows nothing of the other one.
 
 import { Suspense, lazy, useEffect, useMemo, useRef, useState, type ReactElement } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { StateCard } from "@kb/ui/StateCard";
+import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
+import { LIVE_SESSIONS_KEY } from "../../hooks/useLiveSessions";
 import { usePhonePanel } from "../../hooks/useIsMobile";
 import { useEndTerm } from "../../components/TermControls";
+import { unsavedLoss } from "../../lib/unsaved";
 import type { TermRow } from "../../api/terms";
 import { BindingChip } from "../BindingChip";
 import { CommandsButton } from "../commands/palette/CommandsButton";
@@ -130,6 +134,10 @@ export function TermPane({
   // DK-TERM-A: End is a row of the panel's own menu (the phone's is the More sheet's last row): it asks this
   // host through `onRequestEnd`, which keeps the one confirm and the one kill (#30).
   const endCtl = useEndTerm(onEnded);
+  const qc = useQueryClient();
+  // Read when it is pressed: the pane does not follow the live rows for it.
+  const lossNow = (): string | null =>
+    unsavedLoss(qc.getQueryData<LiveStatusRow[]>(LIVE_SESSIONS_KEY)?.find((r) => r.term === termId)?.status?.save);
   const named = useTermTitle(termId);
   const name = named !== null && named.source !== "fallback" ? named.title : undefined;
   const ended = row?.pane_dead === true;
@@ -164,7 +172,7 @@ export function TermPane({
     switcher: <TermSwitcher currentId={termId} iconOnly sheet />,
     binding: chip ?? undefined,
     onRequestEnd: endCtl.available
-      ? () => void endCtl.end({ termId, name, harness, cwd: row?.cwd, stale: row?.stale === true, ended })
+      ? () => void endCtl.end({ termId, name, harness, cwd: row?.cwd, stale: row?.stale === true, ended, loss: lossNow() })
       : undefined,
     endRemove: ended || row?.stale === true,
     endPending: endCtl.pending,

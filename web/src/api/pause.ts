@@ -39,19 +39,24 @@ export async function fetchTermMemory(signal?: AbortSignal): Promise<TermMemoryV
 
 /** The problem type of a pause refused because the session is working and the request did not confirm. */
 export const CONFIRM_WORKING_TYPE = "urn:kb:errors:confirm-working";
+/** The problem type of a pause refused because the session is not saved and the request did not confirm. */
+export const CONFIRM_UNSAVED_TYPE = "urn:kb:errors:confirm-unsaved";
 /** The problem type of a pause or resume the terminal runner is too old to carry out. */
 export const RUNNER_TOO_OLD_TYPE = "urn:kb:errors:runner-too-old";
 
 /**
- * `POST /api/terms/{id}/pause` (a manual pause): 202 `{id, phase, deadline_unix}`. `confirmWorking` is sent only
- * after the operator confirmed; a working session without it answers 409 `confirm-working` (a `TermsApiError`
- * of that type), nothing planned.
+ * `POST /api/terms/{id}/pause` (a manual pause): 202 `{id, phase, deadline_unix}`. `confirmed` is what the operator
+ * confirmed; a working session without `working` answers 409 `confirm-working`, one that is not saved without
+ * `unsaved` 409 `confirm-unsaved` (`TermsApiError`s of those types), nothing planned.
  */
-export async function pauseTerm(termId: string, confirmWorking: boolean, signal?: AbortSignal): Promise<"planned" | "pausing"> {
+export async function pauseTerm(termId: string, confirmed: { working?: boolean; unsaved?: boolean }, signal?: AbortSignal): Promise<"planned" | "pausing"> {
   const res = await fetch(`${currentDaemonBase()}/api/terms/${encodeURIComponent(termId)}/pause`, {
     method: "POST",
     headers: { ...JSON_HEADERS, "Content-Type": "application/json" },
-    body: JSON.stringify(confirmWorking ? { confirm_working: true } : {}),
+    body: JSON.stringify({
+      ...(confirmed.working === true ? { confirm_working: true } : {}),
+      ...(confirmed.unsaved === true ? { confirm_unsaved: true } : {}),
+    }),
     signal,
   });
   if (!res.ok) throw await termsError(res);
@@ -92,6 +97,7 @@ export class ResumeError extends Error {
 
 /** True for the 409 a pause answers when the session is working and the request did not confirm. */
 export const isConfirmWorking = (e: unknown): boolean => e instanceof TermsApiError && e.type === CONFIRM_WORKING_TYPE;
+export const isConfirmUnsaved = (e: unknown): boolean => e instanceof TermsApiError && e.type === CONFIRM_UNSAVED_TYPE;
 /** True for the 409 that says the terminal runner predates the operation. */
 export const isRunnerTooOld = (e: unknown): boolean => e instanceof TermsApiError && e.type === RUNNER_TOO_OLD_TYPE;
 

@@ -3591,10 +3591,13 @@ POST   /api/terms/{id}/pause                Pause the terminal now (BPH-S2, oper
                                             "pausing", deadline_unix}`; the result
                                             arrives as a `term.pause` event
                                             (`phase` `paused` or `pause_failed`).
-                                            Body `{confirm_working?: bool}`; a
-                                            terminal that reports background work
-                                            answers 409 `confirm-working` until
-                                            the caller repeats with `true`.
+                                            Body `{confirm_working?: bool,
+                                            confirm_unsaved?: bool}`; a session
+                                            that works or is blocked answers 409
+                                            `confirm-working`, and one that is not
+                                            saved 409 `confirm-unsaved` (what was
+                                            said since is lost), until the caller
+                                            repeats with `true`.
                                             After a reload `GET /api/terms` still
                                             carries `ended`, `pausing`, `memory`,
                                             `keep_running` and a `resume` object

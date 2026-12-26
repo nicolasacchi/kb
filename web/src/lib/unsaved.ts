@@ -19,6 +19,13 @@ export function clockText(unixSecs: number, nowMs: number): string {
     : d.toLocaleString(undefined, { month: "short", day: "numeric", ...time });
 }
 
+/** What stopping the agent costs then: Resume starts it again from its own file. Null while it costs nothing. */
+export function unsavedLoss(save: SaveNote | null | undefined, nowMs: number = Date.now()): string | null {
+  const note = unsavedNote(save, nowMs);
+  if (note === null) return null;
+  return `${note.text} What was said since then does not come back with Resume. Have it write what matters to a file first.`;
+}
+
 /** Null while the session is saved, or nothing is known. `missing` is what the daemon found by itself: the agent may be
  *  too old to say more. */
 export function unsavedNote(save: SaveNote | null | undefined, nowMs: number = Date.now()): UnsavedNote | null {

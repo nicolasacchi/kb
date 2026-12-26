@@ -71,6 +71,7 @@ describe("section 9.1 hub copy", () => {
       draft_queued: "has a draft queued",
       viewed: "open in a window",
       recently_active: "recently active",
+      not_saved: "last turn not proved saved",
       too_new: "just started",
       recently_resumed: "just resumed",
       recently_refused: "could not be paused just now",

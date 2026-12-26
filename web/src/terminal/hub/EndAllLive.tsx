@@ -3,6 +3,7 @@ import { Icon } from "@kb/ui/icons";
 import { killTerm } from "../../api/terms";
 import { useConfirm } from "../../components/ConfirmProvider";
 import { toast } from "../../lib/toast";
+import { unsavedNote } from "../../lib/unsaved";
 import { isEndedRow } from "./hubActions";
 import type { HubRow } from "./termHub";
 import "./endAllLive.css";
@@ -62,9 +63,12 @@ export function EndAllLive({
     setRunning(true);
     try {
       const noun = `terminal${n === 1 ? "" : "s"}`;
+      const lost = rows.filter((r) => targets.includes(r.term.id) && unsavedNote(r.live?.status?.save) !== null);
+      const unsaved =
+        lost.length === 0 ? "" : ` Not saved, so what was said last is lost: ${lost.map((r) => r.title).join(", ")}.`;
       const ok = await confirm({
         title: `End ${n} ${noun}`,
-        body: `Type ${END_ALL_TOKEN} to confirm. This stops ${n} running ${noun} in this view; the processes cannot be reopened. Terminals hidden by the filter are not touched.`,
+        body: `Type ${END_ALL_TOKEN} to confirm. This stops ${n} running ${noun} in this view; the processes cannot be reopened. Terminals hidden by the filter are not touched.${unsaved}`,
         confirmLabel: `End ${n} ${noun}`,
         danger: true,
         expectedToken: END_ALL_TOKEN,

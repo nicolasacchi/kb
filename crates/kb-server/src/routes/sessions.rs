@@ -10230,6 +10230,7 @@ pub async fn beat(State(state): State<Arc<KbHandles>>, Json(body): Json<BeatBody
     }
     let unsaved = &state.terminals.unsaved;
     match body.event.as_str() {
+        "prompt" => unsaved.turn_began(&outcome.row.session_id, &outcome.row.harness, at_unix),
         "turn_end" => unsaved.turn_ended(&outcome.row.session_id, &outcome.row.harness, at_unix),
         "end" => unsaved.forget(&outcome.row.session_id),
         _ => {}

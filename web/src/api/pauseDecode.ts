@@ -48,6 +48,7 @@ const VETOES: readonly TermPauseVeto[] = [
   "draft_queued",
   "viewed",
   "recently_active",
+  "not_saved",
   "too_new",
   "recently_resumed",
   "recently_refused",

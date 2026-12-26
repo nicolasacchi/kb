@@ -201,6 +201,7 @@ describe("End terminal", () => {
     expect(String(unanswering.body).startsWith(NOT_ANSWERING_END)).toBe(true);
     expect(String(unanswering.body)).not.toMatch(/no process|has ended/i);
     expect(String(endConfirm(target()).body)).toContain("its process stops");
+    expect(String(endConfirm(target({ loss: "The rest is lost." })).body)).toMatch(/Close only disconnects\. The rest is lost\.$/);
   });
 
   it("the confirm names the terminal when it has a name: two of one harness in one folder read differently", () => {

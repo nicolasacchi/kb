@@ -1519,6 +1519,9 @@ since ...**, and so do the terminal's title bar and the session's page.
 - **What to do.** While the agent runs it still has everything. Have it write what must
   stay to a file, then end it and go on from there. Where kb kept a copy the note says
   so, and `kb sessions recover <id> --saved-copy` gives it back.
+- **Nothing stops it by itself.** The automatic pause takes only a session whose last
+  turn is proved saved. **Pause**, **End** and **End all live** say what would be lost
+  before they do it.
 - After a restart of the daemon a session is judged again after its next turns.
 
 ### One page per terminal
