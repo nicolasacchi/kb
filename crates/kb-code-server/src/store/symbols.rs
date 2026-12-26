@@ -129,17 +129,13 @@ impl Store {
 
     /// V77-P3 (Task 0) — every LIVE `derived_status` row (i.e. keyed by one
     /// of TODAY's registered salts, in EITHER family) as
-    /// `(blob_hash, family, salt)`. ONE query, bounded by the number of
-    /// registered languages (`lang::ALL_LANGS.len() * 2` VALUES rows), not
-    /// by corpus size — the boot walk's preload for
+    /// `(blob_hash, family, salt)`. ONE query that reads the whole table — the
+    /// boot walk's preload for
     /// `ingest::DerivedPreload` (see that struct's doc for why the boot
     /// walk wants this instead of one `is_derived_pair` round trip per
     /// unchanged file). Not repo-scoped: `derived_status` is
     /// content-addressed and shared across every configured repo (ADR-2),
-    /// so there is no `repo_id` to filter by — the same tradeoff
-    /// `sweep_stale_salt_page` already accepts for this table, just
-    /// without that fn's paging (this query is bounded by SALT count, not
-    /// row count, so it stays cheap regardless of corpus size).
+    /// so there is no `repo_id` to filter by.
     pub fn derived_status_for_current_salts(&self) -> Result<Vec<(String, String, String)>> {
         let symbol_salts = crate::lang::current_salts(crate::lang::SaltFamily::Symbol);
         let highlight_salts = crate::lang::current_salts(crate::lang::SaltFamily::Highlight);
@@ -162,16 +158,17 @@ impl Store {
              WHERE (family = '{symbol_family}' AND salt IN (SELECT salt FROM cur_symbol)) \
                 OR (family = '{highlight_family}' AND salt IN (SELECT salt FROM cur_highlight))"
         );
-        let conn = self.lock();
-        let mut stmt = conn.prepare(&sql)?;
         let mut bind: Vec<&str> = symbol_salts;
         bind.extend(highlight_salts.iter().copied());
-        let rows = stmt
-            .query_map(rusqlite::params_from_iter(bind.iter()), |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-            })?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        Ok(rows)
+        self.aside(|conn| {
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt
+                .query_map(rusqlite::params_from_iter(bind.iter()), |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
     }
 
     /// The recorded row count for a derivation, or `None` when there is no
@@ -336,13 +333,15 @@ impl Store {
     /// `derived_status`, in the transaction that writes the rows, so this
     /// adds up one row per file and not one per symbol.
     pub fn symbol_count_for_repo(&self, repo_id: i64) -> Result<u64> {
-        let n: i64 = self.lock().query_row(
-            "SELECT COALESCE(SUM(rows), 0) FROM derived_status
-             WHERE family = ?2 AND blob_hash IN (SELECT blob_hash FROM files WHERE repo_id = ?1)",
-            params![repo_id, crate::lang::SaltFamily::Symbol.as_str()],
-            |r| r.get(0),
-        )?;
-        Ok(n as u64)
+        self.aside(|conn| {
+            let n: i64 = conn.query_row(
+                "SELECT COALESCE(SUM(rows), 0) FROM derived_status WHERE family = ?2
+                 AND blob_hash IN (SELECT blob_hash FROM files WHERE repo_id = ?1)",
+                params![repo_id, crate::lang::SaltFamily::Symbol.as_str()],
+                |r| r.get(0),
+            )?;
+            Ok(n as u64)
+        })
     }
 
     /// Every symbol reachable from `repo_id`'s current `files` rows, paired
@@ -370,12 +369,15 @@ impl Store {
     /// the name wants [`Self::symbols_for_repo_under`] or
     /// [`Self::symbols_named_in_repo`].
     pub fn symbols_for_repo(&self, repo_id: i64) -> Result<Vec<(String, Symbol)>> {
-        self.symbols_where(
-            "FROM files f JOIN symbols s ON s.blob_hash = f.blob_hash
-             WHERE f.repo_id = ?",
-            "f.path, s.ordinal",
-            &[&repo_id],
-        )
+        self.aside(|conn| {
+            symbols_where(
+                conn,
+                "FROM files f JOIN symbols s ON s.blob_hash = f.blob_hash
+                 WHERE f.repo_id = ?",
+                "f.path, s.ordinal",
+                &[&repo_id],
+            )
+        })
     }
 
     /// [`Self::symbols_for_repo`] of the files `paths`, one file after the
@@ -387,7 +389,8 @@ impl Store {
     ) -> Result<Vec<(String, Symbol)>> {
         let mut rows = Vec::new();
         for path in paths {
-            rows.extend(self.symbols_where(
+            rows.extend(symbols_where(
+                &self.lock(),
                 "FROM files f JOIN symbols s ON s.blob_hash = f.blob_hash
                  WHERE f.repo_id = ? AND f.path = ?",
                 "s.ordinal",
@@ -405,7 +408,8 @@ impl Store {
         path: &str,
     ) -> Result<Vec<(String, Symbol)>> {
         // `0` is the character after `/`.
-        self.symbols_where(
+        symbols_where(
+            &self.lock(),
             "FROM files f JOIN symbols s ON s.blob_hash = f.blob_hash
              WHERE f.repo_id = ? AND (f.path = ? OR (f.path > ? AND f.path < ?))",
             "f.path, s.ordinal",
@@ -435,7 +439,8 @@ impl Store {
         let named = names.iter().map(|_| "?").collect::<Vec<_>>().join(",");
         let mut params: Vec<&dyn rusqlite::ToSql> = names.iter().map(|n| n as _).collect();
         params.push(&repo_id);
-        self.symbols_where(
+        symbols_where(
+            &self.lock(),
             &format!(
                 "FROM symbols s INDEXED BY idx_symbols_name
                  CROSS JOIN files f ON f.blob_hash = s.blob_hash
@@ -444,44 +449,6 @@ impl Store {
             "f.path, s.line_start, s.ordinal",
             &params,
         )
-    }
-
-    /// The symbols `from_where` selects as `s`, each with its path from `f`,
-    /// under the current-salt rule.
-    fn symbols_where(
-        &self,
-        from_where: &str,
-        order: &str,
-        params: &[&dyn rusqlite::ToSql],
-    ) -> Result<Vec<(String, Symbol)>> {
-        let conn = self.lock();
-        let (cte, salts) = current_salt_cte(crate::lang::SaltFamily::Symbol);
-        let sql = format!(
-            "{cte}
-             SELECT f.path, s.ordinal, s.name, s.kind, s.line_start, s.line_end,
-                    s.col_start, s.col_end, s.container, s.signature, s.doc,
-                    s.param_min, s.param_max
-             {from_where}
-               AND (
-                     s.salt IN (SELECT salt FROM cur)
-                     OR NOT EXISTS (
-                           SELECT 1 FROM symbols s2
-                           WHERE s2.blob_hash = s.blob_hash AND s2.salt IN (SELECT salt FROM cur)
-                         )
-                   )
-             ORDER BY {order}"
-        );
-        let mut stmt = conn.prepare_cached(&sql)?;
-        let bind = salts
-            .iter()
-            .map(|s| s as &dyn rusqlite::ToSql)
-            .chain(params.iter().copied());
-        let rows = stmt
-            .query_map(rusqlite::params_from_iter(bind), |r| {
-                Ok((r.get::<_, String>(0)?, symbol_from_row(r, 1)?))
-            })?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        Ok(rows)
     }
 
     /// What a symbol browser lists for `repo_id`: the types, and the
@@ -1866,6 +1833,43 @@ fn symbol_from_row(r: &rusqlite::Row<'_>, offset: usize) -> rusqlite::Result<Sym
         param_min: param_min.map(|n| n as u32),
         param_max: param_max.map(|n| n as u32),
     })
+}
+
+/// The symbols `from_where` selects as `s`, each with its path from `f`,
+/// under the current-salt rule.
+fn symbols_where(
+    conn: &Connection,
+    from_where: &str,
+    order: &str,
+    params: &[&dyn rusqlite::ToSql],
+) -> Result<Vec<(String, Symbol)>> {
+    let (cte, salts) = current_salt_cte(crate::lang::SaltFamily::Symbol);
+    let sql = format!(
+        "{cte}
+         SELECT f.path, s.ordinal, s.name, s.kind, s.line_start, s.line_end,
+                s.col_start, s.col_end, s.container, s.signature, s.doc,
+                s.param_min, s.param_max
+         {from_where}
+           AND (
+                 s.salt IN (SELECT salt FROM cur)
+                 OR NOT EXISTS (
+                       SELECT 1 FROM symbols s2
+                       WHERE s2.blob_hash = s.blob_hash AND s2.salt IN (SELECT salt FROM cur)
+                     )
+               )
+         ORDER BY {order}"
+    );
+    let mut stmt = conn.prepare_cached(&sql)?;
+    let bind = salts
+        .iter()
+        .map(|s| s as &dyn rusqlite::ToSql)
+        .chain(params.iter().copied());
+    let rows = stmt
+        .query_map(rusqlite::params_from_iter(bind), |r| {
+            Ok((r.get::<_, String>(0)?, symbol_from_row(r, 1)?))
+        })?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    Ok(rows)
 }
 
 fn occurrence_row_from(r: &rusqlite::Row<'_>) -> rusqlite::Result<crate::occurrences::Occurrence> {
