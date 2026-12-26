@@ -445,15 +445,14 @@ pub(crate) fn spawn_task(state: Arc<KbHandles>) -> tokio::task::JoinHandle<()> {
         let hears_until = now_unix() + HEAR_FIRST_SECS;
         loop {
             let nap = book.nap(now_unix());
-            tokio::select! {
+            let changed = tokio::select! {
                 _ = shutdown.wait_for(|&down| down) => break,
-                _ = book.changed.notified() => {
-                    save(&state).await;
-                    continue;
-                }
-                _ = tokio::time::sleep(nap.unwrap_or_default()), if nap.is_some() => {}
-            }
-            if now_unix() >= hears_until {
+                _ = book.changed.notified() => true,
+                _ = tokio::time::sleep(nap.unwrap_or_default()), if nap.is_some() => false,
+            };
+            if changed {
+                save(&state).await;
+            } else if now_unix() >= hears_until {
                 pass(&state).await;
             }
         }
