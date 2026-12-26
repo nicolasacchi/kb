@@ -796,6 +796,15 @@ fn scope_globs(
     defaults.iter().map(|s| (*s).to_string()).collect()
 }
 
+/// The globs of what the repo did not write itself, vendored or generated:
+/// the operator's and the usual ones.
+pub(crate) fn foreign_globs(scopes: &crate::config::ScopesSection) -> Vec<String> {
+    let named = ["vendor", "generated"].into_iter();
+    let named = named.filter_map(|name| scopes.get(name)).flatten().cloned();
+    let usual = DEFAULT_VENDOR_GLOBS.iter().chain(DEFAULT_GENERATED_GLOBS);
+    named.chain(usual.map(|glob| glob.to_string())).collect()
+}
+
 /// Per-file derivations shared by every row in that file.
 struct FileFacts {
     blob_sha: Option<String>,
