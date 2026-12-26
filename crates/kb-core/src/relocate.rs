@@ -35,6 +35,7 @@ use crate::review::{self, ReviewFile};
 use crate::storage::actor::DocMove;
 use crate::storage::StorageHandle;
 use crate::types::KbName;
+use crate::watcher::is_skipped;
 use crate::{Error, Result};
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
@@ -75,6 +76,17 @@ pub struct FolderRelocateItem {
     pub outcome: RelocateOutcome,
 }
 
+/// What [`relocate_folder`] did with everything under the folder.
+#[derive(Debug, Clone, Default)]
+pub struct FolderRelocate {
+    pub items: Vec<FolderRelocateItem>,
+    /// Files without a document (images, data, not indexed yet) that moved
+    /// along, as `(old, new)` source-relative paths.
+    pub files_moved: Vec<(String, String)>,
+    /// Files that are still in the old folder, with the reason.
+    pub left_behind: Vec<(String, String)>,
+}
+
 /// Context the daemon (or tests) pass into relocate ops.
 pub struct RelocateCtx {
     pub storage: StorageHandle,
@@ -95,6 +107,9 @@ pub struct RelocateCtx {
     /// The kb's resolved extension map. A move target must be a name this
     /// map indexes, like every other file the daemon creates in a corpus.
     pub extensions: ExtensionMap,
+    /// The kb's configured `skip_patterns`: a folder move must not bring a file
+    /// into the index that they keep out.
+    pub skip_patterns: Vec<String>,
     /// Kb name (for review-file rewrite / logging only).
     pub kb: KbName,
 }
@@ -236,9 +251,16 @@ fn resolve_target(
     extensions: &ExtensionMap,
 ) -> Result<(PathBuf, String)> {
     check_target_name(rel, extensions)?;
+    let (abs, landed) = landing(root_canon, rel)?;
+    check_target_name(&landed, extensions)?;
+    Ok((abs, landed))
+}
+
+/// Where a file written to `rel` ends up, as `(absolute, source-rel)`, with
+/// every link followed.
+fn landing(root_canon: &Path, rel: &str) -> Result<(PathBuf, String)> {
     let abs = resolve_in_root(root_canon, &root_canon.join(rel))?;
     let landed = doc_rel_path_from_canonical(&abs.to_string_lossy(), root_canon);
-    check_target_name(&landed, extensions)?;
     Ok((abs, landed))
 }
 
@@ -682,15 +704,18 @@ fn rekey_attachments_dir(review_dir: &Path, old_id: &str, new_id: &str) -> Resul
 }
 
 /// Relocate every indexed doc under `old_folder_rel` into `new_folder_rel`
-/// (prefix rewrite). Deterministic order (sorted source-rel). Every target
-/// name is checked before the first file moves, so a refused name leaves the
-/// folder as it was. After that it stops on the first error; completed items
-/// are fully consistent. Best-effort prune of now-empty old directories.
+/// (prefix rewrite), and then the other files, so that a page keeps the images
+/// next to it. Deterministic order (sorted source-rel). Every target is checked
+/// before the first file moves, so a refused name or a taken path leaves the
+/// folder as it was. After that it stops on the first document that fails;
+/// completed items are fully consistent. A file that cannot move is reported
+/// ([`FolderRelocate::left_behind`]). Best-effort prune of now-empty old
+/// directories. A folder without a document is not touched.
 pub async fn relocate_folder(
     ctx: &RelocateCtx,
     old_folder_rel: &str,
     new_folder_rel: &str,
-) -> Result<Vec<FolderRelocateItem>> {
+) -> Result<FolderRelocate> {
     let old_folder = normalize_rel(old_folder_rel)?;
     let new_folder = normalize_rel(new_folder_rel)?;
     let root = ctx.source_root.canonicalize().map_err(Error::Io)?;
@@ -718,11 +743,61 @@ pub async fn relocate_folder(
         plan.push((old_rel, new_rel));
     }
 
-    let mut out = Vec::with_capacity(plan.len());
+    let mut out = FolderRelocate::default();
+    if plan.is_empty() {
+        return Ok(out);
+    }
+    let stays = old_folder == new_folder;
+    let docs: HashSet<String> = plan.iter().map(|(old, _)| old.clone()).collect();
+    let (files, left_behind) = if stays {
+        Default::default()
+    } else {
+        other_files(ctx, &root, &old_folder, &new_folder, &docs).await?
+    };
+    out.left_behind = left_behind;
+    let files: Vec<(String, String)> = files
+        .into_iter()
+        .map(|old| {
+            let new = under_new_folder(&old, &old_folder, &new_folder);
+            (old, new)
+        })
+        .collect();
+    for (old_rel, new_rel) in &plan {
+        // A folder can move into itself: a path that is free by then is fine.
+        let freed = stays || (docs.contains(new_rel) && new_rel < old_rel);
+        refuse_taken(&root, new_rel, freed)?;
+    }
+    let file_set: HashSet<&str> = files.iter().map(|(old, _)| old.as_str()).collect();
+    for (old_rel, new_rel) in &files {
+        let freed =
+            docs.contains(new_rel) || (file_set.contains(new_rel.as_str()) && new_rel < old_rel);
+        refuse_taken(&root, new_rel, freed)?;
+        let (_, landed) = landing(&root, new_rel)?;
+        let new_id = ArtifactId::from_path(&landed);
+        if ctx.extensions.is_indexable(Path::new(new_rel))
+            && review_state_exists(&ctx.review_dir, new_id.as_str())
+        {
+            return Err(Error::Conflict(format!(
+                "comments or attachments from another document are stored for {new_rel}; \
+                 choose another target"
+            )));
+        }
+    }
+
     for (old_rel, new_rel) in plan {
         let outcome = relocate_doc(ctx, &old_rel, &new_rel).await?;
-        out.push(FolderRelocateItem { outcome });
+        out.items.push(FolderRelocateItem { outcome });
     }
+    for (old_rel, new_rel) in files {
+        match move_file(&root.join(&old_rel), &root.join(&new_rel)) {
+            Ok(()) => out.files_moved.push((old_rel, new_rel)),
+            Err(e) => {
+                tracing::warn!(kb = %ctx.kb, %old_rel, error = %e, "folder move: a file stayed behind");
+                out.left_behind.push((old_rel, e.to_string()));
+            }
+        }
+    }
+    out.left_behind.sort();
 
     // Best-effort prune empty directories under the old folder.
     let old_abs = root.join(&old_folder);
@@ -731,16 +806,137 @@ pub async fn relocate_folder(
     Ok(out)
 }
 
+/// The files under `folder` that are no document of the move, as
+/// `(to move, (left behind, reason))`, each sorted.
+///
+/// Names that start with a dot stay: other tools obey them where they are (see
+/// [`check_target_name`]). A temporary file of [`crate::fsx::write_atomic`]
+/// stays for the writer that is about to rename it. So does a file whose state
+/// is stored under its path: an excluded one would come back into the index
+/// under a new name, and comments kept without a document would lose their
+/// file. A file that a skip pattern keeps out of the index stays when no
+/// pattern covers the place it would land in. A file that a link in the new
+/// folder would put into a dot directory (`.git/hooks`) stays too.
+async fn other_files(
+    ctx: &RelocateCtx,
+    root: &Path,
+    folder: &str,
+    new_folder: &str,
+    docs: &HashSet<String>,
+) -> Result<(Vec<String>, Vec<(String, String)>)> {
+    let excluded: HashSet<String> = ctx
+        .storage
+        .list_exclusions()
+        .await?
+        .into_iter()
+        .map(|row| row.path)
+        .collect();
+    let (root, docs) = (root.to_path_buf(), docs.clone());
+    let (old_folder, new_folder) = (folder.to_string(), new_folder.to_string());
+    let skips = ctx.skip_patterns.clone();
+    let review_dir = ctx.review_dir.clone();
+    let walk = move || {
+        let skipped = |rel: &str| is_skipped(&root.join(rel), &root, &skips);
+        let (mut files, mut left) = (Vec::new(), Vec::new());
+        let mut entries = walkdir::WalkDir::new(root.join(&old_folder))
+            .min_depth(1)
+            .sort_by_file_name()
+            .into_iter();
+        while let Some(entry) = entries.next() {
+            let entry = entry.map_err(|e| Error::Io(e.into()))?;
+            let rel = doc_rel_path_from_canonical(&entry.path().to_string_lossy(), &root);
+            let is_dir = entry.file_type().is_dir();
+            if entry.file_name().to_string_lossy().starts_with('.') {
+                if is_dir {
+                    entries.skip_current_dir();
+                }
+                left.push((rel, "its name starts with a dot".to_string()));
+            } else if is_dir || docs.contains(&rel) {
+            } else if entry.file_name().to_string_lossy().contains(".tmp.") {
+                left.push((rel, "a temporary file".to_string()));
+            } else if !entry.file_type().is_file() {
+                left.push((rel, "not a regular file".to_string()));
+            } else if excluded.contains(&rel) {
+                left.push((rel, "excluded from the index".to_string()));
+            } else if review_state_exists(&review_dir, ArtifactId::from_path(&rel).as_str()) {
+                left.push((rel, "has comments but no document".to_string()));
+            } else {
+                let new_rel = under_new_folder(&rel, &old_folder, &new_folder);
+                let (_, landed) = landing(&root, &new_rel)?;
+                if landed.split('/').any(|part| part.starts_with('.')) {
+                    left.push((
+                        rel,
+                        "a link in the new folder leads into a dot directory".to_string(),
+                    ));
+                } else if skipped(&rel) && !skipped(&landed) {
+                    left.push((
+                        rel,
+                        "skip_patterns keep it out of the index here, but not in the new folder"
+                            .to_string(),
+                    ));
+                } else {
+                    files.push(rel);
+                }
+            }
+        }
+        files.sort();
+        Ok((files, left))
+    };
+    tokio::task::spawn_blocking(walk)
+        .await
+        .map_err(|e| Error::Storage(format!("walk of the folder failed: {e}")))?
+}
+
+/// `rel` is a path under `old_folder`.
+fn under_new_folder(rel: &str, old_folder: &str, new_folder: &str) -> String {
+    format!("{new_folder}{}", &rel[old_folder.len()..])
+}
+
+/// `freed`: what is there now moves away first. A file where a folder is needed
+/// is refused in any case: the folders are made before that file could go.
+fn refuse_taken(root: &Path, rel: &str, freed: bool) -> Result<()> {
+    if !freed && root.join(rel).symlink_metadata().is_ok() {
+        return Err(Error::Conflict(format!(
+            "relocate target already exists: {rel}"
+        )));
+    }
+    let parents = rel.match_indices('/').map(|(end, _)| &rel[..end]);
+    for parent in parents {
+        if root.join(parent).metadata().is_ok_and(|m| !m.is_dir()) {
+            return Err(Error::Conflict(format!(
+                "relocate target {rel} needs a folder where there is a file: {parent}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Rename that never replaces a file: a link fails when the name is taken.
+/// Where the file system has no hard links, look first.
+fn move_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    if let Some(parent) = to.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    match std::fs::hard_link(from, to) {
+        Ok(()) => std::fs::remove_file(from),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(e),
+        Err(_) if to.symlink_metadata().is_ok() => Err(std::io::ErrorKind::AlreadyExists.into()),
+        Err(_) => std::fs::rename(from, to),
+    }
+}
+
+/// Stays out of what [`other_files`] leaves behind: a link (its target may be
+/// outside the corpus) and a directory whose name starts with a dot (git needs
+/// its empty ones).
 fn prune_empty_dirs(dir: &Path) {
-    if !dir.is_dir() {
+    if !dir.symlink_metadata().is_ok_and(|m| m.is_dir()) {
         return;
     }
     // Depth-first: prune children first.
     if let Ok(rd) = std::fs::read_dir(dir) {
         for ent in rd.flatten() {
-            let p = ent.path();
-            if p.is_dir() {
-                prune_empty_dirs(&p);
+            if !ent.file_name().to_string_lossy().starts_with('.') {
+                prune_empty_dirs(&ent.path());
             }
         }
     }
@@ -911,6 +1107,7 @@ mod tests {
             pending,
             dedup: Some(dedup),
             extensions: ExtensionMap::default(),
+            skip_patterns: Vec::new(),
             kb,
         };
         Fixture {
@@ -1522,7 +1719,8 @@ mod tests {
         // The rest of the folder, renamed.
         let items = relocate_folder(&fx.ctx, "old-name", "new-name")
             .await
-            .unwrap();
+            .unwrap()
+            .items;
         assert_eq!(items.len(), 2);
         for it in &items {
             let tags = tags_of(&fx, &it.outcome.new_id).await;
@@ -1542,7 +1740,10 @@ mod tests {
         let _ = index_file(&fx, "proj/b.html", None).await;
         let _ = index_file(&fx, "proj/sub/c.html", None).await;
 
-        let items = relocate_folder(&fx.ctx, "proj", "proj2").await.unwrap();
+        let items = relocate_folder(&fx.ctx, "proj", "proj2")
+            .await
+            .unwrap()
+            .items;
         assert_eq!(items.len(), 3);
         for it in &items {
             assert!(it.outcome.new_rel.starts_with("proj2/"));
@@ -2121,5 +2322,232 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(out.affected_list_ids, vec![list.id]);
+    }
+
+    #[tokio::test]
+    async fn folder_move_takes_the_other_files_along() {
+        let fx = setup().await;
+        index_file(&fx, "a/one.html", None).await;
+        index_file(&fx, "a/sub/two.html", None).await;
+        let put = |rel: &str| {
+            let path = fx.source_root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, rel).unwrap();
+        };
+        let others = ["assets/x.png", "fresh.html", "sub/data.csv"];
+        let stay = [
+            ".envrc",
+            ".git/config",
+            "excluded.html",
+            "noted.html",
+            "one.html.tmp.1.2",
+        ];
+        for name in others.iter().chain(&stay) {
+            put(&format!("a/{name}"));
+        }
+        fx.ctx
+            .storage
+            .add_exclusion("a/excluded.html".into(), 1, None)
+            .await
+            .unwrap();
+        let noted = ArtifactId::from_path("a/noted.html");
+        let review = review_with_comment(&fx.ctx.kb, noted.as_str(), "kept");
+        let sidecar = fx.review_dir.join(format!("{}.json", noted.as_str()));
+        review::save_atomic(&sidecar, &review, None).unwrap();
+
+        let out = relocate_folder(&fx.ctx, "a", "b/c").await.unwrap();
+        assert_eq!(out.items.len(), 2);
+        let moved: Vec<_> = others
+            .iter()
+            .map(|n| (format!("a/{n}"), format!("b/c/{n}")))
+            .collect();
+        assert_eq!(out.files_moved, moved);
+        for (old, new) in &moved {
+            let text = std::fs::read_to_string(fx.source_root.join(new)).unwrap();
+            assert_eq!(&text, old);
+            assert!(!fx.source_root.join(old).exists(), "{old}");
+        }
+        let left: Vec<_> = out.left_behind.iter().map(|(p, _)| p.as_str()).collect();
+        assert_eq!(
+            left,
+            [
+                "a/.envrc",
+                "a/.git",
+                "a/excluded.html",
+                "a/noted.html",
+                "a/one.html.tmp.1.2"
+            ]
+        );
+        for name in stay {
+            assert!(fx.source_root.join("a").join(name).exists(), "{name}");
+        }
+        assert!(!fx.source_root.join("a/assets").exists());
+    }
+
+    #[tokio::test]
+    async fn folder_move_does_not_uncover_a_skipped_file() {
+        let mut fx = setup().await;
+        fx.ctx.skip_patterns = ["projects/a/private/**", "**/drafts/**", "*.tmp"]
+            .map(String::from)
+            .to_vec();
+        index_file(&fx, "projects/a/one.html", None).await;
+        for name in ["private/x.html", "drafts/y.html", "z.tmp", "x.png"] {
+            write_html(&fx.source_root, &format!("projects/a/{name}"), name);
+        }
+        let out = relocate_folder(&fx.ctx, "projects/a", "projects/b")
+            .await
+            .unwrap();
+        // A pattern without the folder's path covers the new place too.
+        let moved: Vec<_> = out.files_moved.iter().map(|(_, n)| n.as_str()).collect();
+        assert_eq!(
+            moved,
+            [
+                "projects/b/drafts/y.html",
+                "projects/b/x.png",
+                "projects/b/z.tmp"
+            ]
+        );
+        assert_eq!(out.left_behind.len(), 1, "{:?}", out.left_behind);
+        let (path, reason) = &out.left_behind[0];
+        assert_eq!(path, "projects/a/private/x.html");
+        assert!(reason.contains("skip_patterns"), "{reason}");
+        assert!(fx.source_root.join(path).is_file());
+        assert!(!fx.source_root.join("projects/b/private").exists());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn folder_move_does_not_call_a_document_a_temporary_file() {
+        let fx = setup().await;
+        index_file(&fx, "a/notes.tmp.html", None).await;
+        write_html(&fx.source_root, "a/x.png.tmp.1", "half written");
+        let out = relocate_folder(&fx.ctx, "a", "b").await.unwrap();
+        assert!(fx.source_root.join("b/notes.tmp.html").is_file());
+        let left: Vec<_> = out.left_behind.iter().map(|(p, _)| p.as_str()).collect();
+        assert_eq!(left, ["a/x.png.tmp.1"]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn folder_move_puts_nothing_into_a_linked_dot_directory() {
+        let fx = setup().await;
+        index_file(&fx, "a/one.html", None).await;
+        write_html(&fx.source_root, "a/hooks/post-commit", "x");
+        std::fs::create_dir_all(fx.source_root.join(".git/hooks")).unwrap();
+        std::fs::create_dir(fx.source_root.join("b")).unwrap();
+        std::os::unix::fs::symlink("../.git/hooks", fx.source_root.join("b/hooks")).unwrap();
+        let out = relocate_folder(&fx.ctx, "a", "b").await.unwrap();
+        assert!(!fx.source_root.join(".git/hooks/post-commit").exists());
+        assert!(fx.source_root.join("a/hooks/post-commit").is_file());
+        let left: Vec<_> = out.left_behind.iter().map(|(p, _)| p.as_str()).collect();
+        assert_eq!(left, ["a/hooks/post-commit"]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn folder_move_is_refused_when_a_file_stands_where_a_folder_is_needed() {
+        let fx = setup().await;
+        index_file(&fx, "a/one.html", None).await;
+        write_html(&fx.source_root, "a/assets/x.png", "x");
+        write_html(&fx.source_root, "b/assets", "a file");
+        let err = relocate_folder(&fx.ctx, "a", "b").await.unwrap_err();
+        assert!(matches!(err, Error::Conflict(_)), "{err}");
+        assert!(fx.source_root.join("a/one.html").is_file());
+        assert!(fx.source_root.join("a/assets/x.png").is_file());
+    }
+
+    /// The indexer sees the real path, not the link in the new folder's name.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn folder_move_through_a_link_goes_by_where_the_files_land() {
+        let mut fx = setup().await;
+        fx.ctx.skip_patterns = ["a/private/**", "link/private/**"]
+            .map(String::from)
+            .to_vec();
+        index_file(&fx, "a/one.html", None).await;
+        for rel in ["a/private/x.html", "a/noted.html"] {
+            write_html(&fx.source_root, rel, rel);
+        }
+        std::fs::create_dir(fx.source_root.join("real")).unwrap();
+        std::os::unix::fs::symlink("real", fx.source_root.join("link")).unwrap();
+
+        let noted = ArtifactId::from_path("real/noted.html");
+        let review = review_with_comment(&fx.ctx.kb, noted.as_str(), "another file's");
+        let sidecar = fx.review_dir.join(format!("{}.json", noted.as_str()));
+        review::save_atomic(&sidecar, &review, None).unwrap();
+        let err = relocate_folder(&fx.ctx, "a", "link").await.unwrap_err();
+        assert!(matches!(err, Error::Conflict(_)), "{err}");
+        assert!(fx.source_root.join("a/one.html").is_file());
+
+        std::fs::remove_file(sidecar).unwrap();
+        let out = relocate_folder(&fx.ctx, "a", "link").await.unwrap();
+        let left: Vec<_> = out.left_behind.iter().map(|(p, _)| p.as_str()).collect();
+        assert_eq!(left, ["a/private/x.html"]);
+        assert!(!fx.source_root.join("real/private").exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn folder_move_leaves_dot_directories_and_link_targets_whole() {
+        let fx = setup().await;
+        index_file(&fx, "a/sub/one.html", None).await;
+        let a = fx.source_root.join("a");
+        let outside = tempfile::tempdir().unwrap();
+        let kept = [
+            a.join(".git/refs/heads"),
+            a.join("sub/.empty"),
+            outside.path().join("empty"),
+        ];
+        for dir in kept.iter().chain([&a.join("plain/empty")]) {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::os::unix::fs::symlink(outside.path(), a.join("link")).unwrap();
+
+        let out = relocate_folder(&fx.ctx, "a", "b").await.unwrap();
+        let left: Vec<_> = out.left_behind.iter().map(|(p, _)| p.as_str()).collect();
+        assert_eq!(left, ["a/.git", "a/link", "a/sub/.empty"]);
+        for dir in kept {
+            assert!(dir.is_dir(), "{}", dir.display());
+        }
+        assert!(a.join("link").is_symlink());
+        assert!(!a.join("plain").exists());
+    }
+
+    #[tokio::test]
+    async fn folder_move_onto_an_existing_file_moves_nothing() {
+        let fx = setup().await;
+        index_file(&fx, "a/one.html", None).await;
+        index_file(&fx, "a/two.html", None).await;
+        std::fs::write(fx.source_root.join("a/x.png"), "mine").unwrap();
+        std::fs::create_dir(fx.source_root.join("b")).unwrap();
+        for taken in ["b/x.png", "b/two.html"] {
+            let path = fx.source_root.join(taken);
+            std::fs::write(&path, "theirs").unwrap();
+            let err = relocate_folder(&fx.ctx, "a", "b").await.unwrap_err();
+            assert!(
+                matches!(&err, Error::Conflict(m) if m.contains(taken)),
+                "{err}"
+            );
+            for name in ["one.html", "two.html", "x.png"] {
+                assert!(fx.source_root.join("a").join(name).exists(), "{name}");
+            }
+            assert!(!fx.source_root.join("b/one.html").exists());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "theirs");
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn folder_can_move_into_itself() {
+        let fx = setup().await;
+        for rel in ["a/b/one.html", "a/one.html"] {
+            index_file(&fx, rel, None).await;
+        }
+        for rel in ["a/b/x.png", "a/x.png"] {
+            std::fs::write(fx.source_root.join(rel), rel).unwrap();
+        }
+        let out = relocate_folder(&fx.ctx, "a", "a/b").await.unwrap();
+        assert_eq!((out.items.len(), out.files_moved.len()), (2, 2));
+        let read = |rel: &str| std::fs::read_to_string(fx.source_root.join(rel)).unwrap();
+        assert_eq!(read("a/b/b/x.png"), "a/b/x.png");
+        assert_eq!(read("a/b/x.png"), "a/x.png");
     }
 }

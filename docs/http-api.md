@@ -185,7 +185,11 @@ POST /api/kb/{kb}/docs/{id}/move            move/rename ONE artifact. Body:
                                             path; comments/history/lists/edges/
                                             sessions migrate; moves row serves
                                             redirects). Returns {old_id, new_id,
-                                            old_source_rel, new_source_rel}.
+                                            old_source_rel, new_source_rel,
+                                            broken_links?: […]}: the relative
+                                            links of the page that worked before
+                                            the move and lead to nothing now;
+                                            absent when there are none.
                                             409 target exists · 404 unknown ·
                                             400 escape/invalid. Parent dirs are
                                             created (no mkdir op). `to` names a
@@ -204,10 +208,21 @@ POST /api/kb/{kb}/docs/{id}/move            move/rename ONE artifact. Body:
 POST /api/kb/{kb}/folders/rename            batch-relocate every artifact under
                                             {from} to {to} (deterministic order,
                                             stop-on-first-error; completed items
-                                            stay consistent). Returns {moved:[…]}.
+                                            stay consistent). The other files
+                                            (images, data, not indexed yet) move
+                                            along after them. Returns {moved:[…],
+                                            files_moved:[{old_source_rel,
+                                            new_source_rel}], left_behind:
+                                            [{source_rel, reason}]}: dot files,
+                                            links, excluded files and files with
+                                            comments but no document stay, and
+                                            files that skip_patterns hide now but
+                                            would not hide at the new path, and
+                                            files that a link at the new path
+                                            would put into a dot directory.
                                             Every target name follows the `move`
                                             rules and is checked before the first
-                                            file moves.
+                                            file moves; 409 when one is taken.
 PATCH /api/kb/{kb}/artifacts/{id}/meta      edit kb-tags / kb-category in the
                                             artifact's source ({tags?:[],
                                             category?:""}); rewrites the HTML

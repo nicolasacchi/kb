@@ -128,8 +128,18 @@ async fn run_doc(
             body["old_id"].as_str().unwrap_or("?"),
             body["new_id"].as_str().unwrap_or("?"),
         );
+        for link in list(&body, "broken_links") {
+            eprintln!(
+                "warning: {} no longer leads to a file: it did not move along",
+                link.as_str().unwrap_or("?")
+            );
+        }
     }
     Ok(())
+}
+
+fn list<'a>(body: &'a Value, key: &str) -> &'a [Value] {
+    body[key].as_array().map(Vec::as_slice).unwrap_or(&[])
 }
 
 async fn run_folder(
@@ -165,11 +175,7 @@ async fn run_folder(
         println!("{}", serde_json::to_string_pretty(&body)?);
         return Ok(());
     }
-    let moved = body
-        .get("moved")
-        .and_then(|m| m.as_array())
-        .map(|a| a.as_slice())
-        .unwrap_or(&[]);
+    let moved = list(&body, "moved");
     for item in moved {
         println!(
             "moved {} -> {} (id {} -> {})",
@@ -180,9 +186,17 @@ async fn run_folder(
         );
     }
     println!(
-        "renamed folder {from} -> {to} ({n} artifacts)",
-        n = moved.len()
+        "renamed folder {from} -> {to} ({n} artifacts, {m} other files)",
+        n = moved.len(),
+        m = list(&body, "files_moved").len(),
     );
+    for file in list(&body, "left_behind") {
+        eprintln!(
+            "warning: left behind {}: {}",
+            file["source_rel"].as_str().unwrap_or("?"),
+            file["reason"].as_str().unwrap_or("?"),
+        );
+    }
     Ok(())
 }
 

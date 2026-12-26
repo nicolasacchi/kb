@@ -744,6 +744,11 @@ async fn follow_batch(
 ///
 /// `hashes` maps a document id to its content hash, `seen` holds the indexable
 /// files on disk under `root`.
+///
+/// `rows` and `hashes` are two reads, and the indexer stores documents between
+/// them. The file of a document without a hash still counts as one more place
+/// with the same content, or the other of two copies would look like the only
+/// one.
 pub(crate) fn unseen_moves(
     rows: &[ReconcileRow],
     hashes: &HashMap<String, String>,
@@ -754,11 +759,12 @@ pub(crate) fn unseen_moves(
     for hash in hashes.values() {
         *documents.entry(hash).or_default() += 1;
     }
-    let mut known: HashSet<&Path> = HashSet::with_capacity(rows.len());
+    // Whether the document at this path has a hash to compare.
+    let mut known: HashMap<&Path, bool> = HashMap::with_capacity(rows.len());
     let mut gone: HashMap<&str, &Path> = HashMap::new();
     for (id, path, _) in rows {
         let path = Path::new(path);
-        known.insert(path);
+        known.insert(path, hashes.contains_key(id));
         if seen.contains(path) || !path.starts_with(root) {
             continue;
         }
@@ -773,7 +779,12 @@ pub(crate) fn unseen_moves(
     }
     // `None` once a second file has the same content.
     let mut found: HashMap<&str, Option<&Path>> = HashMap::new();
-    for file in seen.iter().filter(|p| !known.contains(p.as_path())) {
+    for file in seen {
+        let has_document = match known.get(file.as_path()) {
+            Some(true) => continue,
+            Some(false) => true,
+            None => false,
+        };
         let Ok(bytes) = std::fs::read(file) else {
             continue;
         };
@@ -785,7 +796,7 @@ pub(crate) fn unseen_moves(
             found
                 .entry(*hash)
                 .and_modify(|to| *to = None)
-                .or_insert(Some(file.as_path()));
+                .or_insert((!has_document).then_some(file.as_path()));
         }
     }
     found
@@ -891,5 +902,30 @@ mod tests {
         let new = [("new.html", "a")];
         assert_eq!(moves("a", &template, &new), none, "may copy the other");
         assert_eq!(moves(" \n", &other, &[("new.html", " \n")]), none, "blank");
+    }
+
+    /// The indexer stored `x.html` after the hashes were read and before the
+    /// rows were. That must not make `y.html` the only candidate.
+    #[test]
+    fn a_copy_that_was_stored_between_the_two_reads_still_counts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let row = |name: &str| {
+            let path = root.join(name).to_string_lossy().into_owned();
+            (name.to_string(), path, None)
+        };
+        let hash = ArtifactId::from_html_bytes(b"a").as_str().to_string();
+        let hashes = HashMap::from([("doc.html".to_string(), hash)]);
+        for name in ["x.html", "y.html"] {
+            std::fs::write(root.join(name), "a").unwrap();
+        }
+        let seen = HashSet::from([root.join("x.html"), root.join("y.html")]);
+        let before = [row("doc.html")];
+        assert_eq!(unseen_moves(&before, &hashes, root, &seen), []);
+        let between = [row("doc.html"), row("x.html")];
+        assert_eq!(unseen_moves(&between, &hashes, root, &seen), []);
+        // Nor is a document of its own a place where another one went.
+        let only_x = HashSet::from([root.join("x.html")]);
+        assert_eq!(unseen_moves(&between, &hashes, root, &only_x), []);
     }
 }
