@@ -3683,6 +3683,14 @@ returns the live doc as Exact, `/docs/{old_id}` → 301. Known accepted
 costs: atlas historical coords strand until the next rebuild. (FU1 wired
 the shared indexer DedupCache into relocate — rekey on move, no re-embed.)
 
+A folder move (`relocate_folder`) takes the files without a document (images,
+data) along after the documents. It checks every target first and moves nothing
+if one is taken. Dot files, links, excluded files and files whose comments have
+no document stay where they are and are reported as `left_behind`. So does a
+file that `skip_patterns` keep out of the index, if no pattern covers the path it
+would land at: the move would put it into the index. A file that a link in the
+new folder would put into a dot directory stays as well.
+
 *Manual renames (`kb_core::follow`).* A file renamed or moved with `mv`, a file
 manager, `git mv` or a checkout is already at its new path, so the indexer task
 runs the second half of the engine for it (`relocate::finish_moves`): the same

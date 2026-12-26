@@ -2629,6 +2629,7 @@ async fn bring_up_kb(
             pending: kb_core::relocate::shared_pending(),
             dedup: Some(dedup.clone()),
             extensions: ext_map.clone(),
+            skip_patterns: kb_section.skip_patterns.clone(),
             kb: kb_name.clone(),
         };
         match kb_core::relocate::replay_incomplete_moves(&replay_ctx).await {

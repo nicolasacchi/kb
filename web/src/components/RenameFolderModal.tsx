@@ -47,6 +47,12 @@ export default function RenameFolderModal({
           ? `renamed folder · 1 artifact moved`
           : `renamed folder · ${n} artifacts moved`,
       );
+      const left = r.left_behind ?? [];
+      if (left.length > 0) {
+        toast.err(
+          `still in the old folder: ${left.map((f) => f.source_rel).join(", ")}`,
+        );
+      }
       onRenamed(target.path, n);
       onClose();
     } catch (e) {
@@ -72,8 +78,8 @@ export default function RenameFolderModal({
       </header>
       <div className="kb-move__body">
         <p className="kb-move__lead">
-          Move every artifact under <code>{from}</code> to a new folder
-          path. Nested paths stay nested under the new name.
+          Move every artifact under <code>{from}</code>, with its images
+          and other files, to a new folder path. Nested paths stay nested under the new name.
         </p>
         <label className="kb-move__field">
           <span>New folder path</span>

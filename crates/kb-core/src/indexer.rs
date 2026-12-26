@@ -1835,6 +1835,7 @@ pub async fn run_with_ingest(
                 pending: crate::relocate::shared_pending(),
                 dedup: Some(indexed_hashes.clone()),
                 extensions: extensions.clone(),
+                skip_patterns: gate.skip_patterns(),
                 kb: kb_name.clone(),
             },
             gate.clone(),
@@ -13933,6 +13934,7 @@ done
             pending: crate::relocate::shared_pending(),
             dedup: None,
             extensions: crate::extmap::ExtensionMap::default(),
+            skip_patterns: Vec::new(),
             kb: rig.2.clone(),
         };
         crate::relocate::relocate_doc(&ctx, "old.html", "new.html")

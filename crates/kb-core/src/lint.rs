@@ -147,6 +147,35 @@ pub fn lint_tree(root: &Path, opts: &LintOptions<'_>) -> crate::Result<Report> {
     Ok(report)
 }
 
+/// The relative links of a document that led to a file from `old_dir` and lead
+/// to nothing from `new_dir`: what a move of the document alone has broken.
+pub fn broken_by_move(
+    src: &str,
+    pipeline: Pipeline,
+    old_dir: &Path,
+    new_dir: &Path,
+) -> Vec<String> {
+    let links = match pipeline {
+        Pipeline::Html => html_links(src),
+        Pipeline::Markdown => markdown_links(src),
+    };
+    let mut broken: Vec<String> = links
+        .into_iter()
+        .filter(|l| {
+            let Some(rel) = relative_path_part(&l.target).map(percent_decode) else {
+                return false;
+            };
+            !rel.starts_with('/')
+                && normalize(&old_dir.join(&rel)).exists()
+                && !normalize(&new_dir.join(&rel)).exists()
+        })
+        .map(|l| l.target)
+        .collect();
+    broken.sort();
+    broken.dedup();
+    broken
+}
+
 fn rel_string(rel: &Path) -> String {
     rel.components()
         .filter_map(|c| c.as_os_str().to_str())
@@ -721,5 +750,22 @@ mod tests {
             assert_eq!(Class::parse(c.as_str()), Some(c));
         }
         assert_eq!(Class::parse("nope"), None);
+    }
+
+    #[test]
+    fn broken_by_move_names_only_links_that_worked_before() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (old, new) = (tmp.path().join("a"), tmp.path().join("b"));
+        std::fs::create_dir_all(old.join("assets")).unwrap();
+        std::fs::create_dir(&new).unwrap();
+        for file in ["a/assets/x y.png", "a/both.html", "b/both.html"] {
+            std::fs::write(tmp.path().join(file), "x").unwrap();
+        }
+        let html = "<img src=\"assets/x%20y.png\"><a href=\"both.html#s\">b</a>\
+                    <a href=\"never.html\">n</a><a href=\"https://example.com/\">e</a>";
+        let broken = broken_by_move(html, Pipeline::Html, &old, &new);
+        assert_eq!(broken, ["assets/x%20y.png"]);
+        let md = "![x](assets/x%20y.png) [b](both.html)\n";
+        assert_eq!(broken_by_move(md, Pipeline::Markdown, &old, &new), broken);
     }
 }
