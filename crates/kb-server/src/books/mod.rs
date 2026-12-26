@@ -3,6 +3,7 @@
 //!
 //! - [`source`]: a document or a folder, reading lists, or what is new, as
 //!   the input of `kb_ebook`.
+//! - [`filter`]: what of the new documents goes into a book.
 //! - [`folio`]: the client of the Folio in `[ebook]`.
 //! - [`ledger`]: the books that were sent, `<state>/ebooks.json`.
 //! - [`task`]: sends a kept book again after its documents changed.
@@ -12,6 +13,7 @@
 //! kb, so the `[outbound]` rules of the kb of each document apply to every
 //! caller, on loopback too.
 
+mod filter;
 pub mod folio;
 pub mod ledger;
 pub mod notes;
@@ -32,6 +34,7 @@ use axum::{
     response::IntoResponse,
     Json,
 };
+use kb_core::config::KINDLE_DAYS;
 use kb_core::events::EventBus;
 use kb_core::ids::ArtifactId;
 use kb_ebook::{Ebook, Plan};
@@ -179,6 +182,9 @@ pub struct EbookSent {
     pub kindle: Option<EbookKindle>,
     /// kb sends it again by itself when its documents change.
     pub keep: bool,
+    /// For a person: what of the reading lists or of the new documents is not
+    /// in the book, and what this Folio did not do.
+    pub notes: Vec<String>,
 }
 
 /// What became of the Kindle's copy. `none` = Folio has no Kindle to send to;
@@ -192,6 +198,40 @@ pub struct EbookKindle {
     )]
     pub status: KindleStatus,
     pub device: Option<String>,
+    /// Days after which Folio takes the book off that Kindle again. Absent
+    /// when it stays.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub keep_days: Option<u32>,
+}
+
+/// The wish to have the book on the Kindle too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OnKindle {
+    /// How long it stays there. `None` = until somebody takes it off.
+    pub days: Option<u32>,
+}
+
+impl OnKindle {
+    /// `days` as a caller gave them.
+    pub fn asked(kindle: bool, days: Option<u32>) -> Result<Option<Self>, BookError> {
+        check_days(days, "`kindle_days`", BookErrorKind::BadRequest)?;
+        Ok(kindle.then_some(Self { days }))
+    }
+}
+
+fn check_days(days: Option<u32>, name: &str, kind: BookErrorKind) -> Result<(), BookError> {
+    match days {
+        Some(days) if !KINDLE_DAYS.contains(&days) => Err(BookError::new(
+            kind,
+            format!(
+                "{name} must be {} to {} days, not {days}",
+                KINDLE_DAYS.start(),
+                KINDLE_DAYS.end()
+            ),
+        )),
+        _ => Ok(()),
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -230,18 +270,27 @@ pub async fn make(state: &KbHandles, source: &BookSource) -> Result<Ebook, BookE
 }
 
 /// Make the book and hand it to Folio. `keep`: whether kb sends it again by
-/// itself from now on; `None` leaves that as it is.
+/// itself from now on; `None` leaves that as it is. A book of what is new that
+/// goes to the Kindle without a number of days has that of the configuration.
 ///
 /// It runs in a task of its own: a caller that hangs up does not stop it, so
 /// a book that reached Folio is always written down.
 pub async fn send(
     state: &Arc<KbHandles>,
     source: &BookSource,
-    kindle: bool,
+    mut kindle: Option<OnKindle>,
     keep: Option<bool>,
 ) -> Result<EbookSent, BookError> {
     let (state, source) = (state.clone(), source.clone());
     let work = async move {
+        if let (Some(OnKindle { days: days @ None }), BookSource::New { .. }) =
+            (&mut kindle, &source)
+        {
+            let config = state.config.read().await;
+            *days = config.ebook.as_ref().and_then(|e| e.new_kindle_days);
+            // Validation does not stop a daemon from starting.
+            check_days(*days, "[ebook] new_kindle_days", BookErrorKind::Conflict)?;
+        }
         let job = Job::open(&state, &source).await?;
         // Before the book is made: without a Folio the work would be for
         // nothing.
@@ -270,6 +319,8 @@ struct Made {
     /// The stamp with the pictures of the copy before this one, when it was
     /// the same before and after the documents were read.
     seen: Option<String>,
+    /// What was decided when the documents were chosen.
+    notes: Vec<String>,
 }
 
 /// Whether books can be sent at all.
@@ -310,7 +361,7 @@ impl Desk {
         &self,
         folio: &Folio,
         made: Made,
-        kindle: bool,
+        kindle: Option<OnKindle>,
         keep: Option<bool>,
         again: Option<&SentBook>,
     ) -> Result<Option<EbookSent>, BookError> {
@@ -318,6 +369,7 @@ impl Desk {
             book,
             source,
             stamp,
+            mut notes,
             ..
         } = made;
         let key = key_of(&book.plan).to_string();
@@ -332,6 +384,7 @@ impl Desk {
         let taken = folio
             .put(&key, book.plan.category.as_deref(), book.bytes, kindle)
             .await?;
+        notes.extend(stays(kindle, taken.kindle.as_ref()));
         let now = chrono::Utc::now().timestamp();
         let pages = pages(&book.plan);
         let (title, url) = (taken.book.title, taken.book.url);
@@ -350,7 +403,7 @@ impl Desk {
                         other.problem = None;
                     }
                 }
-                let (first_sent, kept, notes_rev, notes) = match before {
+                let (first_sent, kept, notes_rev, links) = match before {
                     Some(b) => (b.first_sent, b.keep || kept_as_other, b.notes_rev, b.notes),
                     // Forgotten during the upload: it stays forgotten.
                     None if by_itself => return None,
@@ -370,7 +423,7 @@ impl Desk {
                     pages,
                     problem: None,
                     notes_rev,
-                    notes,
+                    notes: links,
                 })
             }
         };
@@ -395,8 +448,23 @@ impl Desk {
             url,
             kindle: taken.kindle,
             keep: written.keep,
+            notes,
         }))
     }
+}
+
+/// What to say when the book was to leave the Kindle again and Folio does not
+/// answer that it will: one that does not know the wish says nothing about it.
+fn stays(asked: Option<OnKindle>, copy: Option<&EbookKindle>) -> Option<String> {
+    let days = asked?.days?;
+    let copy = copy.filter(|copy| copy.status != KindleStatus::None)?;
+    copy.keep_days.is_none().then(|| {
+        format!(
+            "The book stays on the Kindle: this Folio does not know how to take it off after \
+             {days} {}. A newer one does.",
+            if days == 1 { "day" } else { "days" }
+        )
+    })
 }
 
 /// The pages of the EPUB with the document each came from.

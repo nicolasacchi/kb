@@ -1,7 +1,7 @@
 //! The Folio of `[ebook]`: take a book, say which books it has, and hand out
 //! the notes in one of them.
 
-use super::{BookError, BookErrorKind, EbookKindle, SentStatus};
+use super::{BookError, BookErrorKind, EbookKindle, OnKindle, SentStatus};
 use crate::state::KbHandles;
 use axum::http::{header, HeaderValue, StatusCode};
 use serde::de::DeserializeOwned;
@@ -155,20 +155,25 @@ impl Folio {
 
     /// The same book goes to the same address, so a second send replaces the
     /// first. With `kindle` Folio also puts it on the Kindle, again if the
-    /// reader had taken it off there.
+    /// reader had taken it off there, and takes it off by itself after its
+    /// days. An older Folio does not know about the days and says nothing.
     pub async fn put(
         &self,
         key: &str,
         category: Option<&str>,
         epub: Vec<u8>,
-        kindle: bool,
+        kindle: Option<OnKindle>,
     ) -> Result<Taken, BookError> {
+        let days = kindle.and_then(|k| k.days).map(|days| days.to_string());
         let mut query = Vec::new();
         if let Some(category) = category {
             query.push(("category", category));
         }
-        if kindle {
+        if kindle.is_some() {
             query.push(("kindle", "1"));
+        }
+        if let Some(days) = days.as_deref() {
+            query.push(("keep_days", days));
         }
         let request = self
             .client

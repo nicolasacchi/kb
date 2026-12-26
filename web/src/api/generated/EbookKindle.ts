@@ -4,4 +4,9 @@
  * What became of the Kindle's copy. `none` = Folio has no Kindle to send to;
  * the book itself is in Folio all the same.
  */
-export type EbookKindle = { status: "queued" | "already" | "none", device: string | null, };
+export type EbookKindle = { status: "queued" | "already" | "none", device: string | null, 
+/**
+ * Days after which Folio takes the book off that Kindle again. Absent
+ * when it stays.
+ */
+keep_days?: number, };

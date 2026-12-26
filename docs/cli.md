@@ -372,10 +372,10 @@ kb download [<id-or-path>] [--folder DIR | --all] [--kb NAME] [-o FILE] [--daemo
                                     write a .zip to a terminal. Single via
                                     /artifact/{id}; folder via
                                     /api/kb/{kb}/download?folder=DIR
-kb ebook <target> [-o FILE | --folio [--kindle] | --manifest] [--keep | --no-keep]
-         [--kb NAME] [--json] [--daemon URL]
-kb ebook --list TITLE | --new DAYS [-o FILE | --folio [--kindle]] [--keep | --no-keep]
-         [--kb NAME[,NAME]] [--json] [--daemon URL]
+kb ebook <target> [-o FILE | --folio [--kindle [--kindle-days N]] | --manifest]
+         [--keep | --no-keep] [--kb NAME] [--json] [--daemon URL]
+kb ebook --list TITLE | --new DAYS [--all] [-o FILE | --folio [--kindle [--kindle-days N]]]
+         [--keep | --no-keep] [--kb NAME[,NAME]] [--json] [--daemon URL]
 kb ebook --sent [--json] [--daemon URL]
                                     a document or a folder as an ebook (EPUB).
                                     Target: id, source-relative path or unique
@@ -389,6 +389,9 @@ kb ebook --sent [--json] [--daemon URL]
                                     terminal); --folio sends it to the
                                     configured Folio; --kindle sends it there
                                     and on to the Kindle (implies --folio).
+                                    --kindle-days N (1-365) takes it off the
+                                    Kindle again after N days; a --new book has
+                                    [ebook] new_kindle_days without it.
                                     Sending again after an edit replaces the
                                     book. --manifest prints an ebook.toml to
                                     start from: put it in the folder, or beside
@@ -398,8 +401,12 @@ kb ebook --sent [--json] [--daemon URL]
                                     with this title in all kbs together. --new
                                     7d makes one of what kb saw first in the
                                     last days, today included; --kb a,b names
-                                    the kbs. Exit code 3 = nothing new, and
-                                    nothing is made or sent. --keep lets kb send
+                                    the kbs. [ebook] new_skip and new_only
+                                    choose what goes in, --all leaves them aside
+                                    this once; a document tagged no-book never
+                                    goes in. Exit code 3 = nothing new, or
+                                    nothing left of it, and nothing is made or
+                                    sent. --keep lets kb send
                                     the book again by itself when its documents
                                     change, --no-keep ends that: with a send, or
                                     alone for a book that was sent before (then

@@ -16,4 +16,9 @@ kindle: EbookKindle | null,
 /**
  * kb sends it again by itself when its documents change.
  */
-keep: boolean, };
+keep: boolean, 
+/**
+ * For a person: what of the reading lists or of the new documents is not
+ * in the book, and what this Folio did not do.
+ */
+notes: Array<string>, };

@@ -175,6 +175,76 @@ pub struct EbookSection {
     /// documents. Absent = no notes come back.
     #[serde(default)]
     pub notes_for: Option<String>,
+
+    /// What stays out of a book of what is new. Each entry is read by
+    /// [`NewRule::parse`]; what one of these matches is out, also when
+    /// `new_only` matches it.
+    #[serde(default)]
+    pub new_skip: Vec<String>,
+
+    /// When it is not empty, only what one of these matches is in a book of
+    /// what is new.
+    #[serde(default)]
+    pub new_only: Vec<String>,
+
+    /// Days after which a book of what is new leaves the Kindle again
+    /// ([`KINDLE_DAYS`]). Absent = it stays.
+    #[serde(default)]
+    pub new_kindle_days: Option<u32>,
+}
+
+/// How many days a book can be asked to stay on the Kindle: what Folio takes.
+pub const KINDLE_DAYS: std::ops::RangeInclusive<u32> = 1..=365;
+
+/// One entry of `[ebook] new_skip` or `new_only`: which documents it is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NewRule<'a> {
+    /// A pattern for `<kb>/<path>`, or that path itself.
+    Path(&'a str),
+    Tag(&'a str),
+    Category(&'a str),
+}
+
+impl<'a> NewRule<'a> {
+    /// The reason when no document could ever match `entry`.
+    pub fn parse(entry: &'a str) -> std::result::Result<Self, String> {
+        let entry = entry.trim();
+        if let Some(tag) = entry.strip_prefix("tag:") {
+            let slug = crate::parser::slugify_tag(tag);
+            return match slug.as_str() {
+                "" => Err(format!("`{entry}` names no tag")),
+                slug if slug != tag => Err(format!("`{entry}` is written `tag:{slug}`")),
+                _ => Ok(Self::Tag(tag)),
+            };
+        }
+        if let Some(category) = entry.strip_prefix("category:") {
+            return match category.trim() {
+                "" => Err(format!("`{entry}` names no category")),
+                category => Ok(Self::Category(category)),
+            };
+        }
+        match entry.split_once('/') {
+            Some(("", _)) => Err(format!(
+                "`{entry}` starts with a `/`; a path starts with the name of the kb"
+            )),
+            Some(_) if entry.ends_with('/') => Err(format!(
+                "`{entry}` ends with a `/`; all of a folder is `{entry}**`"
+            )),
+            None if !entry.contains("**") => Err(format!(
+                "`{entry}` is not `<kb>/<path>`, `tag:<tag>` or `category:<category>`"
+            )),
+            _ => Ok(Self::Path(entry)),
+        }
+    }
+
+    /// The kb a path is in. `None` for a pattern of kbs, a tag or a category.
+    fn kb(self) -> Option<&'a str> {
+        let Self::Path(path) = self else {
+            return None;
+        };
+        let (kb, _) = path.split_once('/')?;
+        (!kb.contains(['*', '?', '['])).then_some(kb)
+    }
 }
 
 impl EbookSection {
@@ -3302,6 +3372,38 @@ impl KbConfig {
                     ));
                 }
             }
+            for (key, entries) in [("new_skip", &ebook.new_skip), ("new_only", &ebook.new_only)] {
+                for (at, entry) in entries.iter().enumerate() {
+                    let pointer = format!("/ebook/{key}/{at}");
+                    match NewRule::parse(entry).map(NewRule::kb) {
+                        Err(problem) => {
+                            issues.push(ValidationIssue::hard(pointer, format!("{key}: {problem}")))
+                        }
+                        Ok(Some(kb)) if !self.kb.keys().any(|name| name.as_str() == kb) => issues
+                            .push(ValidationIssue::warn(
+                                pointer,
+                                format!(
+                                    "{key}: there is no kb `{kb}`, so `{entry}` matches nothing"
+                                ),
+                            )),
+                        Ok(_) => {}
+                    }
+                }
+            }
+            if let Some(days) = ebook
+                .new_kindle_days
+                .filter(|days| !KINDLE_DAYS.contains(days))
+            {
+                issues.push(ValidationIssue::hard(
+                    "/ebook/new_kindle_days",
+                    format!(
+                        "new_kindle_days must be {} to {} days, not {days}; without the key the \
+                         book stays on the Kindle",
+                        KINDLE_DAYS.start(),
+                        KINDLE_DAYS.end()
+                    ),
+                ));
+            }
         }
 
         // [retention] — a 0-day window sets the cutoff to `now`, so the very
@@ -6193,6 +6295,81 @@ mod tests {
             issues(&format!("{users}[ebook]\nnotes_for = \"serena\"\n")),
             [("/ebook/notes_for".to_string(), false)]
         );
+    }
+
+    #[test]
+    fn a_filter_that_can_match_nothing_is_an_error_and_an_unknown_kb_a_warning() {
+        let issues = |toml: &str| -> Vec<(String, bool, String)> {
+            KbConfig::from_toml_str(&format!("[kb.libri]\npath = \"/tmp/a\"\n[ebook]\n{toml}"))
+                .unwrap()
+                .validate()
+                .into_iter()
+                .filter(|i| i.pointer.starts_with("/ebook"))
+                .map(|i| (i.pointer.clone(), i.is_hard(), i.message))
+                .collect()
+        };
+        for fine in [
+            "libri/**/lavorazione/**",
+            "libri/faro.md",
+            "*/bozze/*",
+            "lib[a-z]*/a.md",
+            "**/bozza_*",
+            "**",
+            "tag:da-rivedere",
+            "category:notes",
+        ] {
+            let toml = format!("new_skip = [\"{fine}\"]\nnew_only = [\"{fine}\"]\n");
+            assert_eq!(issues(&toml), [], "{fine}");
+        }
+        for (bad, why) in [
+            ("", "`<kb>/<path>`"),
+            ("bozza", "`<kb>/<path>`"),
+            ("tags:bozza", "`tag:<tag>`"),
+            ("*", "`<kb>/<path>`"),
+            ("/libri/**", "the name of the kb"),
+            ("libri/", "`libri/**`"),
+            ("tag:", "names no tag"),
+            ("tag:Da Rivedere", "`tag:da-rivedere`"),
+            ("category: ", "names no category"),
+        ] {
+            for key in ["new_skip", "new_only"] {
+                let found = issues(&format!("{key} = [\"tag:bozza\", \"{bad}\"]\n"));
+                assert_eq!(found.len(), 1, "{bad:?}: {found:?}");
+                let (pointer, hard, message) = &found[0];
+                assert_eq!((pointer, *hard), (&format!("/ebook/{key}/1"), true));
+                assert!(message.contains(why), "{bad:?}: {message}");
+            }
+        }
+        let found = issues("new_skip = [\"altra/bozze/**\"]\n");
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(
+            (found[0].0.as_str(), found[0].1),
+            ("/ebook/new_skip/0", false)
+        );
+        assert!(found[0].2.contains("`altra`"), "{found:?}");
+    }
+
+    #[test]
+    fn a_book_stays_on_the_kindle_for_a_day_to_a_year() {
+        let issues = |days: u32| -> Vec<(String, bool)> {
+            KbConfig::from_toml_str(&format!("[ebook]\nnew_kindle_days = {days}\n"))
+                .unwrap()
+                .validate()
+                .into_iter()
+                .filter(|i| i.pointer.starts_with("/ebook"))
+                .map(|i| (i.pointer.clone(), i.is_hard()))
+                .collect()
+        };
+        for fine in [1, 14, 365] {
+            assert_eq!(issues(fine), [], "{fine}");
+        }
+        for bad in [0, 366] {
+            assert_eq!(
+                issues(bad),
+                [("/ebook/new_kindle_days".to_string(), true)],
+                "{bad}"
+            );
+        }
     }
 
     #[test]

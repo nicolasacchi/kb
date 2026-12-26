@@ -44,6 +44,7 @@ const sentAs = (over: Partial<EbookSent> = {}): EbookSent => ({
   url: "https://folio.example.com/books/abc",
   kindle: null,
   keep: false,
+  notes: [],
   ...over,
 });
 
