@@ -169,7 +169,8 @@ impl Store {
     /// the same content, or from the same path on a different branch/ref —
     /// deleting a `files` row is purely "this path no longer points at
     /// anything right now," never a statement about the blob's derived data
-    /// being stale. A no-op (not an error) if the row is already gone.
+    /// being stale. `derived_gc` deletes them once the blob has been unused for
+    /// two weeks. A no-op (not an error) if the row is already gone.
     ///
     /// ALSO prunes any `file_opens` rows for the same `(repo_id, path)` —
     /// unlike symbols/highlights, that table is NOT inert once its file is

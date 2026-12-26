@@ -473,6 +473,18 @@ itself as unstamped instead of passing for a release.
     live-edit storm cannot starve the slow job forever. `sink::
     RepoActivity` surfaces the result on `GET /api/repos` as `catching_up`/
     `settled_at` — see `sink.rs`'s own module doc for the full contract.
+    *Cleanup amendment:* ADR-2's "never pruned on file delete" now has an
+    end. `derived_gc` deletes a blob's rows from EVERY `store::BILL_TABLES`
+    table in one transaction once no `files` row and no pinned tree has used
+    it for 14 days. A new table with a `blob_hash` must join `BILL_TABLES` or
+    the test's list of exceptions. The pass follows rules (a) and (b) above
+    and keeps its clock in a sidecar file for the same reason as the marker.
+    A git failure deletes nothing. Its rows are in no copy that
+    `store::changes` keeps right, since no `files` row points at them; a
+    delete that touches a blob in use must call `note_changes`. Likewise
+    `sink::start_boot_job` is the only place that removes the `files` rows of
+    paths that vanished while the daemon was stopped; an unreadable working
+    tree there must never look like an empty one.
     *V77-P3 amendment (bounded parallel boot walk, E6):* `step_boot_job`'s
     chunk splits `ingest::index_file`'s PURE half (read blob + parse
     symbols/highlights, `ingest::extract_pure`) across `[indexer]

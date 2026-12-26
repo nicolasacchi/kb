@@ -482,12 +482,10 @@ async fn repeat_reads_are_byte_identical_modulo_clock() {
     assert_eq!(first, second);
 }
 
-static ENV_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
 #[tokio::test]
 async fn route_requires_bearer_off_loopback() {
     const FIXTURE_TOKEN: &str = "kb-code-test-token-fixture";
-    let _guard = ENV_TEST_LOCK.lock().await;
+    let _guard = crate::ENV_SERIAL.lock().await;
     std::env::remove_var("KB_ALLOW_NO_AUTH");
     std::env::set_var("KB_CODE_TOKEN", FIXTURE_TOKEN);
     let tmp = tempfile::tempdir().unwrap();

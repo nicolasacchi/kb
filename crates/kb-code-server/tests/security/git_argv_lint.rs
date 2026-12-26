@@ -102,6 +102,9 @@ const GIT_SPAWNING_FILES: &[&str] = &[
     "behavioral/ingest.rs",
     "checkout.rs",
     "config.rs",
+    // Only its `#[cfg(test)]` fixture. The pass itself reads through
+    // `history::run_git_raw` and takes no argument from a caller.
+    "derived_gc.rs",
     "diff.rs",
     "doclens/remap.rs",
     "doclens/resolve_tests.rs",

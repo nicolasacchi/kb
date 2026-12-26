@@ -909,3 +909,117 @@ fn v0010_defaults_pre_existing_rows_without_a_source_column_to_ts() {
     assert_eq!(rows[0].name, "legacy");
     assert_eq!(rows[0].source, "ts");
 }
+
+/// A table with a `blob_hash` that is in neither list would keep the rows of
+/// unused blobs forever.
+#[test]
+fn every_table_with_a_blob_hash_is_cleaned_or_has_a_reason_not_to_be() {
+    // Keyed by path: `delete_files` deletes these with their file. The rows of
+    // `chunk_status` go together with the chunks (`orphaned_chunk_blobs`).
+    const OTHERS: [&str; 4] = ["chunk_status", "entity_defs", "files", "rails_edges"];
+    let (_tmp, store) = open_temp();
+    let conn = store.lock();
+    let mut stmt = conn
+        .prepare(
+            "SELECT m.name FROM sqlite_master m, pragma_table_info(m.name) c
+             WHERE m.type = 'table' AND c.name = 'blob_hash' ORDER BY m.name",
+        )
+        .unwrap();
+    let found: Vec<String> = stmt
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<std::result::Result<_, _>>()
+        .unwrap();
+    let mut known: Vec<&str> = BILL_TABLES.iter().chain(&OTHERS).copied().collect();
+    known.sort_unstable();
+    assert_eq!(found, known);
+}
+
+/// One row for `blob` in `table`, with a filler in every column that needs one.
+fn insert_blob_row(store: &Store, table: &str, blob: &str) {
+    let conn = store.lock();
+    let mut stmt = conn
+        .prepare(
+            "SELECT name, type FROM pragma_table_info(?1)
+             WHERE \"notnull\" = 1 AND dflt_value IS NULL",
+        )
+        .unwrap();
+    let columns: Vec<(String, String)> = stmt
+        .query_map([table], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<std::result::Result<_, _>>()
+        .unwrap();
+    let names: Vec<&str> = columns.iter().map(|(name, _)| name.as_str()).collect();
+    let values: Vec<String> = columns
+        .iter()
+        .map(|(name, kind)| match (name.as_str(), kind.as_str()) {
+            ("blob_hash", _) => format!("'{blob}'"),
+            (_, "INTEGER") => "0".to_string(),
+            _ => "'x'".to_string(),
+        })
+        .collect();
+    let sql = format!(
+        "INSERT INTO {table} ({}) VALUES ({})",
+        names.join(", "),
+        values.join(", ")
+    );
+    conn.execute(&sql, []).unwrap();
+}
+
+fn blobs_in(store: &Store, table: &str) -> Vec<String> {
+    let conn = store.lock();
+    let mut stmt = conn
+        .prepare(&format!("SELECT blob_hash FROM {table} ORDER BY 1"))
+        .unwrap();
+    let rows = stmt.query_map([], |r| r.get(0)).unwrap();
+    rows.collect::<std::result::Result<_, _>>().unwrap()
+}
+
+#[test]
+fn unused_blobs_are_found_in_any_table_page_by_page() {
+    let (_tmp, store) = open_temp();
+    let repo = store.upsert_repo("r", "/tmp/r").unwrap();
+    // One blob per table, and one that a file uses.
+    let blobs: Vec<String> = (0..BILL_TABLES.len()).map(|i| format!("b{i}")).collect();
+    for (table, blob) in BILL_TABLES.iter().zip(&blobs) {
+        insert_blob_row(&store, table, blob);
+        insert_blob_row(&store, table, "b3-used");
+    }
+    store
+        .upsert_file(repo, "a.rs", "b3-used", "rust", 1)
+        .unwrap();
+
+    let mut found = Vec::new();
+    let mut after = String::new();
+    loop {
+        let (page, next) = store.unused_blobs_page(&after, 2).unwrap();
+        assert!(page.len() <= 2);
+        found.extend(page);
+        match next {
+            Some(next) => after = next,
+            None => break,
+        }
+    }
+    assert_eq!(found, blobs);
+}
+
+#[test]
+fn an_unused_blob_is_deleted_from_every_table_and_a_used_one_from_none() {
+    let (_tmp, store) = open_temp();
+    let repo = store.upsert_repo("r", "/tmp/r").unwrap();
+    for table in BILL_TABLES {
+        for blob in ["other", "unused", "used"] {
+            insert_blob_row(&store, table, blob);
+        }
+    }
+    store.upsert_file(repo, "a.rs", "used", "rust", 1).unwrap();
+
+    // The first blob reaches the row limit, so the last one is left.
+    let page = ["used", "unused", "other"].map(str::to_string);
+    let done = store.delete_unused_blobs(&page, 1).unwrap();
+    assert_eq!((done.visited, done.blobs), (2, 1));
+    assert_eq!(done.rows, BILL_TABLES.len());
+    for table in BILL_TABLES {
+        assert_eq!(blobs_in(&store, table), ["other", "used"], "{table}");
+    }
+}

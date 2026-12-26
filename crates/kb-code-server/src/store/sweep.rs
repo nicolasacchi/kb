@@ -133,7 +133,8 @@ pub(super) fn sweep_stale_salt_table(
 /// rather than of the caller's memory. Adding a derived table means adding
 /// a row here — an omission is a table that accumulates stale rows
 /// forever, which is the defect V70-A3X shipped this sweep for.
-/// Every blob-keyed derived table the re-extract bill counts (V72-H2b).
+/// Every blob-keyed derived table, which the re-extract bill counts (V72-H2b)
+/// and [`Store::delete_unused_blobs`] deletes from.
 /// Deliberately WIDER than [`SWEEP_TABLES`]: the bill prices what a salt
 /// bump re-derives, and `import_specs`/`call_sites`/`type_relations` ride
 /// the SYMBOL salt even though the V70-A3X sweep never learned to prune
@@ -216,4 +217,89 @@ pub(super) fn mark_derived_in(
         params![blob_hash, family.as_str(), salt, rows as i64],
     )?;
     Ok(())
+}
+
+/// One page of [`Store::delete_unused_blobs`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct UnusedBlobsDeleted {
+    /// Leading entries of the page that are done: deleted, or in use again.
+    pub visited: usize,
+    pub blobs: usize,
+    pub rows: usize,
+}
+
+impl Store {
+    /// Look at the next `page` blobs after `after` that have derived rows and
+    /// return those no `files` row of any repo points at, with the blob to go
+    /// on from. `None` when there are no more.
+    ///
+    /// One index seek per table and blob: a blob can have thousands of rows,
+    /// which `SELECT DISTINCT` would read.
+    pub fn unused_blobs_page(
+        &self,
+        after: &str,
+        page: usize,
+    ) -> Result<(Vec<String>, Option<String>)> {
+        let firsts: Vec<String> = BILL_TABLES
+            .iter()
+            .map(|table| format!("SELECT MIN(blob_hash) AS blob FROM {table} WHERE blob_hash > ?1"))
+            .collect();
+        let conn = self.lock();
+        let mut next_blob = conn.prepare(&format!(
+            "SELECT MIN(blob) FROM ({})",
+            firsts.join(" UNION ALL ")
+        ))?;
+        let mut unused = Vec::new();
+        let mut at = after.to_string();
+        for _ in 0..page {
+            let Some(blob) = next_blob.query_row([&at], |r| r.get::<_, Option<String>>(0))? else {
+                return Ok((unused, None));
+            };
+            if !blob_is_used(&conn, &blob)? {
+                unused.push(blob.clone());
+            }
+            at = blob;
+        }
+        Ok((unused, Some(at)))
+    }
+
+    /// Delete every derived row of `blobs` that are still unused, in one
+    /// transaction that ends after the blob with which it reaches `max_rows`.
+    ///
+    /// A blob loses all its rows at once. Its `derived_status` marker without
+    /// the rows would say that the content was already extracted, and part of
+    /// the rows would be taken for all of them.
+    ///
+    /// Nothing for [`super::changes`] to note: it is about blobs that a `files`
+    /// row points at, and those are left alone in the same transaction.
+    pub fn delete_unused_blobs(
+        &self,
+        blobs: &[String],
+        max_rows: usize,
+    ) -> Result<UnusedBlobsDeleted> {
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        let mut done = UnusedBlobsDeleted::default();
+        for blob in blobs {
+            if done.rows >= max_rows {
+                break;
+            }
+            done.visited += 1;
+            if blob_is_used(&tx, blob)? {
+                continue;
+            }
+            for table in BILL_TABLES {
+                let sql = format!("DELETE FROM {table} WHERE blob_hash = ?1");
+                done.rows += tx.prepare_cached(&sql)?.execute([blob])?;
+            }
+            done.blobs += 1;
+        }
+        tx.commit()?;
+        Ok(done)
+    }
+}
+
+fn blob_is_used(conn: &Connection, blob: &str) -> Result<bool> {
+    let mut stmt = conn.prepare_cached("SELECT 1 FROM files WHERE blob_hash = ?1")?;
+    Ok(stmt.exists([blob])?)
 }

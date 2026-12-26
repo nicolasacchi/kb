@@ -266,6 +266,11 @@ enum FastMsg {
         repo: RepoRef,
         path: PathBuf,
     },
+    /// See [`MirrorSink::remove_skipped_paths`].
+    RemoveSkipped {
+        repo: RepoRef,
+        paths: Vec<PathBuf>,
+    },
     HeadMoved {
         repo: RepoRef,
         old: Option<gix::ObjectId>,
@@ -382,6 +387,13 @@ impl MirrorSink for IndexSink {
         let _ = self.fast_tx.blocking_send(FastMsg::Remove {
             repo: repo.clone(),
             path: path.to_path_buf(),
+        });
+    }
+
+    fn remove_skipped_paths(&self, repo: &RepoRef, paths: Vec<PathBuf>) {
+        let _ = self.fast_tx.blocking_send(FastMsg::RemoveSkipped {
+            repo: repo.clone(),
+            paths,
         });
     }
 
@@ -810,6 +822,13 @@ async fn process_fast(
         FastMsg::Remove { repo, path } => {
             handle_remove(&store, &repo_ids, &bus, &repo, &path, &secret_policy)
         }
+        FastMsg::RemoveSkipped { repo, paths } => {
+            for path in &paths {
+                if has_rows(&store, &repo_ids, &repo, path) {
+                    handle_remove(&store, &repo_ids, &bus, &repo, path, &secret_policy);
+                }
+            }
+        }
         FastMsg::HeadMoved { repo, old, new } => handle_head_moved(&bus, &repo, old, new),
     })
     .await;
@@ -999,7 +1018,8 @@ async fn step_reconcile_job(
 /// tree as git sees it. The last kind is build output indexed before it was
 /// ignored, or by a version that did not ask git, and files deleted while the
 /// daemon was down. Nothing else would ever remove them: no event comes for a
-/// file that does not change.
+/// file that does not change. They go in small transactions, because the store
+/// has one connection.
 #[allow(clippy::too_many_arguments)]
 async fn start_boot_job(
     store: &Arc<Store>,
@@ -1037,8 +1057,14 @@ async fn start_boot_job(
                 store2.delete_file(repo_id, path)?;
             }
         }
-        // Empty when git could not list them, and then nothing is known.
-        let listed = crate::mirror::working_tree_files(&repo_root2);
+        // Empty when git could not list them, and then nothing is known. A
+        // directory without a `.git` gets the answer of a repository around it:
+        // it lost its own, or it is configured as a part of that repository.
+        // The two look the same here, so the second is not swept either.
+        let listed = match repo_root2.join(".git").symlink_metadata() {
+            Ok(_) => crate::mirror::working_tree_files(&repo_root2),
+            Err(_) => Vec::new(),
+        };
         if !listed.is_empty() {
             let here: HashSet<&str> = tree
                 .files
@@ -1056,7 +1082,9 @@ async fn start_boot_job(
                     files = strays.len(),
                     "kb-code sink: dropping rows of files that are ignored or gone",
                 );
-                store2.delete_files(repo_id, &strays)?;
+                for step in strays.chunks(RECONCILE_CHUNK_SIZE) {
+                    store2.delete_files(repo_id, step)?;
+                }
             }
         }
         Ok((fingerprints, derived_preload, tree.files))
@@ -1614,6 +1642,22 @@ fn stale_below(
     paths
 }
 
+/// Is anything stored at `abs_path` or below it?
+fn has_rows(
+    store: &Store,
+    repo_ids: &HashMap<String, i64>,
+    repo: &RepoRef,
+    abs_path: &Path,
+) -> bool {
+    let (Some(&repo_id), Some(rel)) = (repo_ids.get(&repo.name), relativize(repo, abs_path)) else {
+        return false;
+    };
+    store.get_file(repo_id, &rel).is_ok_and(|row| row.is_some())
+        || store
+            .paths_below(repo_id, &rel)
+            .is_ok_and(|paths| !paths.is_empty())
+}
+
 fn handle_remove(
     store: &Store,
     repo_ids: &HashMap<String, i64>,
@@ -2080,6 +2124,96 @@ mod tests {
             .map(|f| f.path)
             .collect();
         assert_eq!(stored, vec!["a.rs"]);
+    }
+
+    fn store_rows<P: AsRef<str>>(store: &Store, repo_id: i64, paths: &[P]) {
+        for path in paths {
+            let path = path.as_ref();
+            store.upsert_file(repo_id, path, "h", "unknown", 1).unwrap();
+        }
+    }
+
+    /// The rows left when the boot walk of `repo_dir` is about to begin.
+    async fn rows_at_boot(store: &Arc<Store>, repo_id: i64, repo_dir: &Path) -> Vec<String> {
+        start_boot_job(
+            store,
+            repo_id,
+            "fixture".to_string(),
+            repo_dir.to_path_buf(),
+            true,
+            false,
+            2,
+            &Arc::new(SecretPolicy::default()),
+        )
+        .await;
+        let rows = store.list_files(repo_id).unwrap();
+        rows.into_iter().map(|f| f.path).collect()
+    }
+
+    /// One transaction for all of them would hold the only connection for
+    /// minutes when a large directory is gone.
+    #[tokio::test]
+    async fn the_boot_walk_drops_many_rows_in_small_steps() {
+        let (_repo_tmp, store, repo_ids, repo_dir) = setup();
+        let repo_id = *repo_ids.get("fixture").unwrap();
+        let old: Vec<String> = (0..RECONCILE_CHUNK_SIZE * 2 + 1)
+            .map(|i| format!("old/{i}.rs"))
+            .collect();
+        store_rows(&store, repo_id, &old);
+        let before = store.generation();
+
+        assert!(rows_at_boot(&store, repo_id, &repo_dir).await.is_empty());
+        // Every transaction that deletes counts one up.
+        assert_eq!(store.generation() - before, 3);
+    }
+
+    /// A broken index, and a directory that lost its `.git`: the repository
+    /// around it answers for that one, by its own ignore rules.
+    #[tokio::test]
+    async fn the_boot_walk_drops_nothing_when_the_repository_cannot_be_read() {
+        let (_repo_tmp, store, repo_ids, outer) = setup();
+        let repo_id = *repo_ids.get("fixture").unwrap();
+        std::fs::write(outer.join(".gitignore"), "*.rs\n").unwrap();
+        let lost = outer.join("lost");
+        std::fs::create_dir(&lost).unwrap();
+        for name in ["here.rs", "notes.txt"] {
+            std::fs::write(lost.join(name), "x\n").unwrap();
+        }
+        store_rows(&store, repo_id, &["gone.rs", "here.rs"]);
+
+        let kept = rows_at_boot(&store, repo_id, &lost).await;
+        assert_eq!(kept, ["gone.rs", "here.rs"]);
+
+        std::fs::write(outer.join(".git/index"), b"not an index").unwrap();
+        let kept = rows_at_boot(&store, repo_id, &outer).await;
+        assert_eq!(kept, ["gone.rs", "here.rs"]);
+    }
+
+    #[tokio::test]
+    async fn a_removal_below_a_skipped_directory_deletes_only_what_is_stored() {
+        let (_repo_tmp, store, repo_ids, repo_dir) = setup();
+        let repo_id = *repo_ids.get("fixture").unwrap();
+        store_rows(&store, repo_id, &["node_modules/p/index.js", "z.rs"]);
+        let bus = Arc::new(EventBus::default());
+        let mut events = bus.subscribe();
+        let (sink, _activity, _handle) = spawn_test_sink(store.clone(), repo_ids.clone(), bus);
+        let repo_ref = RepoRef {
+            name: "fixture".to_string(),
+            root: repo_dir.clone(),
+        };
+        call_blocking(move || {
+            let at = |path: &str| repo_dir.join(path);
+            sink.remove_skipped_paths(&repo_ref, vec![at("target"), at("node_modules")]);
+            // The sentinel: handled after the message above.
+            sink.remove_path(&repo_ref, &at("z.rs"));
+        })
+        .await;
+        assert!(wait_for(|| store.get_file(repo_id, "z.rs").unwrap().is_none()).await);
+        let row = store.get_file(repo_id, "node_modules/p/index.js").unwrap();
+        assert!(row.is_none());
+        let first = events.recv().await.unwrap();
+        let paths = &first.payload["paths"];
+        assert_eq!(paths[0], "node_modules/p/index.js", "nothing for `target`");
     }
 
     #[tokio::test]

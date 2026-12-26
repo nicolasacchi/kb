@@ -153,7 +153,9 @@ pub(crate) use self::sweep::BILL_TABLES;
 use self::sweep::{
     current_salt_cte, lang_prefix_pattern, mark_derived_in, sweep_stale_salt_table, SWEEP_TABLES,
 };
-pub use self::sweep::{CensusPage, StaleSaltSweepCounts, STALE_SALT_SWEEP_PAGE};
+pub use self::sweep::{
+    CensusPage, StaleSaltSweepCounts, UnusedBlobsDeleted, STALE_SALT_SWEEP_PAGE,
+};
 pub use self::symbols::{ScipOccurrenceIn, SeqProjectionRow};
 pub use self::trails::{
     NewTrail, NewTrailStep, TrailAggregateRow, TrailNoteRow, TrailStepRow, TrailSummaryRow,

@@ -341,6 +341,7 @@ pub mod comments;
 pub mod config;
 /// V72-H2a (D7) — the CSS/SCSS stylesheet outline.
 pub mod css;
+pub mod derived_gc;
 pub mod diff;
 pub mod doclens;
 // V71-G0 — `entities/1`: the entity index (Ruby class/module definition
@@ -776,6 +777,10 @@ async fn start(
     // window) and needs no marker — the cutoff is recomputed per page from
     // the clock. A daemon with no ingested lane enabled starts no task.
     lanes::gc::spawn_lane_retention_gc(store.clone(), config.lanes.clone());
+
+    // The derived rows of file versions nobody uses, by the same rules as the
+    // two sweeps above. Its first pass waits for the boot walk.
+    derived_gc::spawn(store.clone(), config.repos.clone(), paths.state.clone());
 
     // V74-L3b — `kbc-trail/1`'s retention sweep. The SAME V72-B0 shape
     // again (spawned, never awaited; paged inside), and it starts no task
