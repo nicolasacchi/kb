@@ -10519,10 +10519,12 @@ async fn brief_cmd(daemon: &str, repo: Option<&str>, json: bool) -> Result<()> {
         "repo": resolved_repo,
         "reviews": {
             "count": reviews.len(),
+            "truncated": inbox["reviews_truncated"] == true,
             "items": reviews.iter().take(BRIEF_ITEM_CAP).cloned().collect::<Vec<_>>(),
         },
         "annotations": {
             "count": annotations.len(),
+            "truncated": inbox["annotations_truncated"] == true,
             "questions": questions,
             "flags_for_agent": flags_for_agent,
             "items": annotations.iter().take(BRIEF_ITEM_CAP).cloned().collect::<Vec<_>>(),
@@ -10545,6 +10547,9 @@ async fn brief_cmd(daemon: &str, repo: Option<&str>, json: bool) -> Result<()> {
         reviews.len(),
         annotations.len(),
     );
+    if inbox["reviews_truncated"] == true || inbox["annotations_truncated"] == true {
+        println!("  (the inbox lists 50 of each over all repos, so there can be more here)");
+    }
     for r in reviews.iter().take(BRIEF_ITEM_CAP) {
         println!(
             "  review {} {}: {} unanswered question(s), {} unresolved finding(s)",
@@ -10890,6 +10895,34 @@ async fn search_text_cmd(
     Ok(())
 }
 
+/// What a reader must know about one `GET /api/search` section to judge a short
+/// or empty list.
+fn search_section_notes(sec: &serde_json::Value) -> Vec<String> {
+    let mut notes = Vec::new();
+    if sec["truncated"] == true {
+        notes.push("(truncated — more hits exist than shown)".to_string());
+    }
+    if sec["time_budget_exceeded"] == true {
+        notes.push(format!(
+            "(read {} of {} files, then the time ran out — a match may be missing)",
+            sec["scanned"], sec["total"],
+        ));
+    }
+    notes
+}
+
+/// [`search_section_notes`] of every section, each with its lane.
+fn search_notes(body: &serde_json::Value) -> Vec<String> {
+    let sections = body["sections"].as_array().into_iter().flatten();
+    sections
+        .flat_map(|sec| {
+            let lane = sec["lane"].as_str().unwrap_or("?");
+            let notes = search_section_notes(sec);
+            notes.into_iter().map(move |note| format!("{lane}: {note}"))
+        })
+        .collect()
+}
+
 // --- search semantic (W2.3) ------------------------------------------------
 
 async fn search_semantic_cmd(
@@ -11031,13 +11064,15 @@ async fn search_unified_cmd(
     }
     let body = get_json_warming_aware(&client, daemon, "/api/search", &query).await?;
     if opts.count_only {
-        let counts = search_lane_counts(&body);
         if json {
+            let counts = search_lane_counts(&body);
             println!("{}", serde_json::to_string_pretty(&counts)?);
-        } else {
-            for (lane, n) in counts.iter() {
-                println!("{lane:<12} {n}");
+            // Not part of the payload, whose shape has no place for it.
+            for note in search_notes(&body) {
+                eprintln!("{note}");
             }
+        } else {
+            print!("{}", search_counts_text(&body));
         }
         return Ok(());
     }
@@ -11126,12 +11161,8 @@ async fn search_unified_cmd(
             },
             _ => println!("  (no hits)"),
         }
-        if sec
-            .get("truncated")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false)
-        {
-            println!("  (truncated — more hits exist than shown)");
+        for note in search_section_notes(sec) {
+            println!("  {note}");
         }
         if let Some(explain) = sec.get("explain") {
             // Honest by construction: the note the daemon composes says
@@ -11202,6 +11233,14 @@ fn print_search_facets(body: &serde_json::Value) {
             );
         }
     }
+}
+
+/// `--count-only` for people: one line per lane, then what the counts leave out.
+fn search_counts_text(body: &serde_json::Value) -> String {
+    let counts = search_lane_counts(body).into_iter();
+    let mut lines: Vec<String> = counts.map(|(lane, n)| format!("{lane:<12} {n}")).collect();
+    lines.extend(search_notes(body));
+    lines.iter().map(|line| format!("{line}\n")).collect()
 }
 
 /// `--count-only`'s payload: `[(lane, hits)]` in the response's own (fixed,
@@ -27063,6 +27102,48 @@ fn rehearse_migration_cmd(from: &std::path::Path, keep: bool, json: bool) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_search_section_says_time_limit_and_more_hits_apart() {
+        let slow = serde_json::json!({
+            "lane": "text", "results": [], "truncated": false,
+            "time_budget_exceeded": true, "scanned": 3, "total": 90,
+        });
+        assert_eq!(
+            search_section_notes(&slow),
+            ["(read 3 of 90 files, then the time ran out — a match may be missing)"]
+        );
+        let cut = serde_json::json!({ "lane": "text", "truncated": true,
+            "time_budget_exceeded": false, "scanned": 90, "total": 90 });
+        assert_eq!(
+            search_section_notes(&cut),
+            ["(truncated — more hits exist than shown)"]
+        );
+        let whole = serde_json::json!({ "lane": "files", "truncated": false });
+        assert!(search_section_notes(&whole).is_empty());
+    }
+
+    /// `text 0` alone would say that the word is nowhere.
+    #[test]
+    fn counts_say_when_the_scan_was_cut() {
+        let body = serde_json::json!({ "sections": [
+            { "lane": "files", "results": [{ "path": "a.rs" }], "truncated": true },
+            { "lane": "text", "results": [], "truncated": false,
+              "time_budget_exceeded": true, "scanned": 3, "total": 90 },
+        ]});
+        assert_eq!(
+            search_counts_text(&body),
+            "files        1\n\
+             text         0\n\
+             files: (truncated — more hits exist than shown)\n\
+             text: (read 3 of 90 files, then the time ran out — a match may be missing)\n"
+        );
+        // The payload of `--json` has the counts only.
+        assert_eq!(
+            serde_json::json!(search_lane_counts(&body)),
+            serde_json::json!([["files", 1], ["text", 0]])
+        );
+    }
 
     // --- V70-A5: `commands doctor` IS the CI gate ---------------------------
     //

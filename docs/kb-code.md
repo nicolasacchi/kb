@@ -2499,7 +2499,9 @@ question is never double-counted against the reviews lane's own
 `truncated` flag). The kb lane degrades HONESTLY and never 500s: any
 kb-side failure collapses the WHOLE kb lane to `{available:false, reason}`
 (closed vocabulary `disabled`|`unreachable`|`sibling_mismatch`) while the
-other two lanes render regardless. `--watch` is a plain HTTP poll loop with
+other two lanes render regardless. `reviews_total`, `reviews_truncated`,
+`annotations_total` and `annotations_truncated` say how much the cap of 50 left
+out; the CLI prints `50 of 51`, the SPA counts the totals. `--watch` is a plain HTTP poll loop with
 its OWN seed-then-diff seen-set keyed per lane (review rows on
 `(review_id, updated_at, score)`, annotation rows on `(id, updated_at)`,
 kb rows on `(kb, id, updated_at)`) — deliberately NOT the SSE-driven
@@ -3736,6 +3738,12 @@ cross-lane additive score to report. `lexical_rarity` is the text lane's
 first ranking of any kind (it replaces `ORDER BY path`): dual identifier
 tokenisation over the text each hit ACTUALLY matched, weighted by
 within-result-set rarity.
+
+The text lane reads files for a limited time. When it stops there, its section
+has `time_budget_exceeded: true` with `scanned` and `total` (files), and
+`kb-code search` prints that a match may be missing. `truncated` stays for its
+own meaning: more hits exist than shown. `--count-only` prints both notes after
+the counts, and with `--json` on stderr.
 
 **`kb-code search` for agents.** `--explain` (sugar for appending
 `explain:1` — the grammar is the protocol), `--count-only` (per-lane counts,
@@ -5771,7 +5779,8 @@ kb invariant #14).
 * `GET /api/file/stops?repo=&path=&limit=&before=` → `{schema:"scrub/1",
   stops:[{sha, when, author_kind, subject, insertions, deletions, path,
   renamed_from?}], total, truncated, floor:{sha, when}}`. `author_kind`
-  is D18 provenance (`exact` / `likely` / `none`). `--follow` renames are
+  is D18 provenance (`exact` / `likely` / `none`). `insertions` and
+  `deletions` are 0 for a binary file. `--follow` renames are
   captioned on the stop that performed them (`renamed_from`). `limit`
   defaults to 100, cap 500 — over-cap **refuses with the numbers** rather
   than clamping. A file with more than 2000 stops is refused the same

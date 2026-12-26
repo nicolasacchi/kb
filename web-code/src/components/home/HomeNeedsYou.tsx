@@ -8,7 +8,7 @@ import { Link } from "react-router";
 import type { KbBlockedOut } from "../../api/types";
 import { useKbBlocked } from "../../hooks/useKbBlocked";
 import { useUnifiedInbox } from "../../hooks/useUnifiedInbox";
-import { computeInboxBadge } from "../../lib/unifiedInbox";
+import { computeInboxBadge, inboxCounts } from "../../lib/unifiedInbox";
 import LoadFailed from "../LoadFailed";
 
 export interface InboxLaneRow {
@@ -77,14 +77,13 @@ export function nonEmptyLanes(
 export default function HomeNeedsYou() {
   const inbox = useUnifiedInbox();
   const data = inbox.data;
-  const badge = data
-    ? computeInboxBadge({ reviews: data.reviews, annotations: data.annotations, kb: data.kb })
-    : null;
+  const badge = data ? computeInboxBadge(data) : null;
+  const counts = data ? inboxCounts(data) : null;
   const blocked = blockedLane(useKbBlocked().data);
-  const rows = data
+  const rows = data && counts
     ? nonEmptyLanes(
-        data.reviews.length,
-        data.annotations.length,
+        counts.reviews,
+        counts.annotations,
         data.kb.available && data.kb.desk ? data.kb.desk.attention : null,
         data.kb.available && data.kb.comments ? data.kb.comments.total_open : null,
         blocked,

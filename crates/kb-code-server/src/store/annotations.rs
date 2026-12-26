@@ -359,6 +359,24 @@ impl Store {
         Ok(rows)
     }
 
+    /// How many rows [`Self::list_open_working_tree_annotations`] would return
+    /// without a limit.
+    pub fn count_open_working_tree_annotations(
+        &self,
+        repo_id: i64,
+        intents: &[&str],
+    ) -> Result<usize> {
+        let intents = serde_json::to_string(intents).unwrap_or_default();
+        let count: i64 = self.lock().query_row(
+            "SELECT COUNT(*) FROM annotations
+             WHERE repo_id = ?1 AND resolved = 0 AND parent_id IS NULL AND review_id IS NULL
+               AND intent IN (SELECT value FROM json_each(?2))",
+            params![repo_id, intents],
+            |r| r.get(0),
+        )?;
+        Ok(count as usize)
+    }
+
     /// V4.C1 — every review-scoped annotation for `review_id` (parents
     /// AND their replies), creation order. When `include_resolved` is
     /// false, a resolved top-level thread is omitted wholesale (the

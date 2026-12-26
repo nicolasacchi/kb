@@ -362,6 +362,16 @@ fn format_worktree_row(row: &Value) -> String {
     )
 }
 
+/// The number in a lane's header: `51`, or `50 of 51` when the daemon cut the
+/// list. A daemon before the `<lane>_total` fields gives the list's length.
+fn lane_count(body: &Value, lane: &str) -> String {
+    let shown = body[lane].as_array().map_or(0, Vec::len) as u64;
+    match body[format!("{lane}_total")].as_u64() {
+        Some(total) if total > shown => format!("{shown} of {total}"),
+        _ => shown.to_string(),
+    }
+}
+
 /// Full one-shot human render: three headered lane sections. The kb
 /// section renders availability honestly — a degraded lane prints its
 /// `reason` rather than an empty section pretending zero (design doc:
@@ -370,7 +380,10 @@ pub fn format_body_human(body: &Value) -> String {
     let mut out = String::new();
 
     let reviews = body["reviews"].as_array().cloned().unwrap_or_default();
-    out.push_str(&format!("Reviews awaiting you ({})\n", reviews.len()));
+    out.push_str(&format!(
+        "Reviews awaiting you ({})\n",
+        lane_count(body, "reviews")
+    ));
     if reviews.is_empty() {
         out.push_str("  (none)\n");
     }
@@ -383,7 +396,7 @@ pub fn format_body_human(body: &Value) -> String {
     let anns = body["annotations"].as_array().cloned().unwrap_or_default();
     out.push_str(&format!(
         "\nOpen questions in working trees ({})\n",
-        anns.len()
+        lane_count(body, "annotations")
     ));
     if anns.is_empty() {
         out.push_str("  (none)\n");
@@ -1208,5 +1221,17 @@ mod tests {
     fn format_body_human_omits_truncated_tag_when_not_cut() {
         let out = format_body_human(&full_body_available());
         assert!(!out.contains("(truncated)"));
+    }
+
+    #[test]
+    fn a_cut_lane_shows_the_total_and_an_older_body_its_length() {
+        let mut body = full_body_available();
+        let old = format_body_human(&body);
+        assert!(old.contains("Reviews awaiting you (1)\n"), "{old}");
+        body["reviews_total"] = json!(51);
+        body["annotations_total"] = json!(1);
+        let out = format_body_human(&body);
+        assert!(out.contains("Reviews awaiting you (1 of 51)\n"), "{out}");
+        assert!(out.contains("working trees (1)\n"), "{out}");
     }
 }

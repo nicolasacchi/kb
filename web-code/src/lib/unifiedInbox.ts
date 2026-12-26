@@ -9,18 +9,34 @@ import type { KbLaneReason, UnifiedInboxAnnotationRow, UnifiedInboxKb } from "..
 
 // --- Badge math --------------------------------------------------------
 
-/// Badge count = reviews.length + annotations.length (+ kb attention when
-/// the kb lane is available AND carries a desk sub-object) — design doc's
-/// own formula, verbatim. `kb.desk` is `null` on an older/degraded
+/// What waits in the two kb-code lanes. The arrays stop at 50, so their length
+/// counts only when an older daemon sends no total.
+export function inboxCounts(data: {
+  reviews: readonly unknown[];
+  annotations: readonly unknown[];
+  reviews_total?: number;
+  annotations_total?: number;
+}): { reviews: number; annotations: number } {
+  return {
+    reviews: data.reviews_total ?? data.reviews.length,
+    annotations: data.annotations_total ?? data.annotations.length,
+  };
+}
+
+/// Badge count = reviews + annotations (+ kb attention when the kb lane is
+/// available AND carries a desk sub-object). `kb.desk` is `null` on an older/degraded
 /// response even when `available` is somehow `true` (defensive; the wire
 /// contract pairs them, but this function never assumes it).
 export function computeInboxBadge(data: {
   reviews: readonly unknown[];
   annotations: readonly unknown[];
+  reviews_total?: number;
+  annotations_total?: number;
   kb: Pick<UnifiedInboxKb, "available" | "desk">;
 }): number {
   const kbAttention = data.kb.available && data.kb.desk ? data.kb.desk.attention : 0;
-  return data.reviews.length + data.annotations.length + kbAttention;
+  const { reviews, annotations } = inboxCounts(data);
+  return reviews + annotations + kbAttention;
 }
 
 // --- kb-lane degradation -------------------------------------------------

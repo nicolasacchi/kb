@@ -30,6 +30,13 @@
 //! layer, not as a post-hoc scan, so this lane can never accidentally
 //! regress into re-showing a review comment.
 //!
+//! # Totals
+//!
+//! `reviews` and `annotations` are cut at [`LANE_CAP`], so their length is not
+//! a count of what waits. `reviews_total`, `reviews_truncated`,
+//! `annotations_total` and `annotations_truncated` say how many there are.
+//! They stand beside the arrays, which older clients read.
+//!
 //! # kb lane
 //!
 //! Two concurrent (`tokio::join!`) federated pulls — [`KbClient::desk`]
@@ -105,6 +112,7 @@ pub async fn unified_inbox_route(
         .run_blocking(move |store| review_inbox::compose_rows(store, &repo_names_c, Some("open")))
         .await?;
     review_inbox::sort_inbox_rows(&mut review_rows);
+    let reviews_total = review_rows.len();
     review_rows.truncate(LANE_CAP);
     let reviews: Vec<serde_json::Value> = review_rows
         .iter()
@@ -113,7 +121,7 @@ pub async fn unified_inbox_route(
 
     // --- annotations lane. -----------------------------------------------
     let state_bg = state.clone();
-    let annotations = state
+    let (annotations, annotations_total) = state
         .store
         .run_blocking(move |_store| compose_annotations_lane(&state_bg))
         .await?;
@@ -134,7 +142,11 @@ pub async fn unified_inbox_route(
         Json(serde_json::json!({
             "schema": SCHEMA,
             "reviews": reviews,
+            "reviews_total": reviews_total,
+            "reviews_truncated": reviews_total > LANE_CAP,
             "annotations": annotations,
+            "annotations_total": annotations_total,
+            "annotations_truncated": annotations_total > LANE_CAP,
             "kb": kb,
             "worktrees": worktrees,
         })),
@@ -148,8 +160,11 @@ pub async fn unified_inbox_route(
 /// [`LANE_CAP`]-sized final result), then merges, re-sorts by `updated_at`
 /// descending (tiebreak `id` ascending, a total order so repeated calls
 /// over unchanged state are byte-identical), and truncates once more to
-/// the final cap.
-fn compose_annotations_lane(state: &SharedState) -> Result<Vec<serde_json::Value>, ApiError> {
+/// the final cap. Also returns how many there are before any cap.
+fn compose_annotations_lane(
+    state: &SharedState,
+) -> Result<(Vec<serde_json::Value>, usize), ApiError> {
+    let mut total = 0;
     let mut rows: Vec<(String, AnnotationRow, i64)> = Vec::new();
     for repo in &state.repos {
         let repo_id = *state.repo_ids.get(&repo.name).ok_or_else(|| {
@@ -163,6 +178,14 @@ fn compose_annotations_lane(state: &SharedState) -> Result<Vec<serde_json::Value
             &ANNOTATION_INTENTS,
             LANE_CAP + 1,
         )?;
+        // The list says it all unless it stopped at its limit.
+        total += if repo_rows.len() > LANE_CAP {
+            state
+                .store
+                .count_open_working_tree_annotations(repo_id, &ANNOTATION_INTENTS)?
+        } else {
+            repo_rows.len()
+        };
         for (row, reply_count) in repo_rows {
             rows.push((repo.name.clone(), row, reply_count));
         }
@@ -174,10 +197,11 @@ fn compose_annotations_lane(state: &SharedState) -> Result<Vec<serde_json::Value
     });
     rows.truncate(LANE_CAP);
 
-    Ok(rows
+    let rows = rows
         .into_iter()
         .map(|(repo, row, reply_count)| annotation_row_to_json(&repo, &row, reply_count))
-        .collect())
+        .collect();
+    Ok((rows, total))
 }
 
 /// The `line?` field of one annotations-lane row — the anchor's own

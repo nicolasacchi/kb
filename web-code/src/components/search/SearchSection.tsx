@@ -12,7 +12,7 @@ import type {
 } from "../../api/types";
 import { readerUrl } from "../../lib/breadcrumbs";
 import { HEADER_ROW, type PaletteCursor } from "../../lib/paletteReducer";
-import { LANE_LABELS, fullSearchUrl, laneRowCount } from "../../lib/searchLanes";
+import { LANE_LABELS, fullSearchUrl, laneRowCount, unreadFilesNote } from "../../lib/searchLanes";
 import { flattenTextRows, formatSessionDate, highlightMatch, openedCaption } from "../../lib/searchRows";
 import { resolveSearchTarget } from "../../lib/searchTargets";
 import { rungForMouse, type RampRung, type RampTarget } from "../../nav/ramp";
@@ -348,6 +348,8 @@ export default function SearchSection({
     }
   }
 
+  const unread = unreadFilesNote(section);
+
   return (
     <section
       className="kbc-search__section"
@@ -382,6 +384,7 @@ export default function SearchSection({
           <div className="kbc-search__note">{emptyNote}</div>
         )}
         {!section.unavailable_reason && !section.pending && rows()}
+        {unread && <div className="kbc-search__note">{unread}</div>}
       </div>
     </section>
   );
