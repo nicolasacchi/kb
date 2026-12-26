@@ -15610,8 +15610,14 @@ async fn map_cmd(
     if let Some(outline) = body["outline"].as_str() {
         print!("{outline}");
     }
+    let shown = body["files"].as_array().map_or(0, Vec::len);
+    // An older daemon does not send the total.
+    let of_all = match body["files_total"].as_u64() {
+        Some(total) => format!(", {shown} of {total} files"),
+        None => String::new(),
+    };
     println!(
-        "--- {} token(s) / {} budget{} ---",
+        "--- {} token(s) / {} budget{of_all}{} ---",
         body["used_tokens"].as_u64().unwrap_or(0),
         body["budget"].as_u64().unwrap_or(0),
         if body["truncated"].as_bool().unwrap_or(false) {
