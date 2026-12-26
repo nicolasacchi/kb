@@ -177,7 +177,7 @@ a verb gives it a meaning of its own.
 | `kb-code implementors` | List the types that implement a trait or interface. | `GET /api/hierarchy/types` |  |
 | `kb-code similar` | Find code similar to a line range of a file. | `GET /api/similar` |  |
 | `kb-code impact` | List the files that change together with a file (co-change neighbourhood). | `GET /api/impact` |  |
-| `kb-code map` | Print a token-budgeted map of a directory for an agent. | `GET /api/map` |  |
+| `kb-code map` | Print a token-budgeted map of a directory or a whole repo for an agent. | `GET /api/map` |  |
 | `kb-code pack` | Print the named paths as one token-budgeted bundle for an agent. | `GET /api/pack` |  |
 | `kb-code lenses` | Print the Code Vision lens counts for a file. | `GET /api/lenses` |  |
 | `kb-code entity` | Print the dossier for one named entity: definition, usages, inheritance. | `GET /api/entity/dossier` |  |
@@ -537,7 +537,7 @@ list is checked against `crates/kb-code-server/src/router.rs`.
 
 | route | parameters | answers | gate |
 |---|---|---|---|
-| `GET /api/map` | `repo`, `path`, `budget` | A token-budgeted map of a directory. | bearer |
+| `GET /api/map` | `repo`, `path`, `budget` | A token-budgeted map of a directory or a whole repo. Large files show their main symbols; `symbols_total` and `files_total` say how many there are. | bearer |
 | `GET /api/defs` | `symbol`, `repo`, `limit` | Where a symbol is defined. | bearer |
 | `GET /api/similar` | `repo`, `path`, `start`, `end`, `limit` | Code similar to a line range of a file. | bearer |
 | `GET /api/lenses` | `repo`, `path`, `ref` | Code Vision counts for a file, including the usage counts per trust class. | bearer |

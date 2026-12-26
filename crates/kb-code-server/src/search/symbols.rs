@@ -83,7 +83,7 @@ pub(crate) struct FileSymbols {
 pub(crate) type SymbolRows = Vec<Arc<FileSymbols>>;
 
 /// `rows` have the ones of each file together, in the file's order.
-fn by_file(rows: Vec<(String, Symbol)>) -> SymbolRows {
+pub(crate) fn by_file(rows: Vec<(String, Symbol)>) -> SymbolRows {
     let mut files: Vec<FileSymbols> = Vec::new();
     for (path, symbol) in rows {
         match files.last_mut() {
