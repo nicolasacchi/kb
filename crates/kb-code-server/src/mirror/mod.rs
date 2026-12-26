@@ -83,6 +83,7 @@ mod watchset;
 
 pub use gate::{detect_op, OpDetail, RepoOp, MARKER_NAMES};
 pub use kb_core::watcher::WatchMode;
+pub(crate) use reconcile::working_tree_files;
 pub use watchset::{git_dir_watch_set, working_tree_watch_set, WatchEntry};
 
 use crate::git::GitRepo;

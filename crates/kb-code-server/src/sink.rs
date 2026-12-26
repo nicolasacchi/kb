@@ -988,9 +988,13 @@ async fn step_reconcile_job(
 /// vanished repo root, …) — logged, matching the old direct boot task's
 /// blanket "log and skip this repo" posture.
 ///
-/// Rows this walk would not write are deleted here, before the walk: one
-/// under a path the policy denies, and one under a path `HEAD` holds as a
-/// symbolic link.
+/// Rows the index should not hold are deleted here, before the walk: one
+/// under a path the policy denies, one under a path `HEAD` holds as a
+/// symbolic link, and one of a file that is neither in `HEAD` nor in the work
+/// tree as git sees it. The last kind is build output indexed before it was
+/// ignored, or by a version that did not ask git, and files deleted while the
+/// daemon was down. Nothing else would ever remove them: no event comes for a
+/// file that does not change.
 #[allow(clippy::too_many_arguments)]
 async fn start_boot_job(
     store: &Arc<Store>,
@@ -1026,6 +1030,28 @@ async fn start_boot_job(
         for path in &tree.symlinks {
             if fingerprints.remove(path).is_some() {
                 store2.delete_file(repo_id, path)?;
+            }
+        }
+        // Empty when git could not list them, and then nothing is known.
+        let listed = crate::mirror::working_tree_files(&repo_root2);
+        if !listed.is_empty() {
+            let here: HashSet<&str> = tree
+                .files
+                .iter()
+                .map(|(path, _)| path.as_str())
+                .chain(listed.iter().filter_map(|path| path.to_str()))
+                .collect();
+            let strays: Vec<String> = fingerprints
+                .extract_if(|path, _| !here.contains(path.as_str()))
+                .map(|(path, _)| path)
+                .collect();
+            if !strays.is_empty() {
+                tracing::info!(
+                    repo_id,
+                    files = strays.len(),
+                    "kb-code sink: dropping rows of files that are ignored or gone",
+                );
+                store2.delete_files(repo_id, &strays)?;
             }
         }
         Ok((fingerprints, derived_preload, tree.files))
@@ -2044,6 +2070,41 @@ mod tests {
             .map(|f| f.path)
             .collect();
         assert_eq!(stored, vec!["a.rs"]);
+    }
+
+    #[tokio::test]
+    async fn the_boot_walk_drops_rows_of_ignored_and_vanished_files() {
+        let (_repo_tmp, store, repo_ids, repo_dir) = setup();
+        let repo_id = *repo_ids.get("fixture").unwrap();
+        std::fs::write(repo_dir.join(".gitignore"), "dist/\n").unwrap();
+        git(&repo_dir, &["add", "-A"]);
+        git(&repo_dir, &["commit", "-q", "-m", "c2"]);
+        std::fs::create_dir(repo_dir.join("dist")).unwrap();
+        std::fs::write(repo_dir.join("dist/bundle.js"), "function f() {}\n").unwrap();
+        // Not committed and not ignored: the work tree has it.
+        std::fs::write(repo_dir.join("draft.rs"), "fn draft() {}\n").unwrap();
+        // Committed and deleted by hand: the walk indexes what HEAD has.
+        std::fs::remove_file(repo_dir.join("a.rs")).unwrap();
+        for path in ["a.rs", "draft.rs", "dist/bundle.js", "gone.rs"] {
+            store.upsert_file(repo_id, path, "h", "rust", 10).unwrap();
+        }
+
+        start_boot_job(
+            &store,
+            repo_id,
+            "fixture".to_string(),
+            repo_dir.clone(),
+            true,
+            false,
+            2,
+            &Arc::new(SecretPolicy::default()),
+        )
+        .await
+        .expect("start_boot_job");
+
+        let files = store.list_files(repo_id).unwrap();
+        let stored: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(stored, ["a.rs", "draft.rs"]);
     }
 
     #[tokio::test]
