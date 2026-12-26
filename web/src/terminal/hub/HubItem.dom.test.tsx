@@ -60,7 +60,7 @@ afterEach(cleanup);
 
 describe("a session nobody saves", () => {
   const save = { state: "missing", since: 999_000_000, copy: false } as const;
-  const show = (o: Partial<TermRow>): void => {
+  const show = (o: Parameters<typeof mkTerm>[1]): void => {
     const [row] = joinHub([mkTerm("a", o)], [mkLive("s-a", { status: { save } })], { labels: {}, pins: new Set() });
     render(
       <MemoryRouter>
