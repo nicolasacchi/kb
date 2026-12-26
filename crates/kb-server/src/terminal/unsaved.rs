@@ -13,14 +13,19 @@
 //! note of the hook is never written over. The operator's devices get one
 //! message when it begins ([`super::push`]).
 //!
+//! The automatic pause asks for more than that ([`is_saved`]). A session it stops
+//! is started again from its file, so it stops one only when a capture is proved
+//! to hold the last turn: not when nothing is known yet.
+//!
 //! In memory only: ids and times. After a start of the daemon a session is
 //! judged again after its next turns.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use kb_core::sessions::live::{LiveStatusInfo, SaveNote, SaveState};
 
+use crate::routes::sessions::chain_parts;
 use crate::state::KbHandles;
 use crate::terminal::push;
 
@@ -33,8 +38,8 @@ const CAPTURE_SECS: i64 = 5 * 60;
 const ONE_TURN_SECS: i64 = 30 * 60;
 /// A long answer carries the time it began at, not that of the end of its turn.
 const ANSWER_SECS: i64 = 10 * 60;
-/// Sessions read at once to find the parts of a long one.
-const PARTS_MAX: u32 = 500;
+/// After this long no capture is awaited any more that proves the last turn.
+const PROOF_SECS: i64 = 86_400;
 /// More sessions than this are not remembered.
 const SESSIONS_MAX: usize = 1024;
 
@@ -42,8 +47,13 @@ const SESSIONS_MAX: usize = 1024;
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Turns {
     harness: String,
+    /// The end of the last one; 0 before the first.
     last: i64,
     before: Option<i64>,
+    /// When the turn began that ended last, or that runs now.
+    began: i64,
+    /// The newest end that a capture is proved to hold.
+    proved: i64,
     /// The newest end a capture was found for.
     captured: i64,
     /// The note on the live row is ours.
@@ -63,6 +73,19 @@ impl Turns {
             None
         };
         end.filter(|end| *end > self.captured)
+    }
+
+    /// Whether a capture that goes up to `reaches` holds the last turn: it has
+    /// something that came after the turn before, and after this one began. The
+    /// time alone would not do, for two turns can end within [`ANSWER_SECS`].
+    fn is_in(&self, reaches: i64) -> bool {
+        reaches >= self.last - ANSWER_SECS
+            && reaches >= self.began
+            && self.before.is_none_or(|before| reaches > before)
+    }
+
+    fn wants_proof(&self, now: i64) -> bool {
+        self.last > self.proved && (CAPTURE_SECS..PROOF_SECS).contains(&(now - self.last))
     }
 }
 
@@ -93,29 +116,35 @@ impl UnsavedBook {
         self.turns.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    fn change(&self, session: &str, harness: &str, f: impl FnOnce(&mut Turns)) {
+        let mut all = self.turns();
+        if all.len() >= SESSIONS_MAX && !all.contains_key(session) {
+            all.clear();
+        }
+        f(all.entry(session.to_string()).or_insert_with(|| Turns {
+            harness: harness.to_string(),
+            last: 0,
+            before: None,
+            began: 0,
+            proved: 0,
+            captured: 0,
+            said: false,
+        }));
+    }
+
+    /// A `prompt` beat, sent at `at`.
+    pub(crate) fn turn_began(&self, session: &str, harness: &str, at: i64) {
+        self.change(session, harness, |t| t.began = t.began.max(at));
+    }
+
     /// A `turn_end` beat, sent at `at`.
     pub(crate) fn turn_ended(&self, session: &str, harness: &str, at: i64) {
-        let mut all = self.turns();
-        match all.get_mut(session) {
-            Some(t) if at > t.last => {
-                t.before = Some(t.last);
+        self.change(session, harness, |t| {
+            if at > t.last {
+                t.before = (t.last > 0).then_some(t.last);
                 t.last = at;
             }
-            Some(_) => {}
-            None => {
-                if all.len() >= SESSIONS_MAX {
-                    all.clear();
-                }
-                let first = Turns {
-                    harness: harness.to_string(),
-                    last: at,
-                    before: None,
-                    captured: 0,
-                    said: false,
-                };
-                all.insert(session.to_string(), first);
-            }
-        }
+        });
     }
 
     pub(crate) fn forget(&self, session: &str) {
@@ -132,6 +161,27 @@ impl UnsavedBook {
                 })
             })
             .collect()
+    }
+
+    /// The sessions whose last turn is still to be proved saved.
+    fn unproved(&self, now: i64) -> Vec<String> {
+        let all = self.turns();
+        let open = all.iter().filter(|(_, t)| t.wants_proof(now));
+        open.map(|(session, _)| session.clone()).collect()
+    }
+
+    fn prove(&self, session: &str, reaches: i64) {
+        if let Some(t) = self.turns().get_mut(session) {
+            if t.is_in(reaches) {
+                t.proved = t.last;
+            }
+        }
+    }
+
+    fn is_proved(&self, session: &str) -> bool {
+        let all = self.turns();
+        all.get(session)
+            .is_some_and(|t| t.last > 0 && t.proved == t.last)
     }
 
     /// Judge `due` by how far the newest capture goes.
@@ -153,33 +203,33 @@ impl UnsavedBook {
     }
 }
 
-/// How far the newest capture of each of these sessions goes; one without any
-/// is missing. `None`: it cannot be told.
-async fn reaches(state: &Arc<KbHandles>, due: &[Due]) -> Option<HashMap<String, i64>> {
-    let ids: Vec<String> = due.iter().map(|d| d.session.clone()).collect();
-    let oldest = due.iter().map(|d| d.end).min()? - ANSWER_SECS;
-    let mut out: HashMap<String, i64> = HashMap::new();
-    let mut note = |session: &str, at: i64| {
-        let known = out.entry(session.to_string()).or_insert(at);
-        *known = at.max(*known);
-    };
-    for (_, ctx) in state.session_kbs() {
-        for row in ctx.storage.sessions_get_many(ids.clone()).await.ok()? {
-            note(&row.session_id, row.ended_at);
-        }
+/// How far the newest capture of each of these sessions goes; one without any is
+/// `None`, and one is left out when that cannot be told now.
+async fn reaches(
+    state: &Arc<KbHandles>,
+    sessions: BTreeSet<String>,
+) -> HashMap<String, Option<i64>> {
+    let mut out = HashMap::new();
+    for session in sessions {
         // A long session is captured in parts, each under an id of its own.
-        let recent = ctx.storage.sessions_active_since(oldest, PARTS_MAX).await;
-        let recent = recent.ok()?;
-        if recent.len() >= PARTS_MAX as usize {
-            return None;
-        }
-        for row in recent {
-            if let Some(whole) = row.segment_of.filter(|s| ids.contains(s)) {
-                note(&whole, row.ended_at);
-            }
+        let (parts, complete) = chain_parts(state, &session).await;
+        if complete {
+            out.insert(session, parts.iter().map(|p| p.ended_at).max());
         }
     }
-    Some(out)
+    out
+}
+
+/// Whether nothing is lost when the agent of `session` stops now, as far as kb
+/// can prove it. Where no session was ever captured there is no proof to ask for,
+/// and only the word of a hook counts.
+pub(crate) fn is_saved(state: &KbHandles, session: &str) -> bool {
+    let said = state.live_registry.save_of(session);
+    if matches!(said, Some(SaveState::Behind | SaveState::Missing)) {
+        return false;
+    }
+    let mut kbs = state.kbs.values();
+    !kbs.any(|ctx| ctx.storage.has_session_rows()) || state.terminals.unsaved.is_proved(session)
 }
 
 /// Called by the pause tick, one at a time.
@@ -191,14 +241,18 @@ pub(crate) async fn tick(state: &Arc<KbHandles>, now: i64) {
     }
     book.looked.store(now, Relaxed);
     let due = book.due(now);
-    if due.is_empty() {
-        return;
+    let mut sessions: BTreeSet<String> = book.unproved(now).into_iter().collect();
+    sessions.extend(due.iter().map(|d| d.session.clone()));
+    let reaches = reaches(state, sessions).await;
+    for (session, at) in &reaches {
+        if let Some(at) = at {
+            book.prove(session, *at);
+        }
     }
-    let Some(reaches) = reaches(state, &due).await else {
-        return;
-    };
     for due in &due {
-        let until = reaches.get(&due.session).copied();
+        let Some(until) = reaches.get(&due.session).copied() else {
+            continue;
+        };
         let term = state.live_registry.term_for_session(&due.session, now);
         // An agent kb never got a capture of may be one it is not to get: only
         // in a terminal of kb is that a fault.
@@ -271,6 +325,34 @@ mod tests {
         assert_eq!(book.due(5_000 + CAPTURE_SECS), [due(1_000)]);
         book.forget("s");
         assert_eq!(book.due(5_000 + ONE_TURN_SECS), []);
+    }
+
+    #[test]
+    fn a_turn_is_saved_only_when_a_capture_is_proved_to_hold_it() {
+        let book = UnsavedBook::default();
+        assert!(!book.is_proved("s"), "nothing is known of it");
+        book.turn_began("s", "omp", 9_900);
+        book.turn_ended("s", "omp", 10_000);
+        assert_eq!(book.unproved(10_000 + CAPTURE_SECS - 1), [""; 0]);
+        assert_eq!(book.unproved(10_000 + CAPTURE_SECS), ["s"]);
+        // The capture stops before this turn began, although not long before.
+        book.prove("s", 9_899);
+        assert!(!book.is_proved("s"));
+        book.prove("s", 9_990);
+        assert!(book.is_proved("s") && book.unproved(10_000 + CAPTURE_SECS).is_empty());
+
+        // A turn no prompt was heard of: the turn before is not enough.
+        book.turn_ended("s", "omp", 10_100);
+        assert!(!book.is_proved("s"));
+        book.prove("s", 10_000);
+        assert!(!book.is_proved("s"));
+        book.prove("s", 10_001);
+        assert!(book.is_proved("s"));
+        // The next one runs: what was said before is saved all the same.
+        book.turn_began("s", "omp", 10_200);
+        book.turn_ended("s", "omp", 10_300);
+        assert_eq!(book.unproved(10_300 + PROOF_SECS), [""; 0], "given up");
+        assert!(!book.is_proved("s"));
     }
 
     #[test]

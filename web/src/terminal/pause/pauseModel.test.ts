@@ -222,7 +222,7 @@ describe("candidate chips", () => {
   it("every veto word has its own chip and a foreign one reads not known", () => {
     const vetoes: TermPauseVeto[] = [
       "shell", "keep_running", "already_paused", "not_observed", "working", "blocked", "needs_count", "background_running",
-      "dispatch_in_flight", "draft_queued", "viewed", "recently_active", "too_new", "recently_resumed", "recently_refused", "no_resume", "small_gain", "unknown",
+      "dispatch_in_flight", "draft_queued", "viewed", "recently_active", "not_saved", "too_new", "recently_resumed", "recently_refused", "no_resume", "small_gain", "unknown",
     ];
     const words = vetoes.map((veto) => statusWord({ eligible: false, veto }));
     expect(words.every((w) => w !== "")).toBe(true);

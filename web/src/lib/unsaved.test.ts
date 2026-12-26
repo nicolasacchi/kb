@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { unsavedNote } from "./unsaved";
+import { unsavedLoss, unsavedNote } from "./unsaved";
 
 const NOW_SECS = 1_800_000_000;
 const NOW = NOW_SECS * 1000;
@@ -31,6 +31,12 @@ describe("unsavedNote", () => {
     const found = unsavedNote({ state: "missing", since: NOW_SECS, copy: false }, NOW)!;
     expect(found.label).toMatch(/^Not saved since .+/);
     expect(found.text).toContain("kb gets nothing of this session any more");
+  });
+
+  it("says what stopping the agent costs, and nothing while it is saved", () => {
+    expect(unsavedLoss({ state: "saved", copy: false }, NOW)).toBeNull();
+    const lost = unsavedLoss({ state: "missing", since: NOW_SECS, copy: false }, NOW)!;
+    expect(lost).toContain("does not come back with Resume");
   });
 
   it("leaves the time out when it is not known", () => {

@@ -12,6 +12,7 @@ import { useConfirmOptional } from "../../components/ConfirmProvider";
 import { NOT_ANSWERING_END, useEndTerm } from "../../components/TermControls";
 import { launchBody } from "../../lib/termLaunch";
 import { toast } from "../../lib/toast";
+import { unsavedLoss } from "../../lib/unsaved";
 import { moveDrafts } from "../drafts";
 import { askFocus, type Press } from "../focusIntent";
 import { openTerminal, splitPage } from "../split/splitPage";
@@ -191,6 +192,7 @@ export function useHubRowActions(row: HubRow, onPrefs: () => void, opts?: HubRow
         // Known over (a dead pane or an `ended` fact); a stale row with neither keeps A4's "not answering" copy.
         ended: row.term.pane_dead || row.term.ended !== undefined,
         paused: endedKind(row.term) === "paused",
+        loss: unsavedLoss(row.live?.status?.save),
       }),
     [endTerm, row],
   );
