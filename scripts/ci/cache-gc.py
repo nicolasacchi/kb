@@ -2,16 +2,18 @@
 """Deletes the Rust caches of `main` that a newer one replaced.
 
 A repository has 10 GB of Actions cache. One generation of ci.yml's Rust
-families (the `shared-key`s) takes about 8 GB, and every change of Cargo.lock
+families (the `shared-key`s) takes most of it, and every change of Cargo.lock
 or of the toolchain writes a second one beside it. GitHub then evicts whatever
 was used least recently, which can be the NEW entry of a lane that ran an hour
 ago; that lane compiles from scratch in every pull request until main saves it
 again (build-fast: 413 s warm, 1700 s cold).
 
 So a run of main that writes a new generation is followed while it runs, and an
-old entry goes within a minute of its replacement. Waiting for the end of the
+old entry goes within 20 seconds of its replacement. Waiting for the end of the
 run was too late: on 2026-12-25 the new `code` entry was evicted 25 minutes
 after it was saved, and code-test took 24 minutes longer in each pull request.
+A minute was too late as well, with 9.4 GB in use: the new `fast` entry went
+that night when `workspace` was saved. prune-target.py makes the entries smaller.
 
 An entry is deleted only when all of this holds:
   - its ref is refs/heads/main (pull requests save no Rust cache);
@@ -38,7 +40,7 @@ KEY = re.compile(r"^v0-rust-(?P<family>.+)-(?P<os>[A-Za-z]+)-(?P<arch>[a-z0-9_]+
 
 # What rust-cache reads for the last part of the key, and the toolchain.
 INPUTS = re.compile(r"(^|/)(Cargo\.(lock|toml)|rust-toolchain(\.toml)?)$")
-FOLLOW_EVERY = 60
+FOLLOW_EVERY = 20
 
 
 def new_generation(files):

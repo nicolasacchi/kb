@@ -50,6 +50,10 @@ env:
   # the Actions cache then has to tar, upload and store against the 10 GB
   # per-repo cap. Off for every job in this file.
   CARGO_INCREMENTAL: "0"
+  # For the caches, which the cache action packs with zstd's default level (3).
+  # Measured on the four large ones: 8 to 11 % smaller, and 15 to 45 s more in
+  # the job of main that saves one.
+  ZSTD_CLEVEL: "9"
   # PF-B1 — `debug = "line-tables-only"` moved into Cargo.toml's
   # [profile.dev] (one source of truth; the 224 GB local target/debug was
   # the same disease as the runner-disk overflow that SIGBUS'd the linker
@@ -152,11 +156,15 @@ permissions: {}
 # (embedder), 0.69 (the old e2e-fast), ~0.3 for each of the two Playwright
 # browser entries (`playwright-…` and `playwright-code-…`), 0.24 for the
 # browsers' system packages (`browser-debs-…`, four entries per runner image,
-# written and read by .github/actions/browser-deps). The total was 9.2 GB on
-# 2026-12-24, 0.8 of it the nightly bench's own family, which is gone since. A
-# changed Cargo.lock or compiler writes every family again beside the old one;
-# cache-gc.yml then deletes each old entry within a minute, before GitHub
-# evicts by LRU, which took the new `code` entry on 2026-12-25. Every
+# written and read by .github/actions/browser-deps). The total was 9.3 GB on
+# 2026-12-26, and two things keep it from growing back to the cap. A changed
+# Cargo.lock or compiler writes every family again beside the old one, and
+# cache-gc.yml deletes each old entry right after. And before a family is saved,
+# scripts/ci/prune-target.py drops the builds the job did not use: each change
+# of Cargo.lock had left some behind, 2.2 to 2.7 GB in each of the three test
+# families. Before both, GitHub evicted the new `code` entry on 2026-12-25 and
+# the new `fast` one that night, and every run after compiled 20 minutes more
+# until main had saved it again. Every
 # family also saves ONLY on main (`save-if`): a cache written on a PR branch
 # is scoped to that branch, restorable by nobody else, and still counts
 # against the cap — PRs restore main's entry instead. The Playwright browser
@@ -343,6 +351,10 @@ jobs:
         # pins, i.e. exactly the paths that verdict lets a PR change without
         # running this job's Rust steps, and it needs no toolchain.
         run: scripts/check-invariants.sh
+
+      - name: Keep only what this job used in the cache
+        if: github.ref == 'refs/heads/main' && steps.fast.outputs.run == 'true'
+        run: python3 scripts/ci/prune-target.py
 
       - name: Skipped (no Rust-relevant change)
         if: steps.fast.outputs.run != 'true'
@@ -705,6 +717,10 @@ jobs:
         if: ${{ !cancelled() && steps.drift.outputs.run == 'false' }}
         run: python3 scripts/ci/impact.py skip-message drift
 
+      - name: Keep only what this job used in the cache
+        if: github.ref == 'refs/heads/main' && steps.fast.outputs.run == 'true' && matrix.leg == 'lib'
+        run: python3 scripts/ci/prune-target.py
+
       - name: Skipped (no Rust-relevant change)
         if: steps.fast.outputs.run != 'true'
         run: scripts/ci/no-rust.sh --skip-message
@@ -953,6 +969,10 @@ jobs:
           compression-level: 0
           retention-days: 7
           if-no-files-found: error
+
+      - name: Keep only what this job used in the cache
+        if: github.ref == 'refs/heads/main' && steps.lanes.outputs.run == 'true' && steps.reuse.outputs.hit != 'true'
+        run: python3 scripts/ci/prune-target.py
 
       - name: Skipped (no consumer of the binaries runs)
         if: steps.lanes.outputs.run != 'true'
@@ -1428,6 +1448,10 @@ jobs:
           cargo clippy --locked -p kb-embedder --all-targets -- -D warnings
           cargo clippy --locked -p kb-core --features local-embedder --all-targets -- -D warnings
 
+      - name: Keep only what this job used in the cache
+        if: github.ref == 'refs/heads/main' && steps.fast.outputs.run == 'true'
+        run: python3 scripts/ci/prune-target.py
+
       - name: Skipped (no Rust-relevant change)
         if: steps.fast.outputs.run != 'true'
         run: scripts/ci/no-rust.sh --skip-message
@@ -1499,6 +1523,10 @@ jobs:
           cargo test --locked -p kb-embedder --no-fail-fast
           cargo test --locked -p kb-core --features local-embedder --lib --no-fail-fast embed | tee "$RUNNER_TEMP/embed.txt"
           grep -qE 'embed::tests::every_registered_model_maps_to_a_fastembed_enum +\.\.\. +ok' "$RUNNER_TEMP/embed.txt"
+
+      - name: Keep only what this job used in the cache
+        if: github.ref == 'refs/heads/main' && steps.fast.outputs.run == 'true'
+        run: python3 scripts/ci/prune-target.py
 
       - name: Skipped (no Rust-relevant change)
         if: steps.fast.outputs.run != 'true'
@@ -1613,6 +1641,10 @@ jobs:
       - name: cargo clippy (kb-code + kb-lip)
         if: steps.changes.outputs.run == 'true'
         run: cargo clippy --locked -p kb-code-server -p kb-code-cli -p kb-lip --all-targets -- -D warnings
+
+      - name: Keep only what this job used in the cache
+        if: github.ref == 'refs/heads/main' && steps.changes.outputs.run == 'true'
+        run: python3 scripts/ci/prune-target.py
 
       - name: Skipped (no kb-code-relevant changes)
         if: steps.changes.outputs.run != 'true'
@@ -1858,6 +1890,10 @@ jobs:
         # run `just gen-ts-code` and commit.
         if: ${{ !cancelled() && steps.changes.outputs.run == 'true' }}
         run: just gen-ts-code-check
+
+      - name: Keep only what this job used in the cache
+        if: github.ref == 'refs/heads/main' && steps.changes.outputs.run == 'true'
+        run: python3 scripts/ci/prune-target.py
 
       - name: Skipped (no kb-code-relevant changes)
         if: steps.changes.outputs.run != 'true'
@@ -2788,6 +2824,10 @@ jobs:
             ${{ runner.temp }}/kb-term-out/kb-term-main-*.tar.gz.sha256
           retention-days: 14
           if-no-files-found: error
+
+      - name: Keep only what this job used in the cache
+        if: github.ref == 'refs/heads/main' && steps.impact.outputs.run == 'true'
+        run: python3 scripts/ci/prune-target.py
 
       - name: Skipped (no change in a module this lane is affected by)
         if: steps.impact.outputs.run != 'true'
