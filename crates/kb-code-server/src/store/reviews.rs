@@ -113,7 +113,7 @@ impl Store {
     }
 
     pub fn get_review(&self, id: i64) -> Result<Option<ReviewRow>> {
-        self.lock()
+        self.read()?
             .query_row(
                 "SELECT id, repo, title, base_ref, head_ref, session_id, state,
                         created_at, updated_at, verdict, verdict_note, verdict_at, verdict_ps
@@ -133,7 +133,7 @@ impl Store {
         if ids.is_empty() {
             return Ok(HashMap::new());
         }
-        let conn = self.lock();
+        let conn = self.read()?;
         let placeholders = ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
         let sql = format!(
             "SELECT id, repo, title, base_ref, head_ref, session_id, state,
@@ -150,7 +150,7 @@ impl Store {
     /// List reviews for `repo`, optionally filtered to `state` (`"open"` /
     /// `"closed"`). Newest-first.
     pub fn list_reviews(&self, repo: &str, state: Option<&str>) -> Result<Vec<ReviewRow>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT id, repo, title, base_ref, head_ref, session_id, state,
                     created_at, updated_at, verdict, verdict_note, verdict_at, verdict_ps
@@ -167,7 +167,7 @@ impl Store {
     /// Every OPEN review across every repo — the auto-capture worker's
     /// scan surface on each `repo.head_moved`.
     pub fn list_open_reviews(&self) -> Result<Vec<ReviewRow>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT id, repo, title, base_ref, head_ref, session_id, state,
                     created_at, updated_at, verdict, verdict_note, verdict_at, verdict_ps
@@ -182,7 +182,7 @@ impl Store {
 
     /// Open reviews whose `repo` equals `repo` (auto-capture filter).
     pub fn list_open_reviews_for_repo(&self, repo: &str) -> Result<Vec<ReviewRow>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT id, repo, title, base_ref, head_ref, session_id, state,
                     created_at, updated_at, verdict, verdict_note, verdict_at, verdict_ps
@@ -352,7 +352,7 @@ impl Store {
     }
 
     pub fn list_patchsets(&self, review_id: i64) -> Result<Vec<ReviewPatchsetRow>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT id, review_id, ps_number, tip_sha, base_sha, captured_at
              FROM review_patchsets
@@ -370,7 +370,7 @@ impl Store {
         review_id: i64,
         ps_number: i64,
     ) -> Result<Option<ReviewPatchsetRow>> {
-        self.lock()
+        self.read()?
             .query_row(
                 "SELECT id, review_id, ps_number, tip_sha, base_sha, captured_at
                  FROM review_patchsets
@@ -386,7 +386,7 @@ impl Store {
         // PF-K1 — hot on the (now-batched, see `latest_patchsets`) review
         // list/inbox composition paths; `prepare_cached` (identical SQL
         // every call) avoids a full re-parse/re-plan per call.
-        let conn = self.lock();
+        let conn = self.read()?;
         // Bound local: a `CachedStatement` tail-temporary outlives `conn`
         // (its Drop returns it to the cache) — E0597 otherwise.
         let mut stmt = conn.prepare_cached(
@@ -413,7 +413,7 @@ impl Store {
         if review_ids.is_empty() {
             return Ok(HashMap::new());
         }
-        let conn = self.lock();
+        let conn = self.read()?;
         let placeholders = review_ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
         let sql = format!(
             "SELECT id, review_id, ps_number, tip_sha, base_sha, captured_at
@@ -436,7 +436,7 @@ impl Store {
 
     /// Next `ps_number` for a review (`MAX + 1`, or `1` when empty).
     pub fn next_ps_number(&self, review_id: i64) -> Result<i64> {
-        let max: Option<i64> = self.lock().query_row(
+        let max: Option<i64> = self.read()?.query_row(
             "SELECT MAX(ps_number) FROM review_patchsets WHERE review_id = ?1",
             params![review_id],
             |r| r.get(0),
@@ -446,7 +446,7 @@ impl Store {
 
     /// Patchset count for a review.
     pub fn patchset_count(&self, review_id: i64) -> Result<i64> {
-        let n: i64 = self.lock().query_row(
+        let n: i64 = self.read()?.query_row(
             "SELECT COUNT(*) FROM review_patchsets WHERE review_id = ?1",
             params![review_id],
             |r| r.get(0),
@@ -457,7 +457,7 @@ impl Store {
     /// Oldest patchset by `ps_number` (for GC of the oldest when over
     /// `max_patchsets`). `None` when the review has no patchsets.
     pub fn oldest_patchset(&self, review_id: i64) -> Result<Option<ReviewPatchsetRow>> {
-        self.lock()
+        self.read()?
             .query_row(
                 "SELECT id, review_id, ps_number, tip_sha, base_sha, captured_at
                  FROM review_patchsets
@@ -507,7 +507,7 @@ impl Store {
 
     /// All viewed rows for a review, keyed by path.
     pub fn list_viewed(&self, review_id: i64) -> Result<Vec<ReviewViewedRow>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT review_id, path, blob_sha, viewed_at
              FROM review_viewed WHERE review_id = ?1",
@@ -529,7 +529,7 @@ impl Store {
         if review_ids.is_empty() {
             return Ok(out);
         }
-        let conn = self.lock();
+        let conn = self.read()?;
         let placeholders = review_ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
         let sql = format!(
             "SELECT review_id, path, blob_sha, viewed_at
@@ -587,7 +587,7 @@ impl Store {
     /// wire array is deterministic (a set with a stable order is what lets
     /// the SPA's own golden compare two responses).
     pub fn list_hunk_viewed(&self, review_id: i64) -> Result<Vec<ReviewHunkViewedRow>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT review_id, hunk_id, path, viewed_at
              FROM review_hunk_viewed WHERE review_id = ?1
@@ -607,7 +607,7 @@ impl Store {
     }
 
     pub fn get_viewed(&self, review_id: i64, path: &str) -> Result<Option<ReviewViewedRow>> {
-        self.lock()
+        self.read()?
             .query_row(
                 "SELECT review_id, path, blob_sha, viewed_at
                  FROM review_viewed WHERE review_id = ?1 AND path = ?2",
@@ -629,7 +629,7 @@ impl Store {
         // PF-K1 — hot on the (now-batched, see `get_review_pr_bindings`)
         // review list/inbox/recurrence composition paths; `prepare_cached`
         // (identical SQL every call) avoids a full re-parse/re-plan per call.
-        let conn = self.lock();
+        let conn = self.read()?;
         // Bound local: a `CachedStatement` tail-temporary outlives `conn`
         // (its Drop returns it to the cache) — E0597 otherwise.
         let mut stmt = conn.prepare_cached(
@@ -663,7 +663,7 @@ impl Store {
         if ids.is_empty() {
             return Ok(HashMap::new());
         }
-        let conn = self.lock();
+        let conn = self.read()?;
         let placeholders = ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
         let sql = format!(
             "SELECT id, pr_number, pr_repo_slug, pr_head_sha, pr_meta_json, pr_meta_fetched_at,
@@ -784,7 +784,7 @@ impl Store {
         // V76-R1b: V0042 lets several CLOSED rows share a PR with at most
         // one OPEN row. Prefer the open review; else the newest closed.
         // LIMIT 1 — `query_row` errors on multiple matches.
-        self.lock()
+        self.read()?
             .query_row(
                 "SELECT id, repo, title, base_ref, head_ref, session_id, state,
                         created_at, updated_at, verdict, verdict_note, verdict_at, verdict_ps
@@ -803,7 +803,7 @@ impl Store {
     /// pr_number, state)`. Used by `GET /api/reviews/refs` to attribute
     /// `refs/kbc/pr/<n>` (open preferred at the call site).
     pub fn list_pr_bound_reviews(&self, repo: &str) -> Result<Vec<(i64, i64, String)>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT id, pr_number, state FROM reviews
              WHERE repo = ?1 AND pr_number IS NOT NULL
@@ -826,7 +826,7 @@ impl Store {
     /// `repo`. A `refs/kbc/review/<id>/ps<n>` whose pair is absent here is
     /// an orphan (deleted review, or a patchset already GC'd from sqlite).
     pub fn list_patchset_keys_for_repo(&self, repo: &str) -> Result<Vec<(i64, i64)>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT p.review_id, p.ps_number
              FROM review_patchsets p
@@ -854,7 +854,7 @@ impl Store {
         pr_number: i64,
         repo: Option<&str>,
     ) -> Result<Vec<(ReviewRow, Option<String>, Option<String>)>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT id, repo, title, base_ref, head_ref, session_id, state,
                     created_at, updated_at, verdict, verdict_note, verdict_at, verdict_ps,
@@ -881,7 +881,7 @@ impl Store {
     /// `delete_review_with_refs` uses this to decide whether `refs/kbc/pr/<n>`
     /// is still claimed.
     pub fn count_reviews_by_pr_binding(&self, repo: &str, pr_number: i64) -> Result<i64> {
-        self.lock()
+        self.read()?
             .query_row(
                 "SELECT COUNT(*) FROM reviews WHERE repo = ?1 AND pr_number = ?2",
                 params![repo, pr_number],
@@ -896,7 +896,7 @@ impl Store {
     /// `Some` means "no report authored yet" (`GET /api/reviews/{id}/
     /// report`'s `{report: null}` case, a later phase).
     pub fn get_review_report(&self, id: i64) -> Result<Option<ReviewReport>> {
-        self.lock()
+        self.read()?
             .query_row(
                 "SELECT report_json, report_updated_at FROM reviews WHERE id = ?1",
                 params![id],
@@ -919,7 +919,7 @@ impl Store {
         if ids.is_empty() {
             return Ok(HashMap::new());
         }
-        let conn = self.lock();
+        let conn = self.read()?;
         let placeholders = ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
         let sql = format!(
             "SELECT id, report_json, report_updated_at FROM reviews WHERE id IN ({placeholders})"
@@ -957,7 +957,7 @@ impl Store {
         &self,
         id: i64,
     ) -> Result<Option<(Option<i64>, Option<String>)>> {
-        self.lock()
+        self.read()?
             .query_row(
                 "SELECT verdict_published_at, verdict_published_url FROM reviews WHERE id = ?1",
                 params![id],
@@ -998,7 +998,7 @@ impl Store {
         basename: &str,
         limit: usize,
     ) -> Result<Vec<String>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT path FROM files
              WHERE repo_id = ?1 AND (path = ?2 OR path LIKE '%/' || ?3 ESCAPE '\\')
@@ -1023,7 +1023,7 @@ impl Store {
         repo: Option<&str>,
         limit: usize,
     ) -> Result<Vec<SessionReviewRow>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT id, repo, title, state, verdict, verdict_ps, pr_number, updated_at
              FROM reviews

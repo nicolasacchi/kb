@@ -103,7 +103,7 @@ impl Store {
         repo_id: i64,
         src_path: &str,
     ) -> Result<Vec<crate::frameworks::FrameworkEdge>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT kind, src_path, src_line, src_symbol, dst_kind, dst_path, dst_symbol,
                     trust, extra_json
@@ -122,7 +122,7 @@ impl Store {
         repo_id: i64,
         dst_path: &str,
     ) -> Result<Vec<crate::frameworks::FrameworkEdge>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT kind, src_path, src_line, src_symbol, dst_kind, dst_path, dst_symbol,
                     trust, extra_json
@@ -141,7 +141,7 @@ impl Store {
         repo_id: i64,
         kind: &str,
     ) -> Result<Vec<crate::frameworks::FrameworkEdge>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT kind, src_path, src_line, src_symbol, dst_kind, dst_path, dst_symbol,
                     trust, extra_json
@@ -166,7 +166,7 @@ impl Store {
         &self,
         repo_id: i64,
     ) -> Result<Vec<crate::frameworks::FrameworkEdge>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT kind, src_path, src_line, src_symbol, dst_kind, dst_path, dst_symbol,
                     trust, extra_json

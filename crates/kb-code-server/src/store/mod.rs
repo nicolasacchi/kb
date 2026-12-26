@@ -13,15 +13,10 @@
 //! migrations/V0001__initial.sql` for the exact table shapes and the
 //! rationale for each column.
 //!
-//! **Single-writer discipline**: `Store` wraps one `rusqlite::Connection`
-//! behind a `parking_lot::Mutex` — fine for this Wave's read-mostly,
-//! single-ingest-at-a-time workload (`ingest::index_repo_working_tree`
-//! walks one repo at a time, in-process). kb-core's storage actor (an
-//! mpsc-backed single-writer task per kb, with read/write priority lanes —
-//! see `crates/kb-core/CLAUDE.md` invariant 2) is the documented upgrade
-//! path if/when kb-code needs concurrent multi-repo ingest or read
-//! throughput under a write backlog; not needed yet, and deliberately not
-//! built ahead of a real need.
+//! **Single-writer discipline**: one `rusqlite::Connection` writes, behind a
+//! `parking_lot::Mutex` (`Store::lock`); `ingest::index_repo_working_tree`
+//! walks one repo at a time, in-process. What only reads uses `Store::read`,
+//! see [`connections`].
 //!
 //! **Async-context access MUST go through [`StoreBlocking::run_blocking`]**
 //! (2026-08-31 prod incident, v0.40 deploy): a route handler that calls a
@@ -52,10 +47,10 @@
 //! message. Both halves are needed: `run_blocking` keeps the RUNTIME alive
 //! regardless of how long the wait is; fairness keeps the wait SHORT.
 //!
-//! What reads a whole repo at once ([`Store::list_files`],
-//! [`Store::symbols_for_repo`] and the like) does so on a read-only
-//! connection of its own (`Store::aside`). At a start with a cold page cache
-//! one such read took 3.5 minutes in production, and `/api/repos` waited.
+//! That was about writes holding up reads. A slow READ did the same: with the
+//! index out of the page cache, counting the usages of one file's symbols held
+//! the connection for five minutes (2026-12-26). Reads have connections of
+//! their own since then, see [`connections`].
 
 pub(in crate::store) use parking_lot::Mutex;
 pub(in crate::store) use rusqlite::{
@@ -81,6 +76,7 @@ mod canvas;
 mod changes;
 mod claims;
 mod comments;
+mod connections;
 mod doclens;
 mod entities;
 mod files;
@@ -340,14 +336,10 @@ pub struct FileRow {
     pub mtime: u64,
 }
 
-/// How many read-only connections stay open for the next [`Store::aside`].
-const IDLE_READERS: usize = 2;
-
 pub struct Store {
     conn: Mutex<Connection>,
     path: PathBuf,
-    /// The idle ones, see [`Self::aside`].
-    readers: Mutex<Vec<Connection>>,
+    readers: connections::Readers,
     /// W2.1 — bumped on every mutating call (`upsert_file`/`delete_file`/
     /// `replace_symbols`), for whoever keeps an answer about any repo
     /// (`git_status`, `rails`, `recipe`). The search lanes' in-memory per-repo
@@ -358,7 +350,7 @@ pub struct Store {
     /// is simpler than wiring a background `EventBus` subscriber into
     /// `bind_and_spawn`, with no task lifetime to manage. Bumped with
     /// `Release` after the commit and read with `Acquire`: who sees the new
-    /// number and then reads on another connection ([`Self::aside`]) sees the
+    /// number and then reads on another connection ([`connections`]) sees the
     /// change too.
     generation: AtomicU64,
     /// What changed in each repo, see [`changes`].
@@ -617,51 +609,9 @@ impl Store {
         self.review_store_readable.load(Ordering::Acquire)
     }
 
-    fn lock(&self) -> parking_lot::MutexGuard<'_, Connection> {
-        // parking_lot, not std — eventual fairness is load-bearing here
-        // (see the Cargo.toml dep comment + the module doc's incident
-        // note): under a sink reconcile burst the writer re-locks in a
-        // tight per-file loop, and std's unfair handoff let a waiting
-        // reader starve for the whole burst. No poisoning in parking_lot,
-        // so the old `PoisonError::into_inner` recovery is moot.
-        self.conn.lock()
-    }
-
-    /// `read` on a connection of its own, for what reads much of a repo at
-    /// once. From a file that is not in the page cache that can take minutes,
-    /// and on `conn` every other request would wait for it.
-    fn aside<T>(&self, read: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
-        let idle = self.readers.lock().pop();
-        let conn = match idle {
-            Some(conn) => conn,
-            None => Connection::open_with_flags(
-                &self.path,
-                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-            )?,
-        };
-        let out = read(&conn);
-        let mut readers = self.readers.lock();
-        if readers.len() < IDLE_READERS {
-            readers.push(conn);
-        }
-        out
-    }
-
     /// The path of `name` in the directory of the database.
     pub(crate) fn beside(&self, name: &str) -> PathBuf {
         self.path.with_file_name(name)
-    }
-
-    /// TEST-ONLY (compiled unconditionally so INTEGRATION tests — a separate
-    /// crate, where `#[cfg(test)]` items are invisible — can reach it): hold
-    /// the store's one connection mutex for `dur`, simulating a slow sink
-    /// write. Exists solely for the async-worker-starvation regression test
-    /// (see the module doc's 2026-08-31 incident note); never call it from
-    /// non-test code — it does exactly what the incident did on purpose.
-    #[doc(hidden)]
-    pub fn hold_lock_for_test(&self, dur: std::time::Duration) {
-        let _guard = self.lock();
-        std::thread::sleep(dur);
     }
 
     /// TEST-ONLY (compiled unconditionally so INTEGRATION tests can reach
@@ -729,11 +679,11 @@ impl Store {
     /// increasing for the lifetime of this `Store`, independent of
     /// [`Self::generation`]; never resets.
     pub fn opens_generation(&self) -> u64 {
-        self.opens_generation.load(Ordering::Relaxed)
+        self.opens_generation.load(Ordering::Acquire)
     }
 
     fn bump_opens_generation(&self) {
-        self.opens_generation.fetch_add(1, Ordering::Relaxed);
+        self.opens_generation.fetch_add(1, Ordering::Release);
     }
 
     fn comment_group_counts(
@@ -754,7 +704,7 @@ impl Store {
                 ""
             }
         );
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt
             .query_map(params![repo_id], |r| {
@@ -792,7 +742,7 @@ impl Store {
         suffix: Option<&str>,
         limit: usize,
     ) -> Result<Vec<EntityDefRow>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT d.worktree, d.path, d.fqn, d.kind, d.nesting, d.line_start,
                     d.line_end, d.zeitwerk_fqn, d.zeitwerk_state, d.blob_hash, f.blob_hash

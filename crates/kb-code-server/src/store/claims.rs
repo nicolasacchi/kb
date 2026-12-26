@@ -39,7 +39,7 @@ impl Store {
     }
 
     pub fn get_claim(&self, id: &str) -> Result<Option<ClaimRow>> {
-        self.lock()
+        self.read()?
             .query_row(
                 "SELECT id, repo_id, subject_kind, subject, subject_path, review_id, kind,
                         body_md, confidence, evidence_json, session_id, model, blob_sha,
@@ -56,7 +56,7 @@ impl Store {
     /// what it is a page OF.
     pub fn count_claims(&self, filter: &ClaimFilter) -> Result<usize> {
         let (where_sql, args) = filter.where_clause();
-        let conn = self.lock();
+        let conn = self.read()?;
         let refs: Vec<&dyn rusqlite::ToSql> = args.iter().map(|b| b.as_ref()).collect();
         let n: i64 = conn.query_row(
             &format!("SELECT COUNT(*) FROM claims WHERE {where_sql}"),
@@ -80,7 +80,7 @@ impl Store {
         args.push(Box::new(limit as i64));
         args.push(Box::new(offset as i64));
         let n = args.len();
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(&format!(
             "SELECT id, repo_id, subject_kind, subject, subject_path, review_id, kind,
                     body_md, confidence, evidence_json, session_id, model, blob_sha, created_at

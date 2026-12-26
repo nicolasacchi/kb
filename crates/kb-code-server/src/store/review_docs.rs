@@ -14,7 +14,7 @@ impl Store {
         review_id: i64,
         ps_number: i64,
     ) -> Result<Option<ReviewDocRow>> {
-        self.lock()
+        self.read()?
             .query_row(
                 &format!(
                     "SELECT {REVIEW_DOC_COLUMNS} FROM review_docs
@@ -32,7 +32,7 @@ impl Store {
     /// patchset. The full record — nothing is ever rewritten, so this is a
     /// real history and not a reconstruction.
     pub fn list_review_docs(&self, review_id: i64) -> Result<Vec<ReviewDocRow>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(&format!(
             "SELECT {REVIEW_DOC_COLUMNS} FROM review_docs
              WHERE review_id = ?1 ORDER BY ps_number ASC, revision ASC"
@@ -49,7 +49,7 @@ impl Store {
     /// (brief decision — these tables are small, and a new migration would
     /// bump the schema epoch for no query win).
     pub fn review_ids_authored_by_session(&self, sid: &str) -> Result<Vec<i64>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT DISTINCT review_id FROM review_docs
              WHERE json_extract(author_json, '$.session_id') = ?1",

@@ -27,7 +27,7 @@ impl Store {
         blob_sha: &str,
         comments_version: &str,
     ) -> Result<bool> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare_cached(
             "SELECT 1 FROM comments
              WHERE repo_id = ?1 AND path = ?2 AND blob_sha = ?3 AND comments_version = ?4
@@ -112,7 +112,7 @@ impl Store {
         path_prefix: Option<&str>,
         limit: usize,
     ) -> Result<Vec<CommentRow>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT path, blob_sha, comments_version, ordinal, kind, keyword,
                     keyword_text, fields_json, line_start, line_end, text,
@@ -145,7 +145,7 @@ impl Store {
         keyword: Option<&str>,
         path_prefix: Option<&str>,
     ) -> Result<i64> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let n = conn.query_row(
             "SELECT COUNT(*) FROM comments
              WHERE repo_id = ?1
@@ -160,7 +160,7 @@ impl Store {
 
     /// Every comment row for one exact path — the per-file gutter feed.
     pub fn comments_for_file(&self, repo_id: i64, path: &str) -> Result<Vec<CommentRow>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT path, blob_sha, comments_version, ordinal, kind, keyword,
                     keyword_text, fields_json, line_start, line_end, text,
@@ -191,7 +191,7 @@ impl Store {
     /// Total comment rows in `repo_id` — the honest denominator behind
     /// every bounded count the summary route reports.
     pub fn comment_total(&self, repo_id: i64) -> Result<i64> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let n = conn.query_row(
             "SELECT COUNT(*) FROM comments WHERE repo_id = ?1",
             params![repo_id],
@@ -204,7 +204,7 @@ impl Store {
     /// ANNOTATION row carrying smart_todo fields — the two state lanes the
     /// summary can count WITHOUT running `git blame`. Bounded by `limit`.
     pub fn comment_state_candidates(&self, repo_id: i64, limit: usize) -> Result<Vec<CommentRow>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT path, blob_sha, comments_version, ordinal, kind, keyword,
                     keyword_text, fields_json, line_start, line_end, text,
@@ -256,7 +256,7 @@ impl Store {
                AND keyword IN ({placeholders})
              ORDER BY path ASC, line_start ASC"
         );
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(&sql)?;
         let mut binds: Vec<&dyn rusqlite::ToSql> = vec![&repo_id, &marker, &path_prefix];
         for kw in family {

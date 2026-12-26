@@ -158,7 +158,7 @@ impl Store {
         repo_id: i64,
         kind: Option<&str>,
     ) -> Result<Vec<(ReadingSetRow, i64, i64)>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT s.id, s.repo_id, s.name, s.description, s.created_at, s.updated_at,
                     s.source_kb, s.source_doc_id, s.source_doc_path, s.source_doc_hash,
@@ -187,7 +187,7 @@ impl Store {
     /// /api/sets/{id}`, `POST /api/sets/{id}/spans`, `GET /api/pack?set=`)
     /// existence check.
     pub fn get_reading_set(&self, id: &str) -> Result<Option<ReadingSetRow>> {
-        self.lock()
+        self.read()?
             .query_row(
                 "SELECT id, repo_id, name, description, created_at, updated_at,
                         source_kb, source_doc_id, source_doc_path, source_doc_hash,
@@ -203,7 +203,7 @@ impl Store {
     /// Every span for `set_id`, in `ordinal` order — `GET /api/sets/{id}`'s
     /// and `GET /api/pack?set=`'s data source.
     pub fn reading_set_spans(&self, set_id: &str) -> Result<Vec<ReadingSetSpanRow>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT ordinal, path, line_start, line_end, ref, note
              FROM reading_set_spans WHERE set_id = ?1 ORDER BY ordinal",
@@ -403,7 +403,7 @@ impl Store {
         kind: Option<&str>,
         workspace_id: Option<&str>,
     ) -> Result<Vec<SeqProjectionRow>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT s.id, s.name, s.kind, s.ref, s.workspace_id, s.updated_at,
                     (SELECT COUNT(*) FROM reading_set_spans sp WHERE sp.set_id = s.id)
