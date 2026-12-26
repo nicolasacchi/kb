@@ -1358,8 +1358,8 @@ state — `index.db`, the `lance/` dataset, and the sidecar families
 The daemon-wide state (`slates/`, `term-prompts/`, `term-commands.json`,
 `term-launches.json`, `term-looked.json`, `ebooks.json`, `dispatch/`, `guest/` (the guest acts ledger and drops), `saved-queries.json`,
 `memory-policy.json`, `tombstone-era.json`; not `term-push.json`, the devices that
-get push messages, which is a secret, nor `term-open.json` and `term-go-on.json`,
-which say what runs on this machine) rides in the same tarball for
+get push messages, which is a secret, nor `term-open.json`, `term-go-on.json`
+and `term-merges.json`, which say what runs on this machine) rides in the same tarball for
 a single `kb backup <kb>`; `kb backup --all` and the schedule pack it once,
 into the first kb's tarball:
 

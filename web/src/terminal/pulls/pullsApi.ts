@@ -5,6 +5,7 @@
 
 import { currentDaemonBase } from "../../api/base";
 import { getCrossOrigin, trimBase } from "../../api/doclens";
+import type { TermMergeAsked } from "../../api/generated/TermMergeAsked";
 import type { TermPull } from "../../api/generated/TermPull";
 import type { TermPulls } from "../../api/generated/TermPulls";
 import { TERMINAL_INTENT_HEADER, TERMINAL_INTENT_VALUE, TermsApiError, termsError } from "../../api/terms";
@@ -48,6 +49,17 @@ export async function fetchTermPulls(signal?: AbortSignal): Promise<TermPulls> {
   const body = (await res.json().catch(() => null)) as TermPulls | null;
   if (body === null || !Array.isArray(body.sessions)) throw new TermsApiError(502, null, "bad reply to the pull requests");
   return body;
+}
+
+/** The agent of `session` was told to merge `pull`: the daemon tells the operator's devices when it did. */
+export async function noteMergeAsked(session: string, pull: TermPull): Promise<void> {
+  const body: TermMergeAsked = { session, repo: pull.repo, number: pull.number };
+  const res = await fetch(`${currentDaemonBase()}/api/term-pulls/merge`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", [TERMINAL_INTENT_HEADER]: TERMINAL_INTENT_VALUE },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) throw await termsError(res);
 }
 
 /**

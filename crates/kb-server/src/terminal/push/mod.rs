@@ -220,7 +220,8 @@ struct Message<'a> {
     /// Absent in a test, after a restart and when a timer started none.
     #[serde(skip_serializing_if = "Option::is_none")]
     term: Option<&'a str>,
-    /// After a restart: how many terminals can be reopened.
+    /// After a restart: how many terminals can be reopened. Of a pull request:
+    /// its number.
     #[serde(skip_serializing_if = "Option::is_none")]
     count: Option<usize>,
     name: String,
@@ -239,6 +240,8 @@ pub(crate) enum Kind {
     Limit,
     /// Its turn ended with an error, likewise.
     Failed,
+    /// Its agent merged a pull request it was told to.
+    Merged,
     Restarted,
     /// A saved launch with a timer did not start.
     Notstarted,
@@ -271,6 +274,7 @@ impl Kind {
             Kind::Finished => "finished",
             Kind::Limit => "limit",
             Kind::Failed => "failed",
+            Kind::Merged => "merged",
             Kind::Restarted => "restarted",
             Kind::Notstarted => "notstarted",
             Kind::Unsent => "unsent",
@@ -293,7 +297,7 @@ pub(crate) struct Note {
     /// `None`: the name the operator knows the terminal by.
     pub name: Option<String>,
     pub project: String,
-    /// After a restart: how many terminals can be reopened.
+    /// See [`Message::count`].
     pub count: Option<usize>,
     /// When it happened: a later look at the session makes it no news.
     pub at_unix: i64,
@@ -458,6 +462,7 @@ fn still_true(state: &KbHandles, news: &News) -> Option<String> {
         Kind::Finished => !gate.blocked && gate.state == Some(LiveState::Waiting),
         Kind::Limit
         | Kind::Failed
+        | Kind::Merged
         | Kind::Restarted
         | Kind::Notstarted
         | Kind::Unsent
@@ -676,6 +681,21 @@ async fn tell_restarted(state: &Arc<KbHandles>) {
 
 /// Something about a terminal that is no event of its session.
 pub(super) async fn say_of_terminal(state: &Arc<KbHandles>, kind: Kind, term: &str, now: i64) {
+    say_with(state, kind, term, None, now).await;
+}
+
+/// [`say_of_terminal`], about the pull request `number`.
+pub(super) async fn say_number(
+    state: &Arc<KbHandles>,
+    kind: Kind,
+    term: &str,
+    number: u64,
+    now: i64,
+) {
+    say_with(state, kind, term, usize::try_from(number).ok(), now).await;
+}
+
+async fn say_with(state: &Arc<KbHandles>, kind: Kind, term: &str, count: Option<usize>, now: i64) {
     let row = state.live_registry.session_for_term(term, now);
     let row = row.map(|(row, _, _)| row);
     let project =
@@ -686,7 +706,7 @@ pub(super) async fn say_of_terminal(state: &Arc<KbHandles>, kind: Kind, term: &s
         project: project.unwrap_or_default(),
         session: row.map(|r| r.session_id),
         name: None,
-        count: None,
+        count,
         at_unix: now,
     };
     say(state, note).await;

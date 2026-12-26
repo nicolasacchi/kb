@@ -84,7 +84,7 @@ export function ReviewCard({ item, look, now, phone, load, onNear, onRead, onFol
           <span>{age === "" || age === "now" ? "finished just now" : `finished ${age} ago`}</span>
           {again ? <RunBadge run={row.run} since={row.activity.since} now={now} /> : null}
         </p>
-        <PullList sid={sid} name={title} now={now} />
+        <PullList row={row} now={now} />
       </header>
       <ReviewAnswer
         // Another end of a turn is another text, read afresh; the message being written stays.

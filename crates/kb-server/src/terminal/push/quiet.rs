@@ -183,7 +183,8 @@ impl Facts {
             Kind::Restarted => return self.reopen > 0,
             Kind::Notstarted | Kind::Unsent => return self.timer,
             // The spell is over, or the terminal's row says what became of it.
-            Kind::Memory => return false,
+            // That the terminal finished is told anyway.
+            Kind::Memory | Kind::Merged => return false,
             Kind::Test | Kind::Quiet | Kind::Unknown => return false,
         }
         if let (Some(running), Some(term)) = (&self.running, &held.term) {

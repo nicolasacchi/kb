@@ -48,6 +48,8 @@ function sentence(m) {
       return `${name} stopped: a limit of the plan is reached`;
     case "failed":
       return `${name} stopped on an error`;
+    case "merged":
+      return Number.isInteger(m.count) ? `${name} merged #${m.count}` : `${name} merged its pull request`;
     case "restarted": {
       const n = Number.isInteger(m.count) && m.count > 0 ? m.count : null;
       const what = n === null ? "its terminals" : n === 1 ? "1 terminal" : `${n} terminals`;

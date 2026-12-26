@@ -597,6 +597,7 @@ fn operator_router(state: Arc<KbHandles>) -> Router {
         .route("/term-looked", post(terminal::looked::write))
         // The pull requests the sessions in the terminals opened (same tier).
         .route("/term-pulls", get(terminal::pulls::list))
+        .route("/term-pulls/merge", post(terminal::pulls::merge_asked))
         // The devices that get push messages (same tier, same gate).
         .route("/term-push", get(terminal::push::list))
         .route("/term-push", post(terminal::push::add))

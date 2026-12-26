@@ -61,7 +61,8 @@ export function takersOf(results: ReadonlyMap<string, ManyResult>): string[] {
   return [...results].filter(([, r]) => r.kind === "sent" || r.kind === "unknown").map(([id]) => id);
 }
 
-async function sendOne(row: HubRow, text: string): Promise<ManyResult> {
+/** Send `text` with its Enter into the terminal of `row`, once. Never rejects. */
+export async function sendOne(row: HubRow, text: string): Promise<ManyResult> {
   const { id, harness } = row.term;
   if (guardCtx(id).lineNonEmpty) return HELD_HERE;
   try {

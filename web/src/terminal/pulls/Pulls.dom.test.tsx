@@ -1,14 +1,23 @@
 // @vitest-environment jsdom
 // The row of a terminal names the pull requests its agent opened: kb knows which, kb-code how they stand.
 
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const kbs = vi.hoisted(() => ({ data: [] as { code_url: string | null }[] }));
 vi.mock("../../hooks/useKbs", () => ({ useKbs: () => kbs }));
 
+const confirm = vi.hoisted(() => vi.fn(async (_: { body: unknown }) => true));
+vi.mock("../../components/ConfirmProvider", () => ({ useConfirm: () => confirm, useConfirmOptional: () => confirm }));
+
+import { mkTerm } from "../hub/switchTestKit";
+import { joinHub, type HubRow } from "../hub/termHub";
+import { mergeText } from "./pullModel";
 import { PullList, PullsProvider } from "./Pulls";
+
+const row = (sid: string | null, name: string): HubRow =>
+  joinHub([mkTerm(`t-${name}`, { session_id: sid })], [], { labels: { [`t-${name}`]: name }, pins: new Set() })[0];
 
 const NOW = Date.parse("2026-12-25T12:00:00Z");
 const opened = [
@@ -26,6 +35,7 @@ const open = (number: number, repo = "acme/shop") => ({
   checks: { passed: 20, failed: 2, running: 0, failed_names: ["lint", "e2e"] },
 });
 let asked: string[] = [];
+let posts: { path: string; body: unknown }[] = [];
 /** By the start of its address: the answer, or a status. */
 let answers: Record<string, unknown> = {};
 
@@ -33,10 +43,10 @@ const mount = () =>
   render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
       <PullsProvider>
-        <PullList sid="s-1" name="shop" now={NOW} />
-        <PullList sid="s-2" name="site" now={NOW} />
-        <PullList sid="s-none" name="other" now={NOW} />
-        <PullList sid={null} name="unlinked" now={NOW} />
+        <PullList row={row("s-1", "shop")} now={NOW} />
+        <PullList row={row("s-2", "site")} now={NOW} />
+        <PullList row={row("s-none", "other")} now={NOW} />
+        <PullList row={row(null, "unlinked")} now={NOW} />
       </PullsProvider>
     </QueryClientProvider>,
   );
@@ -44,6 +54,7 @@ const texts = (): (string | null)[] => screen.getAllByTestId("pull").map((a) => 
 
 beforeEach(() => {
   asked = [];
+  posts = [];
   kbs.data = [{ code_url: null }, { code_url: "https://code.example/" }, { code_url: "https://code.example" }];
   answers = {
     "/api/term-pulls": { sessions: opened },
@@ -51,7 +62,11 @@ beforeEach(() => {
   };
   vi.stubGlobal(
     "fetch",
-    vi.fn(async (input: string) => {
+    vi.fn(async (input: string, init?: RequestInit) => {
+      if (init?.method === "POST") {
+        posts.push({ path: input, body: JSON.parse(String(init.body)) });
+        return new Response(JSON.stringify({ entered: true }), { headers: { "Content-Type": "application/json" } });
+      }
       asked.push(input);
       const hit = Object.entries(answers).find(([start]) => input.startsWith(start))?.[1];
       if (typeof hit === "number" || hit === undefined) return new Response(null, { status: typeof hit === "number" ? hit : 404 });
@@ -84,6 +99,21 @@ describe("the pull requests of a terminal", () => {
     const first = screen.getAllByTestId("pull")[0];
     expect(first.getAttribute("href")).toBe("https://github.com/acme/shop/pull/815");
     expect(first.getAttribute("title")).toBe("Failed: lint, e2e");
+  });
+
+  it("one whose checks run can be merged when they are green: its agent is told, and the daemon waits for it", async () => {
+    const running = { ...open(815), checks: { passed: 3, failed: 0, running: 2, failed_names: [] } };
+    answers["https://code.example/api/pulls"] = { schema: "kbc-pulls/1", pulls: [running, open(814), open(4, "acme/site")], unread: [] };
+    mount();
+    // The others have checks that failed.
+    const button = await screen.findByTestId("pull-merge");
+    expect(button.textContent).toBe("Merge when green");
+    fireEvent.click(button);
+    await waitFor(() => expect(posts).toHaveLength(2));
+    const text = mergeText({ repo: "acme/shop", number: 815 });
+    expect(confirm.mock.calls[0]?.[0].body).toBe(text);
+    expect(posts[0]).toMatchObject({ path: "/api/terms/t-shop/paste", body: { text, enter: true, if_free: true } });
+    expect(posts[1]).toEqual({ path: "/api/term-pulls/merge", body: { session: "s-1", repo: "acme/shop", number: 815 } });
   });
 
   it("without a kb-code that answers, the newest one is still a link", async () => {

@@ -310,6 +310,7 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | PATCH | `/api/term-prompts/{project}/{item}` | `terminal::prompts::patch` |
 | POST | `/api/term-prompts/{project}/{item}/send` | `terminal::prompts::send` |
 | GET | `/api/term-pulls` | `terminal::pulls::list` |
+| POST | `/api/term-pulls/merge` | `terminal::pulls::merge_asked` |
 | GET | `/api/term-push` | `terminal::push::list` |
 | POST | `/api/term-push` | `terminal::push::add` |
 | PUT | `/api/term-push/quiet` | `terminal::push::set_quiet` |
