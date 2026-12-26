@@ -164,6 +164,12 @@ export function fullSearchUrl(q: string, repo?: string): string {
   return qs ? `/search?${qs}` : "/search";
 }
 
+/// Why a short or empty text section may not be the whole answer, or `null`.
+export function unreadFilesNote(section: LaneSection): string | null {
+  if (!section.time_budget_exceeded) return null;
+  return `Read ${section.scanned ?? 0} of ${section.total ?? 0} files before the time limit. A match may be missing.`;
+}
+
 /// Row count for keyboard-navigation purposes - a `pending` or
 /// `unavailable_reason` section shows a skeleton/muted note in the body but
 /// has nothing SELECTABLE yet, so it contributes zero rows (only its

@@ -120,6 +120,7 @@ export function splitByGroups(section: LaneSection): ViewSection[] {
       results: g.indices.map((idx) => rows[idx]).filter((x) => x !== undefined),
       groups: undefined,
       truncated: i === section.groups!.length - 1 ? section.truncated : false,
+      time_budget_exceeded: i === section.groups!.length - 1 && section.time_budget_exceeded,
     },
     label: `${label} · ${g.label}`,
     groupKey: g.key,

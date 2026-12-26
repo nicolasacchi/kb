@@ -20,6 +20,11 @@ describe("computeInboxBadge", () => {
     expect(n).toBe(4);
   });
 
+  it("counts what the cap left out", () => {
+    const cut = { reviews: [1, 2], annotations: [1], reviews_total: 51 };
+    expect(computeInboxBadge({ ...cut, kb: { available: false, desk: null } })).toBe(52);
+  });
+
   it("adds kb desk attention when kb is available", () => {
     const n = computeInboxBadge({
       reviews: [1, 2],

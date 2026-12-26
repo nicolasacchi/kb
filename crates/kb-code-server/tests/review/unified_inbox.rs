@@ -255,6 +255,49 @@ async fn unified_inbox_composes_reviews_and_annotations_lanes_and_filters_intent
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unified_inbox_says_how_many_there_are_behind_the_cap() {
+    let _guard = SERIAL.lock().await;
+    let repo_tmp = fixture_repo("R1");
+    let (_tmp, base) = boot(
+        vec![RepoEntry {
+            name: "r".to_string(),
+            path: std::fs::canonicalize(repo_tmp.path()).unwrap(),
+            projects: Vec::new(),
+        }],
+        disabled_kb_daemon(),
+    )
+    .await;
+    let client = reqwest::Client::new();
+    let get_inbox = || async {
+        let resp = client.get(format!("{base}/api/inbox")).send().await;
+        let body: serde_json::Value = resp.unwrap().json().await.unwrap();
+        crate::common::assert_conforms("unified-inbox/1", &body);
+        body
+    };
+    for n in 0..50 {
+        create_review(&client, &base, "r").await;
+        working_tree_annotation(&client, &base, 1, "question", &format!("q{n}")).await;
+    }
+    working_tree_annotation(&client, &base, 1, "note", "not a question").await;
+    let full = get_inbox().await;
+    for lane in ["reviews", "annotations"] {
+        assert_eq!(full[format!("{lane}_total")], 50);
+        assert_eq!(full[format!("{lane}_truncated")], false);
+    }
+
+    create_review(&client, &base, "r").await;
+    for n in 0..2 {
+        working_tree_annotation(&client, &base, 2, "flag-for-agent", &format!("f{n}")).await;
+    }
+    let cut = get_inbox().await;
+    for (lane, total) in [("reviews", 51), ("annotations", 52)] {
+        assert_eq!(cut[lane].as_array().unwrap().len(), 50);
+        assert_eq!(cut[format!("{lane}_total")], total);
+        assert_eq!(cut[format!("{lane}_truncated")], true);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn unified_inbox_annotations_lane_is_newest_updated_at_first() {
     let _guard = SERIAL.lock().await;
     let repo_tmp = fixture_repo("R2");

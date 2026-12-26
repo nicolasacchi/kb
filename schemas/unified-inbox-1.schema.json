@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/nicolasacchi/kb/schemas/unified-inbox/1",
   "title": "unified-inbox/1 one inbox",
-  "description": "GET /api/inbox: kb-code's federated attention queue, read by kb-code-cli (`kb-code inbox`) and the web-code SPA (crates/kb-code-server/src/unified_inbox.rs). Four lanes, each capped at 50, surfaced and never scored. The kb lane degrades whole with a named reason. Structural lint; the daemon is the authority.",
+  "description": "GET /api/inbox: kb-code's federated attention queue, read by kb-code-cli (`kb-code inbox`) and the web-code SPA (crates/kb-code-server/src/unified_inbox.rs). Four lanes, each capped at 50 (`<lane>_total` and `<lane>_truncated` say what the cap left out), surfaced and never scored. The kb lane degrades whole with a named reason. Structural lint; the daemon is the authority.",
   "type": "object",
   "required": [
     "schema",
@@ -76,6 +76,13 @@
         }
       }
     },
+    "reviews_total": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "reviews_truncated": {
+      "type": "boolean"
+    },
     "annotations": {
       "type": "array",
       "items": {
@@ -124,6 +131,13 @@
           }
         }
       }
+    },
+    "annotations_total": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "annotations_truncated": {
+      "type": "boolean"
     },
     "kb": {
       "oneOf": [

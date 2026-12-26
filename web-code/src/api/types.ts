@@ -542,6 +542,10 @@ export interface LaneSection {
   lane: SearchLane;
   results: unknown;
   truncated: boolean;
+  /** Text lane only: the scan stopped at its time limit after `scanned` of `total` files, so a match may be missing. */
+  time_budget_exceeded?: boolean;
+  scanned?: number;
+  total?: number;
   unavailable_reason?: string;
   pending?: boolean;
   explain?: LaneExplain;
@@ -4687,6 +4691,9 @@ export interface UnifiedInboxOut {
   /// `ReviewInboxOut.reviews` above. Capped at 50.
   reviews: ReviewInboxRow[];
   annotations: UnifiedInboxAnnotationRow[];
+  /// How many there are before the cap. Absent from an older daemon.
+  reviews_total?: number;
+  annotations_total?: number;
   kb: UnifiedInboxKb;
 }
 
