@@ -19,6 +19,7 @@ export type MoreVerbId =
   | "fontUp"
   | "fontReset"
   | "commands"
+  | "model"
   | "find"
   | "expand"
   | "fullscreen"
@@ -184,9 +185,22 @@ export const END_VERB: MoreVerb = {
 /** A row of the menu only, after the two text sizes, and only while the size is not the default one. */
 export const FONT_RESET_VERB: MoreVerb = { id: "fontReset", label: "Default text size", icon: "Type" };
 
+/** Menu only, after Commands: the model in the title bar is its button there, where the bar has room for it. */
+export const MODEL_VERB: MoreVerb = { id: "model", label: "Change model", icon: "Swap" };
+
+/** The rows that are no icon of the bar, by the verb they follow. */
+const FOLLOWS: Partial<Record<MoreVerbId, MoreVerb>> = {
+  conversation: CONVERSATION_ONLY_VERB,
+  fontUp: FONT_RESET_VERB,
+  commands: MODEL_VERB,
+};
+
 /** Every verb in menu order. */
 export const MORE_VERBS: readonly MoreVerb[] = [
-  ...VERBS_GROUP.flatMap((v) => (v.id === "fontUp" ? [v, FONT_RESET_VERB] : v.id === "conversation" ? [v, CONVERSATION_ONLY_VERB] : [v])),
+  ...VERBS_GROUP.flatMap((v) => {
+    const next = FOLLOWS[v.id];
+    return next ? [v, next] : [v];
+  }),
   ...SPLIT_GROUP,
   ...VIEW_GROUP,
   END_VERB,

@@ -1583,6 +1583,16 @@ session page's Terminal section is only a door to it.
   field is an absent chip), a caption and an **icon toolbar**. The chips are
   the single home of status and come from the typed `status` beat through
   `live-status` only.
+  - **Change model.** For Claude and omp the model in the bar is a button, and More
+    has the same as a row (on a phone it is a row of the More sheet). It opens a list:
+    the families (fable, opus, sonnet, haiku), the names asked for in this browser
+    before, and for omp the models kb has seen it run on; any other name can be
+    typed. One press sends the tool's own command with Enter, as if it had been typed
+    in the terminal: `/model <name>` for Claude, which also starts new sessions on it
+    and asks in the terminal to confirm while the conversation is still warm;
+    `/switch <name>` for omp, for that session only, also in the middle of an answer.
+    While the agent asks something nothing is sent. The host's list of models is not
+    read: a name the tool does not know is refused by the tool, in the terminal.
   - **The toolbar.** Every action is a 24 px icon button with an accessible
     name and a tooltip; the bar holds no text button. The icons stand in groups
     split by a hairline: **View** (Conversation: "Read the session as a
@@ -1628,7 +1638,7 @@ session page's Terminal section is only a door to it.
   - **More** stays the complete labelled list whatever the bar shows (the same
     order as the phone More sheet; **Default text size** joins the two text rows
     only while the size is not the default), then **Open beside** and, with two
-    terminals on the page, **Swap sides** (not in full screen), plus the View rows: Open agents as a
+    terminals on the page, **Swap sides** (not in full screen), **Change model** (Claude and omp), plus the View rows: Open agents as a
     conversation (see [Conversation first](#conversation-first)), Screen reader mode (a
     browser-local switch), Readouts and the **Icon guide**, which lists every
     icon the bar can show (its head stays in view while the list scrolls). The
@@ -4028,7 +4038,8 @@ composer stay and Fit to phone floats over the pane.
     stays inside it): Fit to phone (with the grid size and "cropped" or
     "free"), Release grid, a Text size stepper (the sheet stays open while you step),
     how agents open (a switch, with **Conversation without the terminal** or **Show
-    terminal** beside it, see [Conversation first](#conversation-first)),
+    terminal** beside it, see [Conversation first](#conversation-first)), **Change
+    model** (Claude and omp),
     Read mode (only where the title bar's slot is Conversation), **Panels** (only on
     the terminal's own page, and not in full screen: it closes More and opens the panels sheet, over the
     Conversation view too, and leaves the soft keyboard as it is; the panels

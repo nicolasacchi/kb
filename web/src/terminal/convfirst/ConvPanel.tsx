@@ -10,7 +10,7 @@
 //
 // A chunk of its own. It must not import the engine or `@xterm/*` (`no-static-xterm.test.ts`).
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactElement } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactElement } from "react";
 import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
 import { Icon } from "@kb/ui/icons";
@@ -36,7 +36,8 @@ import type { HubRow } from "../hub/termHub";
 import { withLimitChip } from "../limits/limitsModel";
 import { useLimitChip } from "../limits/useUsageLimits";
 import { useLooking } from "../looked";
-import { END_VERB, SPLIT_GROUP, VERBS_GROUP, VIEW_GROUP, endLabel, type MoreVerb } from "../moreVerbs";
+import { ModelSwitchContext } from "../model/context";
+import { END_VERB, MODEL_VERB, SPLIT_GROUP, VERBS_GROUP, VIEW_GROUP, endLabel, type MoreVerb } from "../moreVerbs";
 import { useCoveredNeeds } from "../needs/useCoveredNeeds";
 import { setOpenAs, useOpenAs } from "../openAs";
 import { useTermRail } from "../rail/context";
@@ -301,6 +302,7 @@ export function ConvPanel(props: ConvPanelProps): ReactElement {
     setMoreOpen(false);
   };
   const openAs = useOpenAs();
+  const changeModel = useContext(ModelSwitchContext);
 
   const conversation = (
     <div className={phone ? "kb-term-phone__watch" : "kb-term__pane"} ref={setBox}>
@@ -447,6 +449,7 @@ export function ConvPanel(props: ConvPanelProps): ReactElement {
     ...(props.headerActions
       ? [item(verb(VERBS_GROUP, "commands"), "kb-term-more-commands", { onSelect: () => panelEl?.querySelector<HTMLElement>('[data-testid="kb-term-commands-btn"]')?.click() })]
       : []),
+    ...(changeModel ? [item(MODEL_VERB, "kb-term-more-model", { onSelect: changeModel })] : []),
     item(verb(VERBS_GROUP, "find"), "kb-term-more-find", { onSelect: openFind }),
     item(verb(VERBS_GROUP, "fullscreen"), "kb-term-more-fullscreen", { label: fs.on ? "Exit full screen" : "Full screen", onSelect: fs.toggle }),
     ...(props.onOpenBeside && !fs.on ? [item(verb(SPLIT_GROUP, "beside"), "kb-term-more-beside", { onSelect: props.onOpenBeside })] : []),

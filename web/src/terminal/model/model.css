@@ -1,0 +1,115 @@
+/* "Change model" (ModelDialog.tsx): it wears the app's colours, not the terminal's. */
+.kb-model__dialog {
+  box-sizing: border-box;
+  width: min(480px, 92vw);
+  max-height: 90vh;
+  padding: 0;
+  overflow-y: auto;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-lg);
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  box-shadow: var(--shadow-card-hover);
+}
+.kb-model__dialog::backdrop {
+  background: var(--backdrop);
+}
+.kb-model__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--pad-3) var(--pad-3) 0;
+}
+.kb-model__head h2 {
+  margin: 0;
+  font-size: var(--fs-lg);
+  font-weight: 600;
+}
+.kb-model {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-3);
+  padding: var(--pad-3);
+}
+.kb-model__text {
+  margin: 0;
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+  overflow-wrap: anywhere;
+}
+.kb-model__text--err {
+  color: var(--err);
+}
+.kb-model__list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--pad-2);
+}
+.kb-model__choice,
+.kb-model__btn {
+  min-height: 36px;
+  padding: 0 var(--pad-3);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: var(--fs-md);
+  cursor: pointer;
+}
+.kb-model__choice {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kb-model__choice[aria-current="true"] {
+  border-color: var(--accent);
+  font-weight: 600;
+}
+.kb-model__choice[aria-current="true"]::after {
+  content: " ✓";
+}
+.kb-model__choice:disabled,
+.kb-model__btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.kb-model__other {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--pad-2);
+}
+.kb-model__other label {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: var(--pad-1);
+  min-width: 0;
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+}
+.kb-model__other input {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 36px;
+  padding: 0 var(--pad-2);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: var(--fs-md);
+}
+@media (pointer: coarse), (max-width: 860px) {
+  .kb-model__choice,
+  .kb-model__btn,
+  .kb-model__other input {
+    min-height: var(--touch-min);
+  }
+  /* Under 16px iOS zooms into a focused field. */
+  .kb-model__other input {
+    font-size: max(var(--fs-md), 16px);
+  }
+}

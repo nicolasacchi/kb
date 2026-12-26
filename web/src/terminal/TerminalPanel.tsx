@@ -46,7 +46,7 @@
 // cap and the persisted phone font; it stays that way if the viewport
 // later grows (no mid-session addon load).
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type RefObject } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type RefObject } from "react";
 import { useWheelRouting } from "./useScrollPin";
 import { altStateOf } from "./altState";
 import type { WheelTerm } from "./termWheel";
@@ -73,7 +73,8 @@ import { Icon } from "@kb/ui/icons";
 import { IconBtn } from "@kb/ui/IconBtn";
 import type { MenuItem } from "@kb/ui/Menu";
 import type { LiveStatusRow } from "../api/sessions";
-import { BAR_GUIDE, CONVERSATION_ONLY_VERB, END_VERB, FONT_RESET_VERB, SPLIT_GROUP, VERBS_GROUP, VIEW_GROUP, endLabel, type MoreVerb } from "./moreVerbs";
+import { ModelSwitchContext } from "./model/context";
+import { BAR_GUIDE, CONVERSATION_ONLY_VERB, END_VERB, FONT_RESET_VERB, MODEL_VERB, SPLIT_GROUP, VERBS_GROUP, VIEW_GROUP, endLabel, type MoreVerb } from "./moreVerbs";
 import { chipText, ownerClass, trustedOwner } from "./gridOwner";
 import { CROPPED_DESKTOP_HINT, CROPPED_LABEL } from "./cropHint";
 import type { WindowMeasure } from "./fitWindow";
@@ -834,6 +835,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
     ...extra,
   });
   const byId = (list: readonly MoreVerb[], id: string): MoreVerb => list.find((v) => v.id === id) as MoreVerb;
+  const changeModel = useContext(ModelSwitchContext);
   const moreItems: MenuItem[] = [
     row(byId(VERBS_GROUP, "conversation"), {
       onSelect: toggleConversation,
@@ -875,6 +877,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
     ...(props.headerActions
       ? [row(byId(VERBS_GROUP, "commands"), { onSelect: openCommands, attrs: { "data-testid": "kb-term-more-commands" } })]
       : []),
+    ...(changeModel ? [row(MODEL_VERB, { onSelect: changeModel, attrs: { "data-testid": "kb-term-more-model" } })] : []),
     row(byId(VERBS_GROUP, "find"), { onSelect: openFind, attrs: { "data-testid": "kb-term-more-find" } }),
     ...(expand.offered
       ? [

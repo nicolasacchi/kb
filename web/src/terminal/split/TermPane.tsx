@@ -2,7 +2,7 @@
 // launch, End, Restart, the Commands button, the switcher). The page mounts one of these per pane; a pane
 // knows nothing of the other one.
 
-import { Suspense, lazy, useEffect, useMemo, useRef, useState, type ReactElement } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { StateCard } from "@kb/ui/StateCard";
 import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
@@ -18,6 +18,9 @@ import { pressOf } from "../focusIntent";
 import { rowActions } from "../hub/hubActions";
 import { takeFirstPrompt } from "../hub/firstPromptStash";
 import { joinHub } from "../hub/termHub";
+import { ModelSwitchContext } from "../model/context";
+import { ModelDialog } from "../model/ModelDialog";
+import { canSwitch } from "../model/models";
 import { useHubRowActions } from "../hub/useHubActions";
 import { useTermPrefs } from "../hub/useTermPrefs";
 import { setOpenAs, useOpenAs } from "../openAs";
@@ -143,6 +146,9 @@ export function TermPane({
   const ended = row?.pane_dead === true;
   const chip = binding.presumed ? <BindingChip /> : null;
   const openAs = useOpenAs();
+  const [choosing, setChoosing] = useState(false);
+  const chooseModel = useCallback(() => setChoosing(true), []);
+  const changeModel = canSwitch(harness) && !ended && row?.stale !== true ? chooseModel : null;
   if (row?.ended !== undefined) {
     // BPH-S3: a terminal that is not running (paused, killed, exited) shows its card in the pane's place:
     // what happened, why, and one tap to resume. The rail beside it keeps the Conversation readable.
@@ -187,7 +193,9 @@ export function TermPane({
     onSelect: () => setOpenAs(openAs === "conversation" ? "terminal" : "conversation"),
   };
   const only: MoreItem = { id: "conversation-only", label: "Conversation without the terminal", icon: "Comment", onSelect: open.showConversation };
-  const viewItems = !phonePanel || !open.offered ? undefined : open.view === "terminal" && !open.first ? [only, openAsItem] : [openAsItem];
+  const opens = !open.offered ? [] : open.view === "terminal" && !open.first ? [only, openAsItem] : [openAsItem];
+  const modelItem: MoreItem = { id: "model", label: "Change model", icon: "Swap", onSelect: chooseModel };
+  const viewItems = phonePanel ? [...opens, ...(changeModel ? [modelItem] : [])] : undefined;
 
   // Only "terminal" mounts the terminal: its panel is what connects.
   let view = loading;
@@ -208,7 +216,17 @@ export function TermPane({
   return (
     <Suspense fallback={loading}>
       <TermRestartHost row={row} termId={termId} harness={harness}>
-        {view}
+        <ModelSwitchContext.Provider value={changeModel}>
+          {view}
+          {choosing && changeModel ? (
+            <ModelDialog
+              termId={termId}
+              harness={harness}
+              onClose={() => setChoosing(false)}
+              showTerminal={open.view === "terminal" ? undefined : open.showTerminal}
+            />
+          ) : null}
+        </ModelSwitchContext.Provider>
       </TermRestartHost>
     </Suspense>
   );

@@ -36,7 +36,7 @@ const PHONE_LABELS: Partial<Record<MoreVerbId, string>> = {
 };
 
 describe("moreVerbs", () => {
-  it("the desktop order: Conversation, Fit, Release, the text sizes, Commands, Find, Expand output, Full screen, the second terminal, then View, then End alone", () => {
+  it("the desktop order: Conversation, Fit, Release, the text sizes, Commands, Change model, Find, Expand output, Full screen, the second terminal, then View, then End alone", () => {
     expect(MORE_VERB_IDS).toEqual([
       "conversation",
       "conversationOnly",
@@ -46,6 +46,7 @@ describe("moreVerbs", () => {
       "fontUp",
       "fontReset",
       "commands",
+      "model",
       "find",
       "expand",
       "fullscreen",
