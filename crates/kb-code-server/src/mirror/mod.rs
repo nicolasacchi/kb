@@ -127,6 +127,10 @@ pub trait MirrorSink: Send + Sync + 'static {
     /// This working-tree path was removed: a file, or a directory with all it
     /// held. Something may be there again by now, so the disk decides.
     fn remove_path(&self, repo: &RepoRef, path: &Path);
+    /// These paths were removed under a directory whose events are dropped.
+    /// Such a path normally has nothing stored, so a sink that finds nothing
+    /// does nothing.
+    fn remove_skipped_paths(&self, _repo: &RepoRef, _paths: Vec<PathBuf>) {}
     /// `repo`'s resolved HEAD changed from `old` to `new`. `old` is `None`
     /// only at true startup (no prior observation exists yet). Always
     /// followed by exactly one [`Self::full_reconcile`] call for the same
@@ -769,6 +773,8 @@ fn process_flush(
         rt.reported.take_if(|reported| reported.until <= now);
     }
 
+    let mut upserts: Vec<(usize, PathBuf)> = Vec::new();
+    let mut skipped_removes: Vec<(usize, PathBuf)> = Vec::new();
     let first_scanned = wt_order.len();
     for key in scan_new_dirs(runtimes, new_dirs, watches) {
         note_seen(&mut wt_order, &mut wt_latest, key, false);
@@ -794,6 +800,12 @@ fn process_flush(
             // here rather than at watch registration because registration
             // can only express "skip this TOP-LEVEL dir" — never
             // `.claude/worktrees/` or `apps/server/log/`.
+            //
+            // A removal still counts, for a row stored before the directory
+            // was ignored or for a tracked file inside it.
+            if seen.removed && !rt.gate.suspended {
+                skipped_removes.push(key.clone());
+            }
             continue;
         }
         if rt.gate.suspended {
@@ -827,10 +839,57 @@ fn process_flush(
                 "mirror watcher: dropping a directory-path event (not a file)",
             );
         } else {
-            sink.upsert_path(&rt.repo_ref, path);
+            upserts.push(key.clone());
         }
     }
+    send_upserts(runtimes, &upserts, sink);
+    send_skipped_removes(runtimes, skipped_removes, sink);
     wt_order.split_off(first_scanned)
+}
+
+/// Send the files git does not ignore. [`is_event_skipped`] knows only the
+/// plain directory rules of the root's `.gitignore`, at no cost; git is asked
+/// once per repo about what is left.
+fn send_upserts(runtimes: &[RepoRuntime], upserts: &[(usize, PathBuf)], sink: &dyn MirrorSink) {
+    for (idx, rt) in runtimes.iter().enumerate() {
+        let root = &rt.repo_ref.root;
+        let paths = || upserts.iter().filter(|(i, _)| *i == idx).map(|(_, p)| p);
+        let rels: Vec<&Path> = paths().filter_map(|p| p.strip_prefix(root).ok()).collect();
+        let ignored = reconcile::ignored(root, &rels);
+        for path in paths() {
+            if path
+                .strip_prefix(root)
+                .is_ok_and(|rel| ignored.contains(rel))
+            {
+                tracing::trace!(
+                    repo = %rt.repo_ref.name, path = %path.display(),
+                    "mirror watcher: dropping an event of a git-ignored file",
+                );
+            } else {
+                sink.upsert_path(&rt.repo_ref, path);
+            }
+        }
+    }
+}
+
+/// One message per repo, and one path per removed tree: deleting a dependency
+/// directory reports every file in it.
+fn send_skipped_removes(
+    runtimes: &[RepoRuntime],
+    mut paths: Vec<(usize, PathBuf)>,
+    sink: &dyn MirrorSink,
+) {
+    keep_outermost(&mut paths);
+    for (idx, rt) in runtimes.iter().enumerate() {
+        let paths: Vec<PathBuf> = paths
+            .iter()
+            .filter(|(i, _)| *i == idx)
+            .map(|(_, path)| path.clone())
+            .collect();
+        if !paths.is_empty() {
+            sink.remove_skipped_paths(&rt.repo_ref, paths);
+        }
+    }
 }
 
 /// What one flush said about a working-tree path.
@@ -1155,8 +1214,10 @@ fn do_reconcile(
         &changed,
         &removed,
     );
+    let dirty: Vec<&Path> = dirty_changed.iter().map(PathBuf::as_path).collect();
+    let ignored = reconcile::ignored(&rt.repo_ref.root, &dirty);
     // `dirty_check` left out what the committed delta already holds.
-    changed.extend(dirty_changed);
+    changed.extend(dirty_changed.into_iter().filter(|p| !ignored.contains(p)));
     removed.extend(dirty_removed);
     if std::mem::take(&mut rt.events_lost) {
         // Any file may have changed unseen. The sink skips the ones whose
@@ -1271,6 +1332,7 @@ mod tests {
     struct RecordingSink {
         upserts: std::sync::Mutex<Vec<PathBuf>>,
         removes: std::sync::Mutex<Vec<PathBuf>>,
+        skipped_removes: std::sync::Mutex<Vec<PathBuf>>,
         reconciles: std::sync::Mutex<Vec<(Vec<PathBuf>, Vec<PathBuf>)>>,
     }
 
@@ -1288,6 +1350,9 @@ mod tests {
         }
         fn remove_path(&self, _repo: &RepoRef, path: &Path) {
             self.removes.lock().unwrap().push(path.to_path_buf());
+        }
+        fn remove_skipped_paths(&self, _repo: &RepoRef, paths: Vec<PathBuf>) {
+            self.skipped_removes.lock().unwrap().extend(paths);
         }
         fn head_moved(&self, _repo: &RepoRef, _old: Option<gix::ObjectId>, _new: gix::ObjectId) {}
         fn full_reconcile(&self, _repo: &RepoRef, changed: Vec<PathBuf>, removed: Vec<PathBuf>) {
@@ -1415,6 +1480,88 @@ mod tests {
             vec![root.join("src/lib.rs")],
             "submodule churn must not reach the sink; the gitlink leaf is reconcile's job",
         );
+    }
+
+    #[test]
+    fn process_flush_asks_git_about_ignore_rules_the_patterns_do_not_know() {
+        let (_tmp, root, rt) = committed_repo();
+        std::fs::write(root.join(".gitignore"), "*.log\n!keep.log\n").unwrap();
+        write(root.join("site/.gitignore"));
+        std::fs::write(root.join("site/.gitignore"), "/dist\n").unwrap();
+        write(root.join("site/dist/tracked.js"));
+        git(&root, &["add", "-f", "site/dist/tracked.js"]);
+        let mut runtimes = vec![rt];
+        let sink = RecordingSink::default();
+        let names = [
+            "a.rs",
+            "keep.log",
+            "new.rs",
+            "site/dist/bundle.js",
+            "site/dist/tracked.js",
+            "site/server.log",
+        ];
+        for name in names {
+            write(root.join(name));
+        }
+
+        let events = names.map(|name| wt_modify_event(root.join(name)));
+        flush(&mut runtimes, events.into(), &sink);
+
+        let expected = ["a.rs", "keep.log", "new.rs", "site/dist/tracked.js"];
+        assert_eq!(sink.sorted_upserts(), expected.map(|name| root.join(name)));
+    }
+
+    #[test]
+    fn a_reconcile_leaves_out_ignored_files_that_changed_during_the_operation() {
+        let (_tmp, root, mut rt) = committed_repo();
+        write(root.join("site/.gitignore"));
+        std::fs::write(root.join("site/.gitignore"), "dist\n").unwrap();
+        write(root.join("site/dist/bundle.js"));
+        write(root.join("new.rs"));
+        rt.gate.held = ["site/dist/bundle.js", "new.rs"]
+            .map(|name| root.join(name))
+            .into_iter()
+            .collect();
+        let sink = RecordingSink::default();
+
+        reconcile_now(&mut rt, &sink);
+
+        let (changed, _) = sink.reconciles.lock().unwrap().remove(0);
+        assert_eq!(changed, vec![PathBuf::from("new.rs")]);
+    }
+
+    #[test]
+    fn a_removal_below_a_skipped_directory_is_reported_once_per_tree() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let mut runtimes = vec![runtime(&root)];
+        let sink = RecordingSink::default();
+        let removed = |name: &str| {
+            event(
+                EventKind::Remove(notify::event::RemoveKind::Any),
+                root.join(name),
+            )
+        };
+        let events = || {
+            vec![
+                removed("node_modules/p/index.js"),
+                removed("node_modules/p"),
+                removed("app/target/x.o"),
+            ]
+        };
+
+        flush(&mut runtimes, events(), &sink);
+        assert!(sink.removes.lock().unwrap().is_empty());
+        assert_eq!(
+            *sink.skipped_removes.lock().unwrap(),
+            vec![root.join("app/target/x.o"), root.join("node_modules/p")],
+        );
+
+        // The files may be back when the operation ends.
+        sink.skipped_removes.lock().unwrap().clear();
+        runtimes[0].gate.suspended = true;
+        flush(&mut runtimes, events(), &sink);
+        assert!(sink.skipped_removes.lock().unwrap().is_empty());
     }
 
     // --- directories that appear while running ----------------------------

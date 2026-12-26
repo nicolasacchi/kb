@@ -193,6 +193,98 @@ pub fn working_tree_files(root: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
+/// How often [`ignored`] starts git again after a path it refused. When git
+/// cannot work in the repo at all, it refuses every path.
+const MAX_RESTARTS: usize = 8;
+
+/// The ones of `paths` (relative to `root`) that git ignores by any of its
+/// rules: nested `.gitignore` files, wildcards, negations, `info/exclude`. A
+/// tracked file is never ignored. A path git gives no answer for is not in the
+/// result: a file indexed for nothing goes at the next start, a file that is
+/// missing does not come back.
+///
+/// `check-ignore` stops at the first path it refuses, one below a symbolic link
+/// or inside another checkout. The paths after it are asked about again, so it
+/// does not decide for them.
+pub(crate) fn ignored(root: &Path, paths: &[&Path]) -> HashSet<PathBuf> {
+    let mut found = HashSet::new();
+    let mut rest = paths.to_vec();
+    for _ in 0..=MAX_RESTARTS {
+        if rest.is_empty() {
+            break;
+        }
+        let answers = check_ignore(root, &rest);
+        let answered = answers.iter().zip(&rest);
+        found.extend(
+            answered
+                .filter(|(yes, _)| **yes)
+                .map(|(_, p)| p.to_path_buf()),
+        );
+        let Some(refused) = rest.get(answers.len()).copied() else {
+            break;
+        };
+        rest.drain(..=answers.len());
+        if let Some(dir) = foreign_dir(root, refused) {
+            rest.retain(|path| !path.starts_with(dir));
+        }
+    }
+    found
+}
+
+/// The directory below which git refuses every path, given one it refused: the
+/// outermost link or checkout above it, else its own directory.
+fn foreign_dir<'a>(root: &Path, refused: &'a Path) -> Option<&'a Path> {
+    let dirs = || {
+        let above = refused.ancestors().skip(1);
+        above.filter(|dir| !dir.as_os_str().is_empty())
+    };
+    let is_foreign = |dir: &&Path| {
+        let dir = root.join(dir);
+        dir.is_symlink() || dir.join(".git").exists()
+    };
+    dirs().filter(is_foreign).last().or_else(|| dirs().next())
+}
+
+/// Whether git ignores each of `paths`, in their order. Shorter than `paths`
+/// when git stopped: the first one without an answer is the one it refused.
+fn check_ignore(root: &Path, paths: &[&Path]) -> Vec<bool> {
+    let mut input = Vec::new();
+    for path in paths {
+        input.extend_from_slice(path.to_string_lossy().as_bytes());
+        input.push(0);
+    }
+    // With these flags git answers for every path, not only the ignored ones.
+    let args = [
+        "check-ignore",
+        "-z",
+        "--verbose",
+        "--non-matching",
+        "--stdin",
+    ];
+    let out = match user_git(root, args).cheap().stdin(input).output() {
+        Ok(out) => out,
+        Err(e) => {
+            tracing::debug!(root = %root.display(), error = %e, "mirror watcher: git check-ignore failed");
+            return vec![false; paths.len()];
+        }
+    };
+    // 1 means that none is ignored.
+    if !matches!(out.status.code(), Some(0 | 1)) {
+        tracing::debug!(
+            root = %root.display(),
+            stderr = %String::from_utf8_lossy(&out.stderr),
+            "mirror watcher: git check-ignore stopped",
+        );
+    }
+    // Source, line, pattern and path. No pattern means that no rule matched,
+    // and one with a `!` that the file is not ignored.
+    let fields: Vec<&[u8]> = out.stdout.split(|b| *b == 0).collect();
+    fields
+        .chunks_exact(4)
+        .map(|field| !field[2].is_empty() && !field[2].starts_with(b"!"))
+        .collect()
+}
+
 /// The uncommitted side of a reconcile: the racy-git stat-then-hash
 /// protocol over `held` (absolute paths, as delivered by `notify`,
 /// relative to `root`). Paths already present in `already_changed`/
@@ -320,6 +412,77 @@ mod tests {
             vec![PathBuf::from("a.txt"), PathBuf::from("c.txt")]
         );
         assert_eq!(removed, vec![PathBuf::from("b.txt")]);
+    }
+
+    /// A repo that ignores `dist` below `site`, with a checkout in `embedded`
+    /// that is in the index but not in `.gitmodules`.
+    fn repo_with_an_undeclared_checkout() -> tempfile::TempDir {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        init_repo(root);
+        std::fs::create_dir_all(root.join("site")).unwrap();
+        std::fs::write(root.join("site/.gitignore"), "dist\n!keep\n").unwrap();
+        let inner = root.join("embedded");
+        std::fs::create_dir(&inner).unwrap();
+        init_repo(&inner);
+        git(&inner, &["commit", "-q", "--allow-empty", "-m", "c"]);
+        git(root, &["add", "-A"]);
+        git(root, &["commit", "-q", "-m", "c"]);
+        tmp
+    }
+
+    fn ignored_in(root: &Path, paths: &[&str]) -> Vec<PathBuf> {
+        let paths: Vec<&Path> = paths.iter().map(Path::new).collect();
+        let mut found: Vec<PathBuf> = ignored(root, &paths).into_iter().collect();
+        found.sort();
+        found
+    }
+
+    #[test]
+    fn a_path_git_refuses_does_not_decide_for_the_others() {
+        let tmp = repo_with_an_undeclared_checkout();
+        let paths = [
+            "site/dist/a.js",
+            "embedded/z.c",
+            "site/keep",
+            "site/dist/b.js",
+        ];
+        assert_eq!(
+            ignored_in(tmp.path(), &paths),
+            ["site/dist/a.js", "site/dist/b.js"].map(PathBuf::from)
+        );
+    }
+
+    /// One start of git for all of a foreign checkout, whatever its size.
+    #[test]
+    fn a_whole_checkout_of_refused_paths_does_not_use_up_the_restarts() {
+        let tmp = repo_with_an_undeclared_checkout();
+        let mut paths: Vec<String> = (0..2 * MAX_RESTARTS)
+            .map(|i| format!("embedded/d{i}/z.c"))
+            .collect();
+        paths.push("site/dist/b.js".to_string());
+        let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+        assert_eq!(
+            ignored_in(tmp.path(), &paths),
+            [PathBuf::from("site/dist/b.js")]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_path_below_a_symbolic_link_does_not_decide_for_the_others() {
+        let tmp = repo_with_an_undeclared_checkout();
+        std::os::unix::fs::symlink("site", tmp.path().join("link")).unwrap();
+        assert_eq!(
+            ignored_in(tmp.path(), &["link/x.js", "site/dist/b.js"]),
+            [PathBuf::from("site/dist/b.js")]
+        );
+    }
+
+    #[test]
+    fn nothing_is_ignored_where_git_does_not_work() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(ignored_in(tmp.path(), &["a.rs", "b/c.rs"]).is_empty());
     }
 
     #[test]

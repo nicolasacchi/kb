@@ -105,9 +105,8 @@ enum DirPattern {
 /// Deliberately NOT a real gitignore engine — mirrors `kb_core::watcher`'s
 /// own `path_matches_skip_pattern` precedent ("if you need a real
 /// gitignore engine, add the `ignore` crate"). A pattern this heuristic
-/// misses just costs a few extra watched inodes or a few extra events,
-/// never a correctness bug (reconcile only ever reports TRACKED paths,
-/// which gitignore by definition does not cover).
+/// misses just costs a few extra watched inodes or a few extra events: git
+/// itself is asked about the paths that pass (see [`event_skip_patterns`]).
 fn parse_gitignore_dir_patterns(raw: &str) -> Vec<DirPattern> {
     let mut out = Vec::new();
     for line in raw.lines() {
@@ -194,10 +193,9 @@ pub fn gitignore_top_level_dirs(root: &Path) -> HashSet<String> {
 ///   `legacy/`).
 ///
 /// Negations and wildcard patterns stay out of scope (skipped by the
-/// parser): the worst case of a missed pattern is rows for ignored files,
-/// from their own events or from the listing of a new directory. The
-/// reconcile backstop is unaffected either way since it derives from
-/// tracked paths only.
+/// parser). `process_flush` asks `git check-ignore` about the paths that pass
+/// this filter, so a missed pattern costs a git process, not a row. The boot
+/// walk (`sink::start_boot_job`) deletes rows stored before that check.
 pub fn event_skip_patterns(root: &Path) -> Vec<String> {
     let mut out: Vec<String> = ALWAYS_SKIP_DIRS
         .iter()
