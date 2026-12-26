@@ -14314,6 +14314,7 @@ mod evidence_wire_tests {
             unnamed_edits: vec!["render.rs".into()],
             unnamed_edits_total: 1,
             pulls: Vec::new(),
+            merged: Vec::new(),
         }
     }
 

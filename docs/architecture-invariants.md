@@ -377,7 +377,8 @@ exemption), absent from the public-mirror allowlist. GETs use `gate_read`
 `GET /api/term-push`); mutations use
 `gate` (`/files`, `/files/keep`, `PUT`/`DELETE /api/terms/commands`,
 `PUT`/`DELETE /api/terms/{id}/go-on`, the POST,
-PATCH and DELETE of the prompt queue and of the saved launches, the POSTs and the
+PATCH and DELETE of the prompt queue and of the saved launches, `POST
+/api/term-pulls/merge`, the POSTs and the
 DELETE of the push devices, the PUT of their quiet hours). The static path
 `/terms/commands` cannot be read as a terminal id: the router prefers a static
 path, and the one bare `/terms/{id}` route is the label and pin PATCH below.
@@ -908,6 +909,12 @@ reader search. On the way in, a guest drop whose parsed text carries raw HTML
   the error. Written whole by `terminal::go_on` alone, under its own lock. It is of this
   machine, so it is regenerable and never packed into a backup. A file it cannot read is
   written anew: what is lost is a switch.
+  *Addendum (2026-12-26): the merges somebody waits for.* `<state>/term-merges.json`
+  (`kb-term-merges/1`, at most 100: session id, `owner/name`, number, time, each for a day)
+  is the same kind of file, written by `terminal::pulls` alone. "Merge when green" is a
+  message the page sends to an agent as any other. kb gets no access to a forge for it and
+  asks kb-code nothing: that one is merged is read from a capture, where GitHub's own
+  answer to the agent says so (`sessions::checks::merged_pull`).
 - **DISPATCH amendment (2026-12) — the dispatch ledger joins the sidecar family.**
   `<state>/dispatch/ledger.jsonl` (`kb-dispatch/1`, with rotated
   `ledger.<gen>.jsonl` archives beside it) has its own daemon-wide lock; `seq`

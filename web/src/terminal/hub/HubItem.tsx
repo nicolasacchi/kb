@@ -235,7 +235,7 @@ export const HubItem = memo(function HubItem({ row, now, phone, onBusy, offHint 
         onPrefs={prefsAnnounced}
         {...(phone ? { onBusyChange: (b: boolean) => onBusy(term.id, b) } : {})}
       />
-      {live ? <PullList sid={term.session_id} name={row.title} now={now} /> : null}
+      {live ? <PullList row={row} now={now} /> : null}
       <ManyNote row={row} />
       <TermAnswer row={row} place="row" onShown={setAnswering} />
     </li>

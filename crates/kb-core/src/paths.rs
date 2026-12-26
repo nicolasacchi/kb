@@ -302,6 +302,12 @@ impl KbPaths {
         self.state.join("term-go-on.json")
     }
 
+    /// `<state>/term-merges.json` — the merges the operator waits for
+    /// (`kb-term-merges/1`).
+    pub fn term_merges_file(&self) -> PathBuf {
+        self.state.join("term-merges.json")
+    }
+
     /// `<state>/term-looked.json` — when each session was last looked at, on
     /// any device (`kb-term-looked/1`).
     pub fn term_looked_file(&self) -> PathBuf {
@@ -611,6 +617,12 @@ impl KbPaths {
             member(
                 "term-go-on.json",
                 self.term_go_on_file(),
+                Daemon,
+                Regenerable,
+            ),
+            member(
+                "term-merges.json",
+                self.term_merges_file(),
                 Daemon,
                 Regenerable,
             ),

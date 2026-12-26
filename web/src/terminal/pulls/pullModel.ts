@@ -54,6 +54,27 @@ export function pullWords(s: PullStanding): { words: string; tone: PullTone } {
   return { words: `${draft}${total === 1 ? "the check passed" : `all ${total} checks passed`}`, tone: "good" };
 }
 
+/** What can be asked of the agent: to merge it now, or once its checks have passed. `asked`: it was. */
+export type MergeOffer = "now" | "green" | "asked";
+
+export function mergeOffer(p: PullView): MergeOffer | null {
+  const s = p.standing;
+  if (s === null || s.state !== "open" || s.draft) return null;
+  if (p.asked === true) return "asked";
+  const c = s.checks;
+  if (c === undefined || c.failed > 0 || c.passed + c.running === 0) return null;
+  return c.running > 0 ? "green" : "now";
+}
+
+/**
+ * What the agent is told. One line: some terminals take no more. Its last command is how kb learns of the end
+ * (`merged_pull`, crates/kb-core/src/sessions/checks.rs).
+ */
+export const mergeText = (p: TermPull): string =>
+  `Merge pull request #${p.number} of ${p.repo} when all its checks have passed; while some still run, wait for them in the background. ` +
+  `When it is merged, run: gh pr view ${p.number} -R ${p.repo} --json state,url. ` +
+  "If a check fails or it cannot be merged, do not merge it and tell me why.";
+
 /** An open one first; then what was merged or closed in the last day. Newest first in each. */
 export function shownPulls(pulls: readonly PullView[], now: number): PullView[] {
   const open: PullView[] = [];

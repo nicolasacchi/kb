@@ -90,11 +90,13 @@ describe("a push message", () => {
   it("a session nobody saves, memory that runs out and a turn that failed are said by the terminal's name, also over a page in use", async () => {
     pages = [page("/terminals", true)];
     for (const kind of ["unsaved", "memory", "limit", "failed"]) await push({ v: 1, kind, term: "t1", name: "Synthetic task", project: "demo" });
+    await push({ v: 1, kind: "merged", term: "t1", count: 7, name: "Synthetic task", project: "demo" });
     expect(showNotification.mock.calls.map((c) => c[0])).toEqual([
       "Synthetic task is not saved any more",
       "Memory is running out: the machine may stop Synthetic task",
       "Synthetic task stopped: a limit of the plan is reached",
       "Synthetic task stopped on an error",
+      "Synthetic task merged #7",
     ]);
   });
 
