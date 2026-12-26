@@ -8,6 +8,7 @@
 import type { CreateAnnotationInput } from "../api/client";
 import type { ApplySuggestionOut, ReviewComment, ReviewCommentsOut, ReviewFinding } from "../api/types";
 import { buildCreatePayload, type ComposerDraft } from "./annotations";
+import type { DiffLine } from "./diff";
 import type { FindingComposerDraft, FindingDisposition, OverlayMode } from "./diffFindings";
 
 export type DiffSide = "old" | "new";
@@ -15,6 +16,18 @@ export type DiffSide = "old" | "new";
 /// `${path}|${side}|${line}` — the DiffFile by-line lookup key.
 export function threadLineKey(path: string, side: DiffSide, line: number): string {
   return `${path}|${side}|${line}`;
+}
+
+/// Where the unsent text for one line of a diff is kept. An unchanged line is the same line on both sides, so
+/// it has one place and the text follows a click on the other line number.
+export function composeKeepKey(
+  reviewId: number,
+  path: string,
+  at: { side: DiffSide; line: number },
+  row: DiffLine | null | undefined,
+): string {
+  const same = row?.kind === "context" && row.newLine !== null;
+  return same ? `${reviewId}:${path}:new:${row.newLine}` : `${reviewId}:${path}:${at.side}:${at.line}`;
 }
 
 export function commentSide(comment: Pick<ReviewComment, "side">): DiffSide {

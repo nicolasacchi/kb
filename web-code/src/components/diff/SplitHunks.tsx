@@ -6,6 +6,7 @@ import { paintLine, spansForLine, type DiffHighlights, type LineSpan } from "../
 import { severityRank, threadVisibleInOverlay } from "../../lib/diffFindings";
 import { buildSplitPairs, buildSplitRows, type SplitRow } from "../../lib/diffRows";
 import {
+  composeKeepKey,
   orphansAt,
   threadLineKey,
   threadsAt,
@@ -366,7 +367,8 @@ export default function SplitHunks({
                 <DiffLineComposerV2
                   side={compose.side}
                   line={compose.line}
-                  keepKey={`${comments.reviewId}:${path}:${compose.side}:${compose.line}`}
+                  key={composeKeepKey(comments.reviewId, path, compose, row[compose.side])}
+                  keepKey={composeKeepKey(comments.reviewId, path, compose, row[compose.side])}
                   onSubmit={(body, intent) =>
                     comments.onCreate(compose.side, compose.line, undefined, body, intent)
                   }

@@ -2792,6 +2792,8 @@ Terminals page asks it for the ones its agents opened, so they are named by the
 project on GitHub and not by a repo name of this daemon. Only projects of configured
 repos are read, each with that repo's credential; the project is the review store's,
 else the `origin`'s. One that cannot be read is listed under `unread` with the reason.
+While a configured repo cannot be asked for its project, a project no other repo has is
+listed with that reason and not as `repo not configured here`.
 Answers are kept in memory (30 s while checks run, 60 s otherwise, an hour once it is
 merged or closed), so more open pages do not ask GitHub more often. It carries no path,
 no description and no code. `kb-code pulls owner/name/7 …` prints the same.

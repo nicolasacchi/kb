@@ -147,40 +147,41 @@ impl Store {
     /// against the REGISTRY, so a registered lane with nothing stored is
     /// reported with zeroes rather than being invisible.
     pub fn lane_stats(&self, repo_id: Option<i64>) -> Result<Vec<LaneStatRow>> {
-        let conn = self.lock();
-        let mut stmt = conn.prepare(
-            "SELECT r.lane, COUNT(DISTINCT r.run_id), MAX(r.ingested_at), \
-             COALESCE(SUM(r.fact_count), 0) \
-             FROM lane_runs r WHERE (?1 IS NULL OR r.repo_id = ?1) GROUP BY r.lane",
-        )?;
-        let runs = stmt
-            .query_map(params![repo_id], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, i64>(1)?,
-                    r.get::<_, Option<i64>>(2)?,
-                ))
-            })?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        drop(stmt);
-        let mut facts_stmt = conn.prepare(
-            "SELECT lane, COUNT(*) FROM lane_facts WHERE (?1 IS NULL OR repo_id = ?1) \
-             GROUP BY lane",
-        )?;
-        let facts: std::collections::BTreeMap<String, i64> = facts_stmt
-            .query_map(params![repo_id], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
-            })?
-            .collect::<std::result::Result<_, _>>()?;
-        Ok(runs
-            .into_iter()
-            .map(|(lane, run_count, last)| LaneStatRow {
-                facts: facts.get(&lane).copied().unwrap_or(0),
-                lane,
-                runs: run_count,
-                last_ingest_at: last,
-            })
-            .collect())
+        self.aside(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT r.lane, COUNT(DISTINCT r.run_id), MAX(r.ingested_at), \
+                 COALESCE(SUM(r.fact_count), 0) \
+                 FROM lane_runs r WHERE (?1 IS NULL OR r.repo_id = ?1) GROUP BY r.lane",
+            )?;
+            let runs = stmt
+                .query_map(params![repo_id], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, Option<i64>>(2)?,
+                    ))
+                })?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            drop(stmt);
+            let mut facts_stmt = conn.prepare(
+                "SELECT lane, COUNT(*) FROM lane_facts WHERE (?1 IS NULL OR repo_id = ?1) \
+                 GROUP BY lane",
+            )?;
+            let facts: std::collections::BTreeMap<String, i64> = facts_stmt
+                .query_map(params![repo_id], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+                })?
+                .collect::<std::result::Result<_, _>>()?;
+            Ok(runs
+                .into_iter()
+                .map(|(lane, run_count, last)| LaneStatRow {
+                    facts: facts.get(&lane).copied().unwrap_or(0),
+                    lane,
+                    runs: run_count,
+                    last_ingest_at: last,
+                })
+                .collect())
+        })
     }
 
     /// `(lane, kind, severity)` counts over the NEWEST `scan_cap` facts for

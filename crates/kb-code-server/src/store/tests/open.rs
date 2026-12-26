@@ -20,11 +20,101 @@ fn reads_of_a_whole_repo_have_their_own_connection() {
         done.send((files, symbols, counted, derived)).unwrap();
     });
     let answer = read.recv_timeout(std::time::Duration::from_secs(30));
+
+    type Read = (&'static str, fn(&Store, i64) -> Result<()>);
+    let reads: [Read; 21] = [
+        ("top_symbols_for_repo", |s, r| {
+            s.top_symbols_for_repo(r, "", 9).map(drop)
+        }),
+        ("occurrences_by_names", |s, r| {
+            let files = s.list_files(r)?;
+            s.occurrences_by_names(&files, &["a".to_string()]).map(drop)
+        }),
+        ("symbols_with_lang_for_repo", |s, r| {
+            s.symbols_with_lang_for_repo(r).map(drop)
+        }),
+        ("call_sites_in_repo", |s, r| {
+            s.call_sites_in_repo(r).map(drop)
+        }),
+        ("call_site_count_for_repo", |s, r| {
+            s.call_site_count_for_repo(r).map(drop)
+        }),
+        ("import_edge_count_for_repo", |s, r| {
+            s.import_edge_count_for_repo(r).map(drop)
+        }),
+        ("import_spec_count_for_repo", |s, r| {
+            s.import_spec_count_for_repo(r).map(drop)
+        }),
+        ("count_scip_covered_files", |s, r| {
+            s.count_scip_covered_files(r).map(drop)
+        }),
+        ("files_by_lang", |s, r| s.files_by_lang(r).map(drop)),
+        ("count_files_by_langs", |s, r| {
+            s.count_files_by_langs(r, &["rust".to_string()]).map(drop)
+        }),
+        ("paths_with_basename", |s, r| {
+            s.paths_with_basename(r, "a.rs", 9).map(drop)
+        }),
+        ("entity_defs_for_repo", |s, r| {
+            s.entity_defs_for_repo(r, None, 9).map(drop)
+        }),
+        ("entity_defs_for_name", |s, r| {
+            s.entity_defs_for_name(r, None, "A", 9).map(drop)
+        }),
+        ("rails_edges_for_repo", |s, r| {
+            s.rails_edges_for_repo(r).map(drop)
+        }),
+        ("list_path_stats", |s, r| s.list_path_stats(r).map(drop)),
+        ("comment_total", |s, r| s.comment_total(r).map(drop)),
+        ("comment_counts_by_kind", |s, r| {
+            s.comment_group_counts(r, "kind", false).map(drop)
+        }),
+        ("comment_state_candidates", |s, r| {
+            s.comment_state_candidates(r, 9).map(drop)
+        }),
+        ("list_todo_items", |s, r| {
+            s.list_todo_items(r, None, None).map(drop)
+        }),
+        ("lane_stats", |s, r| s.lane_stats(Some(r)).map(drop)),
+        ("workspace_derived_census", |s, _| {
+            s.workspace_derived_census("w").map(drop)
+        }),
+    ];
+    let mut waited = Vec::new();
+    for (name, read) in reads {
+        let reader = store.clone();
+        let (done, ended) = std::sync::mpsc::channel();
+        std::thread::spawn(move || done.send(read(&reader, repo_id).is_ok()));
+        match ended.recv_timeout(std::time::Duration::from_secs(10)) {
+            Ok(read) => assert!(read, "{name} failed"),
+            Err(_) => waited.push(name),
+        }
+    }
     drop(busy);
     assert_eq!(answer, Ok((1, 0, 1, 0)));
+    assert_eq!(waited, [""; 0]);
 
     store.upsert_file(repo_id, "b.rs", "h2", "rust", 1).unwrap();
     assert_eq!(store.list_files(repo_id).unwrap().len(), 2);
+}
+
+/// What is written between two statements of such a read does not show up in
+/// the second: `top_symbols_for_repo` looks its rows up again by rowid.
+#[test]
+fn a_read_of_a_whole_repo_sees_one_state() {
+    let (_tmp, store) = open_temp();
+    let repo_id = store.upsert_repo("r", "/tmp/r").unwrap();
+    let count = |conn: &Connection| -> i64 {
+        conn.query_row("SELECT COUNT(*) FROM files", [], |r| r.get(0))
+            .unwrap()
+    };
+    let seen = store.aside(|conn| {
+        let before = count(conn);
+        store.upsert_file(repo_id, "a.rs", "h1", "rust", 1)?;
+        Ok((before, count(conn)))
+    });
+    assert_eq!(seen.unwrap(), (0, 0));
+    assert_eq!(store.file_count(repo_id).unwrap(), 1);
 }
 
 #[test]

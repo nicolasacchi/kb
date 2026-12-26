@@ -125,26 +125,27 @@ impl Store {
     }
 
     pub fn list_path_stats(&self, repo_id: i64) -> Result<Vec<PathStatsRow>> {
-        let conn = self.lock();
-        let mut stmt = conn.prepare(
-            "SELECT path, revisions, lines_added, lines_deleted,
-                    first_seen_unix, last_touch_unix
-             FROM path_stats WHERE repo_id = ?1
-             ORDER BY revisions DESC, path ASC",
-        )?;
-        let rows = stmt
-            .query_map(params![repo_id], |r| {
-                Ok(PathStatsRow {
-                    path: r.get(0)?,
-                    revisions: r.get(1)?,
-                    lines_added: r.get(2)?,
-                    lines_deleted: r.get(3)?,
-                    first_seen_unix: r.get(4)?,
-                    last_touch_unix: r.get(5)?,
-                })
-            })?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        Ok(rows)
+        self.aside(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT path, revisions, lines_added, lines_deleted,
+                        first_seen_unix, last_touch_unix
+                 FROM path_stats WHERE repo_id = ?1
+                 ORDER BY revisions DESC, path ASC",
+            )?;
+            let rows = stmt
+                .query_map(params![repo_id], |r| {
+                    Ok(PathStatsRow {
+                        path: r.get(0)?,
+                        revisions: r.get(1)?,
+                        lines_added: r.get(2)?,
+                        lines_deleted: r.get(3)?,
+                        first_seen_unix: r.get(4)?,
+                        last_touch_unix: r.get(5)?,
+                    })
+                })?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
     }
 
     pub fn path_stats_for(&self, repo_id: i64, path: &str) -> Result<Option<PathStatsRow>> {

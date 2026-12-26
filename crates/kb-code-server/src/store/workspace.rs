@@ -285,25 +285,26 @@ impl Store {
         &self,
         workspace_id: &str,
     ) -> Result<std::collections::BTreeMap<String, i64>> {
-        let conn = self.lock();
-        let mut out = std::collections::BTreeMap::new();
-        for t in crate::rekey::REPO_KEYED_TABLES
-            .iter()
-            .filter(|t| t.class == crate::rekey::RepoKeyClass::Object)
-        {
-            // Table name comes from a `const` in this binary, never from a
-            // request (`rekey::tests::every_declared_table_name_is_a_plain_
-            // identifier` pins that).
-            let n: i64 = conn.query_row(
-                &format!("SELECT count(*) FROM {} WHERE workspace_id = ?1", t.table),
-                params![workspace_id],
-                |r| r.get(0),
-            )?;
-            if n > 0 {
-                out.insert(t.table.to_string(), n);
+        self.aside(|conn| {
+            let mut out = std::collections::BTreeMap::new();
+            for t in crate::rekey::REPO_KEYED_TABLES
+                .iter()
+                .filter(|t| t.class == crate::rekey::RepoKeyClass::Object)
+            {
+                // Table name comes from a `const` in this binary, never from a
+                // request (`rekey::tests::every_declared_table_name_is_a_plain_
+                // identifier` pins that).
+                let n: i64 = conn.query_row(
+                    &format!("SELECT count(*) FROM {} WHERE workspace_id = ?1", t.table),
+                    params![workspace_id],
+                    |r| r.get(0),
+                )?;
+                if n > 0 {
+                    out.insert(t.table.to_string(), n);
+                }
             }
-        }
-        Ok(out)
+            Ok(out)
+        })
     }
 
     /// One page of the re-key backfill. Returns `(rows keyed, table done)`.

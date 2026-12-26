@@ -191,35 +191,37 @@ impl Store {
     /// Total comment rows in `repo_id` — the honest denominator behind
     /// every bounded count the summary route reports.
     pub fn comment_total(&self, repo_id: i64) -> Result<i64> {
-        let conn = self.lock();
-        let n = conn.query_row(
-            "SELECT COUNT(*) FROM comments WHERE repo_id = ?1",
-            params![repo_id],
-            |r| r.get(0),
-        )?;
-        Ok(n)
+        self.aside(|conn| {
+            let n = conn.query_row(
+                "SELECT COUNT(*) FROM comments WHERE repo_id = ?1",
+                params![repo_id],
+                |r| r.get(0),
+            )?;
+            Ok(n)
+        })
     }
 
     /// Every DIRECTIVE row whose suppression carries no reason, and every
     /// ANNOTATION row carrying smart_todo fields — the two state lanes the
     /// summary can count WITHOUT running `git blame`. Bounded by `limit`.
     pub fn comment_state_candidates(&self, repo_id: i64, limit: usize) -> Result<Vec<CommentRow>> {
-        let conn = self.lock();
-        let mut stmt = conn.prepare(
-            "SELECT path, blob_sha, comments_version, ordinal, kind, keyword,
-                    keyword_text, fields_json, line_start, line_end, text,
-                    text_truncated, symbol_name, symbol_kind, symbol_line_start,
-                    symbol_line_end, directive_tool, directive_has_reason
-             FROM comments
-             WHERE repo_id = ?1
-               AND (directive_has_reason = 0 OR fields_json IS NOT NULL)
-             ORDER BY path ASC, line_start ASC
-             LIMIT ?2",
-        )?;
-        let rows = stmt
-            .query_map(params![repo_id, limit as i64], comment_row_from)?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        Ok(rows)
+        self.aside(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT path, blob_sha, comments_version, ordinal, kind, keyword,
+                        keyword_text, fields_json, line_start, line_end, text,
+                        text_truncated, symbol_name, symbol_kind, symbol_line_start,
+                        symbol_line_end, directive_tool, directive_has_reason
+                 FROM comments
+                 WHERE repo_id = ?1
+                   AND (directive_has_reason = 0 OR fields_json IS NOT NULL)
+                 ORDER BY path ASC, line_start ASC
+                 LIMIT ?2",
+            )?;
+            let rows = stmt
+                .query_map(params![repo_id, limit as i64], comment_row_from)?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
     }
 
     /// The Phase-N `GET /api/todos` view, now a FILTERED READ of
@@ -256,23 +258,24 @@ impl Store {
                AND keyword IN ({placeholders})
              ORDER BY path ASC, line_start ASC"
         );
-        let conn = self.lock();
-        let mut stmt = conn.prepare(&sql)?;
-        let mut binds: Vec<&dyn rusqlite::ToSql> = vec![&repo_id, &marker, &path_prefix];
-        for kw in family {
-            binds.push(kw);
-        }
-        let rows = stmt
-            .query_map(binds.as_slice(), |r| {
-                Ok(TodoItemRow {
-                    path: r.get(0)?,
-                    line: r.get(1)?,
-                    marker: r.get(2)?,
-                    text: r.get(3)?,
-                })
-            })?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        Ok(rows)
+        self.aside(|conn| {
+            let mut stmt = conn.prepare(&sql)?;
+            let mut binds: Vec<&dyn rusqlite::ToSql> = vec![&repo_id, &marker, &path_prefix];
+            for kw in family {
+                binds.push(kw);
+            }
+            let rows = stmt
+                .query_map(binds.as_slice(), |r| {
+                    Ok(TodoItemRow {
+                        path: r.get(0)?,
+                        line: r.get(1)?,
+                        marker: r.get(2)?,
+                        text: r.get(3)?,
+                    })
+                })?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
     }
 }
 

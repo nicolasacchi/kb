@@ -110,34 +110,35 @@ impl Store {
         worktree: Option<&str>,
         limit: usize,
     ) -> Result<Vec<EntityDefRow>> {
-        let conn = self.lock();
-        let mut stmt = conn.prepare(
-            "SELECT d.worktree, d.path, d.fqn, d.kind, d.nesting, d.line_start,
-                    d.line_end, d.zeitwerk_fqn, d.zeitwerk_state, d.blob_hash, f.blob_hash
-             FROM entity_defs d
-             LEFT JOIN files f ON f.repo_id = d.repo_id AND f.path = d.path
-             WHERE d.repo_id = ?1 AND (?2 IS NULL OR d.worktree = ?2)
-             ORDER BY d.fqn ASC, d.path ASC, d.ordinal ASC
-             LIMIT ?3",
-        )?;
-        let rows = stmt
-            .query_map(params![repo_id, worktree, limit as i64], |r| {
-                Ok(EntityDefRow {
-                    worktree: r.get(0)?,
-                    path: r.get(1)?,
-                    fqn: r.get(2)?,
-                    kind: r.get(3)?,
-                    nesting: r.get(4)?,
-                    line_start: r.get(5)?,
-                    line_end: r.get(6)?,
-                    zeitwerk_fqn: r.get(7)?,
-                    zeitwerk_state: r.get(8)?,
-                    blob_hash: r.get(9)?,
-                    live_blob_hash: r.get(10)?,
-                })
-            })?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        Ok(rows)
+        self.aside(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT d.worktree, d.path, d.fqn, d.kind, d.nesting, d.line_start,
+                        d.line_end, d.zeitwerk_fqn, d.zeitwerk_state, d.blob_hash, f.blob_hash
+                 FROM entity_defs d
+                 LEFT JOIN files f ON f.repo_id = d.repo_id AND f.path = d.path
+                 WHERE d.repo_id = ?1 AND (?2 IS NULL OR d.worktree = ?2)
+                 ORDER BY d.fqn ASC, d.path ASC, d.ordinal ASC
+                 LIMIT ?3",
+            )?;
+            let rows = stmt
+                .query_map(params![repo_id, worktree, limit as i64], |r| {
+                    Ok(EntityDefRow {
+                        worktree: r.get(0)?,
+                        path: r.get(1)?,
+                        fqn: r.get(2)?,
+                        kind: r.get(3)?,
+                        nesting: r.get(4)?,
+                        line_start: r.get(5)?,
+                        line_end: r.get(6)?,
+                        zeitwerk_fqn: r.get(7)?,
+                        zeitwerk_state: r.get(8)?,
+                        blob_hash: r.get(9)?,
+                        live_blob_hash: r.get(10)?,
+                    })
+                })?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
     }
 }
 

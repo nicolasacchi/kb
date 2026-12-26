@@ -629,7 +629,8 @@ impl Store {
 
     /// `read` on a connection of its own, for what reads much of a repo at
     /// once. From a file that is not in the page cache that can take minutes,
-    /// and on `conn` every other request would wait for it.
+    /// and on `conn` every other request would wait for it. All its statements
+    /// see the database as it was at the first one, as they did under the lock.
     fn aside<T>(&self, read: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
         let idle = self.readers.lock().pop();
         let conn = match idle {
@@ -639,7 +640,7 @@ impl Store {
                 OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
             )?,
         };
-        let out = read(&conn);
+        let out = read(&*conn.unchecked_transaction()?);
         let mut readers = self.readers.lock();
         if readers.len() < IDLE_READERS {
             readers.push(conn);
@@ -754,14 +755,15 @@ impl Store {
                 ""
             }
         );
-        let conn = self.lock();
-        let mut stmt = conn.prepare(&sql)?;
-        let rows = stmt
-            .query_map(params![repo_id], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
-            })?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        Ok(rows)
+        self.aside(|conn| {
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt
+                .query_map(params![repo_id], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+                })?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
     }
 
     fn upsert_author_stat(
@@ -792,43 +794,44 @@ impl Store {
         suffix: Option<&str>,
         limit: usize,
     ) -> Result<Vec<EntityDefRow>> {
-        let conn = self.lock();
-        let mut stmt = conn.prepare(
-            "SELECT d.worktree, d.path, d.fqn, d.kind, d.nesting, d.line_start,
-                    d.line_end, d.zeitwerk_fqn, d.zeitwerk_state, d.blob_hash, f.blob_hash
-             FROM entity_defs d
-             LEFT JOIN files f ON f.repo_id = d.repo_id AND f.path = d.path
-             WHERE d.repo_id = ?1
-               AND (?2 IS NULL OR d.worktree = ?2)
-               AND (
-                     (?4 IS NULL AND (d.fqn = ?3 OR d.zeitwerk_fqn = ?3))
-                  OR (?4 IS NOT NULL AND (d.fqn LIKE ?4 ESCAPE '\\'
-                                          OR d.zeitwerk_fqn LIKE ?4 ESCAPE '\\'))
-                   )
-             ORDER BY d.fqn ASC, d.path ASC, d.ordinal ASC
-             LIMIT ?5",
-        )?;
-        let rows = stmt
-            .query_map(
-                params![repo_id, worktree, name, suffix, limit as i64],
-                |r| {
-                    Ok(EntityDefRow {
-                        worktree: r.get(0)?,
-                        path: r.get(1)?,
-                        fqn: r.get(2)?,
-                        kind: r.get(3)?,
-                        nesting: r.get(4)?,
-                        line_start: r.get(5)?,
-                        line_end: r.get(6)?,
-                        zeitwerk_fqn: r.get(7)?,
-                        zeitwerk_state: r.get(8)?,
-                        blob_hash: r.get(9)?,
-                        live_blob_hash: r.get(10)?,
-                    })
-                },
-            )?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        Ok(rows)
+        self.aside(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT d.worktree, d.path, d.fqn, d.kind, d.nesting, d.line_start,
+                        d.line_end, d.zeitwerk_fqn, d.zeitwerk_state, d.blob_hash, f.blob_hash
+                 FROM entity_defs d
+                 LEFT JOIN files f ON f.repo_id = d.repo_id AND f.path = d.path
+                 WHERE d.repo_id = ?1
+                   AND (?2 IS NULL OR d.worktree = ?2)
+                   AND (
+                         (?4 IS NULL AND (d.fqn = ?3 OR d.zeitwerk_fqn = ?3))
+                      OR (?4 IS NOT NULL AND (d.fqn LIKE ?4 ESCAPE '\\'
+                                              OR d.zeitwerk_fqn LIKE ?4 ESCAPE '\\'))
+                       )
+                 ORDER BY d.fqn ASC, d.path ASC, d.ordinal ASC
+                 LIMIT ?5",
+            )?;
+            let rows = stmt
+                .query_map(
+                    params![repo_id, worktree, name, suffix, limit as i64],
+                    |r| {
+                        Ok(EntityDefRow {
+                            worktree: r.get(0)?,
+                            path: r.get(1)?,
+                            fqn: r.get(2)?,
+                            kind: r.get(3)?,
+                            nesting: r.get(4)?,
+                            line_start: r.get(5)?,
+                            line_end: r.get(6)?,
+                            zeitwerk_fqn: r.get(7)?,
+                            zeitwerk_state: r.get(8)?,
+                            blob_hash: r.get(9)?,
+                            live_blob_hash: r.get(10)?,
+                        })
+                    },
+                )?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
     }
 }
 
