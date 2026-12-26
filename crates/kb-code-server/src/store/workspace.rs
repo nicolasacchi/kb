@@ -32,7 +32,7 @@ impl Store {
     /// lets `resolve_and_upsert` SKIP the root-commit history walk on
     /// every boot after the first.
     pub fn workspace_by_common_dir(&self, common_dir: &str) -> Result<Option<WorkspaceRow>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let row = conn
             .query_row(
                 "SELECT id, common_dir, root_commit, created_at FROM workspaces
@@ -52,7 +52,7 @@ impl Store {
     }
 
     pub fn list_workspaces(&self) -> Result<Vec<WorkspaceRow>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT id, common_dir, root_commit, created_at FROM workspaces ORDER BY common_dir",
         )?;
@@ -142,7 +142,7 @@ impl Store {
         &self,
         workspace_id: &str,
     ) -> Result<Vec<crate::workspace::WorktreeRow>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT w.workspace_id, w.id, w.path, w.branch, w.head_sha, w.is_main, w.bare,
                     w.detached, w.locked, w.lock_reason, w.prunable, w.prunable_reason,
@@ -158,7 +158,7 @@ impl Store {
     }
 
     pub fn list_all_worktrees(&self) -> Result<Vec<crate::workspace::WorktreeRow>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT w.workspace_id, w.id, w.path, w.branch, w.head_sha, w.is_main, w.bare,
                     w.detached, w.locked, w.lock_reason, w.prunable, w.prunable_reason,
@@ -177,7 +177,7 @@ impl Store {
         workspace_id: &str,
         id: &str,
     ) -> Result<Option<crate::workspace::WorktreeRow>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let row = conn
             .query_row(
                 "SELECT w.workspace_id, w.id, w.path, w.branch, w.head_sha, w.is_main, w.bare,
@@ -193,7 +193,7 @@ impl Store {
     }
 
     pub fn worktrees_with_id(&self, id: &str) -> Result<Vec<crate::workspace::WorktreeRow>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT w.workspace_id, w.id, w.path, w.branch, w.head_sha, w.is_main, w.bare,
                     w.detached, w.locked, w.lock_reason, w.prunable, w.prunable_reason,
@@ -237,7 +237,7 @@ impl Store {
     /// `(workspace_id, worktree_id)` for a repo NAME, or `None` when
     /// resolution has not run yet (`rekey: "pending"`).
     pub fn repo_identity(&self, name: &str) -> Result<Option<(String, String)>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let row = conn
             .query_row(
                 "SELECT workspace_id, worktree_id FROM repos WHERE name = ?1",
@@ -265,7 +265,7 @@ impl Store {
     /// per-workspace deployment that is the only one today. See
     /// `crate::rekey`'s module doc for why no READ widens onto this yet.
     pub fn workspace_repo_ids(&self, repo_id: i64) -> Result<Vec<i64>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT id FROM repos
              WHERE workspace_id IS NOT NULL
@@ -285,7 +285,7 @@ impl Store {
         &self,
         workspace_id: &str,
     ) -> Result<std::collections::BTreeMap<String, i64>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut out = std::collections::BTreeMap::new();
         for t in crate::rekey::REPO_KEYED_TABLES
             .iter()
@@ -379,7 +379,7 @@ impl Store {
     /// `true` when every keyed table has been walked to completion — the
     /// boot-time seed for the `rekey` honesty flag.
     pub fn rekey_is_done(&self) -> Result<bool> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let want = crate::rekey::keyed_tables().count() as i64;
         let got: i64 = conn.query_row(
             "SELECT count(*) FROM rekey_progress WHERE done = 1",

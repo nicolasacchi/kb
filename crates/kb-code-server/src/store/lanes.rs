@@ -108,7 +108,7 @@ impl Store {
         lane: Option<&str>,
         limit: usize,
     ) -> Result<Vec<LaneFactRow>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let sql = "SELECT f.id, f.lane, f.path, f.blob_sha, f.sha_source, f.range_start, \
                    f.range_end, f.snippet, f.kind, f.value_json, f.severity, f.produced_at, \
                    f.ingested_at, r.run_id, r.tool, r.tool_version, r.origin \
@@ -147,7 +147,7 @@ impl Store {
     /// against the REGISTRY, so a registered lane with nothing stored is
     /// reported with zeroes rather than being invisible.
     pub fn lane_stats(&self, repo_id: Option<i64>) -> Result<Vec<LaneStatRow>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT r.lane, COUNT(DISTINCT r.run_id), MAX(r.ingested_at), \
              COALESCE(SUM(r.fact_count), 0) \
@@ -192,7 +192,7 @@ impl Store {
         repo_id: i64,
         scan_cap: usize,
     ) -> Result<(Vec<LaneSummaryRow>, i64)> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT lane, kind, severity, COUNT(*) FROM \
              (SELECT lane, kind, severity FROM lane_facts WHERE repo_id = ?1 \

@@ -25,7 +25,7 @@ impl Store {
     }
 
     pub fn repo_id(&self, name: &str) -> Result<Option<i64>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         conn.query_row("SELECT id FROM repos WHERE name = ?1", params![name], |r| {
             r.get(0)
         })
@@ -35,7 +35,7 @@ impl Store {
 
     /// Filesystem root path for `repo_id` (as stored by `upsert_repo`).
     pub fn repo_root(&self, repo_id: i64) -> Result<Option<String>> {
-        self.lock()
+        self.read()?
             .query_row(
                 "SELECT root FROM repos WHERE id = ?1",
                 params![repo_id],
@@ -111,28 +111,27 @@ impl Store {
     /// (`ingest::index_repo_working_tree`) — ONE query for the whole repo
     /// rather than a per-file lookup.
     pub fn list_files(&self, repo_id: i64) -> Result<Vec<FileRow>> {
-        self.aside(|conn| {
-            let mut stmt = conn.prepare(
-                "SELECT path, blob_hash, lang, size, mtime FROM files WHERE repo_id = ?1 \
-                 ORDER BY path",
-            )?;
-            let rows = stmt
-                .query_map(params![repo_id], |r| {
-                    Ok(FileRow {
-                        path: r.get(0)?,
-                        blob_hash: r.get(1)?,
-                        lang: r.get(2)?,
-                        size: r.get::<_, i64>(3)? as u64,
-                        mtime: r.get::<_, i64>(4)? as u64,
-                    })
-                })?
-                .collect::<std::result::Result<Vec<_>, _>>()?;
-            Ok(rows)
-        })
+        let conn = self.read()?;
+        let mut stmt = conn.prepare(
+            "SELECT path, blob_hash, lang, size, mtime FROM files WHERE repo_id = ?1 \
+             ORDER BY path",
+        )?;
+        let rows = stmt
+            .query_map(params![repo_id], |r| {
+                Ok(FileRow {
+                    path: r.get(0)?,
+                    blob_hash: r.get(1)?,
+                    lang: r.get(2)?,
+                    size: r.get::<_, i64>(3)? as u64,
+                    mtime: r.get::<_, i64>(4)? as u64,
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
     }
 
     pub fn get_file(&self, repo_id: i64, path: &str) -> Result<Option<FileRow>> {
-        self.lock()
+        self.read()?
             .query_row(
                 "SELECT path, blob_hash, lang, size, mtime FROM files \
                  WHERE repo_id = ?1 AND path = ?2",
@@ -152,14 +151,13 @@ impl Store {
     }
 
     pub fn file_count(&self, repo_id: i64) -> Result<u64> {
-        self.aside(|conn| {
-            let n: i64 = conn.query_row(
-                "SELECT COUNT(*) FROM files WHERE repo_id = ?1",
-                params![repo_id],
-                |r| r.get(0),
-            )?;
-            Ok(n as u64)
-        })
+        let conn = self.read()?;
+        let n: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM files WHERE repo_id = ?1",
+            params![repo_id],
+            |r| r.get(0),
+        )?;
+        Ok(n as u64)
     }
 
     /// Delete the `(repo_id, path)` files row — a live-mirror `remove_path`
@@ -252,7 +250,7 @@ impl Store {
     /// Every stored path below the directory `dir`. A range and not `LIKE`,
     /// which ignores case, reads `_` as a wildcard and cannot use the index.
     pub fn paths_below(&self, repo_id: i64, dir: &str) -> Result<Vec<String>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         // `0` is the character right after `/`.
         let mut stmt = conn.prepare(
             "SELECT path FROM files \
@@ -299,7 +297,7 @@ impl Store {
     /// covering every path in the repo at once (cheap: `file_opens` is a
     /// small table, and this is already scoped to one repo).
     pub fn last_opened_map(&self, repo_id: i64) -> Result<HashMap<String, i64>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT path, MAX(opened_at) FROM file_opens WHERE repo_id = ?1 GROUP BY path",
         )?;
@@ -331,7 +329,7 @@ impl Store {
         if repo_ids.is_empty() {
             return Ok(Vec::new());
         }
-        let conn = self.lock();
+        let conn = self.read()?;
         let placeholders = repo_ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
         let path_clause = if path_filter.is_some() {
             " AND LOWER(path) LIKE ?"
@@ -381,7 +379,7 @@ impl Store {
     /// allotment no longer depends on where some other language happens to
     /// sit in the alphabet.
     pub fn files_by_lang(&self, repo_id: i64) -> Result<Vec<(String, u64, u64)>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT lang, COUNT(*), COALESCE(SUM(size), 0) FROM files \
              WHERE repo_id = ?1 GROUP BY lang ORDER BY COALESCE(SUM(size), 0) DESC, lang ASC",
@@ -408,7 +406,7 @@ impl Store {
         lang: &str,
         limit: usize,
     ) -> Result<Vec<String>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT path FROM files WHERE repo_id = ?1 AND lang = ?2 ORDER BY path LIMIT ?3",
         )?;
@@ -427,7 +425,7 @@ impl Store {
         // PF-K1 — called once per caller-group in `hierarchy::callers_at`'s
         // fan-out; `prepare_cached` (identical SQL every call) avoids a
         // full re-parse/re-plan on every call.
-        let conn = self.lock();
+        let conn = self.read()?;
         // `CachedStatement` carries a Drop (returns itself to the cache), so
         // it must be bound to a local that dies before `conn` — a tail-
         // expression temporary would outlive the guard (E0597).
@@ -448,7 +446,7 @@ impl Store {
         if langs.is_empty() {
             return Ok(0);
         }
-        let conn = self.lock();
+        let conn = self.read()?;
         let placeholders = langs
             .iter()
             .enumerate()

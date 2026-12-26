@@ -110,7 +110,7 @@ impl Store {
         worktree: Option<&str>,
         limit: usize,
     ) -> Result<Vec<EntityDefRow>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT d.worktree, d.path, d.fqn, d.kind, d.nesting, d.line_start,
                     d.line_end, d.zeitwerk_fqn, d.zeitwerk_state, d.blob_hash, f.blob_hash

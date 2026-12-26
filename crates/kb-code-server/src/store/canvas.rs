@@ -14,7 +14,7 @@ impl Store {
     /// List canvas sets for a repo (summary — no payload body).
     /// Ordered by name ASC (total order).
     pub fn list_canvas_sets(&self, repo_id: i64) -> Result<Vec<CanvasSetSummaryRow>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT id, name, review_id, updated_unix, length(payload)
              FROM canvas_sets
@@ -37,7 +37,7 @@ impl Store {
 
     /// Full canvas row by id.
     pub fn get_canvas_set(&self, id: i64) -> Result<Option<CanvasSetRow>> {
-        self.lock()
+        self.read()?
             .query_row(
                 "SELECT id, repo_id, name, review_id, payload, created_unix, updated_unix
                  FROM canvas_sets WHERE id = ?1",
@@ -131,7 +131,7 @@ impl Store {
         kind: &str,
         status: Option<&str>,
     ) -> Result<Vec<CanvasBoardSummaryRow>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let sql = "SELECT b.id, b.slug, b.title, b.status, b.revision, b.updated_unix,
                           (SELECT COUNT(*) FROM canvas_nodes n WHERE n.board_id = b.id),
                           (SELECT COUNT(*) FROM canvas_edges e WHERE e.board_id = b.id),
@@ -170,7 +170,7 @@ impl Store {
         kind: &str,
         slug: &str,
     ) -> Result<Option<CanvasBoardRow>> {
-        self.lock()
+        self.read()?
             .query_row(
                 "SELECT id, repo_id, slug, title, description_md, status, authored_ref,
                         content_hash, revision, created_unix, updated_unix
@@ -184,7 +184,7 @@ impl Store {
 
     /// A board's nodes, in authored order.
     pub fn canvas_board_nodes(&self, board_id: i64) -> Result<Vec<CanvasNodeRow>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT node_id, ordinal, kind, title, body_md, ref_json, group_id, thread_id,
                     anchor_snippet, pin_x, pin_y
@@ -212,7 +212,7 @@ impl Store {
 
     /// A board's edges, in authored order.
     pub fn canvas_board_edges(&self, board_id: i64) -> Result<Vec<CanvasEdgeRow>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT from_node, to_node, kind, label, provenance, trust
              FROM canvas_edges WHERE board_id = ?1 ORDER BY ordinal ASC",
@@ -234,7 +234,7 @@ impl Store {
 
     /// A board's walkthrough steps, in order.
     pub fn canvas_board_steps(&self, board_id: i64) -> Result<Vec<CanvasStepRow>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT node_id, caption, camera_json FROM canvas_steps \
              WHERE board_id = ?1 ORDER BY ordinal ASC",
@@ -508,7 +508,7 @@ impl Store {
         kind: &str,
         projection: &str,
     ) -> Result<Vec<SeqProjectionRow>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT b.slug, b.title, b.updated_unix,
                     (SELECT COUNT(*) FROM canvas_nodes n WHERE n.board_id = b.id)
@@ -536,7 +536,7 @@ impl Store {
     /// (V0019's own contract), so its element count is genuinely unknown
     /// here — an unknown count must never render as "empty".
     pub fn seq_canvas_sets(&self, repo_id: i64) -> Result<Vec<SeqProjectionRow>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT id, name, updated_unix FROM canvas_sets WHERE repo_id = ?1 ORDER BY name ASC",
         )?;

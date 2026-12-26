@@ -16,9 +16,8 @@
 //!    repo (one indexed `GROUP BY`), and rows per derived table
 //!    (`store::BILL_TABLES`) over the blobs this repo's `files` rows
 //!    reach. The row census is PAGED and budgeted for the V72-B0 reason:
-//!    the un-paged form is O(every live blob) random seeks per table with
-//!    the store's single connection mutex held, which on a production
-//!    mirror is an outage, not a query. When the budget runs out the bill
+//!    the un-paged form is O(every live blob) random seeks per table, which
+//!    on a production mirror takes hours. When the budget runs out the bill
 //!    says so (`census_complete: false`) and reports how far it got rather
 //!    than presenting a partial count as a total.
 //! 2. **The timed sample — MEASURED, on a bounded subset.** Up to

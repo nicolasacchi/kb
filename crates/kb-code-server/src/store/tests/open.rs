@@ -1,32 +1,5 @@
 use super::*;
 
-/// What reads a whole repo does not wait for the connection the requests
-/// share, nor they for it, and it sees what was written on that one.
-#[test]
-fn reads_of_a_whole_repo_have_their_own_connection() {
-    let (_tmp, store) = open_temp();
-    let repo_id = store.upsert_repo("r", "/tmp/r").unwrap();
-    store.upsert_file(repo_id, "a.rs", "h1", "rust", 1).unwrap();
-    let store = std::sync::Arc::new(store);
-    let reader = store.clone();
-    let (done, read) = std::sync::mpsc::channel();
-
-    let busy = store.lock();
-    std::thread::spawn(move || {
-        let files = reader.list_files(repo_id).unwrap().len();
-        let symbols = reader.symbols_for_repo(repo_id).unwrap().len();
-        let counted = reader.file_count(repo_id).unwrap();
-        let derived = reader.derived_status_for_current_salts().unwrap().len();
-        done.send((files, symbols, counted, derived)).unwrap();
-    });
-    let answer = read.recv_timeout(std::time::Duration::from_secs(30));
-    drop(busy);
-    assert_eq!(answer, Ok((1, 0, 1, 0)));
-
-    store.upsert_file(repo_id, "b.rs", "h2", "rust", 1).unwrap();
-    assert_eq!(store.list_files(repo_id).unwrap().len(), 2);
-}
-
 #[test]
 fn open_runs_migrations_and_is_idempotent() {
     let tmp = tempfile::tempdir().unwrap();

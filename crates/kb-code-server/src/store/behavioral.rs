@@ -14,7 +14,7 @@ impl Store {
     // prunes paths/pairs outside the window.
 
     pub fn behavioral_meta(&self, repo_id: i64) -> Result<Option<BehavioralMetaRow>> {
-        self.lock()
+        self.read()?
             .query_row(
                 "SELECT repo_id, last_commit_sha, updated_at
                  FROM behavioral_meta WHERE repo_id = ?1",
@@ -125,7 +125,7 @@ impl Store {
     }
 
     pub fn list_path_stats(&self, repo_id: i64) -> Result<Vec<PathStatsRow>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT path, revisions, lines_added, lines_deleted,
                     first_seen_unix, last_touch_unix
@@ -148,7 +148,7 @@ impl Store {
     }
 
     pub fn path_stats_for(&self, repo_id: i64, path: &str) -> Result<Option<PathStatsRow>> {
-        self.lock()
+        self.read()?
             .query_row(
                 "SELECT path, revisions, lines_added, lines_deleted,
                         first_seen_unix, last_touch_unix
@@ -172,7 +172,7 @@ impl Store {
     /// Partners of `path` from cochange_pairs (either side), ordered by
     /// co_commits desc then path.
     pub fn cochange_partners(&self, repo_id: i64, path: &str) -> Result<Vec<(String, i64)>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT path_b AS partner, co_commits FROM cochange_pairs
              WHERE repo_id = ?1 AND path_a = ?2
@@ -190,7 +190,7 @@ impl Store {
     }
 
     pub fn author_stats_for(&self, repo_id: i64, path: &str) -> Result<Vec<AuthorStatsRow>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT author, commits, first_seen_unix FROM author_stats
              WHERE repo_id = ?1 AND path = ?2
@@ -245,7 +245,7 @@ impl Store {
         repo_id: i64,
         session_id: &str,
     ) -> Result<Option<SessionSignalsRow>> {
-        self.lock()
+        self.read()?
             .query_row(
                 "SELECT session_id, fail_count, error_count, duration_secs, captured_at
                  FROM session_signals WHERE repo_id = ?1 AND session_id = ?2",
@@ -266,7 +266,7 @@ impl Store {
 
     /// All session_signals rows for a repo (for pain-weighted hotspots).
     pub fn list_session_signals(&self, repo_id: i64) -> Result<Vec<SessionSignalsRow>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT session_id, fail_count, error_count, duration_secs, captured_at
              FROM session_signals WHERE repo_id = ?1",
@@ -288,7 +288,7 @@ impl Store {
     /// Paths touched by a session via dual-author rows (`session:<id>`).
     pub fn paths_for_session_author(&self, repo_id: i64, session_id: &str) -> Result<Vec<String>> {
         let author = format!("session:{session_id}");
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT path FROM author_stats
              WHERE repo_id = ?1 AND author = ?2
@@ -306,7 +306,7 @@ impl Store {
         repo_id: i64,
         path: &str,
     ) -> Result<Option<(String, i64)>> {
-        self.lock()
+        self.read()?
             .query_row(
                 "SELECT author, first_seen_unix FROM author_stats
                  WHERE repo_id = ?1 AND path = ?2
@@ -326,7 +326,7 @@ impl Store {
     /// `agents[]` surface uses. Missing ⇒ agent-only recipes report
     /// `inputs_missing: ["agent_attribution"]`.
     pub fn has_session_authors(&self, repo_id: i64) -> Result<bool> {
-        let n: i64 = self.lock().query_row(
+        let n: i64 = self.read()?.query_row(
             "SELECT EXISTS(
                  SELECT 1 FROM author_stats
                  WHERE repo_id = ?1 AND author LIKE 'session:%'
@@ -341,7 +341,7 @@ impl Store {
     /// (join-ladder agent attribution without requiring behavioral dual-
     /// author rows).
     pub fn has_commit_session_ids(&self, repo_id: i64) -> Result<bool> {
-        let n: i64 = self.lock().query_row(
+        let n: i64 = self.read()?.query_row(
             "SELECT EXISTS(
                  SELECT 1 FROM commit_sessions
                  WHERE repo_id = ?1

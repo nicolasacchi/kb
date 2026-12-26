@@ -12,13 +12,11 @@ impl Store {
     ///
     /// Paged for the reason [`Store::sweep_stale_salt_page`] is (V72-B0):
     /// the un-paged `blob_hash IN (SELECT blob_hash FROM files)` shape is
-    /// O(every live blob) random seeks per table and would hold the
-    /// store's single connection mutex for the whole of it — on a
-    /// production-sized mirror that is a self-inflicted outage, and a
-    /// measurement tool that takes the daemon down is not a measurement
-    /// tool. Returns the cursor to resume from, `None` at the end.
+    /// O(every live blob) random seeks per table, hours on a
+    /// production-sized mirror. Returns the cursor to resume from, `None` at
+    /// the end.
     pub fn derived_row_census_page(&self, after: Option<&str>, page: usize) -> Result<CensusPage> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let blobs: Vec<String> = {
             let mut stmt = conn.prepare(
                 "SELECT DISTINCT blob_hash FROM files WHERE blob_hash > ?1 \
@@ -74,7 +72,7 @@ impl Store {
         family: crate::lang::SaltFamily,
         salt: &str,
     ) -> Result<bool> {
-        let n: i64 = self.lock().query_row(
+        let n: i64 = self.read()?.query_row(
             "SELECT COUNT(*) FROM derived_status \
              WHERE blob_hash = ?1 AND family = ?2 AND salt = ?3",
             params![blob_hash, family.as_str(), salt],
@@ -100,7 +98,7 @@ impl Store {
         symbol_salt: &str,
         highlight_salt: &str,
     ) -> Result<bool> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let symbol_n: i64 = conn.query_row(
             "SELECT COUNT(*) FROM derived_status \
              WHERE blob_hash = ?1 AND family = ?2 AND salt = ?3",
@@ -160,15 +158,14 @@ impl Store {
         );
         let mut bind: Vec<&str> = symbol_salts;
         bind.extend(highlight_salts.iter().copied());
-        self.aside(|conn| {
-            let mut stmt = conn.prepare(&sql)?;
-            let rows = stmt
-                .query_map(rusqlite::params_from_iter(bind.iter()), |r| {
-                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-                })?
-                .collect::<std::result::Result<Vec<_>, _>>()?;
-            Ok(rows)
-        })
+        let conn = self.read()?;
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt
+            .query_map(rusqlite::params_from_iter(bind.iter()), |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
     }
 
     /// The recorded row count for a derivation, or `None` when there is no
@@ -229,7 +226,7 @@ impl Store {
     fn has_rows(&self, table: &'static str, blob_hash: &str, salt: &str) -> Result<bool> {
         let sql =
             format!("SELECT EXISTS (SELECT 1 FROM {table} WHERE blob_hash = ?1 AND salt = ?2)");
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare_cached(&sql)?;
         Ok(stmt.query_row(params![blob_hash, salt], |r| r.get(0))?)
     }
@@ -307,7 +304,7 @@ impl Store {
     }
 
     pub fn symbols_for_blob(&self, blob_hash: &str, salt: &str) -> Result<Vec<Symbol>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         // PF-K1 — called once per caller-group in `hierarchy::callers_at`'s
         // fan-out; `prepare_cached` (identical SQL every call) avoids a
         // full re-parse/re-plan on every group.
@@ -333,15 +330,14 @@ impl Store {
     /// `derived_status`, in the transaction that writes the rows, so this
     /// adds up one row per file and not one per symbol.
     pub fn symbol_count_for_repo(&self, repo_id: i64) -> Result<u64> {
-        self.aside(|conn| {
-            let n: i64 = conn.query_row(
-                "SELECT COALESCE(SUM(rows), 0) FROM derived_status WHERE family = ?2
-                 AND blob_hash IN (SELECT blob_hash FROM files WHERE repo_id = ?1)",
-                params![repo_id, crate::lang::SaltFamily::Symbol.as_str()],
-                |r| r.get(0),
-            )?;
-            Ok(n as u64)
-        })
+        let conn = self.read()?;
+        let n: i64 = conn.query_row(
+            "SELECT COALESCE(SUM(rows), 0) FROM derived_status WHERE family = ?2
+             AND blob_hash IN (SELECT blob_hash FROM files WHERE repo_id = ?1)",
+            params![repo_id, crate::lang::SaltFamily::Symbol.as_str()],
+            |r| r.get(0),
+        )?;
+        Ok(n as u64)
     }
 
     /// Every symbol reachable from `repo_id`'s current `files` rows, paired
@@ -369,15 +365,14 @@ impl Store {
     /// the name wants [`Self::symbols_for_repo_under`] or
     /// [`Self::symbols_named_in_repo`].
     pub fn symbols_for_repo(&self, repo_id: i64) -> Result<Vec<(String, Symbol)>> {
-        self.aside(|conn| {
-            symbols_where(
-                conn,
-                "FROM files f JOIN symbols s ON s.blob_hash = f.blob_hash
-                 WHERE f.repo_id = ?",
-                "f.path, s.ordinal",
-                &[&repo_id],
-            )
-        })
+        let conn = self.read()?;
+        symbols_where(
+            &conn,
+            "FROM files f JOIN symbols s ON s.blob_hash = f.blob_hash
+             WHERE f.repo_id = ?",
+            "f.path, s.ordinal",
+            &[&repo_id],
+        )
     }
 
     /// [`Self::symbols_for_repo`] of the files `paths`, one file after the
@@ -390,7 +385,7 @@ impl Store {
         let mut rows = Vec::new();
         for path in paths {
             rows.extend(symbols_where(
-                &self.lock(),
+                &*self.read()?,
                 "FROM files f JOIN symbols s ON s.blob_hash = f.blob_hash
                  WHERE f.repo_id = ? AND f.path = ?",
                 "s.ordinal",
@@ -409,7 +404,7 @@ impl Store {
     ) -> Result<Vec<(String, Symbol)>> {
         // `0` is the character after `/`.
         symbols_where(
-            &self.lock(),
+            &*self.read()?,
             "FROM files f JOIN symbols s ON s.blob_hash = f.blob_hash
              WHERE f.repo_id = ? AND (f.path = ? OR (f.path > ? AND f.path < ?))",
             "f.path, s.ordinal",
@@ -440,7 +435,7 @@ impl Store {
         let mut params: Vec<&dyn rusqlite::ToSql> = names.iter().map(|n| n as _).collect();
         params.push(&repo_id);
         symbols_where(
-            &self.lock(),
+            &*self.read()?,
             &format!(
                 "FROM symbols s INDEXED BY idx_symbols_name
                  CROSS JOIN files f ON f.blob_hash = s.blob_hash
@@ -512,7 +507,7 @@ impl Store {
             salts.iter().map(|s| Box::new(*s) as _).collect();
         bind.push(Box::new(repo_id));
 
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut hits: Vec<Hit> = Vec::new();
         let mut stmt = conn.prepare(&sql)?;
         let mut rows = stmt.query(rusqlite::params_from_iter(bind.iter()))?;
@@ -617,7 +612,7 @@ impl Store {
         blob_hash: &str,
         salt: &str,
     ) -> Result<Vec<crate::import_graph::ImportSpec>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT ordinal, raw_spec, kind FROM import_specs
              WHERE blob_hash = ?1 AND salt = ?2 AND ordinal >= 0
@@ -693,7 +688,7 @@ impl Store {
         blob_hash: &str,
         salt: &str,
     ) -> Result<Vec<crate::hierarchy::CallSite>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT ordinal, callee_name, callee_qualifier, line, col, arg_count, caller_ordinal
              FROM call_sites
@@ -724,7 +719,7 @@ impl Store {
         repo_id: i64,
         callee_name: &str,
     ) -> Result<Vec<(String, crate::hierarchy::CallSite, String, String)>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         // PF-K1 — `callers_at` runs this once per invocation and
         // `review_impact`'s fan-out calls `callers_at` up to
         // `MAX_CHANGED_SYMBOLS` (20) times per request; `prepare_cached`
@@ -807,7 +802,7 @@ impl Store {
         blob_hash: &str,
         salt: &str,
     ) -> Result<Vec<crate::hierarchy::TypeRelation>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT ordinal, kind, subject, object, line FROM type_relations
              WHERE blob_hash = ?1 AND salt = ?2 AND ordinal >= 0
@@ -833,7 +828,7 @@ impl Store {
         repo_id: i64,
         name: &str,
     ) -> Result<Vec<(String, crate::hierarchy::TypeRelation)>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT f.path, t.ordinal, t.kind, t.subject, t.object, t.line
              FROM type_relations t
@@ -883,7 +878,7 @@ impl Store {
 
     /// Repo-relative paths of files that `file_id` directly imports.
     pub fn import_target_paths(&self, file_id: i64) -> Result<Vec<String>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         // PF-K1 — called once per caller-group in `hierarchy::callers_at`'s
         // fan-out; `prepare_cached` (identical SQL every call) avoids a
         // full re-parse/re-plan on every group.
@@ -903,7 +898,7 @@ impl Store {
     /// The symbols named `name` in every repo, each with its path, by line
     /// (used for resolve enrichment of signature/doc/container).
     pub fn symbols_named(&self, name: &str) -> Result<Vec<(String, Symbol)>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare_cached(
             "SELECT f.path, s.ordinal, s.name, s.kind, s.line_start, s.line_end,
                     s.col_start, s.col_end, s.container, s.signature, s.doc,
@@ -922,7 +917,7 @@ impl Store {
     /// Repo-relative paths of files that import `file_id` (reverse edges).
     /// Used by impact analysis's `imports` bucket (dependency footprint).
     pub fn import_source_paths(&self, file_id: i64) -> Result<Vec<String>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT DISTINCT f.path
              FROM import_edges e
@@ -940,7 +935,7 @@ impl Store {
     /// Zero means import resolution has not landed (or no resolvable
     /// imports exist); callers use this for honest `inputs_missing`.
     pub fn import_edge_count_for_repo(&self, repo_id: i64) -> Result<u64> {
-        let n: i64 = self.lock().query_row(
+        let n: i64 = self.read()?.query_row(
             "SELECT COUNT(*)
              FROM import_edges e
              JOIN files f ON f.id = e.file_id
@@ -954,7 +949,7 @@ impl Store {
     /// V3.3-S1 — count of content-addressed `import_specs` for blobs
     /// currently pointed at by `repo_id`'s files (any salt).
     pub fn import_spec_count_for_repo(&self, repo_id: i64) -> Result<u64> {
-        let n: i64 = self.lock().query_row(
+        let n: i64 = self.read()?.query_row(
             "SELECT COUNT(*)
              FROM import_specs s
              WHERE EXISTS (
@@ -970,7 +965,7 @@ impl Store {
     /// V3.3-S1 — count of non-sentinel `call_sites` for blobs currently
     /// pointed at by `repo_id`'s files.
     pub fn call_site_count_for_repo(&self, repo_id: i64) -> Result<u64> {
-        let n: i64 = self.lock().query_row(
+        let n: i64 = self.read()?.query_row(
             "SELECT COUNT(*)
              FROM call_sites c
              WHERE c.ordinal >= 0
@@ -996,7 +991,7 @@ impl Store {
         if paths.is_empty() {
             return Ok(Vec::new());
         }
-        let conn = self.lock();
+        let conn = self.read()?;
         // Map path → file_id for the changed set.
         let mut id_by_path: std::collections::HashMap<String, i64> =
             std::collections::HashMap::with_capacity(paths.len());
@@ -1196,7 +1191,7 @@ impl Store {
             "name IN ({})",
             names.iter().map(|_| "?").collect::<Vec<_>>().join(",")
         );
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut under_salt = conn.prepare(&format!("{ROW} AND salt = ? AND {names_in}"))?;
         let mut under_any = conn.prepare(&format!("{ROW} AND {names_in}"))?;
         let mut has_salt = conn.prepare(
@@ -1478,7 +1473,7 @@ impl Store {
         blob_hash: &str,
         salt: &str,
     ) -> Result<Vec<crate::occurrences::Occurrence>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         // PF-K1 — called once per call site inside `hierarchy::
         // is_dynamic_call`'s per-caller-group loop; `prepare_cached`
         // (identical SQL every call) skips the re-plan on every site.
@@ -1500,7 +1495,7 @@ impl Store {
         salt: &str,
         ordinal: u32,
     ) -> Result<Option<crate::occurrences::Occurrence>> {
-        self.lock()
+        self.read()?
             .query_row(
                 "SELECT ordinal, name, role, line, col_start, col_end, source, local_def_ordinal
                  FROM occurrences
@@ -1536,7 +1531,7 @@ impl Store {
         line: u32,
         col: u32,
     ) -> Result<Option<crate::occurrences::Occurrence>> {
-        self.lock()
+        self.read()?
             .query_row(
                 "SELECT ordinal, name, role, line, col_start, col_end, source, local_def_ordinal
                  FROM occurrences
@@ -1564,7 +1559,7 @@ impl Store {
         salt: &str,
         name: &str,
     ) -> Result<Vec<crate::occurrences::Occurrence>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT ordinal, name, role, line, col_start, col_end, source, local_def_ordinal
              FROM occurrences
@@ -1587,7 +1582,7 @@ impl Store {
         salt: &str,
         name: &str,
     ) -> Result<Vec<crate::occurrences::Occurrence>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT ordinal, name, role, line, col_start, col_end, source, local_def_ordinal
              FROM occurrences
@@ -1699,7 +1694,7 @@ impl Store {
     /// might still be referenced by another, and `NOT EXISTS` already
     /// accounts for that).
     pub fn orphaned_chunk_blobs(&self) -> Result<Vec<(String, String)>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT cs.blob_hash, cs.salt FROM chunk_status cs
              WHERE NOT EXISTS (SELECT 1 FROM files f WHERE f.blob_hash = cs.blob_hash)",
@@ -1716,7 +1711,7 @@ impl Store {
         &self,
         repo_id: i64,
     ) -> Result<Vec<(String, crate::hierarchy::CallSite, String, String)>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT f.path, c.ordinal, c.callee_name, c.callee_qualifier, c.line, c.col,
                     c.arg_count, c.caller_ordinal, f.blob_hash, c.salt
@@ -1754,7 +1749,7 @@ impl Store {
         &self,
         repo_id: i64,
     ) -> Result<Vec<(String, String, Symbol)>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT f.path, f.lang, s.ordinal, s.name, s.kind, s.line_start, s.line_end,
                     s.col_start, s.col_end, s.container, s.signature, s.doc,
@@ -1785,7 +1780,7 @@ impl Store {
     /// counts once per path, matching `count_files_by_langs`'s per-path
     /// unit.
     pub fn count_scip_covered_files(&self, repo_id: i64) -> Result<u64> {
-        let n: i64 = self.lock().query_row(
+        let n: i64 = self.read()?.query_row(
             "SELECT COUNT(DISTINCT f.path) FROM files f
              WHERE f.repo_id = ?1 AND EXISTS (
                  SELECT 1 FROM occurrences o

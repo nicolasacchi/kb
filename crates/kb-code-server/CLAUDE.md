@@ -439,8 +439,9 @@ itself as unstamped instead of passing for a release.
     and then never bound its port. Two rules follow, and breaking either
     reintroduces an outage rather than a slowdown: **(a)** no whole-corpus
     maintenance pass may ever sit between `Store::open` and the bind, and
-    **(b)** a background pass must stay PAGED — the store has ONE connection
-    mutex, so an hours-long transaction on a background thread does not fix
+    **(b)** a background pass must stay PAGED — ONE connection of the store
+    writes (what only reads has its own, `store/connections.rs`), so an
+    hours-long transaction on a background thread does not fix
     the outage, it only moves it from "never binds" to "binds and answers
     nothing". The marker is deliberately a sidecar FILE, not a table: a new
     migration would bump the refinery epoch and re-arm the kb-sibling/1

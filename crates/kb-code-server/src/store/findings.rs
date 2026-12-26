@@ -46,7 +46,7 @@ impl Store {
         review_id: i64,
         slug: &str,
     ) -> Result<Option<ReviewFindingRow>> {
-        self.lock()
+        self.read()?
             .query_row(
                 &format!(
                     "SELECT {REVIEW_FINDING_COLUMNS} FROM review_findings
@@ -71,7 +71,7 @@ impl Store {
         disposition: Option<&str>,
         include_superseded: bool,
     ) -> Result<Vec<ReviewFindingRow>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         // PF-K1 — the `format!`-built SQL is IDENTICAL every call (its
         // pieces are all compile-time constants), so `prepare_cached` is
         // still eligible despite the `format!` wrapper.
@@ -97,7 +97,7 @@ impl Store {
     /// linked `annotations.author` (the review-comment thread identity).
     /// A scan by design (no new index; small tables).
     pub fn finding_severity_counts_authored_by(&self, author: &str) -> Result<SeverityCounts> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT f.severity, COUNT(*) FROM review_findings f
              JOIN annotations a ON a.id = f.annotation_id
@@ -135,7 +135,7 @@ impl Store {
         paths: &[String],
     ) -> Result<Vec<OtherReviewJudgement>> {
         let mut out: Vec<OtherReviewJudgement> = Vec::new();
-        let conn = self.lock();
+        let conn = self.read()?;
         for chunk in paths.chunks(400) {
             let placeholders = (0..chunk.len())
                 .map(|i| format!("?{}", i + 3))
@@ -196,7 +196,7 @@ impl Store {
         if review_ids.is_empty() {
             return Ok(out);
         }
-        let conn = self.lock();
+        let conn = self.read()?;
         let placeholders = (0..review_ids.len())
             .map(|i| format!("?{}", i + 3))
             .collect::<Vec<_>>()

@@ -66,7 +66,7 @@ impl Store {
     /// content (`crate::annotations::resolve` and friends), so this is a
     /// plain, unenriched read.
     pub fn list_annotations(&self, repo_id: i64, path: &str) -> Result<Vec<AnnotationRow>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT id, repo_id, path, anchor, anchor_kind, anchor2, parent_id, intent,
                     body, author, created_at, updated_at, resolved,
@@ -89,7 +89,7 @@ impl Store {
     /// the route re-resolves each row's anchor the same way
     /// `list_annotations`'s caller does.
     pub fn list_annotations_by_set(&self, set_id: &str) -> Result<Vec<AnnotationRow>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT id, repo_id, path, anchor, anchor_kind, anchor2, parent_id, intent,
                     body, author, created_at, updated_at, resolved,
@@ -108,7 +108,7 @@ impl Store {
     /// `routes::create_annotation`'s reply-parent validation
     /// (exists / not-itself-a-reply).
     pub fn get_annotation(&self, id: &str) -> Result<Option<AnnotationRow>> {
-        self.lock()
+        self.read()?
             .query_row(
                 "SELECT id, repo_id, path, anchor, anchor_kind, anchor2, parent_id, intent,
                         body, author, created_at, updated_at, resolved,
@@ -173,7 +173,7 @@ impl Store {
     /// Every annotation row of `repo_id`, replies and resolved ones
     /// included: what the per-repo row cap counts.
     pub fn count_annotations(&self, repo_id: i64) -> Result<i64> {
-        Ok(self.lock().query_row(
+        Ok(self.read()?.query_row(
             "SELECT COUNT(*) FROM annotations WHERE repo_id = ?1",
             params![repo_id],
             |r| r.get(0),
@@ -214,7 +214,7 @@ impl Store {
     /// A7-2 — true iff a finding uses this annotation as its thread (the
     /// bind/unbind routes refuse such rows with 409).
     pub fn annotation_backs_finding(&self, id: &str) -> Result<bool> {
-        let conn = self.lock();
+        let conn = self.read()?;
         annotation_backs_finding_on(&conn, id)
     }
 
@@ -270,7 +270,7 @@ impl Store {
         path_prefix: Option<&str>,
         limit_plus_one: usize,
     ) -> Result<Vec<(AnnotationRow, i64)>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         // Same `\`-escape convention as `transcript_sessions_touching_path`
         // (escape the caller's own `%`/`_` so a path containing either
         // can't smuggle in a stray SQL wildcard) — a plain prefix match,
@@ -325,7 +325,7 @@ impl Store {
         if intents.is_empty() {
             return Ok(Vec::new());
         }
-        let conn = self.lock();
+        let conn = self.read()?;
         // `?1` is repo_id, `?2` is limit — intent placeholders start at ?3
         // (mirrors `symbol_count_for_repo`'s `?1`-offset convention).
         let placeholders = (0..intents.len())
@@ -367,7 +367,7 @@ impl Store {
         intents: &[&str],
     ) -> Result<usize> {
         let intents = serde_json::to_string(intents).unwrap_or_default();
-        let count: i64 = self.lock().query_row(
+        let count: i64 = self.read()?.query_row(
             "SELECT COUNT(*) FROM annotations
              WHERE repo_id = ?1 AND resolved = 0 AND parent_id IS NULL AND review_id IS NULL
                AND intent IN (SELECT value FROM json_each(?2))",
@@ -388,7 +388,7 @@ impl Store {
         review_id: i64,
         include_resolved: bool,
     ) -> Result<Vec<AnnotationRow>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         // Two explicit queries rather than a bind-time boolean in SQL:
         // the unresolved-thread filter has to walk parent_id, and a
         // single statement with `(?2 OR …)` would still have to name
@@ -442,7 +442,7 @@ impl Store {
         if review_ids.is_empty() {
             return Ok(out);
         }
-        let conn = self.lock();
+        let conn = self.read()?;
         let placeholders = (0..review_ids.len())
             .map(|i| format!("?{}", i + 1))
             .collect::<Vec<_>>()
@@ -500,7 +500,7 @@ impl Store {
         if review_ids.is_empty() {
             return Ok(out);
         }
-        let conn = self.lock();
+        let conn = self.read()?;
         let placeholders = (0..review_ids.len())
             .map(|i| format!("?{}", i + 1))
             .collect::<Vec<_>>()
@@ -526,7 +526,7 @@ impl Store {
         &self,
         annotation_id: &str,
     ) -> Result<Option<AnnotationSuggestionRow>> {
-        self.lock()
+        self.read()?
             .query_row(
                 "SELECT annotation_id, replacement, original, base_blob_sha,
                         applied, applied_at, applied_head_sha, created_at, updated_at
@@ -729,7 +729,7 @@ impl Store {
         if paths.is_empty() {
             return Ok(0);
         }
-        let conn = self.lock();
+        let conn = self.read()?;
         // Build `IN (?,?,…)` dynamically — paths come from a git diff of
         // the same repo, so the set is bounded by the change set size.
         let placeholders = paths
@@ -767,7 +767,7 @@ impl Store {
         if paths.is_empty() {
             return Ok(out);
         }
-        let conn = self.lock();
+        let conn = self.read()?;
         let placeholders = paths
             .iter()
             .enumerate()
@@ -807,7 +807,7 @@ impl Store {
         &self,
         repo_id: i64,
     ) -> Result<std::collections::HashMap<String, i64>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare_cached(
             "SELECT path, COUNT(*) FROM annotations
              WHERE repo_id = ?1 AND resolved = 0 AND parent_id IS NULL
@@ -831,7 +831,7 @@ impl Store {
         if paths.is_empty() {
             return Ok(Vec::new());
         }
-        let conn = self.lock();
+        let conn = self.read()?;
         let placeholders = paths
             .iter()
             .enumerate()
@@ -864,7 +864,7 @@ impl Store {
     /// `boards::resolve` can report a node thread's size without pulling
     /// every reply row.
     pub fn count_annotation_replies(&self, id: &str) -> Result<i64> {
-        self.lock()
+        self.read()?
             .query_row(
                 "SELECT COUNT(*) FROM annotations WHERE parent_id = ?1",
                 params![id],

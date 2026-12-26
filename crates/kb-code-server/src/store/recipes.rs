@@ -17,7 +17,7 @@ impl Store {
 
     /// The trust-on-first-use row for one repo-versioned recipe.
     pub fn get_recipe_trust(&self, repo_id: i64, slug: &str) -> Result<Option<RecipeTrustRow>> {
-        self.lock()
+        self.read()?
             .query_row(
                 "SELECT repo_id, slug, source_path, content_hash, trusted_body, trusted_unix \
                  FROM recipe_trust WHERE repo_id = ?1 AND slug = ?2",
@@ -66,7 +66,7 @@ impl Store {
     /// Every server-stored recipe visible to `repo` — the rows scoped to
     /// it plus the repo-agnostic ones.
     pub fn list_recipes_server(&self, repo: Option<&str>) -> Result<Vec<RecipeServerRow>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT slug, repo, title, body_json, created_unix, updated_unix \
              FROM recipes_server WHERE repo IS NULL OR ?1 IS NULL OR repo = ?1 \
@@ -148,7 +148,7 @@ impl Store {
     }
 
     pub fn get_recipe_run(&self, id: &str) -> Result<Option<RecipeRunRow>> {
-        self.lock()
+        self.read()?
             .query_row(
                 "SELECT id, repo_id, slug, params_json, scope, generation, result_json, \
                  created_unix FROM recipe_runs WHERE id = ?1",
