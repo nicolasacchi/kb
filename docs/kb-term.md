@@ -1346,7 +1346,11 @@ moves it up the order and puts a pin beside its name.
     within 15 minutes; later than that it says that the start was missed.
   - **It leaves one out** while the terminal of the time before still works or asks
     something. A terminal that has finished stays open and counts for
-    `[terminal] max_terms`: end it when you have read it.
+    `[terminal] max_terms`: end it when you have read it. After a restart of kb, and
+    after hours in which nothing was heard of that terminal, kb reads how it stands
+    from the end of its transcript. When it cannot tell, it starts nothing and says so:
+    end that terminal, or start this one by hand. That can also happen with one that
+    has finished, when its agent moved to another folder or has no transcript yet.
   - **It sends nothing** when the agent asks something first (whether it may trust the
     folder), when somebody was faster and typed in the new terminal, or when the agent
     was not ready within a minute. The terminal stays open for you.
@@ -1376,8 +1380,10 @@ moves it up the order and puts a pin beside its name.
   first and then sends it to the agent of that terminal, by the rules of a message to
   several: not while the agent asks something. The agent waits for the checks and merges;
   kb itself has no access to GitHub and merges nothing. If a check fails, the agent says
-  why and does not merge. Beside the pull request stands "told to merge it" for a day, on
-  every device. When the agent has seen on GitHub that it is merged, every device with
+  why and does not merge. Beside the pull request stands "told to merge it", on every
+  device, for a day at most. It goes when a check fails. The button is back when all
+  checks have passed and the agent has been at rest for three minutes, with nothing of
+  its own in the background, and the pull request is still open. When the agent has seen on GitHub that it is merged, every device with
   [push messages](#push-messages) gets one message with its number, after the turn was
   captured. An agent that merges but does not look afterwards, as the message tells it to,
   is not reported.

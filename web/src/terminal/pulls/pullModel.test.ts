@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { mergeOffer, pullWords, shownPulls, toAsk, type MergeOffer, type PullView } from "./pullModel";
+import { mkLive } from "../hub/switchTestKit";
+import type { HubRow } from "../hub/termHub";
+import { mergeOffer, pullWords, restedSecs, shownPulls, toAsk, type MergeOffer, type PullView } from "./pullModel";
 import { MAX_ASKED, type PullChecks, type PullStanding } from "./pullsApi";
 
 const NOW = Date.parse("2026-12-25T12:00:00Z");
@@ -32,7 +34,31 @@ describe("what can be asked of the agent", () => {
     ["merged", { ...view(1, { state: "merged" }), asked: true }, null],
     ["nothing known", view(1, null), null],
   ])("%s", (_, pull, offer) => {
-    expect(mergeOffer(pull)).toBe(offer);
+    expect(mergeOffer(pull, null)).toBe(offer);
+    // How long the agent has rested matters only once it was told.
+    if (pull.asked !== true) expect(mergeOffer(pull, 600)).toBe(offer);
+  });
+
+  it.each<[string, PullChecks | undefined, number | null, MergeOffer | null]>([
+    ["a check failed", checks(8, 1, 0), 600, null],
+    ["a check failed, others run", checks(8, 1, 3), null, null],
+    ["checks run and it waits for them", checks(8, 0, 14), 600, "asked"],
+    ["nothing known of the checks", undefined, 600, "asked"],
+    ["all passed and it works", checks(22, 0, 0), null, "asked"],
+    ["all passed just now", checks(22, 0, 0), 179, "asked"],
+    ["all passed and nobody merges", checks(22, 0, 0), 180, "now"],
+  ])("after it was told: %s", (_, c, rested, offer) => {
+    expect(mergeOffer({ ...view(1, { checks: c }), asked: true }, rested)).toBe(offer);
+  });
+
+  it("an agent rests when its turn is over and nothing of its own runs", () => {
+    const live = mkLive("s-1", { state: "waiting", since_unix: NOW / 1000 - 600 });
+    const rested = (run: "idle" | "working" | "needs", background: number) =>
+      restedSecs({ run, live, activity: { background } as HubRow["activity"] }, NOW);
+    expect(rested("idle", 0)).toBe(600);
+    expect(rested("idle", 1)).toBeNull();
+    expect(rested("working", 0)).toBeNull();
+    expect(rested("needs", 0)).toBeNull();
   });
 });
 

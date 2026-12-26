@@ -330,6 +330,11 @@ impl WhenDoneBook {
         self.lock().turns.get(sid).map(|h| h.turn)
     }
 
+    /// Whether a beat of this session was heard since the daemon started.
+    pub(super) fn has_heard(&self, sid: &str) -> bool {
+        self.turn(sid).is_some()
+    }
+
     /// How long until the next end of a turn has settled, while a message may
     /// wait for that.
     fn settles_in(&self) -> Option<Duration> {
@@ -996,7 +1001,7 @@ pub(super) mod tests {
     }
 
     /// Time stands still but for this.
-    fn later(state: &KbHandles, secs: i64) {
+    pub(in crate::terminal) fn later(state: &KbHandles, secs: i64) {
         let clock = &state.terminals.when_done.clock;
         clock.fetch_add(secs, Ordering::SeqCst);
     }
@@ -1058,6 +1063,12 @@ pub(super) mod tests {
         pub(in crate::terminal) fn answers(&self, op: &str, data: &str) {
             let line = format!("{{\"status\":\"ok\",\"data\":{data}}}\n");
             self.replies.lock().unwrap().insert(op.to_string(), line);
+        }
+
+        /// The runner hangs up on `op` without a word.
+        pub(in crate::terminal) fn is_silent(&self, op: &str) {
+            let mut replies = self.replies.lock().unwrap();
+            replies.insert(op.to_string(), String::new());
         }
 
         /// The texts that went in, each with its Enter, and the Ctrl-U that
