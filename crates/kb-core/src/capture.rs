@@ -109,7 +109,8 @@ pub struct CaptureInput<'a> {
     /// `session_marker::stamp_kb_session`).
     pub session_id: Option<&'a str>,
     /// Display-only `kb-expires-at` unix seconds. Absent → no stamp
-    /// (byte-identical output). v1 has no sweeper.
+    /// (byte-identical output), except that a desk offer over an existing
+    /// draft keeps the expiry of that draft. v1 has no sweeper.
     pub expires_at: Option<u64>,
     /// Override `kb-category` (default `"capture"`). Desk passes
     /// `"handoff"`. `None` is byte-identical to the historical stamp.
@@ -220,7 +221,11 @@ fn write_capture(input: &CaptureInput<'_>, tags: &[String]) -> Result<CapturedAr
     };
     let abs = dir.join(&filename);
 
-    let decoded = String::from_utf8_lossy(input.bytes).into_owned();
+    let decoded = if input.category == Some(crate::desk::CATEGORY) {
+        crate::desk::require_utf8(input.bytes)?.to_string()
+    } else {
+        String::from_utf8_lossy(input.bytes).into_owned()
+    };
     let sanitized = if input.sanitize && input.pipeline == Pipeline::Html {
         sanitize_html(&decoded)
     } else {
@@ -236,6 +241,22 @@ fn write_capture(input: &CaptureInput<'_>, tags: &[String]) -> Result<CapturedAr
             .unwrap_or("capture"),
     };
     let stamped = match input.pipeline {
+        p if input.category == Some(crate::desk::CATEGORY) => crate::desk::stamp(
+            &sanitized,
+            p,
+            &crate::desk::Stamps {
+                desk_category: true,
+                tags: tags.to_vec(),
+                original: input.original_filename.map(str::to_string),
+                at: Some(ts.to_string()),
+                session: input.session_id.map(str::to_string),
+                // The draft that is replaced may have an expiry.
+                expires_at: input.expires_at.or_else(|| {
+                    let old = std::fs::read(&abs).ok()?;
+                    crate::desk::expires_at(&String::from_utf8_lossy(&old), p)
+                }),
+            },
+        ),
         Pipeline::Markdown => stamp_markdown_ex(
             &sanitized,
             tags,
@@ -465,7 +486,7 @@ fn build_tag_list(from: &str, extra: &[String]) -> Vec<String> {
 /// "frontmatter" into the document. Collapsing every newline to a space
 /// means content derived from this value can never equal `---` on its own
 /// line, so `parse_frontmatter`'s fence check can't be tricked.
-fn sanitize_frontmatter_value(s: &str) -> String {
+pub(crate) fn sanitize_frontmatter_value(s: &str) -> String {
     s.replace(['\r', '\n'], " ").trim().to_string()
 }
 
@@ -645,7 +666,7 @@ fn stamp_html_ex(
 /// algorithm (used by `parser::extract`) tolerates a leading `<head>`
 /// with no wrapping `<html>`/`<body>`, so the synthesized block still
 /// parses as real head metadata.
-fn stamp_html_head(html: &str, metas: &str) -> String {
+pub(crate) fn stamp_html_head(html: &str, metas: &str) -> String {
     match html.find("</head>") {
         Some(idx) => {
             let mut out = String::with_capacity(html.len() + metas.len());
@@ -737,7 +758,7 @@ fn extract_title(html: &str) -> Option<String> {
 /// good enough for round-tripping title text through
 /// [`extract_title`]/[`sanitize_html`]; not a general HTML entity
 /// decoder.
-fn html_unescape(s: &str) -> String {
+pub(crate) fn html_unescape(s: &str) -> String {
     s.replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&quot;", "\"")

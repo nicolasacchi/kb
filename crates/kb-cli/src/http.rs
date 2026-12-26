@@ -204,8 +204,21 @@ pub async fn resolve_artifact_id(
     daemon: Option<&str>,
     bearer: Option<&str>,
 ) -> Result<String> {
+    let (id, _) = resolve_artifact_id_noting_move(kb, target, daemon, bearer).await?;
+    Ok(id)
+}
+
+/// [`resolve_artifact_id`] plus `true` when `target` is the path of a document
+/// that is somewhere else now: `/lookup` follows moves, which a verb that
+/// deletes must not do.
+pub async fn resolve_artifact_id_noting_move(
+    kb: &str,
+    target: &str,
+    daemon: Option<&str>,
+    bearer: Option<&str>,
+) -> Result<(String, bool)> {
     if is_hex12(target) {
-        return Ok(target.to_string());
+        return Ok((target.to_string(), false));
     }
     let body = get_lookup(daemon, kb, target, bearer).await?;
     let kind = body
@@ -213,11 +226,18 @@ pub async fn resolve_artifact_id(
         .and_then(|v| v.as_str())
         .unwrap_or("unknown");
     match kind {
-        "exact" | "unique_suffix" => body
-            .get("id")
-            .and_then(|v| v.as_str())
-            .map(str::to_string)
-            .ok_or_else(|| anyhow::anyhow!("lookup response missing `id`")),
+        "exact" | "unique_suffix" => {
+            let id = body
+                .get("id")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| anyhow::anyhow!("lookup response missing `id`"))?;
+            // `exact` is an id, the path itself, a ticket (marked), or a move.
+            let rel = body.get("source_relative").and_then(|v| v.as_str());
+            let moved = kind == "exact"
+                && body.get("match").is_none()
+                && rel != Some(plain_rel(target).as_str());
+            Ok((id.to_string(), moved))
+        }
         "ambiguous" => {
             let candidates = body
                 .get("candidates")
@@ -243,6 +263,16 @@ pub async fn resolve_artifact_id(
             "lookup returned unknown kind {other:?}: {body}"
         )),
     }
+}
+
+/// A source-relative path without a leading `/` and without `.` parts.
+fn plain_rel(path: &str) -> String {
+    let path = path.trim().replace('\\', "/");
+    let parts: Vec<&str> = path
+        .split('/')
+        .filter(|p| !p.is_empty() && *p != ".")
+        .collect();
+    parts.join("/")
 }
 
 pub fn is_hex12(s: &str) -> bool {

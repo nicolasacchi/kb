@@ -4,7 +4,7 @@
 //! daemon, `client_with_timeout_and_bearer`, `--json` purity, no local
 //! write. The daemon owns `handoff/<slug>.<ext>` via the capture engine's
 //! stable-name upsert. `ls` rides `GET /api/desk`; `promote` composes
-//! relocate + `PATCH …/meta` (no new server write surface).
+//! relocate + `PATCH …/meta`.
 
 use anyhow::{bail, Context, Result};
 use reqwest::multipart::{Form, Part};
@@ -13,8 +13,8 @@ use std::io::Read;
 use std::io::{IsTerminal, Write};
 
 use crate::http::{
-    client_with_timeout_and_bearer, encode_path_segment, resolve_artifact_target,
-    resolve_default_kb, send_json,
+    client_with_timeout_and_bearer, encode_path_segment, resolve_artifact_id_noting_move,
+    resolve_artifact_target, resolve_default_kb, send_json,
 };
 
 const DEFAULT_DAEMON: &str = "http://127.0.0.1:4000";
@@ -180,15 +180,17 @@ fn wait_hint(rel: &str, kb: &str, daemon: Option<&str>) -> String {
     )
 }
 
-/// `kb desk update <id|path> <FILE>`
+/// `kb desk update <id|path> <FILE>`: the new text, with the marks of the draft.
 pub async fn update(
     target: &str,
     file: &str,
     kb: Option<&str>,
+    ttl: Option<&str>,
     json: bool,
     daemon: Option<&str>,
     bearer: Option<&str>,
 ) -> Result<()> {
+    let ttl_secs = ttl.map(parse_ttl).transpose()?;
     let (resolved_kb, id) = resolve_artifact_target(kb, target, daemon, bearer).await?;
     let base = base_url(daemon);
     let put_url = format!(
@@ -202,7 +204,11 @@ pub async fn update(
         .and_then(|n| n.to_str())
         .map(str::to_string)
         .unwrap_or_else(|| file.to_string());
-    let form = Form::new().part("files", Part::bytes(bytes).file_name(fname));
+    let mut form = Form::new().text("restamp", "true");
+    if let Some(n) = ttl_secs {
+        form = form.text("ttl_secs", n.to_string());
+    }
+    let form = form.part("files", Part::bytes(bytes).file_name(fname));
     let client = client_with_timeout_and_bearer(60, bearer)?;
     let body = send_json(client.put(&put_url).multipart(form), "desk update").await?;
     if json {
@@ -314,7 +320,8 @@ pub async fn ls(
     Ok(())
 }
 
-/// `kb desk promote <path-or-id> --to <dest>` — relocate + drop `draft`.
+/// `kb desk promote <path-or-id> --to <dest>` — relocate + drop what only a
+/// draft has.
 #[allow(clippy::too_many_arguments)]
 pub async fn promote(
     target: &str,
@@ -331,20 +338,8 @@ pub async fn promote(
     let base = base_url(daemon);
     let client = client_with_timeout_and_bearer(30, bearer)?;
 
-    let doc_url = format!(
-        "{base}/api/kb/{}/docs/{}",
-        encode_path_segment(&resolved_kb),
-        encode_path_segment(&id)
-    );
-    let doc = send_json(client.get(&doc_url), "desk promote lookup").await?;
-    let old_rel = doc
-        .get("source_relative")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-    if !old_rel.starts_with("handoff/") {
-        bail!("not a desk artifact");
-    }
+    let (_, old_rel) = current_doc(&client, &base, &resolved_kb, &id, "desk promote").await?;
+    refuse_off_desk(&old_rel)?;
 
     let move_url = format!(
         "{base}/api/kb/{}/docs/{}/move",
@@ -379,42 +374,31 @@ pub async fn promote(
         .unwrap_or(&old_rel)
         .to_string();
 
-    if !keep_draft_tag || category.is_some() {
-        let mut patch = serde_json::Map::new();
-        if !keep_draft_tag {
-            let new_doc_url = format!(
-                "{base}/api/kb/{}/docs/{}",
-                encode_path_segment(&resolved_kb),
-                encode_path_segment(&new_id)
-            );
-            let new_doc = send_json(client.get(&new_doc_url), "desk promote tags").await?;
-            let tags: Vec<String> = new_doc
-                .get("tags")
-                .and_then(|v| v.as_array())
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|t| t.as_str())
-                        .filter(|t| *t != "draft")
-                        .map(str::to_string)
-                        .collect()
-                })
-                .unwrap_or_default();
-            patch.insert("tags".into(), serde_json::json!(tags));
-        }
-        if let Some(cat) = category {
-            patch.insert("category".into(), serde_json::json!(cat));
-        }
-        let meta_url = format!(
-            "{base}/api/kb/{}/artifacts/{}/meta",
-            encode_path_segment(&resolved_kb),
-            encode_path_segment(&new_id)
-        );
-        let _ = send_json(
-            client.patch(&meta_url).json(&Value::Object(patch)),
-            "desk promote meta",
-        )
-        .await?;
+    // Only a draft has these. The session and the capture marks stay: they say
+    // where the document came from.
+    let mut patch = serde_json::json!({
+        "remove_category": "handoff",
+        "clear_expires_at": true,
+    });
+    if !keep_draft_tag {
+        patch["remove_tags"] = serde_json::json!(["draft"]);
     }
+    if let Some(cat) = category {
+        patch["category"] = serde_json::json!(cat);
+    }
+    let meta_url = format!(
+        "{base}/api/kb/{}/artifacts/{}/meta",
+        encode_path_segment(&resolved_kb),
+        encode_path_segment(&new_id)
+    );
+    send_json(client.patch(&meta_url).json(&patch), "desk promote meta")
+        .await
+        .with_context(|| {
+            format!(
+                "{old_rel} is now {new_rel} (id {new_id}), but it still has the marks of a \
+                 draft (category, tag, expiry): edit them there, do not promote again"
+            )
+        })?;
 
     let encoded_rel = new_rel
         .split('/')
@@ -441,6 +425,36 @@ pub async fn promote(
         return Ok(());
     }
     println!("promoted {old_rel} → {new_rel} (id {old_id} → {new_id})");
+    Ok(())
+}
+
+/// The document an id stands for now, as `(id, source_relative)`. The daemon
+/// redirects the id of a moved document, so the id can differ from the asked
+/// one.
+async fn current_doc(
+    client: &reqwest::Client,
+    base: &str,
+    kb: &str,
+    id: &str,
+    verb: &str,
+) -> Result<(String, String)> {
+    let url = format!(
+        "{base}/api/kb/{}/docs/{}",
+        encode_path_segment(kb),
+        encode_path_segment(id)
+    );
+    let doc = send_json(client.get(&url), &format!("{verb} lookup")).await?;
+    let text = |k: &str| doc.get(k).and_then(|v| v.as_str()).map(str::to_string);
+    match (text("id"), text("source_relative")) {
+        (Some(id), Some(rel)) => Ok((id, rel)),
+        _ => bail!("{verb}: the document response has no id or source_relative"),
+    }
+}
+
+fn refuse_off_desk(rel: &str) -> Result<()> {
+    if !rel.starts_with("handoff/") {
+        bail!("not a desk artifact: {rel} is not under handoff/");
+    }
     Ok(())
 }
 
@@ -526,8 +540,18 @@ pub async fn expire(
     daemon: Option<&str>,
     bearer: Option<&str>,
 ) -> Result<()> {
-    let (resolved_kb, id) = resolve_artifact_target(kb, target, daemon, bearer).await?;
+    let resolved_kb = resolve_default_kb(kb, daemon, bearer).await?;
+    let (id, moved) = resolve_artifact_id_noting_move(&resolved_kb, target, daemon, bearer).await?;
     let base = base_url(daemon);
+    let client = client_with_timeout_and_bearer(15, bearer)?;
+    // This deletes a file for good, so first make sure that it is a draft and
+    // the one that was named: the daemon follows a promoted draft to its new
+    // place. `--force` is about open comments and does not skip this.
+    let (now_id, rel) = current_doc(&client, &base, &resolved_kb, &id, "desk expire").await?;
+    if moved || !now_id.eq_ignore_ascii_case(&id) {
+        bail!("{target} was moved to {rel}; nothing to expire");
+    }
+    refuse_off_desk(&rel)?;
     let (open, _total) = comment_counts(&base, &resolved_kb, &id, bearer).await?;
     if open > 0 && !force {
         bail!("refusing to expire {id}: {open} open comment(s) — pass --force to override");
@@ -540,7 +564,6 @@ pub async fn expire(
         encode_path_segment(&resolved_kb),
         encode_path_segment(&id)
     );
-    let client = client_with_timeout_and_bearer(15, bearer)?;
     let body = send_json(client.delete(&url), "desk expire").await?;
     if json {
         println!("{}", serde_json::to_string_pretty(&body)?);

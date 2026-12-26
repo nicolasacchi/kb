@@ -467,7 +467,8 @@ kb mv <target> <new-path> [--kb NAME] [--json] [--daemon URL]
                                     when it sees the rename or finds the same
                                     content under one new path. kb mv does not
                                     depend on that, and it refuses a target that
-                                    exists or has comments
+                                    exists or has comments, or that has another
+                                    file type (.html to .md)
 kb related <id|path> [--kb NAME] [--depth N] [--json] [--daemon URL]
                                     v0.4 D2: cross-artifact link graph
                                     (uses v0.3 F2 graph endpoint)
@@ -2279,8 +2280,15 @@ kb desk {offer,update,ls,wait,expire,promote}
                                     --sanitize opts into HTML sanitize
                                     (default off). --open best-effort
                                     xdg-opens the permalink.
+                                    An overwrite without --ttl keeps the
+                                    expiry of the draft. A file that is not
+                                    valid UTF-8 is refused, here and by
+                                    update.
                                     update <id|path> <FILE> [--kb NAME]
-                                    [--json] [--daemon URL]: replace bytes.
+                                    [--ttl DUR] [--json] [--daemon URL]:
+                                    replace the text of a draft and keep its
+                                    category, tags, session and expiry (--ttl
+                                    renews it). Only under handoff/.
                                     ls [--kb NAME | --all] [--json]
                                     [--daemon URL]: GET /api/desk. --all is
                                     fleet-wide and conflicts with --kb.
@@ -2293,11 +2301,17 @@ kb desk {offer,update,ls,wait,expire,promote}
                                     [--kb NAME] [--json] [--daemon URL]:
                                     hard-delete. Refuses open comments
                                     unless --force; --yes skips confirm.
+                                    Only a draft under handoff/: a promoted
+                                    one is refused under its old path or id
+                                    too, --force or not.
                                     promote <id|path> --to DEST
                                     [--category C] [--keep-draft-tag]
                                     [--kb NAME] [--json] [--daemon URL]:
                                     relocate out of handoff/ and drop
-                                    `draft`. --to must not be under handoff/.
+                                    `draft`, the handoff category and
+                                    kb-expires-at (--keep-draft-tag keeps
+                                    the tag only). --to must not be under
+                                    handoff/ and must keep the file type.
 kb forget <id> [--kb NAME] [--purge] [--daemon URL]
                                     v0.9 M5, MI-W2.3: forget a memory by id.
                                     Default SOFT-forgets (tombstones —
