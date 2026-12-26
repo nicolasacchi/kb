@@ -139,8 +139,10 @@ pub struct TextSearchResponse {
     pub time_budget_exceeded: bool,
     /// V71-D1b — how many of [`Self::total`] eligible files were actually
     /// opened and scanned before the walk stopped (for any reason: the
-    /// budget, the match cap, or simply running out of files). Additive —
-    /// see the module doc's "Caps" section.
+    /// budget, the match cap, or simply running out of files). A file the
+    /// budget stopped in the middle does not count, and each thread can have
+    /// one: so it is below `total` whenever [`Self::time_budget_exceeded`] is
+    /// set. Additive — see the module doc's "Caps" section.
     pub scanned: usize,
     /// V71-D1b — how many files were ELIGIBLE for this search: `files`
     /// rows for this repo whose tier isn't skipped ([`SKIP_TIERS`]) and
@@ -236,7 +238,6 @@ pub fn search_text(
             refused.fetch_add(1, Ordering::Relaxed);
             return ControlFlow::Continue(());
         };
-        scanned.fetch_add(1, Ordering::Relaxed);
         let mut sink = CollectSink {
             matcher: &matcher,
             matches: Vec::new(),
@@ -250,7 +251,11 @@ pub fn search_text(
         // the caller gets a best-effort result over whatever WAS readable,
         // mirroring `sink.rs`'s own tolerate-and-continue posture for a
         // single bad path.
-        if searcher.search_path(&matcher, &abs, &mut sink).is_err() {
+        let searched = searcher.search_path(&matcher, &abs, &mut sink);
+        if !sink.hit_deadline {
+            scanned.fetch_add(1, Ordering::Relaxed);
+        }
+        if searched.is_err() {
             return ControlFlow::Continue(());
         }
         matched.fetch_add(sink.matches.len(), Ordering::Relaxed);
@@ -904,6 +909,36 @@ mod tests {
             assert_eq!(got, want);
             assert!(resp.truncated && !resp.time_budget_exceeded, "{resp:?}");
         }
+    }
+
+    /// The match stands at the end of files that take longer than the budget,
+    /// so each thread is stopped inside its file.
+    #[test]
+    fn files_the_budget_stopped_in_the_middle_are_not_counted_as_scanned() {
+        let (_tmp, store) = open_store();
+        let root = tempfile::tempdir().unwrap();
+        let repo_id = store
+            .upsert_repo("r", root.path().to_str().unwrap())
+            .unwrap();
+        let mut text = vec![b'x'; 24 << 20];
+        text.extend_from_slice(b"\nneedle\n");
+        for name in ["a.txt", "b.txt", "c.txt"] {
+            seed(&store, root.path(), repo_id, name, "unknown", &text);
+        }
+
+        let resp = search_text(
+            &store,
+            root.path(),
+            repo_id,
+            "needle",
+            false,
+            true,
+            Duration::from_millis(1),
+            &LaneOpts::default(),
+        )
+        .unwrap();
+        assert!(resp.time_budget_exceeded && resp.results.is_empty());
+        assert_eq!((resp.scanned, resp.total), (0, 3));
     }
 
     #[test]

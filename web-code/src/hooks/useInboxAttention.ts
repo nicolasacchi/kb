@@ -16,8 +16,6 @@ export function useInboxAttention(): number | null {
     queryFn: fetchUnifiedInbox,
     enabled: false,
   });
-  const data = q.data;
-  return data
-    ? computeInboxBadge({ reviews: data.reviews, annotations: data.annotations, kb: data.kb })
-    : null;
+  // The whole body: the lists stop at 50, and the totals are beside them.
+  return q.data ? computeInboxBadge(q.data) : null;
 }

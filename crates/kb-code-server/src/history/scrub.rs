@@ -30,8 +30,8 @@ pub const HARD_CAP: usize = 2000;
 pub const ERR_BEFORE_FLOOR: &str = "urn:kb:errors:before-floor";
 
 /// `git log --follow --format=` — record separator then six fields.
-/// `%x1e` starts each commit so `--numstat`/`--name-status` lines that
-/// follow cannot be confused with the next header.
+/// `%x1e` starts each commit so `--raw`/`--numstat` lines that follow cannot
+/// be confused with the next header.
 const STOP_FMT: &str = "%x1e%H%x1f%s%x1f%at%x1f%ae%x1f%(trailers:key=Kb-Session,valueonly,separator=%x2c)%x1f%(trailers:key=Kb-Agent,valueonly,separator=%x2c)";
 
 #[derive(Debug, Deserialize)]
@@ -247,8 +247,9 @@ fn collect_stops(
     let mut args: Vec<&str> = vec![
         "log",
         "--follow",
+        // Not `--name-status`: git then prints no `--numstat` lines.
+        "--raw",
         "--numstat",
-        "--name-status",
         &fmt_arg,
         "-n",
         &n,
@@ -285,7 +286,8 @@ fn split_trailers(raw: &str) -> Vec<String> {
         .collect()
 }
 
-/// Parse `git log --follow --numstat --name-status --format=STOP_FMT`.
+/// Parse `git log --follow --raw --numstat --format=STOP_FMT`. Also reads
+/// `--name-status` lines in the place of the `--raw` ones.
 pub fn parse_log_output(text: &str, request_path: &str, agent_emails: &[String]) -> Vec<Stop> {
     let mut out = Vec::new();
     for rec in text.split('\u{1e}') {
@@ -308,16 +310,23 @@ pub fn parse_log_output(text: &str, request_path: &str, agent_emails: &[String])
         let mut deletions = 0u32;
         let mut renamed_from = None;
         let mut path_at = request_path.to_string();
+        let mut path_known = false;
         for line in lines {
             let line = line.trim_end();
             if line.is_empty() {
                 continue;
             }
-            let bits: Vec<&str> = line.split('\t').collect();
+            let mut bits: Vec<&str> = line.split('\t').collect();
+            // `:100644 100644 1a2b3c 4d5e6f R090\told\tnew`. What follows the
+            // last space is a `--name-status` line.
+            if bits[0].starts_with(':') {
+                bits[0] = bits[0].rsplit(' ').next().unwrap_or("");
+            }
             if bits.len() >= 3 && (bits[0].starts_with('R') || bits[0].starts_with('C')) {
                 // `R100\told\tnew` / `C100\told\tnew`
                 renamed_from = Some(bits[1].to_string());
                 path_at = bits[2].to_string();
+                path_known = true;
                 continue;
             }
             if bits.len() >= 3 {
@@ -327,6 +336,10 @@ pub fn parse_log_output(text: &str, request_path: &str, agent_emails: &[String])
                 if numstat {
                     insertions = a.parse().unwrap_or(0);
                     deletions = b.parse().unwrap_or(0);
+                    if path_known {
+                        // A rename is `dir/{old => new}/file` here.
+                        continue;
+                    }
                     let p = if let Some((old, new)) = rest_path.split_once(" => ") {
                         renamed_from = renamed_from.or_else(|| Some(old.to_string()));
                         new
@@ -342,6 +355,7 @@ pub fn parse_log_output(text: &str, request_path: &str, agent_emails: &[String])
             // `M\tpath` / `A\tpath` / `D\tpath`
             if bits.len() >= 2 && bits[0].len() == 1 {
                 path_at = bits[1].to_string();
+                path_known = true;
             }
         }
         let author_kind = agent_class_for(&email, &session, &agent, agent_emails);
@@ -522,6 +536,55 @@ A\told.txt\n\
         assert_eq!(before_floor.total, 0);
         assert!(!before_floor.truncated);
         assert_eq!(before_floor.floor, Some(floor));
+    }
+
+    #[test]
+    fn stops_count_the_lines_of_an_edit_a_rename_and_a_binary_file() {
+        let tmp = init_repo();
+        let dir = tmp.path();
+        std::fs::create_dir_all(dir.join("old")).unwrap();
+        commit_at(dir, "old/a.txt", "1\n2\n3\n4\n5\n6\n", "add", 1_700_000_000);
+        commit_at(
+            dir,
+            "old/a.txt",
+            "1\n2\n3\n4\nfive\nsix\n7\n",
+            "edit",
+            1_700_001_000,
+        );
+        git(dir, &["mv", "old", "new"]);
+        commit_at(
+            dir,
+            "new/a.txt",
+            "1\n2\n3\n4\nfive\nsix\n7\n8\n",
+            "move",
+            1_700_002_000,
+        );
+        commit_at(dir, "b.bin", "a\0b", "binary", 1_700_003_000);
+        let stops = |path: &str| -> Vec<(String, u32, u32, String, Option<String>)> {
+            let root = crate::git::roots::WorkTreeRoot::user_clone(dir);
+            let page = file_stops(&root, path, None, 100, None, &emails()).unwrap();
+            let row = |s: Stop| (s.subject, s.insertions, s.deletions, s.path, s.renamed_from);
+            page.stops.into_iter().map(row).collect()
+        };
+        let stop = |subject: &str, plus, minus, path: &str, from: Option<&str>| {
+            (
+                subject.into(),
+                plus,
+                minus,
+                path.into(),
+                from.map(str::to_string),
+            )
+        };
+
+        assert_eq!(
+            stops("new/a.txt"),
+            [
+                stop("move", 1, 0, "new/a.txt", Some("old/a.txt")),
+                stop("edit", 3, 2, "old/a.txt", None),
+                stop("add", 6, 0, "old/a.txt", None),
+            ]
+        );
+        assert_eq!(stops("b.bin"), [stop("binary", 0, 0, "b.bin", None)]);
     }
 
     #[test]

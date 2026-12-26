@@ -70,6 +70,11 @@ describe("searchPage — server grouping, client refinement", () => {
     expect(splitByGroups(s).map((v) => v.section.truncated)).toEqual([false, true]);
   });
 
+  it("carries the time limit warning on the last group only", () => {
+    const s = { ...filesSection(), time_budget_exceeded: true, scanned: 3, total: 90 };
+    expect(splitByGroups(s).map((v) => v.section.time_budget_exceeded)).toEqual([false, true]);
+  });
+
   it("refines the text lane per MATCH and drops files that lose all of theirs", () => {
     const refined = refineSection(textSection(), parseRefinement("perform"));
     const files = refined.results as { path: string; matches: unknown[] }[];

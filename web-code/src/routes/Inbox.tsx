@@ -18,6 +18,7 @@ import {
   annotationReaderUrl,
   computeInboxBadge,
   groupByRepo,
+  inboxCounts,
   kbArtifactUrl,
   kbCommentUrl,
   kbLaneState,
@@ -74,9 +75,8 @@ export default function Inbox() {
   // `hollow`/`riskScore: null` instead of a colored risk dot.
   const reviewRows = joinInboxRows(data?.reviews ?? [], []);
   const reviewGroups = groupByRepo(reviewRows);
-  const badge = data
-    ? computeInboxBadge({ reviews: data.reviews, annotations: data.annotations, kb: data.kb })
-    : null;
+  const badge = data ? computeInboxBadge(data) : null;
+  const counts = data ? inboxCounts(data) : null;
 
   return (
     <main className="kbc-inboxpage kbc-page" id="main">
@@ -136,6 +136,7 @@ export default function Inbox() {
                 </div>
               ))
             )}
+            <LaneCut shown={data.reviews.length} total={counts?.reviews} />
           </section>
 
           <section className="kbc-inbox" data-kbc-inbox-annotations>
@@ -149,12 +150,23 @@ export default function Inbox() {
                 ))}
               </ul>
             )}
+            <LaneCut shown={data.annotations.length} total={counts?.annotations} />
           </section>
 
           <KbSection kbBase={kbLinkBase(identity.data?.kb_public_url)} kb={data.kb} />
         </>
       )}
     </main>
+  );
+}
+
+/// Says that a lane is longer than its list.
+function LaneCut({ shown, total = shown }: { shown: number; total?: number }) {
+  if (total <= shown) return null;
+  return (
+    <p className="kbc-inboxpage__kb-caption" data-kbc-inbox-cut>
+      showing first {shown} of {total}
+    </p>
   );
 }
 

@@ -100,6 +100,16 @@ pub struct LaneSection {
     /// than one shared struct.
     pub results: serde_json::Value,
     pub truncated: bool,
+    /// Text lane only: the scan stopped at its time limit, so a file it did
+    /// not read may match. Not the same as `truncated`, which says that more
+    /// hits exist.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub time_budget_exceeded: Option<bool>,
+    /// Text lane only: how many of the `total` eligible files were read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scanned: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unavailable_reason: Option<String>,
     /// `Some(true)` ONLY for a semantic section that missed its
@@ -241,6 +251,9 @@ fn section(lane: Lane, results: serde_json::Value, truncated: bool) -> LaneSecti
         lane: lane.as_str(),
         results,
         truncated,
+        time_budget_exceeded: None,
+        scanned: None,
+        total: None,
         unavailable_reason: None,
         pending: None,
         explain: None,
@@ -249,11 +262,33 @@ fn section(lane: Lane, results: serde_json::Value, truncated: bool) -> LaneSecti
     }
 }
 
+/// The text lane's section. `search_text` has no limit on the number of files,
+/// so `limit` cuts here.
+fn text_section(
+    mut resp: super::text::TextSearchResponse,
+    limit: usize,
+    sort: Option<SortKey>,
+) -> LaneSection {
+    let more_files = resp.results.len() > limit;
+    resp.results.truncate(limit);
+    apply_sort(&mut resp.results, sort, |r| r.path.as_str());
+    let truncated = resp.truncated || more_files;
+    LaneSection {
+        time_budget_exceeded: Some(resp.time_budget_exceeded),
+        scanned: Some(resp.scanned),
+        total: Some(resp.total),
+        ..section(Lane::Text, to_value(&resp.results), truncated)
+    }
+}
+
 fn unavailable(lane: Lane, reason: impl Into<String>) -> LaneSection {
     LaneSection {
         lane: lane.as_str(),
         results: serde_json::Value::Array(Vec::new()),
         truncated: false,
+        time_budget_exceeded: None,
+        scanned: None,
+        total: None,
         unavailable_reason: Some(reason.into()),
         pending: None,
         explain: None,
@@ -267,6 +302,9 @@ fn pending_section(lane: Lane) -> LaneSection {
         lane: lane.as_str(),
         results: serde_json::Value::Array(Vec::new()),
         truncated: false,
+        time_budget_exceeded: None,
+        scanned: None,
+        total: None,
         unavailable_reason: None,
         pending: Some(true),
         explain: None,
@@ -847,23 +885,12 @@ async fn run_text(
                     matches_filters(&r.path, &filters)
                         && matches_rails(&r.path, rails_owned.as_ref())
                 });
-                // `search_text` itself has no per-request result-count
-                // limit (only its own fixed MAX_TOTAL_MATCHES/
-                // MAX_MATCHES_PER_FILE caps — see that module's doc), so
-                // the box's own `limit` applies here as a FILE-count cap,
-                // same "cut further, note it as truncated" shape the
-                // files/symbols lanes use.
-                let file_count = resp.results.len();
-                resp.results.truncate(limit);
-                apply_sort(&mut resp.results, sort, |r| r.path.as_str());
-                let truncated = resp.truncated || resp.time_budget_exceeded || file_count > limit;
-                (resp.results, truncated)
+                text_section(resp, limit, sort)
             })
         })
         .await;
     match result {
-        Ok((results, truncated)) => {
-            let mut s = section(Lane::Text, to_value(&results), truncated);
+        Ok(mut s) => {
             s.caption = rails.map(|r| r.caption());
             s
         }
@@ -1035,6 +1062,35 @@ async fn run_transcripts(state: &SharedState, query: &str, limit: usize) -> Lane
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_text_scan_that_ran_out_of_time_does_not_claim_more_hits() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = crate::store::Store::open(&tmp.path().join("index.db")).unwrap();
+        let repo_id = store.upsert_repo("r", "/nowhere").unwrap();
+        store.upsert_file(repo_id, "a.rs", "h", "rust", 7).unwrap();
+        let resp = super::super::search_text(
+            &store,
+            tmp.path(),
+            repo_id,
+            "needle",
+            false,
+            true,
+            Duration::ZERO,
+            &LaneOpts::default(),
+        )
+        .unwrap();
+
+        let sec = serde_json::to_value(text_section(resp, 10, None)).unwrap();
+
+        assert_eq!(sec["time_budget_exceeded"], true);
+        assert_eq!(sec["truncated"], false);
+        assert_eq!((&sec["scanned"], &sec["total"]), (&0.into(), &1.into()));
+        // The other lanes do not have the fields.
+        let files = section(Lane::Files, serde_json::json!([]), false);
+        let files = serde_json::to_value(files).unwrap();
+        assert!(files.get("time_budget_exceeded").is_none() && files.get("total").is_none());
+    }
 
     #[test]
     fn matches_filters_with_no_filters_passes_everything() {

@@ -10,6 +10,7 @@ import {
   sessionUrl,
   setKbSessionBase,
   transcriptReaderPath,
+  unreadFilesNote,
 } from "./searchLanes";
 
 const DEFAULT_BASE = "http://127.0.0.1:4000";
@@ -26,6 +27,17 @@ afterEach(() => {
 function section(lane: LaneSection["lane"], overrides: Partial<LaneSection> = {}): LaneSection {
   return { lane, results: [], truncated: false, ...overrides };
 }
+
+describe("unreadFilesNote", () => {
+  it("speaks only when the scan ran out of time", () => {
+    const counts = { scanned: 3, total: 90 };
+    expect(unreadFilesNote(section("text", { time_budget_exceeded: true, ...counts }))).toBe(
+      "Read 3 of 90 files before the time limit. A match may be missing.",
+    );
+    expect(unreadFilesNote(section("text", { time_budget_exceeded: false, ...counts }))).toBeNull();
+    expect(unreadFilesNote(section("files", { truncated: true }))).toBeNull();
+  });
+});
 
 describe("orderSections", () => {
   it("reorders a scrambled subset into the canonical lane order", () => {
