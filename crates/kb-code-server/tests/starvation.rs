@@ -16,20 +16,22 @@
 //! runtime: it holds the store's real connection mutex for 4s (simulating a
 //! slow sink write, via `Store::hold_lock_for_test` — a `#[doc(hidden)]`
 //! method that exists solely for this test) while 8 concurrent
-//! store-touching `GET /api/identity` requests are in flight, then checks
-//! that `GET /healthz` still answers within 3s. Pre-fix, every async worker
+//! store-touching `GET /api/repos` requests are in flight, then checks that
+//! `GET /healthz` and `GET /api/identity` still answer within 3s. Pre-fix, every async worker
 //! blocks inline on the held mutex and this test times out; post-fix, the
 //! store calls are parked on tokio's blocking pool instead, leaving both
-//! async workers free to poll `/healthz`.
+//! async workers free to poll both. Identity is checked too because a deploy
+//! and a sibling daemon ask it whether this one is there, right after a start,
+//! when the store is busiest: it reads no store (`routes::identity`).
 //!
 //! Runs from a plain `#[test]` main thread (not `#[tokio::test]`) so the
 //! test controls exactly which OS threads make up the runtime under load —
 //! a harness-managed multi-thread runtime would hand us more than 2 workers
 //! and hide the bug.
 //!
-//! `GET /api/identity` is the store-touching probe (not merely "any GET"):
-//! its per-repo loop (`routes::identity`) calls `state.store.file_count`/
-//! `state.store.symbol_count_for_repo`, but ONLY when at least one repo is
+//! `GET /api/repos` is the store-touching probe (not merely "any GET"):
+//! its per-repo loop (`routes::repos_entry_for`) calls `store.file_count`/
+//! `store.symbol_count_for_repo`, but ONLY when at least one repo is
 //! configured — a bare `KbCodeConfig::default()` (zero repos) makes that
 //! loop a no-op and the route never touches the store at all. This test
 //! therefore configures exactly one (empty, `git init`-only) repo, the same
@@ -174,7 +176,7 @@ async fn boot_state(config: KbCodeConfig, store: Arc<Store>) -> anyhow::Result<S
     // `AppState` that refuses the store must not leave its `Store` still
     // resolving one. Without this line the fixture carries exactly the
     // split-brain the read gate exists to remove — inert today (it drives
-    // only `/api/identity` and `/healthz` against a fresh tempdir with no
+    // only `/api/repos`, `/api/identity` and `/healthz` against a fresh tempdir with no
     // `review_stores` rows), but one route addition away from serving a
     // read from a store its own `AppState` refuses. The setter is `pub`
     // for exactly this reason: an out-of-crate `AppState` builder cannot
@@ -245,7 +247,7 @@ async fn boot_state(config: KbCodeConfig, store: Arc<Store>) -> anyhow::Result<S
         scip: scip_cfg,
         lip: lip_registry,
         // V70-A2 — the hardening state `bind_and_spawn` builds; defaults
-        // here (this fixture drives `routes::identity`, not a guard).
+        // here (this fixture drives plain reads, not a guard).
         host_policy: kb_code_server::security::origin::HostPolicy::default(),
         secret_policy: kb_code_server::security::secrets::SecretPolicy::default(),
         git_gate: Arc::new(kb_code_server::exec::Gate::from_config(
@@ -264,7 +266,7 @@ async fn boot_state(config: KbCodeConfig, store: Arc<Store>) -> anyhow::Result<S
 }
 
 /// One empty (`git init`-only, no commit) repo — enough to make
-/// `routes::identity`'s per-repo loop call `state.store.file_count`/
+/// `routes::repos_entry_for` call `store.file_count`/
 /// `symbol_count_for_repo`, matching `boot_e2e/boot.rs`'s
 /// `identity_reports_configured_repos` fixture shape exactly.
 fn fixture_repo() -> tempfile::TempDir {
@@ -274,7 +276,7 @@ fn fixture_repo() -> tempfile::TempDir {
 }
 
 #[test]
-fn store_mutex_held_does_not_starve_healthz_probe() {
+fn a_held_store_mutex_does_not_starve_the_liveness_probes() {
     let repo = fixture_repo();
     let repo_path = std::fs::canonicalize(repo.path()).expect("canonicalize repo path");
 
@@ -363,14 +365,14 @@ fn store_mutex_held_does_not_starve_healthz_probe() {
 
         // Phase 3 — 8 concurrent store-touching requests, fired but not
         // awaited yet (each one, pre-fix, would park an async worker on
-        // the held store mutex), then the /healthz liveness probe.
+        // the held store mutex), then the two liveness probes.
         rt.block_on(async move {
             let client = reqwest::Client::new();
-            let mut identity_tasks = Vec::with_capacity(8);
+            let mut store_reads = Vec::with_capacity(8);
             for _ in 0..8 {
                 let client = client.clone();
-                let url = format!("http://{addr}/api/identity");
-                identity_tasks.push(tokio::spawn(async move {
+                let url = format!("http://{addr}/api/repos");
+                store_reads.push(tokio::spawn(async move {
                     let _ = client.get(url).send().await;
                 }));
             }
@@ -379,14 +381,18 @@ fn store_mutex_held_does_not_starve_healthz_probe() {
             // before probing liveness.
             tokio::time::sleep(Duration::from_millis(200)).await;
 
-            match client.get(format!("http://{addr}/healthz")).send().await {
-                Ok(resp) if resp.status() == reqwest::StatusCode::OK => {
-                    let _ = tx.send(());
+            let mut answered = 0;
+            for path in ["healthz", "api/identity"] {
+                let resp = client.get(format!("http://{addr}/{path}")).send().await;
+                if resp.is_ok_and(|r| r.status() == reqwest::StatusCode::OK) {
+                    answered += 1;
                 }
-                _ => {}
+            }
+            if answered == 2 {
+                let _ = tx.send(());
             }
 
-            for task in identity_tasks {
+            for task in store_reads {
                 let _ = task.await;
             }
         });
@@ -394,19 +400,17 @@ fn store_mutex_held_does_not_starve_healthz_probe() {
         holder.join().expect("lock-holder thread panicked");
     });
 
-    // (d) — success means /healthz answered while the store mutex was HELD
+    // (d) — success means both answered while the store mutex was HELD
     // and 8 store-touching requests were in flight on a 2-worker runtime.
     match rx.recv_timeout(Duration::from_secs(3)) {
         Ok(()) => {}
         Err(_) => panic!(
-            "async-worker-starvation regression: GET /healthz did not answer within 3s \
-             while the store's connection mutex was held for 4s under 8 concurrent \
-             store-touching GET /api/identity requests on a 2-worker tokio runtime. \
-             Pre-fix behavior (see store.rs's 2026-08-31 incident note): every async \
-             worker blocks INLINE on Store's std::sync::Mutex, so the runtime can't poll \
-             ANY task — not even /healthz, which touches no store state. If this fires, \
-             some Store call reachable from async context is bypassing \
-             StoreBlocking::run_blocking."
+            "GET /healthz and GET /api/identity did not both answer within 3s while the \
+             store's connection mutex was held for 4s under 8 concurrent store-touching \
+             GET /api/repos requests on a 2-worker tokio runtime. Either some Store call \
+             reachable from async context bypasses StoreBlocking::run_blocking and blocks \
+             the workers (see store.rs's 2026-08-31 incident note), or identity reads the \
+             store again."
         ),
     }
 

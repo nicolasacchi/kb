@@ -64,17 +64,11 @@ use std::convert::Infallible;
 use std::path::{Component, Path};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+/// One configured repo in [`IdentityResponse`].
 #[derive(Debug, Serialize)]
 pub struct RepoSummary {
     pub name: String,
     pub path: String,
-    /// W1.5 — cheap `COUNT(*)` against the kb-code store. `0` for a repo
-    /// nothing has indexed yet (`bind_and_spawn` only REGISTERS repos at
-    /// boot — see its doc comment — it doesn't eagerly walk them; a repo's
-    /// counts stay `0` until something calls
-    /// `ingest::index_repo_working_tree`, e.g. a future CLI verb).
-    pub file_count: u64,
-    pub symbol_count: u64,
 }
 
 #[derive(Debug, Serialize)]
@@ -172,6 +166,10 @@ pub struct IdentityResponse {
 /// doc names) purely to compute `review_mutations_admitted` — this route
 /// itself stays on the ordinary `auth_bearer` gate, never
 /// `review_mutations_gate`.
+///
+/// Reads no store: this is what a deploy or a sibling asks to learn whether
+/// the daemon is there, and right after a start the store is busy. The number
+/// of files and symbols of a repo is in [`repos`].
 pub async fn identity(
     State(state): State<SharedState>,
     axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
@@ -183,47 +181,14 @@ pub async fn identity(
         &state.auth.trusted_proxies.load(),
     );
     let review_mutations_admitted = caller_loopback || state.review.remote_mutations;
-    // Every configured repo was `upsert_repo`'d in `bind_and_spawn`, so
-    // `id` is always `Some` in practice; `unwrap_or_default()` (zero
-    // counts) is the defensive fallback rather than a panic if that ever
-    // drifts.
-    let repo_meta: Vec<(String, String, Option<i64>)> = state
+    let repos = state
         .repos
         .iter()
-        .map(|r| {
-            (
-                r.name.clone(),
-                r.path.display().to_string(),
-                state.repo_ids.get(&r.name).copied(),
-            )
+        .map(|r| RepoSummary {
+            name: r.name.clone(),
+            path: r.path.display().to_string(),
         })
         .collect();
-    // 2026-08-31 incident (store/mod.rs module doc): the per-repo file/symbol
-    // count loop — previously N inline store calls on this async worker —
-    // now runs as ONE closure on the blocking pool. Confirmed case named
-    // in the incident writeup.
-    let repos = state
-        .store
-        .run_blocking(move |store| {
-            repo_meta
-                .into_iter()
-                .map(|(name, path, id)| {
-                    let file_count = id
-                        .and_then(|id| store.file_count(id).ok())
-                        .unwrap_or_default();
-                    let symbol_count = id
-                        .and_then(|id| store.symbol_count_for_repo(id).ok())
-                        .unwrap_or_default();
-                    RepoSummary {
-                        name,
-                        path,
-                        file_count,
-                        symbol_count,
-                    }
-                })
-                .collect::<Vec<_>>()
-        })
-        .await;
     let body = Json(IdentityResponse {
         name: "kb-code",
         version: state.version,
