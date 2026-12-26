@@ -7,6 +7,7 @@
 import { useId, useState, type ReactElement } from "react";
 import { Icon } from "@kb/ui/icons";
 import type { TermPauseCandidate } from "../../api/generated/TermPauseCandidate";
+import { unsavedNote } from "../../lib/unsaved";
 import type { HubRow } from "../hub/termHub";
 import { HubSheet } from "../hub/HubSheet";
 import { formatBytes, formatIdle, pauseCopy } from "./pauseCopy";
@@ -55,7 +56,7 @@ function Queue({ rows, cands, phone }: { rows: readonly HubRow[]; cands: readonl
                       className="kb-pause__btn"
                       data-testid="pause-cand-pause"
                       disabled={actions.busy.has(c.id)}
-                      onClick={() => void actions.pause(row.term, { state: row.live?.state ?? null, blocked: row.live?.blocked === true })}
+                      onClick={() => void actions.pause(row.term, row.live ?? undefined)}
                     >
                       {pauseCopy.pauseNow}
                     </button>
@@ -73,15 +74,18 @@ function Queue({ rows, cands, phone }: { rows: readonly HubRow[]; cands: readonl
 /** The terminal the machine would stop next, with the one thing that prevents it. */
 function AtRisk({ row, bytes }: { row: HubRow; bytes: number }): ReactElement {
   const actions = usePauseActions();
+  const unsaved = unsavedNote(row.live?.status?.save);
   return (
     <p className="kb-pause__brake" data-testid="pause-strip-risk">
-      {pauseCopy.atRisk(row.title, formatBytes(bytes))}{" "}
+      {unsaved === null
+        ? pauseCopy.atRisk(row.title, formatBytes(bytes))
+        : pauseCopy.atRiskUnsaved(row.title, formatBytes(bytes), unsaved.label)}{" "}
       <button
         type="button"
         className="kb-pause__btn"
         data-testid="pause-strip-risk-pause"
         disabled={actions.busy.has(row.term.id)}
-        onClick={() => void actions.pause(row.term, { state: row.live?.state ?? null, blocked: row.live?.blocked === true })}
+        onClick={() => void actions.pause(row.term, row.live ?? undefined)}
       >
         {pauseCopy.pauseNow}
       </button>

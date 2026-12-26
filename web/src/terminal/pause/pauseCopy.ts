@@ -107,6 +107,11 @@ export const pauseCopy = {
   pauseConfirmBody:
     "It is working right now. It will be stopped and you can resume it later. Running tasks inside it are lost.",
   pauseConfirmLabel: "Pause",
+  unsavedConfirmTitle: "Pause a session that is not saved?",
+  /** When the daemon knows it and this page does not yet. */
+  unsavedConfirmBody:
+    "It is not saved any more. What was said since then does not come back with Resume. Have it write what matters to a file first.",
+  unsavedConfirmLabel: "Pause and lose it",
   pausingIn: (secs: number): string => `Pausing in ${Math.max(0, Math.ceil(secs))} s to free memory`,
   pausing: "Pausing to free memory",
   keep: "Keep",
@@ -120,6 +125,8 @@ export const pauseCopy = {
   stripTightOff: "Memory is tight",
   stripBrake: "Memory is still tight after several pauses. Pausing is on hold for a while.",
   atRisk: (name: string, bytes: string): string => `The machine may stop ${name}${bytes === "" ? "" : `, which holds ${bytes}`}. Pause it, and you can resume it later.`,
+  atRiskUnsaved: (name: string, bytes: string, note: string): string =>
+    `The machine may stop ${name}${bytes === "" ? "" : `, which holds ${bytes}`}. ${note}: have it write what matters to a file now.`,
   nearLimit: (name: string, used: string, limit: string): string => `${name} uses ${used} of the ${limit} it may use, and gets slower.`,
   nextToPause: "Next to pause if memory gets tight",
   nextToPauseEmpty: "Nothing is queued to pause.",
@@ -139,6 +146,7 @@ export const pauseCopy = {
     draft_queued: "has a draft queued",
     viewed: "open in a window",
     recently_active: "recently active",
+    not_saved: "last turn not proved saved",
     too_new: "just started",
     recently_resumed: "just resumed",
     recently_refused: "could not be paused just now",
