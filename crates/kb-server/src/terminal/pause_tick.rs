@@ -871,7 +871,7 @@ mod tests {
                 save: Some(save),
                 ..LiveStatusInfo::default()
             };
-            rig.state.live_registry.record_status(SID, "omp", status);
+            rig.state.live_registry.record_status(SID, "claude", status);
             assert_eq!(is_saved(&rig.state, SID), saved, "{state:?}");
         }
     }
