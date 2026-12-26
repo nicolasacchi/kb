@@ -3642,13 +3642,17 @@ enum DeskAction {
         #[arg(long)]
         daemon: Option<String>,
     },
-    /// Replace an artifact's source bytes (`PUT …/content`).
+    /// Replace the text of a draft (`PUT …/content`); its category, tags,
+    /// session and expiry stay.
     Update {
         /// 12-hex id or source-relative path.
         target: String,
         file: String,
         #[arg(long)]
         kb: Option<String>,
+        /// New expiry from now (`45m`, `24h`, `7d`); otherwise it stays.
+        #[arg(long)]
+        ttl: Option<String>,
         #[arg(long)]
         json: bool,
         #[arg(long)]
@@ -3682,7 +3686,8 @@ enum DeskAction {
         #[arg(long)]
         daemon: Option<String>,
     },
-    /// Hard-delete a draft (`DELETE …/artifacts/{id}?purge=true`).
+    /// Hard-delete a draft (`DELETE …/artifacts/{id}?purge=true`). Refuses a
+    /// document that is not under `handoff/` and a draft that was promoted.
     Expire {
         /// 12-hex id or source-relative path.
         target: String,
@@ -3699,7 +3704,8 @@ enum DeskAction {
         #[arg(long)]
         daemon: Option<String>,
     },
-    /// Graduate a draft out of `handoff/` (relocate + drop `draft` tag).
+    /// Graduate a draft out of `handoff/`: relocate and drop the `draft` tag,
+    /// the `handoff` category and the expiry.
     Promote {
         /// 12-hex id or source-relative path.
         target: String,
@@ -5974,6 +5980,7 @@ async fn run(cli: Cli) -> Result<()> {
                     target,
                     file,
                     kb,
+                    ttl,
                     json,
                     daemon,
                 } => {
@@ -5981,6 +5988,7 @@ async fn run(cli: Cli) -> Result<()> {
                         &target,
                         &file,
                         kb.as_deref(),
+                        ttl.as_deref(),
                         json,
                         daemon.as_deref(),
                         bearer.as_deref(),

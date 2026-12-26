@@ -198,7 +198,9 @@ POST /api/kb/{kb}/docs/{id}/move            move/rename ONE artifact. Body:
                                             before the id is derived. Also 409
                                             when comments or attachments of
                                             another document are stored for the
-                                            target.
+                                            target. 400 when the target would be
+                                            read as another file type (.html to
+                                            .md).
 POST /api/kb/{kb}/folders/rename            batch-relocate every artifact under
                                             {from} to {to} (deterministic order,
                                             stop-on-first-error; completed items
@@ -212,7 +214,15 @@ PATCH /api/kb/{kb}/artifacts/{id}/meta      edit kb-tags / kb-category in the
                                             <meta> or .md frontmatter in place
                                             (byte-preserving) then re-indexes.
                                             Returns the effective {tags,
-                                            kb_category} after re-parse. 400 when
+                                            kb_category} after re-parse. Also
+                                            {remove_tags?:[], remove_category?,
+                                            clear_expires_at?}: take single tags
+                                            out and leave the text of the others,
+                                            remove the category only where it has
+                                            this value, remove a draft's
+                                            kb-expires-at (`kb desk promote`).
+                                            400 when tags and remove_tags are
+                                            both set, and when
                                             a value has a line break or another
                                             control character. 404 when the file
                                             is outside the corpus folder; the
@@ -226,6 +236,12 @@ PUT  /api/kb/{kb}/artifacts/{id}/content    replace-in-place: ONE multipart
                                             file (.md cannot replace .html
                                             → 415). Capture byte caps.
                                             Atomic write; watcher reindexes.
+                                            Optional fields for a desk draft:
+                                            `restamp=true` keeps its category,
+                                            tags, session and expiry in the new
+                                            text, `ttl_secs` renews the expiry
+                                            (400 outside `handoff/`, or when
+                                            the file is not valid UTF-8).
                                             Returns {id, source_relative,
                                             bytes}. 401 on token-less
                                             non-loopback.
@@ -5441,7 +5457,11 @@ POST   /api/kb/{kb}/desk                    ephemeral LLM↔human handoff.
                                             keeps the path-derived id).
                                             Stamps kb-category: handoff,
                                             tag `draft`, optional kb-session
-                                            / kb-expires-at (display-only).
+                                            / kb-expires-at (display-only). An
+                                            overwrite without ttl_secs keeps the
+                                            expiry of the draft. Tags of the
+                                            document stay, in the same list. 400
+                                            when the file is not valid UTF-8.
                                             Returns {kb, id, source_relative,
                                             title, url?, created} (201 create
                                             / 200 overwrite). 415 unmapped

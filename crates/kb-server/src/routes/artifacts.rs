@@ -37,6 +37,7 @@ use axum::{
     response::IntoResponse,
     Json,
 };
+use kb_core::extmap::Pipeline;
 use kb_core::ids::ArtifactId;
 use kb_core::types::KbName;
 use serde::{Deserialize, Serialize};
@@ -730,6 +731,10 @@ pub struct ContentReplaceResponse {
 /// via `ctx.ext_map` AND map to the SAME pipeline family as the existing
 /// file (`.md` cannot replace `.html` → 415). Capture byte caps apply.
 /// Write is `fsx::write_atomic`; the watcher reindexes (invariant #17).
+///
+/// Optional text fields, for `kb desk update` only: `restamp=true` carries the
+/// marks of the draft over to the new text ([`kb_core::desk::restamp`]) and
+/// `ttl_secs` renews its expiry. 400 for a file outside `handoff/`.
 pub async fn put_content(
     State(state): State<Arc<KbHandles>>,
     Path((kb, id)): Path<(String, String)>,
@@ -773,9 +778,25 @@ pub async fn put_content(
         }
     };
 
-    let (fname, bytes) = match drain_one_file(&mut multipart, max_bytes).await {
+    let form = match drain_one_file(&mut multipart, max_bytes).await {
         Ok(v) => v,
         Err(resp) => return resp,
+    };
+    let (fname, mut bytes) = (form.name, form.bytes);
+    let source_relative = kb_core::paths::doc_rel_path(&doc.path, &ctx.source_path);
+    if form.ttl_secs.is_some() && !form.restamp {
+        return problem(StatusCode::BAD_REQUEST, "ttl_secs needs restamp=true");
+    }
+    if form.restamp && !source_relative.starts_with("handoff/") {
+        return problem(
+            StatusCode::BAD_REQUEST,
+            format!("not a desk artifact: {source_relative} is not under handoff/"),
+        );
+    }
+    let expires_at = match form.ttl_secs.as_deref().map(super::desk::expiry_from_ttl) {
+        Some(Err(resp)) => return resp,
+        Some(Ok(at)) => Some(at),
+        None => None,
     };
     let name_for_ext = fname.as_deref().unwrap_or("");
     let Some(new_pipeline) = ctx.ext_map.pipeline(FsPath::new(name_for_ext)) else {
@@ -799,6 +820,25 @@ pub async fn put_content(
         );
     }
 
+    if form.restamp {
+        let new = match kb_core::desk::require_utf8(&bytes) {
+            Ok(text) => text,
+            Err(e) => return error_to_problem_json(&e),
+        };
+        let old = match std::fs::read(&doc.path) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(e) => return error_to_problem_json(&kb_core::Error::Io(e)),
+        };
+        bytes = kb_core::desk::restamp(
+            &String::from_utf8_lossy(&old),
+            new,
+            new_pipeline,
+            expires_at,
+        )
+        .into_bytes();
+    }
+
     if let Err(e) = kb_core::fsx::write_atomic(FsPath::new(&doc.path), &bytes) {
         if let kb_core::Error::Io(io_err) = &e {
             if io_err.kind() == std::io::ErrorKind::PermissionDenied {
@@ -810,7 +850,6 @@ pub async fn put_content(
         return error_to_problem_json(&e);
     }
 
-    let source_relative = kb_core::paths::doc_rel_path(&doc.path, &ctx.source_path);
     (
         StatusCode::OK,
         Json(ContentReplaceResponse {
@@ -822,13 +861,22 @@ pub async fn put_content(
         .into_response()
 }
 
+struct ContentForm {
+    name: Option<String>,
+    bytes: Vec<u8>,
+    restamp: bool,
+    ttl_secs: Option<String>,
+}
+
 #[allow(clippy::result_large_err)]
 async fn drain_one_file(
     multipart: &mut Multipart,
     max_bytes: u64,
-) -> Result<(Option<String>, Vec<u8>), Response<Body>> {
-    use crate::routes::capture::problem;
+) -> Result<ContentForm, Response<Body>> {
+    use crate::routes::capture::{non_empty, parse_bool_field, problem};
     let mut found: Option<(Option<String>, Vec<u8>)> = None;
+    let mut restamp = false;
+    let mut ttl_secs = None;
     loop {
         let mut field = match multipart.next_field().await {
             Ok(Some(f)) => f,
@@ -843,7 +891,13 @@ async fn drain_one_file(
         let fname = field.file_name().map(|s| s.to_string());
         // Skip non-file text fields (clients may send leftover form fields).
         if fname.is_none() && field.name() != Some("files") && field.name() != Some("file") {
-            let _ = field.text().await;
+            let name = field.name().map(str::to_string);
+            let text = field.text().await.unwrap_or_default();
+            match name.as_deref() {
+                Some("restamp") => restamp = parse_bool_field(&text),
+                Some("ttl_secs") => ttl_secs = non_empty(text),
+                _ => {}
+            }
             continue;
         }
         if found.is_some() {
@@ -875,18 +929,25 @@ async fn drain_one_file(
         }
         found = Some((fname, buf));
     }
-    found.ok_or_else(|| {
-        problem(
+    let Some((name, bytes)) = found else {
+        return Err(problem(
             StatusCode::BAD_REQUEST,
             "content replace requires one file part",
-        )
+        ));
+    };
+    Ok(ContentForm {
+        name,
+        bytes,
+        restamp,
+        ttl_secs,
     })
 }
 
 /// `PATCH /api/kb/{kb}/artifacts/{id}/meta` — edit an artifact's
 /// `kb-tags` / `kb-category` in its own source file, then let the watcher
 /// re-index it (the same "write-only, searchable within one debounce"
-/// path as `create`). Scoped STRICTLY to those two facets — it never
+/// path as `create`). Scoped STRICTLY to those two facets, plus the removal
+/// of `kb-expires-at` when a draft leaves the desk — it never
 /// touches the memory metas (`kb-salience`/`kb-decay`/`kb-global`/
 /// `kb-linked-kbs`), which have their own owners.
 ///
@@ -909,6 +970,17 @@ pub struct MetaPatchBody {
     /// keeps category verbatim-trimmed).
     #[serde(default)]
     pub category: Option<String>,
+    /// Take these tags out and leave the text of the others as it is. Not
+    /// together with `tags`.
+    #[serde(default)]
+    pub remove_tags: Vec<String>,
+    /// Remove `kb-category` where it has exactly this value. Applied before
+    /// `category`.
+    #[serde(default)]
+    pub remove_category: Option<String>,
+    /// Remove the `kb-expires-at` a desk draft carries.
+    #[serde(default)]
+    pub clear_expires_at: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -929,9 +1001,23 @@ pub async fn patch_meta(
         Ok(v) => v,
         Err(resp) => return resp,
     };
-    if body.tags.is_none() && body.category.is_none() {
+    let leave = kb_core::desk::Leave {
+        remove_tags: &body.remove_tags,
+        remove_category: body.remove_category.as_deref(),
+        clear_expires_at: body.clear_expires_at,
+    };
+    let removes =
+        !leave.remove_tags.is_empty() || leave.remove_category.is_some() || leave.clear_expires_at;
+    if body.tags.is_none() && body.category.is_none() && !removes {
         return error_to_problem_json(&kb_core::Error::BadRequest(
-            "meta patch must set at least one of: tags, category".into(),
+            "meta patch must set at least one of: tags, category, remove_tags, \
+             remove_category, clear_expires_at"
+                .into(),
+        ));
+    }
+    if body.tags.is_some() && !body.remove_tags.is_empty() {
+        return error_to_problem_json(&kb_core::Error::BadRequest(
+            "meta patch takes either tags or remove_tags, not both".into(),
         ));
     }
     // A Markdown source holds each value on one frontmatter line, so a line
@@ -993,7 +1079,12 @@ pub async fn patch_meta(
     // matching how the indexer actually parsed the file.
     let is_md = ctx.ext_map.is_markdown(FsPath::new(&doc.path));
 
-    let mut new_src = src.clone();
+    let pipeline = if is_md {
+        Pipeline::Markdown
+    } else {
+        Pipeline::Html
+    };
+    let mut new_src = kb_core::desk::leave_desk(&src, pipeline, &leave);
     if let Some(tags) = &slugged {
         new_src = if is_md {
             let joined = tags.join(", ");
@@ -1025,12 +1116,27 @@ pub async fn patch_meta(
     let tags_out: Vec<String> = match &slugged {
         Some(t) if !t.is_empty() => t.clone(),
         Some(_) => kb_core::parser::path_derived_tags(&doc.path),
-        None => doc.tags.clone(),
+        None => {
+            let gone: Vec<String> = body
+                .remove_tags
+                .iter()
+                .map(|t| kb_core::parser::slugify_tag(t))
+                .collect();
+            let mut left = doc.tags.clone();
+            left.retain(|t| !gone.contains(t));
+            if left.is_empty() && !gone.is_empty() {
+                left = kb_core::parser::path_derived_tags(&doc.path);
+            }
+            left
+        }
     };
     let category_out: Option<String> = match &category {
         Some(c) if !c.is_empty() => Some(c.clone()),
         Some(_) => None,
-        None => doc.kb_category.clone(),
+        None => doc
+            .kb_category
+            .clone()
+            .filter(|c| Some(c.as_str()) != body.remove_category.as_deref()),
     };
 
     // No SSE emit here: rewriting the file makes the watcher re-index it,

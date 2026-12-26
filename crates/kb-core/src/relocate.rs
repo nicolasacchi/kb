@@ -345,6 +345,17 @@ pub async fn relocate_doc(
         )));
     }
     let new_rel = normalize_rel(new_source_rel)?;
+    // HTML in an `.md` file, or the reverse, would be read by the wrong parser.
+    let pipelines = [&old_rel, &new_rel].map(|r| ctx.extensions.pipeline(Path::new(r)));
+    if let [Some(old), Some(new)] = pipelines {
+        if old != new {
+            return Err(Error::BadRequest(format!(
+                "a move cannot change the file type: {old_rel} is {}, {new_rel} would be {}",
+                old.as_str(),
+                new.as_str()
+            )));
+        }
+    }
 
     // No-op same path (no lock needed).
     if old_rel == new_rel {
