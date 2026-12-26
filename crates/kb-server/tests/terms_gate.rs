@@ -3477,6 +3477,8 @@ async fn term_looked_has_the_gate_of_the_tier() {
     let url = |addr| format!("{}/api/term-looked", base_url(addr));
     let body = "{\"looks\":[{\"session\":\"s-1\",\"at\":5,\"turn\":null}]}";
     let pulls = |addr| format!("{}/api/term-pulls", base_url(addr));
+    let rules = |addr| format!("{}/api/term-rules", base_url(addr));
+    let rule = r#"{"project":null,"text":"x"}"#;
     let tmp = tempfile::tempdir().unwrap();
     let fake = spawn_fake(tmp.path(), Default::default());
     let c = client();
@@ -3486,6 +3488,8 @@ async fn term_looked_has_the_gate_of_the_tier() {
         c.get(url(addr)),
         c.post(url(addr)).body(body),
         c.get(pulls(addr)),
+        c.get(rules(addr)),
+        c.put(rules(addr)).header("If-Match", "0").body(rule),
     ] {
         let req = req
             .header("Origin", origin_header(addr))
@@ -3504,6 +3508,8 @@ async fn term_looked_has_the_gate_of_the_tier() {
             c.get(url(addr)),
             c.post(url(addr)).body(body),
             c.get(pulls(addr)),
+            c.get(rules(addr)),
+            c.put(rules(addr)).header("If-Match", "0").body(rule),
         ] {
             let mut req = req.header("Origin", origin_header(addr));
             if bearer {
@@ -3516,6 +3522,7 @@ async fn term_looked_has_the_gate_of_the_tier() {
             assert_problem(&text, urn);
         }
         assert!(find_file(on.path(), "term-looked.json").is_none());
+        assert!(find_file(on.path(), "term-rules.json").is_none());
     }
     assert_eq!(fake.conns.load(Ordering::SeqCst), 0);
 }

@@ -1143,6 +1143,7 @@ kb backup <kb> [--out PATH]         consistent tar.gz snapshot of a kb's state
                                     (`slates/`, `term-prompts/`,
                                     `term-commands.json`,
                                     `term-launches.json`, `term-looked.json`,
+                                    `term-rules.json`,
                                     `ebooks.json`, `dispatch/`,
                                     `saved-queries.json`, `memory-policy.json`,
                                     `tombstone-era.json`); `--all` packs it

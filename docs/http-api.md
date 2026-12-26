@@ -2648,7 +2648,15 @@ GET    /api/terms                           Relay the runner's session
 POST   /api/terms                           Launch: body `{harness,
                                             resume_sid?, handoff_from?,
                                             cwd?, cols?, rows?,
-                                            renderer?}`. `renderer`
+                                            renderer?, rules?}`.
+                                            `rules: false` starts
+                                            without the operator's
+                                            rules for new sessions
+                                            (`/api/term-rules`), which
+                                            otherwise go with every
+                                            launch of Claude and omp;
+                                            their text is never in
+                                            this body. `renderer`
                                             is `"classic"` (the
                                             default, forwarded as
                                             absent) or `"fullscreen"`
@@ -5815,6 +5823,28 @@ POST   /api/term-looked                     {looks?:[{session, at, turn}],
                                             emits nothing. A file with an unknown
                                             schema is left untouched: 500
                                             `looked-corrupt` (`looked-io` when it
+                                            cannot be read or written) [terminal]
+GET    /api/term-rules                      the operator's rules for new sessions:
+                                            {rev, everywhere, projects:[{project,
+                                            text}], runner_takes?} + ETag "<rev>".
+                                            `everywhere` is "" when there is none;
+                                            a project is the name of its folder.
+                                            `runner_takes`: whether the runner
+                                            hands them to a session, absent when
+                                            it did not answer. One 0600 file
+                                            (`kb-term-rules/1`), packed by backup
+                                            [terminal]
+PUT    /api/term-rules                      {project, text}: the whole text of one
+                                            project, or of every session when
+                                            `project` is null; an empty one takes
+                                            the rules away. Answers all of them.
+                                            `If-Match` is required (428 without,
+                                            412 `rules-stale`). At most 4096 bytes
+                                            each and 100 projects, no control
+                                            characters but newline and tab: 400
+                                            `bad-rules`. A file with an unknown
+                                            schema is left untouched: 500
+                                            `rules-corrupt` (`rules-io` when it
                                             cannot be read or written) [terminal]
 GET    /api/term-pulls                      the pull requests the sessions in the
                                             terminals opened: {sessions:[{session,

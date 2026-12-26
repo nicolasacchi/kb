@@ -111,6 +111,10 @@ pub struct PlanRequest<'a> {
     pub run_dir: &'a Path,
     pub base_env: &'a [(String, String)],
     pub extra_passthrough: &'a [String],
+    /// The operator's standing rules, for a harness that [`takes_rules`].
+    /// Written below `run_dir` and named on the command line, so the text is
+    /// not in the process list.
+    pub rules: Option<&'a str>,
 }
 
 /// The complete launch plan for one pane.
@@ -150,6 +154,8 @@ pub enum PlanError {
     /// A `fullscreen` renderer was requested for a harness that has none,
     /// or for a handoff into `claude` (which stays classic).
     RendererUnsupported,
+    /// `rules` was set for a harness that has no option for them.
+    RulesUnsupported,
 }
 
 impl std::fmt::Display for PlanError {
@@ -175,6 +181,7 @@ impl std::fmt::Display for PlanError {
                     "renderer fullscreen requires harness omp, or claude and no handoff_from"
                 )
             }
+            PlanError::RulesUnsupported => write!(f, "rules require harness claude or omp"),
         }
     }
 }
@@ -212,8 +219,34 @@ pub fn resume_supported(harness: &str, sid: &str) -> bool {
     table::resume_tail(harness, sid, None).is_ok()
 }
 
-/// Build the launch plan. Only the omp overlay touches the filesystem
-/// (written under `run_dir`, mode 0600); everything else is pure.
+/// The file name of the operator's rules, below a terminal's run dir.
+const RULES_FILE: &str = "rules.md";
+
+/// Names the rules file to `kb sessions handoff`, which starts the harness
+/// itself and hands the file on (`crates/kb-cli/.../sessions_handoff.rs`).
+pub const RULES_ENV: &str = "KB_TERM_RULES_FILE";
+
+/// Whether `harness` can start with text added to its system prompt.
+pub fn takes_rules(harness: &str) -> bool {
+    rules_args(harness, "").is_some()
+}
+
+/// The arguments that add the text in the file `path` to the system prompt of
+/// `harness`; `None` for one without such an option.
+pub fn rules_args(harness: &str, path: &str) -> Option<Vec<String>> {
+    match harness {
+        "claude" => Some(vec![
+            "--append-system-prompt-file".to_string(),
+            path.to_string(),
+        ]),
+        // The one option takes text or a file.
+        "omp" => Some(vec![format!("--append-system-prompt={path}")]),
+        _ => None,
+    }
+}
+
+/// Build the launch plan. Only the omp overlay and the operator's rules touch
+/// the filesystem (written under `run_dir`, mode 0600); everything else is pure.
 pub fn plan(req: &PlanRequest<'_>) -> Result<LaunchPlan, PlanError> {
     let row = table::row(req.harness).ok_or(PlanError::UnknownHarness)?;
     if req.term_id.is_empty()
@@ -259,11 +292,20 @@ pub fn plan(req: &PlanRequest<'_>) -> Result<LaunchPlan, PlanError> {
             return Err(PlanError::ForbiddenEnvName(name.clone()));
         }
     }
+    let rules_path = match req.rules {
+        None => None,
+        Some(_) if !takes_rules(req.harness) => return Err(PlanError::RulesUnsupported),
+        Some(text) => {
+            let path = req.run_dir.join(RULES_FILE);
+            write_private(req.run_dir, &path, text)?;
+            Some(path.to_string_lossy().into_owned())
+        }
+    };
     // omp overlay (written only for omp; never read/write/stat the
     // user's global omp config).
     let overlay_path = if req.harness == "omp" {
         let path = req.run_dir.join("omp-overlay.yml");
-        write_overlay(req.run_dir, &path, &omp_overlay(fullscreen))?;
+        write_private(req.run_dir, &path, &omp_overlay(fullscreen))?;
         Some(path)
     } else {
         None
@@ -314,7 +356,7 @@ pub fn plan(req: &PlanRequest<'_>) -> Result<LaunchPlan, PlanError> {
     if let Some(ulid) = req.job_ulid {
         out_env.insert("KB_JOB_ULID".to_string(), ulid.to_string());
     }
-    let argv = match (req.handoff_from, req.resume_sid) {
+    let mut argv = match (req.handoff_from, req.resume_sid) {
         // Fixed tokens plus the validated sid, the closed harness name and
         // the validated absolute cwd; the pane PATH resolves bare `kb`.
         // The target harness's profile env/overlay/exit steps above and
@@ -337,6 +379,13 @@ pub fn plan(req: &PlanRequest<'_>) -> Result<LaunchPlan, PlanError> {
             argv
         }
     };
+    if let Some(path) = rules_path {
+        if req.handoff_from.is_some() {
+            out_env.insert(RULES_ENV.to_string(), path);
+        } else {
+            argv.extend(rules_args(req.harness, &path).unwrap_or_default());
+        }
+    }
     Ok(LaunchPlan {
         argv,
         env: out_env.into_iter().collect(),
@@ -347,10 +396,10 @@ pub fn plan(req: &PlanRequest<'_>) -> Result<LaunchPlan, PlanError> {
     })
 }
 
-/// Write the omp overlay `content` under `dir` with mode 0600. IO
+/// Write `content` to `path` under `dir` with mode 0600. IO
 /// failures (readonly run dir, full tmpfs) are `PlanError::Io` — host
 /// state, not a bad client request.
-fn write_overlay(dir: &Path, path: &Path, content: &str) -> Result<(), PlanError> {
+fn write_private(dir: &Path, path: &Path, content: &str) -> Result<(), PlanError> {
     use std::io::Write;
     let io = |e: std::io::Error| PlanError::Io(e.to_string());
     std::fs::create_dir_all(dir).map_err(io)?;
@@ -397,6 +446,7 @@ mod handoff_tests {
             run_dir,
             base_env: env,
             extra_passthrough: &[],
+            rules: None,
         }
     }
 

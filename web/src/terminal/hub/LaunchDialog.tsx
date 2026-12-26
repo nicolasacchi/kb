@@ -61,6 +61,7 @@ import {
   type LaunchTarget,
 } from "../launches/startTerminal";
 import { useTermLaunches } from "../launches/useLaunches";
+import { LaunchRules } from "../rules/LaunchRules";
 import { useTerms } from "../useTerms";
 import { TermLimitNote, useAtCap } from "./TermLimitNote";
 import { fullscreenGivesUp, useCanLaunchFullscreen } from "./useLaunchRenderers";
@@ -125,6 +126,8 @@ function LaunchBody({ onClose, onLaunched, prefill, past }: LaunchDialogProps) {
   const [q, setQ] = useState("");
   // HUBPROMPT: component state only. Pasted (never sent) once the terminal is live.
   const [prompt, setPrompt] = useState("");
+  // The operator's rules go with the session, unless this launch leaves them out.
+  const [withRules, setWithRules] = useState(true);
   const saved = useTermLaunches();
   // The saved launch the form holds, as it was when it was loaded; null when the form is a new one.
   const [editing, setEditing] = useState<TermLaunch | null>(null);
@@ -329,7 +332,7 @@ function LaunchBody({ onClose, onLaunched, prefill, past }: LaunchDialogProps) {
       setView("form");
       return;
     }
-    start(t, prompt, press);
+    start(withRules ? t : { ...t, rules: false }, prompt, press);
   };
 
   const launchSaved = (l: TermLaunch, press: Press) => {
@@ -439,6 +442,7 @@ function LaunchBody({ onClose, onLaunched, prefill, past }: LaunchDialogProps) {
           </div>
         )}
       </dl>
+      <LaunchRules harness={target.harness} cwd={target.cwd} on={withRules} onChange={setWithRules} />
       <label className="kb-launch__field">
         <span>First prompt (optional)</span>
         {/* The wrapper draws the same text unseen, and the field takes its height (LaunchDialog.css). */}

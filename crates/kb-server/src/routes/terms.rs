@@ -943,6 +943,8 @@ struct LaunchBody {
     /// FSR2: `"classic"` (the default) or `"fullscreen"`, Claude and omp.
     /// Parsed against the closed set below; never echoed back.
     renderer: Option<String>,
+    /// `false`: start without the operator's rules for new sessions.
+    rules: Option<bool>,
 }
 
 pub(crate) fn parse_harness(name: &str) -> Option<Harness> {
@@ -1094,6 +1096,12 @@ async fn launch_admitted(
     if cap == 0 {
         return (cap_refusal(0, 0), Outcome::RefusedCap);
     }
+    let cwd = parsed.cwd.clone().unwrap_or_else(|| "/".to_string());
+    let rules = if parsed.rules == Some(false) {
+        None
+    } else {
+        crate::terminal::rules::for_launch(state, harness, &cwd).await
+    };
     // `cols`/`rows` pass through as `None` when the client omits them,
     // so the runner's own defaults (120x40) apply — the relay must not
     // fabricate its own size. `cwd` defaults to `/` (the runner
@@ -1106,11 +1114,12 @@ async fn launch_admitted(
         handoff_from: parsed.handoff_from.clone(),
         renderer: renderer_fwd,
         id: None,
-        cwd: parsed.cwd.clone().unwrap_or_else(|| "/".to_string()),
+        cwd,
         cols: parsed.cols,
         rows: parsed.rows,
         env: None,
         exit_keys: None,
+        rules,
     };
     // HUBGUARD: list -> count -> launch under ONE async lock, dropped before
     // the event and the response. A runner problem on the pre-check fails

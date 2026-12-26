@@ -406,6 +406,7 @@ mod tests {
                 rows: None,
                 env: None,
                 exit_keys: None,
+                rules: None,
             },
         )
         .unwrap();

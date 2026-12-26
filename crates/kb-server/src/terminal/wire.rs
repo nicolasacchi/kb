@@ -245,6 +245,10 @@ pub enum RunnerRequest {
         /// `runner-too-old` refusal.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
+        /// The operator's rules for the session ([`super::rules`]), added to
+        /// the system prompt. Sent only to a runner that lists `launch_rules`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rules: Option<String>,
     },
     /// Kill a session.
     Kill {
@@ -1484,6 +1488,7 @@ mod tests {
             rows: None,
             env: None,
             exit_keys: None,
+            rules: None,
         })
         .unwrap();
         assert!(out.contains(r#""cols":null"#), "{out}");
@@ -1500,6 +1505,7 @@ mod tests {
             rows: None,
             env: None,
             exit_keys: None,
+            rules: None,
         };
         let back: RunnerRequest = serde_json::from_str(&out).unwrap();
         assert_eq!(back, expected);
@@ -1530,14 +1536,28 @@ mod tests {
             rows: None,
             env: None,
             exit_keys: None,
+            rules: None,
         };
         let out = serde_json::to_string(&launch).unwrap();
         assert!(!out.contains("handoff_from"), "{out}");
-        if let RunnerRequest::Launch { handoff_from, .. } = &mut launch {
+        assert!(!out.contains("rules"), "{out}");
+        if let RunnerRequest::Launch {
+            handoff_from,
+            rules,
+            ..
+        } = &mut launch
+        {
             *handoff_from = Some("sid-1".to_string());
+            *rules = Some("Answer in Italian".to_string());
         }
         let out = serde_json::to_string(&launch).unwrap();
         assert!(out.contains(r#""handoff_from":"sid-1""#), "{out}");
+        assert!(out.contains(r#""rules":"Answer in Italian""#), "{out}");
+        // The runner reads the same request.
+        assert!(matches!(
+            serde_json::from_str(&out).unwrap(),
+            kb_term::wire::Request::Launch { rules: Some(_), .. }
+        ));
         let back: RunnerRequest = serde_json::from_str(&out).unwrap();
         assert_eq!(back, launch);
     }

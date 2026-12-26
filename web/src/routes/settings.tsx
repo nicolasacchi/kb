@@ -32,6 +32,7 @@ import TerminalCommandsSection from "../terminal/commands/settings/TerminalComma
 import TerminalPrefsSection from "../terminal/phone/TerminalPrefsSection";
 import MemorySettings from "../terminal/pause/MemorySettings";
 import PushSection from "../terminal/push/PushSection";
+import RulesSection from "../terminal/rules/RulesSection";
 import { relTime } from "../lib/commentFmt";
 import { censusRead, censusReset, CENSUS_LABELS, type Census } from "../lib/census";
 
@@ -295,6 +296,7 @@ export default function Settings() {
               body: () => (
                 <>
                   <TerminalPrefsSection />
+                  <RulesSection />
                   <PushSection />
                 </>
               ),

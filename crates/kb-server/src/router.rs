@@ -595,6 +595,9 @@ fn operator_router(state: Arc<KbHandles>) -> Router {
         // When each session was last looked at (same tier, same gate).
         .route("/term-looked", get(terminal::looked::list))
         .route("/term-looked", post(terminal::looked::write))
+        // The operator's rules for new sessions (same tier, same gate).
+        .route("/term-rules", get(terminal::rules::list))
+        .route("/term-rules", put(terminal::rules::write))
         // The pull requests the sessions in the terminals opened (same tier).
         .route("/term-pulls", get(terminal::pulls::list))
         .route("/term-pulls/merge", post(terminal::pulls::merge_asked))

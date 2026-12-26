@@ -1415,9 +1415,28 @@ fn claude_version() -> String {
         .unwrap_or_else(|| FALLBACK_CLAUDE_VERSION.to_string())
 }
 
+/// Where a kb terminal keeps the operator's standing rules for the session it
+/// starts (`kb_term::profiles::RULES_ENV`; this crate does not depend on it).
+const TERM_RULES_ENV: &str = "KB_TERM_RULES_FILE";
+
+/// The arguments that add those rules to the system prompt of `target`, as
+/// `kb_term::profiles::rules_args` gives them. A file that is gone adds none.
+fn term_rules_args(target: Harness, file: Option<String>) -> Vec<String> {
+    let Some(file) = file.filter(|f| Path::new(f).is_file()) else {
+        return Vec::new();
+    };
+    match target {
+        Harness::Claude => vec!["--append-system-prompt-file".to_string(), file],
+        Harness::Omp => vec![format!("--append-system-prompt={file}")],
+    }
+}
+
 /// Replace the process with the target harness (no shell). Only returns on
 /// failure.
 fn exec_harness(mut cmd: std::process::Command, target: Harness) -> Result<()> {
+    // Not for the children of the harness: a session they start is another one.
+    cmd.env_remove(TERM_RULES_ENV);
+    cmd.args(term_rules_args(target, std::env::var(TERM_RULES_ENV).ok()));
     let err = cmd.exec();
     if err.kind() == std::io::ErrorKind::NotFound {
         bail!(
@@ -1560,6 +1579,24 @@ mod tests {
     fn write(path: &Path, text: &str) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
+    }
+
+    #[test]
+    fn the_rules_of_the_terminal_go_on_to_the_harness_it_starts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("rules.md");
+        let named = file.to_string_lossy().into_owned();
+        assert!(term_rules_args(Harness::Claude, None).is_empty());
+        assert!(term_rules_args(Harness::Claude, Some(named.clone())).is_empty());
+        write(&file, "Answer in Italian.");
+        assert_eq!(
+            term_rules_args(Harness::Claude, Some(named.clone())),
+            ["--append-system-prompt-file".to_string(), named.clone()]
+        );
+        assert_eq!(
+            term_rules_args(Harness::Omp, Some(named.clone())),
+            [format!("--append-system-prompt={named}")]
+        );
     }
 
     fn omp_fixture(home: &Path, id: &str) -> PathBuf {

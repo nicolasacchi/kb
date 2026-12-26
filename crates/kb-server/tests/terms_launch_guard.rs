@@ -167,6 +167,7 @@ fn spawn_fake_with(
                                 "pong": true,
                                 "launch_renderers": ["classic", "fullscreen", "wide"],
                                 "fullscreen_harnesses": ["claude", "omp", "codex", "other"],
+                                "capabilities": ["launch_id", "launch_rules"],
                             }
                         }),
                     },
@@ -832,4 +833,95 @@ async fn renderer_launch_keeps_the_gate_and_refuses_token_callers() {
         0,
         "the gate never dials the runner"
     );
+}
+
+/// Write one text of the operator's rules; the answer.
+async fn put_rules(
+    addr: std::net::SocketAddr,
+    rev: u64,
+    project: Option<&str>,
+    text: &str,
+) -> (u16, serde_json::Value) {
+    let resp = reqwest::Client::new()
+        .put(format!("http://{addr}/api/term-rules"))
+        .header("Origin", format!("http://{addr}"))
+        .header("x-kb-intent", "terminal")
+        .header("Content-Type", "application/json")
+        .header("If-Match", format!("\"{rev}\""))
+        .body(serde_json::json!({"project": project, "text": text}).to_string())
+        .send()
+        .await
+        .unwrap();
+    (resp.status().as_u16(), resp.json().await.unwrap())
+}
+
+#[tokio::test]
+async fn the_operators_rules_go_with_a_launch_unless_it_leaves_them_out() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake_with(tmp.path(), vec![], ListMode::Rows, PingMode::New);
+    let (_t, addr) = boot(fake.socket.clone(), Some(20), false).await;
+    let (status, v) = put_rules(addr, 0, None, "Answer in Italian.").await;
+    assert_eq!(
+        (status, &v["runner_takes"]),
+        (200, &serde_json::json!(true)),
+        "{v}"
+    );
+    let (status, v) = put_rules(addr, 1, Some("proj"), "Tests run in CI only.").await;
+    assert_eq!(
+        (status, &v["projects"]),
+        (
+            200,
+            &serde_json::json!([{"project": "proj", "text": "Tests run in CI only."}])
+        )
+    );
+    let (status, v) = put_rules(addr, 1, None, "Late.").await;
+    assert_eq!((status, &v["rev"]), (412, &serde_json::json!(2)), "{v}");
+
+    for (body, everywhere, project) in [
+        (r#"{"harness":"claude","cwd":"/work/proj"}"#, true, true),
+        (r#"{"harness":"omp","cwd":"/work/other"}"#, true, false),
+        (
+            r#"{"harness":"omp","cwd":"/work/proj","handoff_from":"s-1"}"#,
+            true,
+            true,
+        ),
+        (
+            r#"{"harness":"claude","cwd":"/work/proj","rules":false}"#,
+            false,
+            false,
+        ),
+        (r#"{"harness":"codex","cwd":"/work/proj"}"#, false, false),
+    ] {
+        let (status, v) = launch(addr, body).await;
+        assert_eq!(status, 201, "{v}");
+        let sent = fake.launch_reqs.lock().unwrap().last().unwrap().clone();
+        let rules = sent.get("rules").and_then(|r| r.as_str());
+        assert_eq!(
+            rules.is_some_and(|r| r.contains("Answer in Italian.")),
+            everywhere,
+            "{body}"
+        );
+        assert_eq!(
+            rules.is_some_and(|r| r.contains("Tests run in CI only.")),
+            project,
+            "{body}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_runner_from_before_the_rules_starts_the_session_without_them() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake_with(tmp.path(), vec![], ListMode::Rows, PingMode::Old);
+    let (_t, addr) = boot(fake.socket.clone(), Some(20), false).await;
+    let (status, v) = put_rules(addr, 0, None, "Answer in Italian.").await;
+    assert_eq!(
+        (status, &v["runner_takes"]),
+        (200, &serde_json::json!(false)),
+        "{v}"
+    );
+    let (status, v) = launch(addr, r#"{"harness":"claude","cwd":"/work/proj"}"#).await;
+    assert_eq!(status, 201, "{v}");
+    let sent = fake.launch_reqs.lock().unwrap().last().unwrap().clone();
+    assert!(sent.get("rules").is_none());
 }

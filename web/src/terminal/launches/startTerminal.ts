@@ -22,6 +22,8 @@ export interface LaunchTarget {
   /** The tool that session is from, when it goes on in another. */
   from?: string;
   renderer?: "fullscreen";
+  /** Set: without the operator's rules for new sessions. */
+  rules?: false;
 }
 
 /** The launch that waits for its answer, by the signal that ends the wait. */
@@ -62,6 +64,7 @@ export async function startTerminal(
     target.sid === undefined
       ? launchBody(target.harness, target.cwd, undefined, target.renderer)
       : continueBody(target.harness, target.cwd, target.sid);
+  if (target.rules === false) body.rules = false;
   const { id } = await launchTerm(body, signal).finally(done);
   if (signal.aborted) return null;
   saveLastTermHarness(target.harness);

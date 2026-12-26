@@ -314,6 +314,12 @@ impl KbPaths {
         self.state.join("term-looked.json")
     }
 
+    /// `<state>/term-rules.json` — the operator's rules for new terminal
+    /// sessions, everywhere and per project (`kb-term-rules/1`).
+    pub fn term_rules_file(&self) -> PathBuf {
+        self.state.join("term-rules.json")
+    }
+
     /// `<state>/ebooks.json` — the books sent to Folio, which of them are kept
     /// up to date, and which comment came from which note (`kb-ebooks/1`).
     pub fn ebooks_file(&self) -> PathBuf {
@@ -597,6 +603,12 @@ impl KbPaths {
             member(
                 "term-looked.json",
                 self.term_looked_file(),
+                Daemon,
+                Persistent(Copy),
+            ),
+            member(
+                "term-rules.json",
+                self.term_rules_file(),
                 Daemon,
                 Persistent(Copy),
             ),

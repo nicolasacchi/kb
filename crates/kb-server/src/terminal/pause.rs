@@ -1027,11 +1027,13 @@ pub(crate) async fn do_resume(state: &Arc<KbHandles>, id: &str) -> Result<Resume
         .renderer
         .as_deref()
         .and_then(|w| serde_json::from_value(serde_json::json!(w)).ok());
+    let cwd = r.cwd.clone().unwrap_or_default();
+    let rules = crate::terminal::rules::for_launch(state, harness, &cwd).await;
     let req = RunnerRequest::Launch {
         harness,
         argv: None,
         resume_sid: r.resume_sid.clone(),
-        cwd: r.cwd.clone().unwrap_or_default(),
+        cwd,
         cols: None,
         rows: None,
         env: None,
@@ -1039,6 +1041,7 @@ pub(crate) async fn do_resume(state: &Arc<KbHandles>, id: &str) -> Result<Resume
         handoff_from: None,
         renderer,
         id: Some(id.to_string()),
+        rules,
     };
     match run(state, &req).await {
         Ok(_) => {

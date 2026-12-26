@@ -25,7 +25,7 @@ use crate::runner::meta::as_argument;
 use crate::runner::supervisor::Supervisor;
 use crate::runner::tmux::Tmux;
 use crate::runner::{Runner, RunnerConfig, RunnerError};
-use crate::wire::{Harness, Renderer, Request};
+use crate::wire::{Harness, Renderer, Request, MAX_RULES_BYTES};
 
 /// The documented gate: `wait-for` holds the harness until the runner
 /// sends `wait-for -S kbterm-go` after the tap and the anchor are in.
@@ -144,6 +144,9 @@ pub struct ValidatedLaunch {
     /// harness profile's exit steps win. `Some` always wins, even when
     /// it equals the default the wire protocol folds `None` into.
     pub exit_keys: Option<Vec<String>>,
+    /// The operator's standing rules for the session (validated: claude or
+    /// omp, never blank).
+    pub rules: Option<String>,
 }
 
 /// The outcome of a successful launch.
@@ -174,6 +177,7 @@ pub fn validate_launch(req: &Request, cfg: &RunnerConfig) -> Result<ValidatedLau
         rows,
         env,
         exit_keys,
+        rules,
     } = req
     else {
         return Err(RunnerError::BadRequest("not a launch request".to_string()));
@@ -292,6 +296,19 @@ pub fn validate_launch(req: &Request, cfg: &RunnerConfig) -> Result<ValidatedLau
             Some(Renderer::Fullscreen)
         }
     };
+    let rules = rules.clone().filter(|text| !text.trim().is_empty());
+    if let Some(text) = &rules {
+        if !profiles::takes_rules(harness.as_str()) || !argv.is_empty() {
+            return Err(RunnerError::BadRequest(
+                "rules require harness claude or omp and no caller argv".to_string(),
+            ));
+        }
+        if text.len() > MAX_RULES_BYTES || text.contains('\0') {
+            return Err(RunnerError::BadRequest(format!(
+                "rules must be at most {MAX_RULES_BYTES} bytes without a NUL byte"
+            )));
+        }
+    }
     let cwd_path = std::path::Path::new(cwd);
     if !cwd_path.is_absolute() {
         return Err(RunnerError::BadRequest("cwd must be absolute".to_string()));
@@ -355,6 +372,7 @@ pub fn validate_launch(req: &Request, cfg: &RunnerConfig) -> Result<ValidatedLau
         rows,
         env,
         exit_keys,
+        rules,
     })
 }
 
@@ -814,6 +832,7 @@ fn build_launch_plan<S: Supervisor>(
         run_dir: &run_dir,
         base_env: &base_env,
         extra_passthrough: &[],
+        rules: spec.rules.as_deref(),
     })
     .map_err(|e| match e {
         profiles::PlanError::Io(msg) => RunnerError::Internal(format!("launch profile: {msg}")),
@@ -1260,6 +1279,7 @@ mod tests {
             rows: Some(40),
             env: None,
             exit_keys: None,
+            rules: None,
         };
         let mut bad = vec![];
         let mut r = base();
@@ -1333,6 +1353,33 @@ mod tests {
         );
     }
 
+    #[test]
+    fn rules_are_for_claude_and_omp_and_bounded() {
+        let cfg = cfg();
+        let with = |to: Harness, text: String| {
+            let mut req = launch_with(&[]);
+            if let Request::Launch { harness, rules, .. } = &mut req {
+                *harness = to;
+                *rules = Some(text);
+            }
+            validate_launch(&req, &cfg)
+        };
+        let kept = with(Harness::Claude, "Answer in Italian".to_string()).unwrap();
+        assert_eq!(kept.rules.as_deref(), Some("Answer in Italian"));
+        assert_eq!(
+            with(Harness::Omp, " \n ".to_string()).unwrap().rules,
+            None,
+            "blank rules are no rules"
+        );
+        for (to, text) in [
+            (Harness::Codex, "x".to_string()),
+            (Harness::Omp, "x\0y".to_string()),
+            (Harness::Omp, "x".repeat(MAX_RULES_BYTES + 1)),
+        ] {
+            assert_eq!(with(to, text).unwrap_err().code(), "bad-request");
+        }
+    }
+
     fn handoff_req(harness: Harness, sid: &str) -> Request {
         Request::Launch {
             harness,
@@ -1346,6 +1393,7 @@ mod tests {
             rows: Some(40),
             env: None,
             exit_keys: None,
+            rules: None,
         }
     }
 
@@ -1483,6 +1531,7 @@ mod tests {
             rows: None,
             env: None,
             exit_keys: None,
+            rules: None,
         };
         let spec = validate_launch(&req, &runner.cfg).expect("valid launch");
         let err = launch_session(&runner, spec).await;
@@ -1526,6 +1575,7 @@ mod tests {
             rows: Some(40),
             env: None,
             exit_keys: None,
+            rules: None,
         };
         match crate::runner::rpc::dispatch(&runner, &req).await {
             crate::wire::Response::Err { code, .. } => assert_eq!(code, "bad-request"),
@@ -1551,6 +1601,7 @@ mod tests {
             rows: None,
             env: None,
             exit_keys: None,
+            rules: None,
         }
     }
 
@@ -1646,6 +1697,7 @@ mod tests {
             rows: Some(40),
             env: None,
             exit_keys: None,
+            rules: None,
         }
     }
 
@@ -1682,6 +1734,7 @@ mod tests {
             rows: Some(40),
             env: None,
             exit_keys: None,
+            rules: None,
         };
         let v = validate_launch(&req, &cfg()).unwrap();
         assert!(v.argv.is_empty(), "None argv means use the plan");
@@ -1710,6 +1763,7 @@ mod tests {
             rows: Some(40),
             env: None,
             exit_keys: None,
+            rules: None,
         };
         let v = validate_launch(&req, &cfg()).unwrap();
         assert!(v.argv.is_empty());
@@ -1856,6 +1910,7 @@ mod tests {
             run_dir: std::path::Path::new("/tmp/kb-term-test"),
             base_env: &[],
             extra_passthrough: &[],
+            rules: None,
         })
         .unwrap();
         let spec = ValidatedLaunch {
@@ -1869,6 +1924,7 @@ mod tests {
             rows: 40,
             env: BTreeMap::new(),
             exit_keys: None,
+            rules: None,
         };
         assert_eq!(
             effective_exit_keys(&spec, &plan),
@@ -1920,6 +1976,7 @@ mod tests {
                 run_dir: std::path::Path::new("/tmp/kb-term-test"),
                 base_env: &[],
                 extra_passthrough: &[],
+                rules: None,
             })
             .unwrap()
         };
@@ -1966,6 +2023,7 @@ mod tests {
             rows: None,
             env: None,
             exit_keys: None,
+            rules: None,
         }
     }
 

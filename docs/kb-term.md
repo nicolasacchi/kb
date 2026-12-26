@@ -1327,6 +1327,27 @@ moves it up the order and puts a pin beside its name.
   reads "N of M terminals" from `live_count` and `max_terms` on `GET /api/terms`,
   and the confirm step disables Launch at the cap with a caption. A daemon that
   predates those two fields simply shows neither.
+- **Rules for new sessions.** What you would write at the start of every session can
+  be written once: a text for everywhere and one for each project, in Settings >
+  Terminal > **Rules for new sessions** or in the launcher's last step, under **See or
+  change them**. Claude and omp get both as standing instructions when their terminal
+  starts, whichever way it does: the launcher, a saved launch, one with a timer,
+  Duplicate, Restart, a resumed session or a paused terminal that goes on. Nothing is
+  typed into the terminal, and a session that runs already is not told. The other
+  tools have no such option and start as before.
+  - **Which project.** The one of the nearest folder, on the way up from where the
+    terminal starts, whose name has rules. So a folder inside a project and a worktree
+    below it have the project's.
+  - **For one launch without them**, untick **Start with my rules**; the box names the
+    texts that go with it.
+  - The daemon keeps them (`term-rules.json`, schema `kb-term-rules/1`, in a backup;
+    at most 4096 bytes each) and hands them to the runner, which writes them to a
+    private file beside the terminal and names it on the tool's command line
+    (`--append-system-prompt-file` for Claude, `--append-system-prompt` for omp). A
+    session that starts through `kb sessions handoff` gets them from there
+    (`KB_TERM_RULES_FILE`). When the terminal service on the host is older than this,
+    sessions start without them, and both places say so. A session another agent
+    starts with `kb dispatch` does not get them.
 - **Saved launches.** A terminal you start often can be saved: **Save this launch**
   beside Launch on the confirm step asks for a name (at most 60 characters) and
   keeps the harness, the folder, the full-screen choice and the first prompt. The
@@ -4188,7 +4209,7 @@ BPH-S1 adds the runner half of "pause to free memory". Nothing in it changes a
 running terminal until a caller sends `pause`, and the daemon's policy that
 sends it ships off. Every wire addition is additive: an old daemon keeps working
 with a new runner, and a new daemon reads the `capabilities` list of `ping`
-(`launch_id`, `memory`, `ended`, `pause`, `exit_records`) before it sends a newer
+(`launch_id`, `memory`, `ended`, `pause`, `exit_records`, `launch_rules`) before it sends a newer
 op or field to an older runner.
 
 ### Sidecars on tmpfs

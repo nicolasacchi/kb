@@ -177,6 +177,7 @@ pub fn launch_req(argv: Vec<String>, cwd: String) -> Request {
         rows: Some(40),
         env: None,
         exit_keys: None,
+        rules: None,
     }
 }
 

@@ -42,6 +42,7 @@ pub mod prompts;
 pub mod pulls;
 pub mod push;
 pub mod rebind;
+pub mod rules;
 pub mod runner_client;
 pub(crate) mod say;
 pub mod search;
@@ -98,6 +99,9 @@ pub struct TerminalState {
     /// The ONE daemon-wide lock around every load-modify-write of what was
     /// looked at (`looked::write`), held like `prompts_lock`.
     pub(crate) looked_lock: tokio::sync::Mutex<()>,
+    /// The ONE daemon-wide lock around every load-modify-write of the rules of
+    /// new sessions (`rules::write`), held like `prompts_lock`.
+    pub(crate) rules_lock: tokio::sync::Mutex<()>,
     /// The ONE daemon-wide lock around every load-modify-write of the devices
     /// that get push messages (`push::change`), held like `prompts_lock`.
     pub(crate) push_lock: tokio::sync::Mutex<()>,

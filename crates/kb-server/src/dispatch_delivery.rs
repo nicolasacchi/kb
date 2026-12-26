@@ -1826,6 +1826,7 @@ impl DeliveryService {
             handoff_from: None,
             renderer: None,
             id: None,
+            rules: None,
         }
     }
 

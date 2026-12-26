@@ -724,6 +724,12 @@ pub enum Request {
         /// `ping` first and send it only when `launch_id` is listed.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
+        /// Standing rules of the operator for the session: added to the
+        /// harness's system prompt, never typed into it. Claude and omp only,
+        /// at most [`MAX_RULES_BYTES`]. Callers send it only when
+        /// `launch_rules` is listed in `capabilities`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rules: Option<String>,
     },
     /// Kill a session.
     Kill {
@@ -1190,9 +1196,20 @@ pub const RUNNER_OPS: &[&str] = &[
 /// reply as `capabilities` (BPH-S1). A caller reads this before sending
 /// anything an older runner would refuse: `launch_id` (a `launch` may carry
 /// `id`), `memory`, `ended` and `pause` (the ops of that name), and
-/// `exit_records` (the listing carries `ended` and `unresponsive`). An older
-/// runner answers `ping` without the key, which reads as "none of these".
-pub const RUNNER_CAPABILITIES: &[&str] = &["launch_id", "memory", "ended", "pause", "exit_records"];
+/// `exit_records` (the listing carries `ended` and `unresponsive`), and
+/// `launch_rules` (a `launch` may carry `rules`). An older runner answers
+/// `ping` without the key, which reads as "none of these".
+pub const RUNNER_CAPABILITIES: &[&str] = &[
+    "launch_id",
+    "memory",
+    "ended",
+    "pause",
+    "exit_records",
+    "launch_rules",
+];
+
+/// Longest `rules` of a launch.
+pub const MAX_RULES_BYTES: usize = 16 * 1024;
 
 /// The runner ops the Files tab's Changes and Recent views need beyond the
 /// base set. `kb doctor --hooks` checks that a local runner lists both; the
@@ -2190,6 +2207,18 @@ mod handoff_wire_tests {
         assert_eq!(back, with);
     }
 
+    #[test]
+    fn launch_rules_are_optional_and_omitted_when_none() {
+        let old: Request = serde_json::from_str(BASE).unwrap();
+        assert!(matches!(&old, Request::Launch { rules: None, .. }));
+        assert!(!serde_json::to_string(&old).unwrap().contains("rules"));
+        let body = BASE.replace(r#""cwd":"/w""#, r#""cwd":"/w","rules":"Answer in Italian""#);
+        let with: Request = serde_json::from_str(&body).unwrap();
+        let json = serde_json::to_string(&with).unwrap();
+        assert!(json.contains(r#""rules":"Answer in Italian""#), "{json}");
+        assert_eq!(serde_json::from_str::<Request>(&json).unwrap(), with);
+    }
+
     /// `deny_unknown_fields` still rejects a misspelled sibling.
     #[test]
     fn launch_still_rejects_unknown_fields() {
@@ -2549,7 +2578,14 @@ mod bph_s1_wire_tests {
         for op in ["memory", "ended", "pause"] {
             assert!(RUNNER_OPS.contains(&op), "{op} missing from RUNNER_OPS");
         }
-        for cap in ["launch_id", "memory", "ended", "pause", "exit_records"] {
+        for cap in [
+            "launch_id",
+            "memory",
+            "ended",
+            "pause",
+            "exit_records",
+            "launch_rules",
+        ] {
             assert!(RUNNER_CAPABILITIES.contains(&cap), "{cap} missing");
         }
     }

@@ -1,0 +1,35 @@
+// The `["term","rules"]` query and its one mutation. No event tells of a change on another device: the list is read
+// again when a page that shows it opens or gets the focus, and a write from an older one is refused by the daemon.
+
+import { useCallback } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { TermsApiError } from "../../api/terms";
+import { TERM_RULES_KEY, fetchRules, putRules, type TermRules } from "./rulesApi";
+
+export function useTermRules(enabled = true) {
+  return useQuery({
+    queryKey: TERM_RULES_KEY,
+    queryFn: ({ signal }) => fetchRules(signal),
+    enabled,
+    retry: false,
+    refetchOnMount: "always",
+    refetchOnWindowFocus: true,
+  });
+}
+
+/** Save one text against the revision this page shows. One that was changed elsewhere is read again first. */
+export function useSaveRules(): (project: string | null, text: string) => Promise<void> {
+  const qc = useQueryClient();
+  return useCallback(
+    async (project, text) => {
+      const rev = qc.getQueryData<TermRules>(TERM_RULES_KEY)?.rev ?? 0;
+      try {
+        qc.setQueryData(TERM_RULES_KEY, await putRules({ project, text }, rev));
+      } catch (e) {
+        if (e instanceof TermsApiError && e.status === 412) await qc.refetchQueries({ queryKey: TERM_RULES_KEY });
+        throw e;
+      }
+    },
+    [qc],
+  );
+}

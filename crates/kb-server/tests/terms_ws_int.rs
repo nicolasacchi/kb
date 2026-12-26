@@ -813,6 +813,7 @@ async fn ws_real_tap_roundtrip() {
         rows: Some(40),
         env: None,
         exit_keys: None,
+        rules: None,
     };
     let (id, _pane_pid) = match dispatch(&runner, &launch).await {
         kb_term::wire::Response::Ok { data } => (

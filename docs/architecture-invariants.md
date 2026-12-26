@@ -374,12 +374,13 @@ loopback bypass, token callers refused, no CLI verb (a recorded parity
 exemption), absent from the public-mirror allowlist. GETs use `gate_read`
 (`/ls`, `/file`, `/kept/{artifact_id}`, `GET /api/terms/commands`,
 `GET /api/term-prompts`, `GET /api/term-prompts/{project}`, `GET /api/term-launches`,
-`GET /api/term-push`); mutations use
+`GET /api/term-push`, `GET /api/term-rules`); mutations use
 `gate` (`/files`, `/files/keep`, `PUT`/`DELETE /api/terms/commands`,
 `PUT`/`DELETE /api/terms/{id}/go-on`, the POST,
 PATCH and DELETE of the prompt queue and of the saved launches, `POST
 /api/term-pulls/merge`, the POSTs and the
-DELETE of the push devices, the PUT of their quiet hours). The static path
+DELETE of the push devices, the PUT of their quiet hours, the PUT of the rules for
+new sessions). The static path
 `/terms/commands` cannot be read as a terminal id: the router prefers a static
 path, and the one bare `/terms/{id}` route is the label and pin PATCH below.
 Files: an upload is a raw body
@@ -398,7 +399,12 @@ that never carries prompt text or the full cwd. A launch's `renderer` is a
 closed enum (`classic`|`fullscreen`) validated at the route AND again at the
 runner (Claude and omp only, never with a handoff into Claude), never a free-form
 env or setting: the profile owns `CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN`,
-`CLAUDE_CODE_NO_FLICKER` and the omp overlay. Prompt text and catalogue text
+`CLAUDE_CODE_NO_FLICKER` and the omp overlay. One text goes with a launch: the
+operator's own standing rules (2026-12, `terminal::rules`), which the daemon takes
+from its store, never from the launch request. The runner writes them to a file
+that only its user can read and names that file to the tool's option for its system
+prompt (Claude and omp only): the text is no part of a command line, an
+environment, a log line or an event. Prompt text and catalogue text
 are never logged, evented or indexed; `term.prompts` (`{project, rev}`) and
 `term.commands` (`{rev}`) carry no text. The server never sends a queued prompt
 to a terminal, with one exception, *Send when done* (2026-12, and the first prompt
@@ -902,6 +908,14 @@ reader search. On the way in, a guest drop whose parsed text carries raw HTML
   `term.looked` `{rev}`). Looks commute, so a write needs no `If-Match`. The daemon
   decides one thing with it: what the message at the end of the quiet hours leaves
   out. No ranking and no registry state reads it.
+  *Addendum (2026-12-27): the rules for new sessions.* `<state>/term-rules.json`
+  (`kb-term-rules/1`: one text for every session and one per project, a project by
+  the name of its folder) follows the same file and lock rules (`rules_lock`,
+  `If-Match` required). It has no event: a page reads it when it shows it. Every
+  launch the operator makes or has saved reads it (`rules::for_launch`), so does the
+  resume of a paused terminal; a launch by `dispatch` does not. A file that cannot
+  be read, or a runner that does not list `launch_rules`, never refuses a launch:
+  the session starts without them.
   *Addendum (2026-12-24): the push devices.* `<state>/term-push.json`
   (`kb-term-push/1`) holds the daemon's signing key and one subscription per
   device, at most 20. It has the same file helper and its own lock (`push_lock`),

@@ -1,0 +1,73 @@
+/* The operator's rules for new sessions, in the launcher and in Settings. */
+.kb-rules,
+.kb-rules__one {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-2);
+}
+.kb-rules > .kb-rules__one {
+  margin-bottom: var(--pad-2);
+}
+.kb-rules details[open] > summary {
+  margin-bottom: var(--pad-2);
+}
+.kb-rules summary {
+  min-height: 24px;
+  color: var(--ink-mute);
+  cursor: pointer;
+}
+.kb-rules details > .kb-rules__one + .kb-rules__one {
+  margin-top: var(--pad-3);
+}
+.kb-rules__one > label {
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+}
+.kb-rules__one > textarea {
+  box-sizing: border-box;
+  width: 100%;
+  padding: var(--pad-2) var(--pad-3);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--fs-md);
+  resize: vertical;
+}
+.kb-rules__foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--pad-2);
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+}
+.kb-rules__btn {
+  min-height: 32px;
+  padding: 0 var(--pad-3);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+}
+.kb-rules__btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.kb-rules__bad {
+  color: var(--err);
+}
+@media (pointer: coarse), (max-width: 860px) {
+  .kb-rules summary,
+  .kb-rules__btn {
+    min-height: var(--touch-min);
+    align-content: center;
+  }
+  .kb-rules__one > textarea {
+    /* Under 16px iOS zooms into a focused field. */
+    font-size: max(var(--fs-md), 16px);
+  }
+}

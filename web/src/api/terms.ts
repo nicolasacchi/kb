@@ -205,6 +205,8 @@ export interface LaunchBody {
   rows?: number;
   /** FSR2: only ever `"fullscreen"` (classic is the absent value); Claude and omp only, for Claude never with `handoff_from`. */
   renderer?: "fullscreen";
+  /** Only ever `false`: start without the operator's rules for new sessions. */
+  rules?: false;
 }
 
 /**

@@ -32,6 +32,7 @@ fn request<'a>(
         run_dir,
         base_env: env,
         extra_passthrough: &[],
+        rules: None,
     }
 }
 
@@ -610,5 +611,61 @@ fn profiles_fullscreen_renderer_needs_a_harness_that_has_one() {
         let mut req = request(harness, dir.path(), &env);
         req.renderer = Some(Renderer::Classic);
         assert!(profiles::plan(&req).is_ok(), "{harness}");
+    }
+}
+
+/// The rules go into a private file that the command line names: for Claude and
+/// omp each in its own way, last, whatever else is on the line. A handoff tells
+/// `kb` where they are.
+#[test]
+fn profiles_rules_are_a_private_file_the_harness_adds_to_its_system_prompt() {
+    let env = base_env();
+    let text = "Answer in Italian.\nRun nothing heavy here.";
+    for (harness, option) in [
+        ("claude", "--append-system-prompt-file"),
+        ("omp", "--append-system-prompt="),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("rules.md");
+        let named = file.to_string_lossy().into_owned();
+        let mut req = request(harness, dir.path(), &env);
+        for sid in [None, Some("s-1")] {
+            req.resume_sid = sid;
+            req.rules = None;
+            let plain = profiles::plan(&req).unwrap();
+            req.rules = Some(text);
+            let plan = profiles::plan(&req).unwrap();
+            let added = plan.argv.strip_prefix(plain.argv.as_slice()).unwrap();
+            match harness {
+                "claude" => assert_eq!(added, [option.to_string(), named.clone()]),
+                _ => assert_eq!(added, [format!("{option}{named}")]),
+            }
+            assert_eq!(plan.env, plain.env);
+        }
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+
+        req.resume_sid = None;
+        req.rules = None;
+        req.handoff_from = Some("s-1");
+        let plain = profiles::plan(&req).unwrap();
+        req.rules = Some(text);
+        let plan = profiles::plan(&req).unwrap();
+        assert_eq!(plan.argv, plain.argv);
+        assert!(plan.env.contains(&(profiles::RULES_ENV.to_string(), named)));
+    }
+}
+
+#[test]
+fn profiles_rules_need_a_harness_that_takes_them() {
+    let env = base_env();
+    let dir = tempfile::tempdir().unwrap();
+    for harness in profiles::HARNESSES {
+        let mut req = request(harness, dir.path(), &env);
+        req.rules = Some("x");
+        let refused = matches!(profiles::plan(&req), Err(PlanError::RulesUnsupported));
+        assert_eq!(refused, !matches!(harness, "claude" | "omp"), "{harness}");
     }
 }

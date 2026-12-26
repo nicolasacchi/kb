@@ -974,7 +974,14 @@ mod ping_tests {
                     "pong": true,
                     "launch_renderers": ["classic", "fullscreen"],
                     "fullscreen_harnesses": ["claude", "omp"],
-                    "capabilities": ["launch_id", "memory", "ended", "pause", "exit_records"],
+                    "capabilities": [
+                        "launch_id",
+                        "memory",
+                        "ended",
+                        "pause",
+                        "exit_records",
+                        "launch_rules",
+                    ],
                 })
             ),
             Response::Err { code, .. } => panic!("ping failed: {code}"),
