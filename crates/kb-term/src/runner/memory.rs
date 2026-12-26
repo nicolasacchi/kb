@@ -211,6 +211,9 @@ pub fn read_term_cgroup(dir: &Path) -> Option<TermCgroup> {
             shmem_bytes: stat_of("shmem"),
             swap_bytes: read_u64(dir, "memory.swap.current"),
             peak_bytes: read_u64(dir, "memory.peak"),
+            // The word `max` stands for no limit, and is no number.
+            high_bytes: read_u64(dir, "memory.high"),
+            max_bytes: read_u64(dir, "memory.max"),
             oom_kills: events.as_ref().and_then(|e| e.get("oom_kill").copied()),
             pids: read_u64(dir, "pids.current"),
         },
@@ -495,6 +498,8 @@ mod tests {
         std::fs::write(unit.join("memory.current"), "6000000000\n").unwrap();
         std::fs::write(unit.join("memory.peak"), "7000000000\n").unwrap();
         std::fs::write(unit.join("memory.swap.current"), "500\n").unwrap();
+        std::fs::write(unit.join("memory.high"), "10000000000\n").unwrap();
+        std::fs::write(unit.join("memory.max"), "max\n").unwrap();
         std::fs::write(
             unit.join("memory.stat"),
             "anon 5000000000\nfile 900\nshmem 7\n",
@@ -526,6 +531,8 @@ mod tests {
         assert_eq!(t.memory.shmem_bytes, Some(7));
         assert_eq!(t.memory.swap_bytes, Some(500));
         assert_eq!(t.memory.peak_bytes, Some(7_000_000_000));
+        assert_eq!(t.memory.high_bytes, Some(10_000_000_000));
+        assert_eq!(t.memory.max_bytes, None, "no limit");
         assert_eq!(t.memory.oom_kills, Some(1));
         assert_eq!(t.memory.pids, Some(17));
         assert_eq!(t.pressure_full_avg10, Some(0.28));

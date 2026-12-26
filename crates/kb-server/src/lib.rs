@@ -592,6 +592,13 @@ pub async fn serve_with_paths(
     // in `teardown_tasks` (#13); one cut off on its way out is told as such by the
     // next daemon.
     tasks.push(terminal::timers::spawn_task(handles.clone()));
+    // The terminals that go on by themselves after a turn that failed. Watches
+    // the shutdown signal and is joined in `teardown_tasks` (#13); one cut off on
+    // its way out counts as told, and the next daemon looks whether it was heard.
+    tasks.push(terminal::go_on::spawn_task(handles.clone()));
+    // The merges the operator waits for. Watches the shutdown signal and is joined
+    // in `teardown_tasks` (#13).
+    tasks.push(terminal::pulls::spawn_task(handles.clone()));
     // One-shot startup auto-compact for kbs whose lance dataset has
     // shredded into many small fragments / many manifest versions. The
     // helper inspects each kb's dataset shape via `dataset_stats()`

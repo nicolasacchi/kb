@@ -87,6 +87,19 @@ describe("a push message", () => {
     ]);
   });
 
+  it("a session nobody saves, memory that runs out and a turn that failed are said by the terminal's name, also over a page in use", async () => {
+    pages = [page("/terminals", true)];
+    for (const kind of ["unsaved", "memory", "limit", "failed"]) await push({ v: 1, kind, term: "t1", name: "Synthetic task", project: "demo" });
+    await push({ v: 1, kind: "merged", term: "t1", count: 7, name: "Synthetic task", project: "demo" });
+    expect(showNotification.mock.calls.map((c) => c[0])).toEqual([
+      "Synthetic task is not saved any more",
+      "Memory is running out: the machine may stop Synthetic task",
+      "Synthetic task stopped: a limit of the plan is reached",
+      "Synthetic task stopped on an error",
+      "Synthetic task merged #7",
+    ]);
+  });
+
   it("after the quiet hours it says how many, names up to three, and leads to the page that shows them", async () => {
     pages = [page("/search", true)];
     const quiet = (more: Record<string, unknown>) => push({ v: 1, kind: "quiet", finished: 0, asks: 0, reopen: 0, names: [], ...more });
@@ -95,12 +108,14 @@ describe("a push message", () => {
     await quiet({ finished: 1, names: ["A"], term: "t1" });
     await quiet({ reopen: 6 });
     await quiet({ finished: 1, names: ["A"], timer: true });
+    await quiet({ finished: 1, unsaved: 1, names: ["A", "B"] });
     expect(showNotification.mock.calls.map((c) => [c[0], c[1].body, c[1].tag, c[1].data])).toEqual([
       ["While it was quiet: 3 finished, 1 asks you something", "A, B, C and 1 more", "kb-term-quiet", { term: null, review: true }],
       ["While it was quiet: 2 ask you something", "A, B", "kb-term-quiet", { term: null, review: true }],
       ["While it was quiet: 1 finished", "A", "kb-term-t1", { term: "t1", review: false }],
       ["While it was quiet: the machine restarted (6 terminals can be reopened)", "", "kb-term-quiet", { term: null, review: false }],
       ["While it was quiet: 1 finished, a timed launch went wrong", "A", "kb-term-quiet", { term: null, review: true }],
+      ["While it was quiet: 1 finished, 1 is not saved", "A, B", "kb-term-quiet", { term: null, review: true }],
     ]);
   });
 

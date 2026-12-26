@@ -944,6 +944,118 @@ test("KB_BEAT_CONTENT=0 sends no answer key", async () => {
   }
 });
 
+// ---- a turn that ended in an error ----
+const FAIL_NOW_MS = 1_800_000_000_000;
+const inSecs = (secs: number) => FAIL_NOW_MS / 1000 + secs;
+const errored = (errorMessage?: unknown): any => ({ role: "assistant", content: [], stopReason: "error", errorMessage });
+const FAILURES: [string, Record<string, unknown>][] = [
+  // a plan or rate limit
+  [
+    '429 {"type":"error","error":{"type":"rate_limit_error","message":"This request would exceed your account\'s rate limit. Please try again later."},"request_id":"REQ"} retry-after-ms=316695000',
+    { why: "limit", until: inSecs(316_695) },
+  ],
+  ["429 Rate limit exceeded: free-models-per-min.  retry-after-ms=56211", { why: "limit", until: inSecs(57) }],
+  ["429 Provider returned error", { why: "limit" }],
+  ["rate_limit_exceeded: Provider returned error", { why: "limit" }],
+  ["Codex error event: The usage limit has been reached (code=usage_limit_reached)", { why: "limit" }],
+  ["Retry budget exhausted after 10 retries: 429 Provider returned error", { why: "limit" }],
+  ["Retry budget exhausted after 1 retry: 429 Provider returned error", { why: "limit" }],
+  ["You have hit your ChatGPT usage limit (pro plan). Try again in ~158 min.", { why: "limit", until: inSecs(158 * 60) }],
+  ["Please try again in 1h6m0.5s.", { why: "limit", until: inSecs(3_961) }],
+  ["429 Too Many Requests retry-after: 30", { why: "limit", until: inSecs(30) }],
+  // an outage or a broken connection
+  ["OpenAI responses stream timed out while waiting for the first event", { why: "server" }],
+  ["server_error: Upstream error from Nvidia: Service temporarily overloaded", { why: "server" }],
+  ["Upstream error from Nvidia: Service temporarily overloaded (server_error)", { why: "server" }],
+  ["server_error: JSON error injected into SSE stream", { why: "server" }],
+  ["server_error: Provider returned an empty response", { why: "server" }],
+  ["server_error: Upstream idle timeout exceeded", { why: "server" }],
+  ["502 Provider returned error ERROR", { why: "server" }],
+  ["Error Code unknown: Service temporarily unavailable.", { why: "server" }],
+  ["Retry budget exhausted after 10 retries: server_error: JSON error injected into SSE stream", { why: "server" }],
+  ["The socket connection was closed unexpectedly. For more information, pass `verbose: true`", { why: "server" }],
+  ["529 Overloaded retry-after-ms=20000", { why: "server", until: inSecs(20) }],
+  // trying again does not help
+  ['403 {"type":"error","error":{"type":"permission_error","message":"Not allowed"}}', { why: "other" }],
+  ["401 unauthorized", { why: "other" }],
+  ["404 stealth/space-bunny-alpha is no longer available. Try another model.", { why: "other" }],
+  ["404 Provider returned error", { why: "other" }],
+  ["No API key for provider: anthropic", { why: "other" }],
+  ["403 You have run out of credits or need a Grok subscription. Add credits to go on.", { why: "other" }],
+  ["You have run out of credits. The usage limit is reached.", { why: "other" }],
+  ["402 Payment required: usage limit reached, try again in 5 min", { why: "other" }],
+  ["Thinking loop detected: the model repeated near-identical content (3 times). Treating as a stream stall and retrying.", { why: "other" }],
+  ["something nobody has seen before", { why: "other" }],
+  // the status decides, whatever the words say
+  ["429 upstream server_error, overloaded", { why: "limit" }],
+  ["503 rate limit service unavailable", { why: "server" }],
+  ["403 rate limit", { why: "other" }],
+  // no usable time: over already, too far away, a date, a clock time
+  ["429 slow down retry-after-ms=0", { why: "limit" }],
+  ["429 slow down retry-after-ms=691200000", { why: "limit", until: inSecs(691_200) }],
+  ["429 slow down retry-after-ms=691200001", { why: "limit" }],
+  ["429 slow down retry-after: 2027-01-16T10:00:00Z", { why: "limit" }],
+  ["429 usage limit reached, resets 5pm", { why: "limit" }],
+];
+
+test("turnFailure: the kind of every known error, and its end when the error names it", () => {
+  for (const [text, want] of FAILURES) {
+    expect({ text, got: M.turnFailure(errored(text), FAIL_NOW_MS) }).toStrictEqual({ text, got: want });
+  }
+  expect(M.turnFailure(errored(), FAIL_NOW_MS)).toStrictEqual({ why: "other" });
+  expect(M.turnFailure(errored({ status: 429 }), FAIL_NOW_MS)).toStrictEqual({ why: "other" });
+});
+
+test("turnFailure: a normal end, an interrupted turn and a missing message are no failure", () => {
+  for (const stopReason of ["stop", "length", "toolUse", "aborted", undefined]) {
+    expect(M.turnFailure({ ...errored("429 rate limit"), stopReason }, FAIL_NOW_MS)).toBeNull();
+  }
+  for (const msg of [undefined, null, "429 rate limit", 42]) expect(M.turnFailure(msg, FAIL_NOW_MS)).toBeNull();
+});
+
+test("a failed turn's end carries the kind and the time, never the error text", async () => {
+  const before = Math.floor(Date.now() / 1000);
+  const p = await turnEndPayload("omp-fail-1", {
+    last_assistant_message: { ...errored("429 ERROR-MARK rate limit retry-after-ms=3600000"), content: [{ type: "text", text: "Half an answer." }] },
+  });
+  const after = Math.ceil(Date.now() / 1000);
+  expect(Object.keys(p.kb_failed).sort()).toEqual(["until", "why"]);
+  expect(p.kb_failed.why).toBe("limit");
+  expect(p.kb_failed.until).toBeGreaterThanOrEqual(before + 3600);
+  expect(p.kb_failed.until).toBeLessThanOrEqual(after + 3600);
+  expect(p.last_assistant_message).toBe("Half an answer.");
+  expect(readFileSync(CALLS, "utf8")).not.toContain("ERROR-MARK");
+});
+
+test("a normal and an interrupted end send the keys they always did", async () => {
+  const content = [{ type: "text", text: "Done." }];
+  for (const [sid, msg] of [
+    ["omp-fail-2", { role: "assistant", content, stopReason: "stop" }],
+    ["omp-fail-3", { role: "assistant", content, stopReason: "aborted", errorMessage: "429 rate limit" }],
+  ] as [string, any][]) {
+    const p = await turnEndPayload(sid, { last_assistant_message: msg });
+    expect(Object.keys(p)).toEqual(["session_id", "cwd", "model", "last_assistant_message", "background_known"]);
+  }
+});
+
+test("a failed turn is not continued by the nudge; the next good end still is", async () => {
+  await Bun.sleep(600); // let earlier fire-and-forget beats land BEFORE truncating
+  writeFileSync(CALLS, "");
+  const h = makePi();
+  const c = nudgeCtx("omp-nudge-4");
+  writeFileSync(NUDGE, "distill this session\n");
+  try {
+    const broken = { session_file: "", last_assistant_message: errored("502 Provider returned error") };
+    expect(await h.get("session_stop")(broken, c)).toBeUndefined();
+    expect(await turnEnds()).toBe(1);
+    const next = await h.get("session_stop")({ session_file: "" }, c);
+    expect(next.continue).toBe(true);
+    expect(await turnEnds()).toBe(1);
+  } finally {
+    writeFileSync(NUDGE, "");
+  }
+});
+
 test("assistantText edge cases", () => {
   expect(M.assistantText("  hi ")).toBe("hi");
   expect(M.assistantText({ content: "  hi " })).toBe("hi");

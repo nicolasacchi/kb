@@ -27,6 +27,12 @@ describe("unsavedNote", () => {
     expect(older.label.length).toBeGreaterThan(today.label.length);
   });
 
+  it("says it as well when only kb noticed", () => {
+    const found = unsavedNote({ state: "missing", since: NOW_SECS, copy: false }, NOW)!;
+    expect(found.label).toMatch(/^Not saved since .+/);
+    expect(found.text).toContain("kb gets nothing of this session any more");
+  });
+
   it("leaves the time out when it is not known", () => {
     expect(unsavedNote({ state: "behind", copy: true }, NOW)!.label).toBe("Not saved");
   });

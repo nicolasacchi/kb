@@ -48,6 +48,7 @@ use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::{Instant, MissedTickBehavior};
 
 use super::gate::{gate, gate_read};
+use super::go_on;
 use super::prompts::{
     bad_request, no_store, parse_body, parse_if_match, problem, stale_problem, with_etag, IfMatch,
     ERR_PRECONDITION_REQUIRED,
@@ -219,7 +220,8 @@ struct Message<'a> {
     /// Absent in a test, after a restart and when a timer started none.
     #[serde(skip_serializing_if = "Option::is_none")]
     term: Option<&'a str>,
-    /// After a restart: how many terminals can be reopened.
+    /// After a restart: how many terminals can be reopened. Of a pull request:
+    /// its number.
     #[serde(skip_serializing_if = "Option::is_none")]
     count: Option<usize>,
     name: String,
@@ -234,11 +236,22 @@ struct Message<'a> {
 pub(crate) enum Kind {
     Asks,
     Finished,
+    /// Its turn ended because a limit is reached, and nobody goes on by himself.
+    Limit,
+    /// Its turn ended with an error, likewise.
+    Failed,
+    /// Its agent merged a pull request it was told to.
+    Merged,
     Restarted,
     /// A saved launch with a timer did not start.
     Notstarted,
     /// It started, and its first message did not go.
     Unsent,
+    /// Nothing of the session in this terminal comes in any more
+    /// ([`super::unsaved`]).
+    Unsaved,
+    /// The machine runs out of memory, and this terminal would be stopped.
+    Memory,
     Test,
     /// The one message at the end of the quiet hours ([`Digest`]).
     Quiet,
@@ -259,9 +272,14 @@ impl Kind {
         match self {
             Kind::Asks => "asks",
             Kind::Finished => "finished",
+            Kind::Limit => "limit",
+            Kind::Failed => "failed",
+            Kind::Merged => "merged",
             Kind::Restarted => "restarted",
             Kind::Notstarted => "notstarted",
             Kind::Unsent => "unsent",
+            Kind::Unsaved => "unsaved",
+            Kind::Memory => "memory",
             Kind::Test => "test",
             Kind::Quiet => "quiet",
             Kind::Unknown => "unknown",
@@ -279,7 +297,7 @@ pub(crate) struct Note {
     /// `None`: the name the operator knows the terminal by.
     pub name: Option<String>,
     pub project: String,
-    /// After a restart: how many terminals can be reopened.
+    /// See [`Message::count`].
     pub count: Option<usize>,
     /// When it happened: a later look at the session makes it no news.
     pub at_unix: i64,
@@ -442,9 +460,14 @@ fn still_true(state: &KbHandles, news: &News) -> Option<String> {
     let holds = match news.kind {
         Kind::Asks => gate.blocked,
         Kind::Finished => !gate.blocked && gate.state == Some(LiveState::Waiting),
-        Kind::Restarted
+        Kind::Limit
+        | Kind::Failed
+        | Kind::Merged
+        | Kind::Restarted
         | Kind::Notstarted
         | Kind::Unsent
+        | Kind::Unsaved
+        | Kind::Memory
         | Kind::Test
         | Kind::Quiet
         | Kind::Unknown => false,
@@ -456,8 +479,14 @@ async fn tell(state: &Arc<KbHandles>, news: News) {
     let Some(term) = still_true(state, &news) else {
         return;
     };
+    let kind = match (news.kind, state.terminals.go_on.ended(&term)) {
+        // It is told when kb gives up.
+        (Kind::Finished, go_on::Ended::GoesOn) => return,
+        (Kind::Finished, go_on::Ended::Failed(why)) => go_on::kind_of(why),
+        (kind, _) => kind,
+    };
     let note = Note {
-        kind: news.kind,
+        kind,
         term: Some(term),
         session: Some(news.session),
         name: None,
@@ -646,6 +675,39 @@ async fn tell_restarted(state: &Arc<KbHandles>) {
         project: String::new(),
         count: Some(count),
         at_unix: now_unix(),
+    };
+    say(state, note).await;
+}
+
+/// Something about a terminal that is no event of its session.
+pub(super) async fn say_of_terminal(state: &Arc<KbHandles>, kind: Kind, term: &str, now: i64) {
+    say_with(state, kind, term, None, now).await;
+}
+
+/// [`say_of_terminal`], about the pull request `number`.
+pub(super) async fn say_number(
+    state: &Arc<KbHandles>,
+    kind: Kind,
+    term: &str,
+    number: u64,
+    now: i64,
+) {
+    say_with(state, kind, term, usize::try_from(number).ok(), now).await;
+}
+
+async fn say_with(state: &Arc<KbHandles>, kind: Kind, term: &str, count: Option<usize>, now: i64) {
+    let row = state.live_registry.session_for_term(term, now);
+    let row = row.map(|(row, _, _)| row);
+    let project =
+        crate::routes::sessions::derive_project(row.as_ref().and_then(|r| r.cwd.as_deref()));
+    let note = Note {
+        kind,
+        term: Some(term.to_string()),
+        project: project.unwrap_or_default(),
+        session: row.map(|r| r.session_id),
+        name: None,
+        count,
+        at_unix: now,
     };
     say(state, note).await;
 }

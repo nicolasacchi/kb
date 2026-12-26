@@ -1371,6 +1371,16 @@ moves it up the order and puts a pin beside its name.
   repos it is configured for. Without kb-code only the newest one is there, as a link.
   One that a subagent opened, or that was opened on the GitHub site, is not known. The
   cards of [To review](#to-review) have the same line.
+- **Merge when green.** An open one that is no draft and has no failed check has a button,
+  **Merge when green**, or **Merge** when all its checks have passed. It shows the message
+  first and then sends it to the agent of that terminal, by the rules of a message to
+  several: not while the agent asks something. The agent waits for the checks and merges;
+  kb itself has no access to GitHub and merges nothing. If a check fails, the agent says
+  why and does not merge. Beside the pull request stands "told to merge it" for a day, on
+  every device. When the agent has seen on GitHub that it is merged, every device with
+  [push messages](#push-messages) gets one message with its number, after the turn was
+  captured. An agent that merges but does not look afterwards, as the message tells it to,
+  is not reported.
 - **On a phone** the hub is one column. The header holds the title, **To review** and three icon
   buttons, **Search in all terminals** (it opens the field), **Upload a file** and **More** (a sheet headed "N of M terminals", warn at the cap,
   holding Send to several, the way back to the answers compared last and End all live). The filter strip is one scrolling line: the needs-you pill is the
@@ -1495,6 +1505,21 @@ its pin and when it ended.
   that ended by itself or was killed stays in the note until its end is recorded: its
   holder took its tool, its folder and its name with it, and the row, its Resume and
   its Restart have them from there.
+
+### A session that is not saved
+
+An agent can stop writing its session to its file and go on. Nothing shows it, and what
+is said from then on is gone when it ends. The row of its terminal then says **Not saved
+since ...**, and so do the terminal's title bar and the session's page.
+
+- **Who notices.** The hooks, in omp and Claude Code, and kb itself: turns of the
+  session end, and no capture brings them. kb says it five minutes after the second such
+  turn, or half an hour after a single one, so it also finds an agent that was started
+  before the hooks could tell.
+- **What to do.** While the agent runs it still has everything. Have it write what must
+  stay to a file, then end it and go on from there. Where kb kept a copy the note says
+  so, and `kb sessions recover <id> --saved-copy` gives it back.
+- After a restart of the daemon a session is judged again after its next turns.
 
 ### One page per terminal
 
@@ -2079,7 +2104,7 @@ bracketed paste off a line break could press Enter, so the text is flattened) an
 then marks it done; it is disabled while the bound session is blocked, and beside
 a terminal that is dead or stale, with Resend's own sentence. Nothing is
 ever sent on its own but what you marked **Send when done**
-([below](#send-when-done)).
+([below](#send-when-done)), and the one sentence of [Go on by itself](#go-on-by-itself).
 Emptying a project's queue removes its ledger file, so the revision restarts at
 0: clients treat any revision change as a reload, and a stale write is answered
 412 with the current `rev`.
@@ -2093,7 +2118,7 @@ locked. The choice is there in the message field of a conversation, of the phone
 of the To review page, and on the entries of the prompt queue. When the agent is free
 it is not offered: Send does the same.
 
-- **Only that.** kb sends by itself nothing but a message you wrote and marked: once,
+- **Only that.** Of the queue kb sends by itself nothing but a message you marked: once,
   at the end of a turn, into the terminal and the session you marked it for.
 - **Where it shows.** Over the terminal, or above the message field: its first words,
   what it waits for, **Send now** and **Cancel**. It is an entry of the project's
@@ -2104,6 +2129,8 @@ it is not offered: Send does the same.
   waits for the turn in which it hears from them. A background shell does not count. In
   omp a session that was started before this version may still count a helper that is
   done: Send now goes all the same.
+- **After a turn that failed** (a limit, an error) it waits for one that ends well: see
+  [Go on by itself](#go-on-by-itself).
 - **It waits on** while the agent asks something, for 20 s after somebody typed in the
   terminal, and while no session is linked or the terminal does not answer. The reason
   is shown.
@@ -2138,6 +2165,39 @@ it is not offered: Send does the same.
   (the list is `PLAIN_COMMANDS`, as for *Send to several*), and one over 8192 bytes.
 - An older daemon refuses a queue file that holds such a message and leaves it alone;
   it can read it again once no entry is marked.
+
+### Go on by itself
+
+A turn can end because a limit of the plan is reached or because the agent's service
+fails. The agent then waits until somebody tells it to go on. The row of its terminal
+says so: **Limit reached until 18:00**, or **Stopped on an error**. Over the terminal, or
+above the message field, the same is said with one button.
+
+**Go on by itself**, there or in the row's menu, is a switch of one terminal, off until
+you turn it on. kb then writes "Continue where you stopped." for you:
+
+- **After a limit** one minute after its end. When the agent was not told the end, after
+  half an hour, then one, two, three and four hours.
+- **After an error of the service** after 1, 5, 15, 30 and 60 minutes, or when the service
+  said it would be back.
+- Then it gives up, and every device with [push messages](#push-messages) hears of it.
+  A turn that ends well, or in which the agent worked for two minutes, starts the count
+  anew. **Try again** does so as well.
+- **Not after other errors** (no credit, a wrong key, a request the service refuses):
+  those do not pass by themselves.
+- **It never types into something.** While the agent asks, somebody typed, or another
+  text stands in the input line, it waits and looks again every half minute.
+- Whoever tells the agent something first ends the wait. So does another session in the
+  terminal, or its end.
+- The switch and what each terminal waits for survive a restart of kb
+  (`term-go-on.json` in the state dir, not in a backup). The automatic pause leaves such
+  a terminal alone.
+- Messages marked [Send when done](#send-when-done) wait while the last turn failed,
+  with the switch on or off, and go after one that ends well.
+
+Only omp and Claude Code say that a turn failed, with the hooks of this version; for a
+session started before them nothing is shown. When omp ends without a last word (a broken
+answer in the middle of a tool call) kb does not see it either.
 
 ### Unsent text
 
@@ -3027,6 +3087,17 @@ me**, off by default and set on each device.
   out there when you have read it on the Terminals page meanwhile.
 - **After a restart of the machine** one message says how many terminals can be
   reopened (see [After a restart of the machine](#after-a-restart-of-the-machine)).
+- **When a session is not saved any more** one message says so, with the terminal's
+  name (see [A session that is not saved](#a-session-that-is-not-saved)).
+- **When a turn failed** the message says that the terminal stopped on a limit or an
+  error, also without **Also when an agent finished its turn**. While
+  [Go on by itself](#go-on-by-itself) deals with it, it comes only when kb gives up.
+- **When a pull request is merged** that you asked an agent to merge with **Merge when
+  green**. In the quiet hours this is not kept.
+- **When memory runs out** and kb frees none by itself, one message names the terminal
+  the machine would stop next (see
+  [terminal-pause.md](terminal-pause.md#when-memory-runs-out)). In the quiet hours it
+  is not kept: by the morning it is no news.
 - **Where it is kept.** `term-push.json` in the state dir, with the daemon's signing
   key: a secret, not in a backup. After a restore every device turns it on again.
 

@@ -11,7 +11,7 @@ export type UnsavedNote = {
 };
 
 /** "14:05" today, else "Dec 23, 14:05", in the reader's own time. */
-function clockText(unixSecs: number, nowMs: number): string {
+export function clockText(unixSecs: number, nowMs: number): string {
   const d = new Date(unixSecs * 1000);
   const time = { hour: "2-digit", minute: "2-digit" } as const;
   return d.toDateString() === new Date(nowMs).toDateString()
@@ -19,10 +19,16 @@ function clockText(unixSecs: number, nowMs: number): string {
     : d.toLocaleString(undefined, { month: "short", day: "numeric", ...time });
 }
 
-/** Null while the session is saved, or nothing is known. */
+/** Null while the session is saved, or nothing is known. `missing` is what the daemon found by itself: the agent may be
+ *  too old to say more. */
 export function unsavedNote(save: SaveNote | null | undefined, nowMs: number = Date.now()): UnsavedNote | null {
-  if (!save || save.state !== "behind") return null;
+  if (!save || (save.state !== "behind" && save.state !== "missing")) return null;
   const since = typeof save.since === "number" && Number.isFinite(save.since) ? ` since ${clockText(save.since, nowMs)}` : "";
+  if (save.state === "missing")
+    return {
+      label: `Not saved${since}`,
+      text: `kb gets nothing of this session any more${since}. What is said now can be lost when the agent ends.`,
+    };
   const copy = save.copy === true ? "kb keeps a copy." : "kb has no copy, so the rest is lost when the agent ends.";
   return {
     label: `Not saved${since}`,

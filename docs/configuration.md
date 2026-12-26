@@ -549,16 +549,16 @@ nearest bound.
 
 | Key | Default | Range | Meaning |
 |---|---|---|---|
-| `mode` | `"off"` | `off` \| `dry_run` \| `on` | `off` decides nothing and announces nothing; `dry_run` records and announces what it WOULD pause and never stops a terminal; `on` pauses. Anything else reads as `off`. |
+| `mode` | `"off"` | `off` \| `dry_run` \| `on` | `off` pauses nothing and only says when memory runs out; `dry_run` records and announces what it WOULD pause and never stops a terminal; `on` pauses. Anything else reads as `off`. |
 | `idle_secs` | 1800 | 300-86400 | A terminal must have been quiet this long to be eligible. |
 | `idle_floor_secs` | 600 | 300-`idle_secs` | The floor the idle requirement escalates down to after `escalate_secs` of unrelieved pressure. |
 | `escalate_secs` | 300 | 30-3600 | How long pressure must stay tight before the idle requirement drops to the floor. |
 | `arm_psi` | 30 | 10-75 | Memory-stall level (PSI `full avg10`, percent) that arms the policy. |
 | `arm_hold_secs` | 15 | 5-300 | How long an arm condition must hold. |
 | `arm_swap_pct` | 70 | 40-75 | Swap-used percent that arms the policy together with low available memory. |
-| `arm_avail_mib` | 6144 | 512-65536 | Available memory below which high swap arms. |
+| `arm_avail_mib` | a quarter of the memory, 6144 at least | 512-65536 | Available memory below which high swap arms. The host's killer acts when most of the memory AND most of the swap are used; on a big machine that is many GiB before the memory is gone. |
 | `release_psi` | 10 | 1-`arm_psi` | PSI below which the policy calms. |
-| `release_swap_pct` | 60 | 20-`arm_swap_pct` | Swap-used percent below which the policy calms. |
+| `release_swap_pct` | 60 | 20-`arm_swap_pct` | Swap-used percent below which the policy calms. More is calm too while more memory than `arm_avail_mib` is available. |
 | `release_hold_secs` | 60 | 10-1800 | How long calm must hold before the state returns to calm. |
 | `settle_secs` | 45 | 10-3600 | The gap after one act before the next (so the effect of a pause is seen first). |
 | `max_per_hour` | 6 | 1-60 | The policy's acts per hour (dry-run acts count). |
@@ -1306,7 +1306,7 @@ unusual.
   daemon-wide state (`slates/`, `term-prompts/`, `term-commands.json`,
   `term-launches.json`, `term-looked.json`, `ebooks.json`, `dispatch/`, `guest/` (the guest acts ledger and drops),
   `saved-queries.json`, `memory-policy.json`, `tombstone-era.json`; not `term-push.json`, a secret:
-  after a restore each device turns its messages on again, nor `term-open.json`, which says what runs on this machine) is packed into **one** kb's tarball — the first
+  after a restore each device turns its messages on again, nor `term-open.json`, `term-go-on.json` and `term-merges.json`, which say what runs on this machine) is packed into **one** kb's tarball — the first
   kb in name order — and only that kb's skip check watches it, so a slate
   append no longer forces a full export of every kb.
 * **Writes atomically.** The tarball is built as `<name>.<pid>.partial`

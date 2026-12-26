@@ -1183,7 +1183,7 @@ fn behind_note(row: &crate::live_registry::LiveRow) -> Option<SaveNote> {
     row.status
         .as_ref()
         .and_then(|s| s.save)
-        .filter(|n| n.state == SaveState::Behind)
+        .filter(|n| n.state != SaveState::Saved)
 }
 
 /// DISPREBIND — the least time between two failed rebind attempts for the

@@ -119,6 +119,8 @@ export const pauseCopy = {
   stripTightShowOnly: "Memory is tight · Show only mode, nothing is paused",
   stripTightOff: "Memory is tight",
   stripBrake: "Memory is still tight after several pauses. Pausing is on hold for a while.",
+  atRisk: (name: string, bytes: string): string => `The machine may stop ${name}${bytes === "" ? "" : `, which holds ${bytes}`}. Pause it, and you can resume it later.`,
+  nearLimit: (name: string, used: string, limit: string): string => `${name} uses ${used} of the ${limit} it may use, and gets slower.`,
   nextToPause: "Next to pause if memory gets tight",
   nextToPauseEmpty: "Nothing is queued to pause.",
   queueIdle: (idle: string): string => `idle ${idle}`,

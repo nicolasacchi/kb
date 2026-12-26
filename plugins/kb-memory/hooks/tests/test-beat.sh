@@ -1051,6 +1051,85 @@ if [ "$(jget "$g" 'has("detail")')" = "false" ]; then ok "omp_KB_BEAT_BACKGROUND
 g="$(beat_dryrun claude turn_end '{"session_id":"s-bgk-c","cwd":"/tmp/proj-bg","background_known":true}')"
 if [ "$(jget "$g" 'has("detail")')" = "false" ]; then ok "background_known_is_omp_only"; else bad "background_known_is_omp_only (got: $g)"; fi
 
+# --- a turn that ended in an error: detail.failed -------------------------------
+# Times are relative to the clock kb-beat.sh reads, with margins of minutes.
+fl_now="$(date +%s)"
+fl_omp() { # <extra keys, each with a leading comma> [env...]
+  local extra="$1"
+  shift
+  beat_dryrun omp turn_end "{\"session_id\":\"s-fl-1\",\"cwd\":\"/tmp/proj-fl\",\"last_assistant_message\":\"Half an answer.\",\"background_known\":true$extra}" "$@"
+}
+fl_rest() { printf '%s' "$1" | jq -c 'del(.at, .pid, .host, .term)'; }
+fl_plain='{"v":1,"session_id":"s-fl-1","harness":"omp","event":"turn_end","cwd":"/tmp/proj-fl","lease_secs":900,"last_line":"Half an answer.","detail":{"background_known":true}}'
+o="$(fl_omp '')"
+[ "$(fl_rest "$o")" = "$fl_plain" ] && ok "failed: a normal end is byte for byte the beat it was" || bad "normal end changed (got: $o)"
+same=1
+for v in null '"limit"' '[{"why":"limit"}]' '{}' '{"why":"LIMIT"}' '{"why":["limit"]}' "{\"until\":$((fl_now + 3600))}"; do
+  o="$(fl_omp ",\"kb_failed\":$v")"
+  [ "$(fl_rest "$o")" = "$fl_plain" ] || { same=0; echo "  differs for: $v -> $o"; }
+done
+[ "$same" -eq 1 ] && ok "failed: a malformed kb_failed is dropped and the beat still goes out" || bad "malformed kb_failed"
+
+o="$(fl_omp ",\"kb_failed\":{\"why\":\"limit\",\"until\":$((fl_now + 3600)),\"text\":\"SENT-ERROR-TEXT\"}")"
+[ "$(jget "$o" '.detail.failed | tostring')" = "{\"why\":\"limit\",\"until\":$((fl_now + 3600))}" ] && ! grep -q SENT-ERROR-TEXT <<<"$o" \
+  && ok "failed: the kind and the time pass, an unknown key does not" || bad "failed passthrough (got: $o)"
+[ "$(jget "$o" '.last_line')" = "Half an answer." ] && ok "failed: omp's partial answer is still the last line" || bad "failed omp last_line (got: $o)"
+o="$(fl_omp ',"kb_failed":{"why":"server"}' KB_BEAT_CONTENT=0)"
+[ "$(jget "$o" '.detail.failed | tostring')" = '{"why":"server"}' ] && ok "failed: KB_BEAT_CONTENT=0 keeps it, it holds no text" || bad "failed content off (got: $o)"
+same=1
+for v in "$((fl_now - 60))" "$((fl_now + 9 * 86400))" "\"$((fl_now + 3600))\"" "$((fl_now + 3600)).5" -5 null true; do
+  o="$(fl_omp ",\"kb_failed\":{\"why\":\"limit\",\"until\":$v}")"
+  [ "$(jget "$o" '.detail.failed | tostring')" = '{"why":"limit"}' ] || { same=0; echo "  until=$v -> $o"; }
+done
+[ "$same" -eq 1 ] && ok "failed: a time in the past, too far away or not a whole number is dropped, the kind stays" || bad "failed until range"
+o="$(fl_omp ",\"kb_failed\":{\"why\":\"other\",\"until\":$((fl_now + 3600))}")"
+[ "$(jget "$o" '.detail.failed | tostring')" = '{"why":"other"}' ] && ok "failed: other carries no time" || bad "failed other (got: $o)"
+leak=0
+for pair in "omp tool" "omp prompt" "omp end" "codex turn_end"; do
+  o="$(beat_dryrun ${pair% *} "${pair#* }" '{"session_id":"s-fl-1","cwd":"/tmp/proj-fl","kb_failed":{"why":"limit"}}')"
+  [ -n "$o" ] && [ "$(jget "$o" '.detail.failed // "none"')" = "none" ] || { leak=1; echo "  $pair -> $o"; }
+done
+[ "$leak" -eq 0 ] && ok "failed: read on a claude or omp turn end only" || bad "failed on another event or harness"
+
+# Claude: StopFailure, through the command hooks.json registers for it.
+if jq -e '.hooks.StopFailure | length == 1 and (.[0] | has("matcher") | not)
+          and (.[0].hooks | map([.command, .timeout]) == [
+            ["\"${CLAUDE_PLUGIN_ROOT}/hooks/kb-capture.sh\"", 30],
+            ["\"${CLAUDE_PLUGIN_ROOT}/hooks/kb-beat.sh\" claude turn_end", 5]])' "$HOOKS_JSON" >/dev/null 2>&1; then
+  ok "hooks.json: StopFailure captures and beats, without the distill nudge"
+else
+  bad "hooks.json StopFailure group shape"
+fi
+fl_cmd="$(jq -r '.hooks.StopFailure[0].hooks[].command | select(contains("kb-beat.sh"))' "$HOOKS_JSON")"
+fl_claude() { # <error> <error_details> [agent_id]
+  jq -nc --arg e "$1" --arg d "$2" --arg a "${3:-}" \
+    '{session_id:"s-fl-2",cwd:"/tmp/proj-fl",hook_event_name:"StopFailure",error:$e,error_details:$d,
+      last_assistant_message:"API Error: SENT-ERROR-TEXT"} + (if $a != "" then {agent_id:$a} else {} end)' \
+    | env KB_BEAT_DRYRUN=1 CLAUDE_PLUGIN_ROOT="$HOOKS_DIR/.." bash -c "$fl_cmd" 2>/dev/null
+}
+same=1
+for pair in rate_limit=limit server_error=server authentication_failed=other billing_error=other \
+  invalid_request=other max_output_tokens=other unknown=other never_seen=other; do
+  o="$(fl_claude "${pair%=*}" "SENT-ERROR-TEXT resets 5pm")"
+  [ "$(jget "$o" '[.event, (.detail.failed | tostring)] | join(" ")')" = "turn_end {\"why\":\"${pair#*=}\"}" ] \
+    && [ "$(jget "$o" 'has("last_line")')" = "false" ] && ! grep -q SENT-ERROR-TEXT <<<"$o" \
+    || { same=0; echo "  $pair -> $o"; }
+done
+[ "$same" -eq 1 ] && ok "failed: every StopFailure is a turn_end with its kind, and the error text stays here" || bad "StopFailure kinds"
+o="$(fl_claude rate_limit "Usage limit reached|$((fl_now + 7200))")"
+[ "$(jget "$o" '.detail.failed.until')" = "$((fl_now + 7200))" ] && ok "failed: StopFailure reads an epoch after a |" || bad "StopFailure epoch (got: $o)"
+same=1
+for d in "429 retry-after-ms=3600000" '429 {"retry-after": "3600"}' "429 Retry-After: 3600"; do
+  o="$(fl_claude rate_limit "$d")"
+  u="$(jget "$o" '.detail.failed.until // 0')"
+  [ "$u" -ge $((fl_now + 3600)) ] && [ "$u" -le $((fl_now + 3900)) ] || { same=0; echo "  $d -> $o"; }
+done
+[ "$same" -eq 1 ] && ok "failed: StopFailure reads a retry-after in ms and in seconds" || bad "StopFailure retry-after"
+o="$(fl_claude rate_limit "429 retry-after: 2099-01-01T00:00:00Z")"
+[ "$(jget "$o" '.detail.failed | tostring')" = '{"why":"limit"}' ] && ok "failed: a date is not read as seconds" || bad "StopFailure date (got: $o)"
+o="$(fl_claude rate_limit "429" agent-1)"
+[ -z "$o" ] && ok "failed: a subagent's StopFailure does not end the session's turn" || bad "StopFailure subagent (got: $o)"
+
 # --- 55. KB_TERM_ID_echoes_as_term ------------------------------------------
 p='{"session_id":"s-term-1","cwd":"/tmp/proj-a","source":"startup"}'
 g_with="$(beat_dryrun claude start "$p" KB_TERM_ID=abc123)"
@@ -1945,6 +2024,16 @@ done
 : >"$EXEC_LOG"
 ex_call
 [ "$(exec_names)" = "bash bash bash jq jq" ] && ok "a quiet tool call starts five programs over all its hooks" || bad "quiet tool call: $(exec_names)"
+
+ex_jq() { # <payload>: how many jq one omp turn end starts
+  : >"$EXEC_LOG"
+  printf '%s' "$1" | env KB_BEAT_DRYRUN=1 PATH="$EXB" "$BEAT" omp turn_end >/dev/null 2>&1
+  grep -c '^jq$' "$EXEC_LOG"
+}
+ex_plain="$(ex_jq '{"session_id":"s-exec-2","cwd":"/w","last_assistant_message":"x"}')"
+ex_failed="$(ex_jq '{"session_id":"s-exec-2","cwd":"/w","last_assistant_message":"x","kb_failed":{"why":"limit"}}')"
+[ "$ex_plain" = 5 ] && [ "$ex_failed" = 6 ] && ok "a failed turn end starts one jq more than a normal one, which starts as many as before" \
+  || bad "turn end jq count (normal $ex_plain, failed $ex_failed)"
 
 # --- a beat never holds the tool call ------------------------------------------------------
 # The stand-in beat blocks until the test lets it go, so a hook that waited for it

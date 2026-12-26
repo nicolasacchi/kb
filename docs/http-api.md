@@ -2274,6 +2274,17 @@ POST /api/sessions/beat                     LSC-2/3 (live-sessions cockpit
                                             clears it, it never changes the derived
                                             state, and it is not in the
                                             `session.state` payload.
+                                            On `turn_end` ONLY, `detail.failed`
+                                            `{why: limit|server|other, until?}`
+                                            says that the turn failed; absent for a
+                                            normal end and for one that was
+                                            interrupted. `until` (epoch seconds) is
+                                            the end of a limit or an outage, when
+                                            the harness was told it; one that is over or more
+                                            than 8 days away is dropped, and an
+                                            unknown `why` reads as `other`. Kept
+                                            for the terminal of the session only
+                                            (`go_on` of its row).
                                             GLANCE1 — on `blocked` ONLY,
                                             `detail.request` `{kind:
                                             permission|question|plan, tool?,
@@ -2558,6 +2569,15 @@ GET    /api/terms                           Relay the runner's session
                                             messages marked "send when
                                             done" for it that are not
                                             settled; absent for none.
+                                            `go_on` `{on, stop?: {why:
+                                            limit|server|other,
+                                            at_unix, until_unix?,
+                                            next_unix?, tries}}`:
+                                            whether it goes on by
+                                            itself, and the turn that
+                                            failed last while none
+                                            began since; absent for
+                                            neither.
                                             Each row is the generated
                                             `TermItem` (the runner's
                                             facts, plus `session_id`,
@@ -3604,6 +3624,14 @@ POST   /api/terms/{id}/resume               Start a paused or ended terminal aga
 PUT    /api/terms/{id}/keep                 Pin: the policy never pauses this
                                             terminal. 204. [terminal]
 DELETE /api/terms/{id}/keep                 Unpin. 204. [terminal]
+PUT    /api/terms/{id}/go-on                Go on by itself: after a turn that failed
+                                            on a limit or an error of the service
+                                            the daemon writes "Continue where you
+                                            stopped." and Enter. Again under a turn
+                                            that failed: the tries start anew. 204;
+                                            500 `go-on-io`. The row's `go_on` says
+                                            how it stands. [terminal]
+DELETE /api/terms/{id}/go-on                Not by itself. 204. [terminal]
 GET    /api/terms/memory                    The pause policy's view: `{mode,
                                             notify, state
                                             (calm|rising|tight), brake,
@@ -5499,6 +5527,8 @@ POST   /api/terms/{id}/pause                pause terminal (BPH-S2) [terminal]
 POST   /api/terms/{id}/resume               resume a paused terminal, same id [terminal]
 PUT    /api/terms/{id}/keep                 pin against the policy [terminal]
 DELETE /api/terms/{id}/keep                 unpin [terminal]
+PUT    /api/terms/{id}/go-on                go on by itself after a failed turn [terminal]
+DELETE /api/terms/{id}/go-on                not by itself [terminal]
 GET    /api/terms/memory                    pause policy view [terminal]
 PATCH  /api/terms/{id}                      write the label and the pin [terminal]
 POST   /api/terms/search                    one text in every terminal, in the body [terminal]
@@ -5585,7 +5615,8 @@ POST   /api/term-prompts/{project}/{item}/send
                                             dispatch), `helpers` (background
                                             agents work on), `unlinked`,
                                             `no-turn-yet`, `unreachable`,
-                                            `earlier`; absent: for the end of the
+                                            `earlier`, `stopped` (the turn
+                                            failed); absent: for the end of the
                                             turn), `sending`, `unsure` (may have
                                             been sent; never sent again),
                                             `written` (in the input line, Enter
@@ -5704,7 +5735,7 @@ POST   /api/term-looked                     {looks?:[{session, at, turn}],
                                             cannot be read or written) [terminal]
 GET    /api/term-pulls                      the pull requests the sessions in the
                                             terminals opened: {sessions:[{session,
-                                            pulls:[{repo, number}]}]}, oldest
+                                            pulls:[{repo, number, asked?}]}]}, oldest
                                             first, the newest 40 of each. `repo` is
                                             `owner/name` on github.com. Read from
                                             the captures (`gh pr create` and the
@@ -5712,7 +5743,16 @@ GET    /api/term-pulls                      the pull requests the sessions in th
                                             session as one; a session without any is
                                             left out. How one stands is not here: kb
                                             asks no forge (kb-code's `/api/pulls`
-                                            does) [terminal]
+                                            does). `asked`: its agent was told to
+                                            merge it, less than a day ago [terminal]
+POST   /api/term-pulls/merge                {session, repo, number}: the page told
+                                            the agent of `session` to merge this one.
+                                            Merges nothing and types nothing: when a
+                                            capture of the session shows that
+                                            GitHub says it is merged (`gh pr view
+                                            --json state,url`), the operator's devices
+                                            get one push message. Forgotten after a
+                                            day. 204; 400; 500 `merges-io` [terminal]
 GET    /api/term-push                       {public_key, devices:[{id, name,
                                             finished, always, created_unix}],
                                             quiet:{rev, on, from, to,

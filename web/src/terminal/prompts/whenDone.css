@@ -17,6 +17,13 @@
   flex: none;
   margin-top: var(--pad-1);
 }
+.kb-whendone__col {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: var(--pad-2);
+  min-width: 0;
+}
 .kb-whendone__list {
   display: flex;
   flex: 1 1 auto;
@@ -51,6 +58,9 @@
   margin: 0;
   color: var(--ink-mute);
   font-size: var(--fs-sm);
+}
+.kb-whendone__note--stop {
+  color: var(--ink);
 }
 .kb-whendone__btn {
   flex: none;

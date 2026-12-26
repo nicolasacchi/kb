@@ -35,6 +35,7 @@ use crate::terminal::pause::{
     self, knows_a_terminal, ledger, now_unix, sample_memory, view, MemoryReply, PlannedPause,
     RunnerEnded, RunnerFail, Trigger,
 };
+use crate::terminal::push::Kind as PushKind;
 use crate::terminal::wire::RunnerRequest;
 
 /// The tick period.
@@ -43,6 +44,8 @@ pub(crate) const TICK: Duration = Duration::from_secs(5);
 const ENDED_EVERY: i64 = 15;
 /// After an old runner refused `ended`, do not ask again for this long.
 const OLD_RUNNER_BACKOFF: i64 = 300;
+/// How often memory is looked at while nothing is paused for it.
+const WATCH_EVERY: i64 = 15;
 /// The retention sweep's period.
 const SWEEP_EVERY: i64 = 60;
 /// A dispatch act older than this is never "in flight".
@@ -84,16 +87,9 @@ pub(crate) async fn tick(state: &Arc<KbHandles>) {
         return;
     }
     crate::terminal::open_terms::tick(state, now).await;
+    crate::terminal::unsaved::tick(state, now).await;
     if p.mode == PauseMode::Off {
-        // The kill switch: nothing is decided, nothing is planned, and the
-        // monitor forgets so a later `on` starts from calm.
-        state
-            .terminals
-            .pause
-            .monitor
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .reset();
+        // The kill switch: nothing is decided and nothing is planned.
         let stale: Vec<String> = state
             .terminals
             .pause
@@ -106,12 +102,21 @@ pub(crate) async fn tick(state: &Arc<KbHandles>) {
         for id in stale {
             cancel_planned(state, &id, "mode off").await;
         }
-        // `off` decides and announces nothing. It asks the runner for its exit
-        // records to keep a terminal the ledger already knows (a manual pause)
-        // in step, and when one ended nobody has recorded: without its end on
-        // record it could not come back.
+        // `off` pauses nothing. It asks the runner for its exit records to keep a
+        // terminal the ledger already knows (a manual pause) in step, and when one
+        // ended nobody has recorded: without its end on record it could not come
+        // back.
         if knows_a_terminal(state) || crate::terminal::open_terms::has_unsettled(state) {
             ended_tick(state, now, &p).await;
+        }
+        let watch_at = &state.terminals.pause.watch_at;
+        let due = watch_at.load(Ordering::Relaxed);
+        if now >= due {
+            watch_at.store(now + WATCH_EVERY, Ordering::Relaxed);
+            // Without a terminal there is none to lose, and nothing to ask.
+            if due > 0 && state.terminals.pause.open.any_runs() {
+                memory_tick(state, now, &p).await;
+            }
         }
         return;
     }
@@ -380,6 +385,12 @@ async fn dispatch_in_flight(state: &Arc<KbHandles>, now: i64) -> HashSet<String>
     busy
 }
 
+/// Something goes into terminal `id` by itself later: a message marked "send
+/// when done", or the word to go on after a turn that failed.
+fn goes_later(state: &KbHandles, id: &str) -> bool {
+    state.terminals.when_done.waits_for(id) || state.terminals.go_on.waits_for(id)
+}
+
 /// The facts the policy reads for every live terminal the runner reported.
 async fn build_facts(
     state: &Arc<KbHandles>,
@@ -421,12 +432,17 @@ async fn build_facts(
                 *s,
                 (now - r.last_activity_unix).max(0),
                 r.blocked || r.request.is_some(),
-                policy::background_for(
-                    &harness,
-                    t.pause_auto,
-                    r.background_known,
-                    r.background.map(|b| b.total()),
-                ),
+                // The hook of a turn that failed cannot count what still runs.
+                if r.background.is_none() && state.terminals.go_on.has_failed(&t.id) {
+                    policy::Background::Unreported
+                } else {
+                    policy::background_for(
+                        &harness,
+                        t.pause_auto,
+                        r.background_known,
+                        r.background.map(|b| b.total()),
+                    )
+                },
             ),
             None => (
                 false,
@@ -457,9 +473,9 @@ async fn build_facts(
             blocked,
             background,
             dispatch_in_flight: busy_dispatch,
-            // A message that goes by itself when the agent is done is a draft
-            // too, and a pause would end it unsent.
-            draft_queued: draft || state.terminals.when_done.waits_for(&t.id),
+            // What goes by itself later is a draft too, and a pause would end it
+            // unsent.
+            draft_queued: draft || goes_later(state, &t.id),
             viewed: t.viewers.is_some_and(|n| n > 0),
             keep_running: v.is_kept(&t.id),
             paused_or_pausing: planned.contains(&t.id)
@@ -549,6 +565,45 @@ fn trigger_of(sample: &Sample, p: &Params) -> Trigger {
     }
 }
 
+fn observe(state: &KbHandles, now: i64, sample: &Sample, p: &Params) -> policy::Observation {
+    let monitor = &state.terminals.pause.monitor;
+    let mut m = monitor.lock().unwrap_or_else(|e| e.into_inner());
+    m.observe(now, sample, p)
+}
+
+/// With `off`: whether memory runs out is still looked at and said, or the first
+/// thing anybody hears of it is the terminal the host stopped.
+async fn memory_tick(state: &Arc<KbHandles>, now: i64, p: &Params) {
+    let Ok(mem) = sample_memory(state, now).await else {
+        return;
+    };
+    let sample = mem.sample();
+    let obs = observe(state, now, &sample, p);
+    announce(state, obs.state, p.mode.as_str(), false, false);
+    warn_of_kill(state, now, &mem, p).await;
+}
+
+/// Tell the operator once in a tight spell which terminal the host would stop.
+/// Only where kb frees no memory by itself: he has to choose one then.
+async fn warn_of_kill(state: &Arc<KbHandles>, now: i64, mem: &MemoryReply, p: &Params) {
+    let tight_since = {
+        let monitor = &state.terminals.pause.monitor;
+        let m = monitor.lock().unwrap_or_else(|e| e.into_inner());
+        m.tight_since()
+    };
+    let Some(since) = tight_since else {
+        return;
+    };
+    if state.terminals.pause.warned.swap(since, Ordering::Relaxed) == since {
+        return;
+    }
+    let notify = state.config.read().await.terminal.pause().notify();
+    let Some(risk) = mem.at_risk(mem.sample().swap_armed(p)).filter(|_| notify) else {
+        return;
+    };
+    crate::terminal::push::say_of_terminal(state, PushKind::Memory, &risk.id, now).await;
+}
+
 async fn policy_tick(state: &Arc<KbHandles>, now: i64, p: &Params) {
     let mem = match sample_memory(state, now).await {
         Ok(m) => m,
@@ -556,13 +611,7 @@ async fn policy_tick(state: &Arc<KbHandles>, now: i64, p: &Params) {
     };
     let sample = mem.sample();
     let mode: &'static str = p.mode.as_str();
-    let obs = state
-        .terminals
-        .pause
-        .monitor
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .observe(now, &sample, p);
+    let obs = observe(state, now, &sample, p);
     let facts = build_facts(state, &mem, now, p).await;
 
     // Warning windows: cancel on calm, Keep, input, a beat or a vanished
@@ -601,7 +650,7 @@ async fn policy_tick(state: &Arc<KbHandles>, now: i64, p: &Params) {
             .is_some_and(|(r, _, _)| r.last_activity_unix > pl.planned_at)
         {
             Some("activity")
-        } else if state.terminals.when_done.waits_for(&id) {
+        } else if goes_later(state, &id) {
             Some("a message waits")
         } else {
             None
@@ -680,6 +729,9 @@ async fn policy_tick(state: &Arc<KbHandles>, now: i64, p: &Params) {
         .nothing_idle
         .store(nothing_idle, Ordering::Relaxed);
     announce(state, obs.state, mode, obs.brake, nothing_idle);
+    if p.mode != PauseMode::On || nothing_idle || obs.brake {
+        warn_of_kill(state, now, &mem, p).await;
+    }
 
     let Plan::Pause {
         id,

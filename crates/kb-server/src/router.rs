@@ -528,6 +528,10 @@ fn operator_router(state: Arc<KbHandles>) -> Router {
             "/terms/{id}/keep",
             axum::routing::put(routes::terms_pause::keep_on).delete(routes::terms_pause::keep_off),
         )
+        .route(
+            "/terms/{id}/go-on",
+            axum::routing::put(terminal::go_on::turn_on).delete(terminal::go_on::turn_off),
+        )
         .route("/terms/memory", get(routes::terms_pause::memory))
         .route("/terms/{id}/take-size", post(routes::terms::take_size))
         .route("/terms/{id}/read", get(routes::terms::read))
@@ -593,6 +597,7 @@ fn operator_router(state: Arc<KbHandles>) -> Router {
         .route("/term-looked", post(terminal::looked::write))
         // The pull requests the sessions in the terminals opened (same tier).
         .route("/term-pulls", get(terminal::pulls::list))
+        .route("/term-pulls/merge", post(terminal::pulls::merge_asked))
         // The devices that get push messages (same tier, same gate).
         .route("/term-push", get(terminal::push::list))
         .route("/term-push", post(terminal::push::add))

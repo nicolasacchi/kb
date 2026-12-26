@@ -375,8 +375,10 @@ exemption), absent from the public-mirror allowlist. GETs use `gate_read`
 (`/ls`, `/file`, `/kept/{artifact_id}`, `GET /api/terms/commands`,
 `GET /api/term-prompts`, `GET /api/term-prompts/{project}`, `GET /api/term-launches`,
 `GET /api/term-push`); mutations use
-`gate` (`/files`, `/files/keep`, `PUT`/`DELETE /api/terms/commands`, the POST,
-PATCH and DELETE of the prompt queue and of the saved launches, the POSTs and the
+`gate` (`/files`, `/files/keep`, `PUT`/`DELETE /api/terms/commands`,
+`PUT`/`DELETE /api/terms/{id}/go-on`, the POST,
+PATCH and DELETE of the prompt queue and of the saved launches, `POST
+/api/term-pulls/merge`, the POSTs and the
 DELETE of the push devices, the PUT of their quiet hours). The static path
 `/terms/commands` cannot be read as a terminal id: the router prefers a static
 path, and the one bare `/terms/{id}` route is the label and pin PATCH below.
@@ -423,6 +425,16 @@ once, under the rules above: a verified session, nothing while it asks something
 somebody typed. The due time is on disk as taken before anything starts, so no
 restart starts it twice, and a time long past is reported, not made up for
 (`terminal::timers`). No token caller, hook or agent can set a timer.
+
+*Go on by itself (2026-12).* The one text the daemon types that the operator did not
+write is the constant `terminal::go_on::TEXT` ("Continue where you stopped."), into a
+terminal where he turned that on (`PUT /api/terms/{id}/go-on`, `gate`) and only after a
+`turn_end` beat whose `detail.failed` names a limit or a failure of the service. The rules
+above hold: the same terminal and the same verified session, nothing while it asks
+something, nothing into a line that may hold another text (`terminal::say`, shared with
+the timed launches). It is on disk as said before the first byte goes, the tries are
+counted and end, and any beat that begins a turn ends the wait. A hook can say that a turn
+failed; it can neither turn the switch on nor choose the text.
 
 *KBT2 addendum (2026-11-30): later routes, same gate.* `GET /api/terms/files/kept`
 (the kept-files list) and `GET /api/terms/{id}/diff?path=` (a per-file diff of the
@@ -907,6 +919,18 @@ reader search. On the way in, a guest drop whose parsed text carries raw HTML
   it, marked `over`, until the ledger has its end: that row and the list take from it
   the tool, folder and session the runner cannot say any more. An `over` one is never
   reported as lost with the machine.
+  *Addendum (2026-12-26): who goes on by himself.* `<state>/term-go-on.json`
+  (`kb-term-go-on/1`) holds per terminal the switch and the turn that failed last: the
+  session's id, a closed word (`limit|server|other`), times and a count, never a text of
+  the error. Written whole by `terminal::go_on` alone, under its own lock. It is of this
+  machine, so it is regenerable and never packed into a backup. A file it cannot read is
+  written anew: what is lost is a switch.
+  *Addendum (2026-12-26): the merges somebody waits for.* `<state>/term-merges.json`
+  (`kb-term-merges/1`, at most 100: session id, `owner/name`, number, time, each for a day)
+  is the same kind of file, written by `terminal::pulls` alone. "Merge when green" is a
+  message the page sends to an agent as any other. kb gets no access to a forge for it and
+  asks kb-code nothing: that one is merged is read from a capture, where GitHub's own
+  answer to the agent says so (`sessions::checks::merged_pull`).
 - **DISPATCH amendment (2026-12) — the dispatch ledger joins the sidecar family.**
   `<state>/dispatch/ledger.jsonl` (`kb-dispatch/1`, with rotated
   `ledger.<gen>.jsonl` archives beside it) has its own daemon-wide lock; `seq`
@@ -2355,7 +2379,7 @@ live_adapters/{codex,grok,opencode}.rs` — the three sibling adapters +
 - **Push wiring is uneven across harnesses by design, and `--local` and
   daemon mode see different subsets as a result.** LSC-3 wires
   `kb-beat.sh` into Claude Code's full lifecycle (`SessionStart`/
-  `UserPromptSubmit`/`Stop`/`SessionEnd`/`Notification` + a throttled
+  `UserPromptSubmit`/`Stop`/`StopFailure`/`SessionEnd`/`Notification` + a throttled
   `PostToolUse` heartbeat), codex's `UserPromptSubmit`/`Stop` only (no
   verified `SessionEnd`/`Notification`-equivalent hook exists yet); opencode's beat
   wiring is a documented TS snippet for the operator-managed
@@ -2532,6 +2556,10 @@ the file would have given. kb never writes the harness's file or its lease. The
 copy goes when the file catches up; one whose process ended is kept for 30 days,
 because the capture is a translation and only the copy can be opened again (`kb
 sessions recover --saved-copy`).
+*Addendum (2026-12-26):* a session whose hook is too old to say so is found by the
+daemon (`terminal/unsaved.rs`): turns end and no capture brings them. It sets the
+same `save` note with the state `missing`, never over a `behind` of the hook, from
+ids and times alone, in memory only.
 
 *SUBAGVIEW amendment (2026-12-22): a subagent's turns come out of the same
 engine.* `GET /api/sessions/{sid}/view?fields=turns&agent=<agent_id>` serves the
@@ -2684,7 +2712,9 @@ messages marked "send when done" watches the shutdown signal and is joined in
 memory, so after a restart a mark waits for the next end of a turn it hears of. The
 task that starts the timed launches (`terminal::timers`) is watched and joined in the
 same way; what it was starting is `starting` on disk, and the next daemon tells it as
-interrupted and does not start it again.
+interrupted and does not start it again. So is the one of the terminals that go on by
+themselves (`terminal::go_on`); after a start it hears the sessions for two minutes before
+it writes anything.
 
 *GUEST amendment (2026-12): runtime, tickers and ledgers across a restart.* The
 guest runtime (`guest_runtime.rs`) is built once per boot by

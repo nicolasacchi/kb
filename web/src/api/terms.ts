@@ -25,6 +25,7 @@ import { currentDaemonBase } from "./base";
 import { decodeRows, isRecord, num, oneOf, str } from "./decode";
 import type { LiveState } from "./generated/LiveState";
 import type { TermItem } from "./generated/TermItem";
+import { decodeGoOn } from "./goOnDecode";
 import { decodeEnded, decodeMemoryFacts, decodePausing } from "./pauseDecode";
 
 /**
@@ -306,6 +307,9 @@ export function decodeTermRow(raw: unknown): TermRow | null {
   if (isRecord(by) && browser !== null && typeof by.here === "boolean") row.grid_browser = { id: browser, here: by.here };
   // How many messages wait for it, or did not go: absent for none.
   if (nonNegInt(raw.when_done) && raw.when_done > 0) row.when_done = raw.when_done;
+  // Whether it goes on by itself after a turn that failed, and how the last one did.
+  const goOn = decodeGoOn(raw.go_on);
+  if (goOn !== null) row.go_on = goOn;
   return row;
 }
 
