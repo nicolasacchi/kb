@@ -79,6 +79,9 @@ import { heldCount } from "./mergeTurns";
 import { SaveAnswerSheet, type AnswerToSave } from "./save/SaveAnswerSheet";
 import { ConvSaveContext } from "./save/saveContext";
 import { blockTurns } from "./convRows";
+import { DriveError, paste } from "../phone/driveApi";
+import { AnswerPoints } from "../points/AnswerPoints";
+import { lastAnswerOf, pointsOf } from "../points/points";
 import { goToNewText, newSince, newText, reportReader, sinceText, useVisit } from "../looked";
 import { mergeTail, newestHeldId, reuseTail, type MergedTail } from "./mergeTail";
 import { ConvProvisionalContext } from "./tailContext";
@@ -566,6 +569,25 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
     [],
   );
   const endSaving = useCallback((): void => setSaving(null), []);
+  // The points the last answer ends with, while the agent waits for the next message. A guessed session has none: the
+  // sentence would go to another one.
+  const waits = kind === "idle" || kind === "stale" || kind === "capture-refused";
+  const free = live !== undefined && !props.presumed && writing === undefined && !working && waits;
+  const said = useMemo(() => (free ? lastAnswerOf(shownTurns) : null), [free, shownTurns]);
+  const hasPoints = useMemo(() => said !== null && pointsOf(said).length > 0, [said]);
+  const writeNext = useCallback(
+    (text: string): void => {
+      // Under a conversation without its terminal this is the message being written, else the agent's own prompt.
+      void paste({ termId, harness: props.harness, viewer: null, confirm: async () => false }, text).then(
+        () => {
+          onFocusTerm();
+          if (!alone) toast.ok("Written in the prompt. Press Enter there to send it.");
+        },
+        (e: unknown) => toast.err(e instanceof DriveError ? e.detail : "Could not reach the terminal"),
+      );
+    },
+    [termId, props.harness, onFocusTerm, alone],
+  );
   const reads = collapsed === null;
   useEffect(() => (reads ? () => reportReader(termId, null) : undefined), [reads, termId]);
   useEffect(() => {
@@ -910,8 +932,14 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
             onAtEnd={setAtEnd}
             onOwnScroll={stopSeeking}
             foldWork={stored.foldWork}
-            {...(tailOn || writing ? { followKey: String(followRev) } : {})}
-            writing={writing ? <ConvWriting blocks={writing.blocks} cut={writing.cut} states={states} linkCtx={linkCtx} /> : null}
+            {...(tailOn || writing || hasPoints ? { followKey: `${followRev}${hasPoints ? " points" : ""}` } : {})}
+            writing={
+              writing ? (
+                <ConvWriting blocks={writing.blocks} cut={writing.cut} states={states} linkCtx={linkCtx} />
+              ) : hasPoints && said !== null ? (
+                <AnswerPoints key={said} answer={said} onWrite={writeNext} />
+              ) : null
+            }
           />
           </ConvSaveContext.Provider>
           </ConvProvisionalContext.Provider>

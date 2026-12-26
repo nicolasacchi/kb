@@ -10,6 +10,7 @@ import { relativeAge } from "../../lib/time";
 import { ConvPhoneContext } from "../convview/ConvIcon";
 import { ConvMarkdown } from "../convview/ConvMarkdown";
 import { EMPTY_CTX, type LinkCtx } from "../convview/convLinks";
+import { AnswerPoints } from "../points/AnswerPoints";
 import { sessionPageHref } from "../rail/changes/changesModel";
 import { scrollerOf } from "./keepPlace";
 import { useLastAnswer, type LastAnswer } from "./lastAnswer";
@@ -155,6 +156,8 @@ export interface ReviewAnswerProps {
   /** The text is there, or it is known that there is none. `turn`: the newest turn it shows. */
   onRead: (key: string, turn: string | null) => void;
   onFold: (at: Element) => void;
+  /** Put this into the reply. */
+  onWrite: (text: string) => void;
 }
 
 export const ReviewAnswer = memo(function ReviewAnswer(p: ReviewAnswerProps): ReactElement {
@@ -214,6 +217,7 @@ export const ReviewAnswer = memo(function ReviewAnswer(p: ReviewAnswerProps): Re
           </p>
         ) : null}
         {body}
+        {a.state === "ready" && a.text !== null ? <AnswerPoints answer={a.text} onWrite={p.onWrite} /> : null}
         {a.state === "ready" ? <Files sid={sid} files={a.files} partial={a.partial} /> : null}
       </div>
     </ConvPhoneContext.Provider>

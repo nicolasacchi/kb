@@ -121,6 +121,7 @@ const CONTROLS: readonly (readonly string[])[] = [
   [".kb-saveans__btn", ".kb-saveans__btn--go"],
   [".kb-many__btn", ".kb-many__btn--send"],
   [".kb-reviewdoor__n"],
+  [".kb-points__point", ".kb-points__point--on"],
 ];
 
 const STATES: Readonly<Record<string, readonly string[]>> = {

@@ -2435,6 +2435,15 @@ first line, never over its text, and show on hover or keyboard focus (on a touch
 screen the icon always shows, as a 44 px target, without the time; a narrow pane
 leaves the time out).
 
+**The points of an answer.** An answer that ends with lettered points ("A. …",
+"- **B** — …", a table whose first cells are letters), or with numbered ones where it
+asks which, has a button for each under it, in the Conversation view while the agent
+waits and on the cards of [To review](#to-review). Press the ones you want, or none
+for all of them: **Write** puts the sentence that asks for them where your next
+message is written ("Procedi con i punti B e C, in parallelo.", in Italian or English
+as the answer is). It is never sent by itself: add what you like and press Enter.
+Untick **in parallel** for one after the other.
+
 **Save to kb.** Every finished answer has a second icon beside Copy: it makes a
 note out of the answer, without asking the agent for one. It is not on your
 prompts, on a turn that only ran tools, on an answer that is still being written,

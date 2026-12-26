@@ -225,6 +225,7 @@ interface Props {
   /**
    * LIVEWORDS: the message being written (`ConvWriting`), after the last turn. It is no turn: it has no id, no
    * place to remember and nothing to fold, and the finished message takes its place as a turn or a part of one.
+   * While nothing is written it may hold the points of the last answer (`AnswerPoints`), which are no turn either.
    */
   writing?: ReactElement | null;
   /**

@@ -3,7 +3,7 @@
 // guards, its refusals, the order of what is typed and the kept draft are that one's. A reply that did not go stays
 // here with the reason.
 
-import { useCallback, useId, useMemo, useState, type CSSProperties, type ReactElement } from "react";
+import { useCallback, useId, useMemo, useRef, useState, type CSSProperties, type ReactElement } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { Icon } from "@kb/ui/icons";
 import { useConfirm } from "../../components/ConfirmProvider";
@@ -15,7 +15,7 @@ import { agentName } from "../harnessCaps";
 import { RunBadge } from "../hub/RunBadge";
 import { buildHubUrl, FROM_HUB_STATE } from "../hub/termHub";
 import { chooseView } from "../openAs";
-import { Composer } from "../phone/Composer";
+import { Composer, type ComposerHandle } from "../phone/Composer";
 import type { Drive } from "../phone/driveApi";
 import { leaveInPrompt, openedWith } from "../phone/openWith";
 import { useHoldUntilDone } from "../prompts/whenDone";
@@ -44,6 +44,11 @@ export function ReviewCard({ item, look, now, phone, load, onNear, onRead, onFol
   const drive = useMemo<Drive>(() => ({ termId: id, harness, viewer: null, confirm }), [id, harness, confirm]);
   const hold = useHoldUntilDone({ termId: id, harness, cwd: term.cwd, live: row.live, bracketPaste: term.bracket_paste_flag });
   const [caption, setCaption] = useState<string | null>(null);
+  const composer = useRef<ComposerHandle | null>(null);
+  const write = useCallback((text: string): void => {
+    composer.current?.insert(text);
+    composer.current?.focus();
+  }, []);
   const age = relativeAge(finished, now);
   // A card with the keyboard in it stays while its agent goes on: nobody is typed away from.
   const again = row.run !== "idle";
@@ -102,6 +107,7 @@ export function ReviewCard({ item, look, now, phone, load, onNear, onRead, onFol
         onNear={onNear}
         onRead={onRead}
         onFold={onFold}
+        onWrite={write}
       />
       <div className="kb-drive kb-review__reply">
         <WhenDoneBar termId={id} count={term.when_done} place="foot" />
@@ -120,6 +126,7 @@ export function ReviewCard({ item, look, now, phone, load, onNear, onRead, onFol
           openWith={openWith}
           enterSends={!phone}
           hold={hold}
+          handleRef={composer}
           label={`Reply to ${agentName(harness)} in ${title}`}
         />
       </div>

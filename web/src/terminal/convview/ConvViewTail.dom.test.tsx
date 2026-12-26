@@ -250,6 +250,28 @@ describe.each([false, true])("the live tail in the Conversation view (phone=%s)"
     expect(getByTestId("convview-footer").textContent).toMatch(/^As of last capture, .+ ago/);
   });
 
+  it("an answer that ends with points has a button for each once the agent waits, and writes without an Enter", async () => {
+    const posts: { url: string; body: unknown }[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        posts.push({ url, body: JSON.parse(String(init?.body)) as unknown });
+        return Response.json({});
+      }),
+    );
+    const answer = wire(3, "Two ways are open:\n\n- **A.** The first\n- **B.** The second");
+    fake.row = working;
+    fake.tail = { state: "ok", result: result([answer]) };
+    const { getByTestId, queryByTestId, rerender } = render(<ConvView {...props(phone)} />);
+    expect(queryByTestId("answer-points")).toBeNull();
+    fake.row = { ...working, holder: "human", state: "waiting" };
+    rerender(<ConvView {...props(phone)} height={401} />);
+    fireEvent.click(getByTestId("answer-point-B"));
+    fireEvent.click(getByTestId("answer-points-write"));
+    await waitFor(() => expect(posts).toEqual([{ url: "/api/terms/t1/paste", body: { text: "Go on with point B." } }]));
+    vi.unstubAllGlobals();
+  });
+
   it("a gap draws no tail turn and says so without guessing", () => {
     fake.row = working;
     fake.tail = { state: "ok", result: result([wire(9, "after the gap"), wire(10, "also after")], { gap: true, requestedAfter: id(2) }) };

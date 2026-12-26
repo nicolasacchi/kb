@@ -1,0 +1,52 @@
+/* The points of an answer (AnswerPoints.tsx): under it in the Conversation view and on the To review page. */
+.kb-points {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--pad-2);
+  padding: var(--pad-2) 0;
+  font-family: var(--font-sans);
+  font-size: var(--fs-sm);
+}
+.kb-points__point,
+.kb-points__go {
+  min-width: 32px;
+  min-height: 32px;
+  padding: 0 var(--pad-2);
+  border: 1px solid currentColor;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.kb-points__point {
+  font-weight: 600;
+}
+.kb-points__point--on {
+  background: var(--accent-fill);
+  color: var(--accent-fill-fg);
+  border-color: var(--accent-fill);
+}
+.kb-points__how {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--pad-1);
+  min-height: 32px;
+  cursor: pointer;
+}
+@media (pointer: coarse), (max-width: 860px) {
+  .kb-points__point,
+  .kb-points__go,
+  .kb-points__how {
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+  }
+}
+@media (forced-colors: active) {
+  .kb-points__point--on {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+  }
+}
