@@ -454,8 +454,8 @@ impl IndexSink {
 /// per-message: this worker drains ONE file-change event at a time, so a
 /// `Gemfile`+`routes.rb` re-check on every keystroke-triggered save in an
 /// active Rails repo would defeat the whole point of caching it.
-/// `symbol_index` (V77-P2) is the SAME per-boot `SymbolIndex` instance
-/// `AppState` shares — the worker warms it for a repo right after that
+/// `file_index` and `symbol_index` (V77-P2) are the SAME per-boot instances
+/// `AppState` shares — the worker warms them for a repo right after that
 /// repo's boot-walk job finishes, mirroring what `lib.rs`'s old direct
 /// boot task used to do inline (see [`finish_boot_job`]).
 /// `secret_policy` is the configured policy: a path it denies is never
@@ -468,6 +468,7 @@ pub fn spawn(
     occurrences: crate::config::OccurrencesSection,
     is_rails: HashMap<String, bool>,
     comment_keywords: crate::comments::KeywordSet,
+    file_index: Arc<crate::search::FileIndex>,
     symbol_index: Arc<crate::search::SymbolIndex>,
     // V77-P3 (Task 1) — `[indexer] walk_workers` (already `.max(1)`-coerced
     // by `config::IndexerSection::resolved_walk_workers`), bounding the
@@ -492,6 +493,7 @@ pub fn spawn(
         Arc::new(occurrences),
         Arc::new(is_rails),
         Arc::new(comment_keywords),
+        file_index,
         symbol_index,
         activity.clone(),
         walk_workers,
@@ -588,6 +590,7 @@ async fn worker(
     // vocabulary can never differ between the boot walk and a later
     // watcher event.
     comment_keywords: Arc<crate::comments::KeywordSet>,
+    file_index: Arc<crate::search::FileIndex>,
     symbol_index: Arc<crate::search::SymbolIndex>,
     activity: Arc<RepoActivity>,
     // V77-P3 (Task 1) — `[indexer] walk_workers`, resolved ONCE at boot
@@ -708,7 +711,9 @@ async fn worker(
                 let repo_name = job.repo_name().to_string();
                 match job {
                     SlowJob::Reconcile(_) => {}
-                    SlowJob::Boot(job) => finish_boot_job(job, &store, &symbol_index).await,
+                    SlowJob::Boot(job) => {
+                        finish_boot_job(job, &store, &file_index, &symbol_index).await
+                    }
                 }
                 activity.mark_drained(&repo_name);
             }
@@ -1327,13 +1332,15 @@ async fn step_boot_job(
 /// direct boot task (`lib.rs`) used to do inline, right after its own
 /// unchunked `ingest::index_repo_working_tree` call returned: rebuild
 /// import edges (the walk's own W1.6 "second pass"), log the same
-/// completion summary, and warm the shared `SymbolIndex` for this repo.
+/// completion summary, and warm the shared `FileIndex` and `SymbolIndex` for
+/// this repo.
 /// `RepoActivity::mark_drained` is the caller's job, not this fn's — it
 /// runs regardless of which `SlowJob` variant just finished (see
 /// `worker`'s step 3).
 async fn finish_boot_job(
     job: BootJob,
     store: &Arc<Store>,
+    file_index: &Arc<crate::search::FileIndex>,
     symbol_index: &Arc<crate::search::SymbolIndex>,
 ) {
     let store2 = store.clone();
@@ -1372,9 +1379,13 @@ async fn finish_boot_job(
         "kb-code initial index complete",
     );
     let store3 = store.clone();
-    let symbol_index2 = symbol_index.clone();
+    let (file_index2, symbol_index2) = (file_index.clone(), symbol_index.clone());
     let repo_id2 = job.repo_id;
-    match crate::exec::spawn_blocking(move || symbol_index2.warm(&store3, repo_id2)).await {
+    let warm = move || {
+        file_index2.warm(&store3, repo_id2)?;
+        symbol_index2.warm(&store3, repo_id2)
+    };
+    match crate::exec::spawn_blocking(warm).await {
         Ok(Ok(())) => {}
         Ok(Err(e)) => tracing::warn!(
             repo = %job.repo_name, error = %e,
@@ -1886,6 +1897,7 @@ mod tests {
             crate::config::OccurrencesSection::default(),
             HashMap::new(),
             crate::comments::KeywordSet::defaults(),
+            Arc::new(crate::search::FileIndex::new()),
             Arc::new(crate::search::SymbolIndex::new()),
             // V77-P3 — a small, deterministic fixed worker count for tests
             // (never `IndexerSection::default_walk_workers`'s host-core-

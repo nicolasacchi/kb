@@ -1073,11 +1073,8 @@ fn repo_is_worktree(path: &Path) -> bool {
 /// every configured repo, rather than N per-repo round trips.
 fn repos_entry_for(store: &Store, state: &SharedState, r: &RepoEntry) -> RepoListEntry {
     let repo_id = state.repo_ids.get(&r.name).copied();
-    let file_count = repo_id
-        .and_then(|id| store.file_count(id).ok())
-        .unwrap_or_default();
-    let symbol_count = repo_id
-        .and_then(|id| store.symbol_count_for_repo(id).ok())
+    let counts = repo_id
+        .and_then(|id| search::repo_counts(&state.file_index, &state.symbol_index, store, id).ok())
         .unwrap_or_default();
     let git = GitRepo::open(&r.path).ok();
     let head = git.as_ref().and_then(|g| g.head_info().ok());
@@ -1128,8 +1125,8 @@ fn repos_entry_for(store: &Store, state: &SharedState, r: &RepoEntry) -> RepoLis
     RepoListEntry {
         name: r.name.clone(),
         path: r.path.display().to_string(),
-        file_count,
-        symbol_count,
+        file_count: counts.files,
+        symbol_count: counts.symbols,
         head,
         watcher,
         scip,
@@ -1672,16 +1669,25 @@ pub async fn symbols(
             let needle = q.to_lowercase();
             // 2026-08-31 incident (store/mod.rs module doc): single store call,
             // still wrapped so it can never park this async worker.
-            let all = state
+            let symbol_index = state.symbol_index.clone();
+            let matches: Vec<SymbolMatch> = state
                 .store
-                .run_blocking(move |store| store.symbols_for_repo(repo_id))
+                .run_blocking(move |store| {
+                    let files = symbol_index.snapshot(store, repo_id)?;
+                    let all = files
+                        .iter()
+                        .flat_map(|f| f.symbols.iter().map(move |s| (&f.path, s)));
+                    Ok::<_, crate::store::StoreError>(
+                        all.filter(|(_, sym)| sym.name.to_lowercase().contains(&needle))
+                            .take(MAX_SYMBOL_MATCHES)
+                            .map(|(path, symbol)| SymbolMatch {
+                                path: path.clone(),
+                                symbol: symbol.clone(),
+                            })
+                            .collect(),
+                    )
+                })
                 .await?;
-            let matches: Vec<SymbolMatch> = all
-                .into_iter()
-                .filter(|(_, sym)| sym.name.to_lowercase().contains(&needle))
-                .take(MAX_SYMBOL_MATCHES)
-                .map(|(path, symbol)| SymbolMatch { path, symbol })
-                .collect();
             Ok((
                 [(header::CACHE_CONTROL, "no-store")],
                 Json(serde_json::json!({

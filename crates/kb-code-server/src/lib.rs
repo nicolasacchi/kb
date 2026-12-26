@@ -826,9 +826,10 @@ async fn start(
         })
         .collect();
 
-    // V71-D1b — hoisted so the boot walk can warm THIS instance's cache
-    // (not a throwaway one) — `AppState` reuses the SAME `Arc` further down
-    // rather than constructing a second, cold `SymbolIndex`.
+    // V71-D1b — hoisted so the boot walk can warm THESE instances' caches
+    // (not throwaway ones) — `AppState` reuses the SAME `Arc`s further down
+    // rather than constructing a second, cold pair.
+    let file_index = Arc::new(search::FileIndex::new());
     let symbol_index = Arc::new(search::SymbolIndex::new());
 
     // W1.6 (d) — the daemon-wide SSE event bus (`GET /api/events`), then the
@@ -854,6 +855,7 @@ async fn start(
         config.occurrences.clone(),
         is_rails_by_repo.clone(),
         comments::KeywordSet::from_config(&config.comments.keywords),
+        file_index.clone(),
         symbol_index.clone(),
         config.indexer.resolved_walk_workers(),
         secret_policy.clone(),
@@ -1261,13 +1263,11 @@ async fn start(
         // reader.
         repo_activity,
         // W2.1 — per-boot singletons for the files/symbols search lanes'
-        // in-memory caches (see `search`'s module doc). `file_index` starts
-        // empty; its first `search`/`recent` call lazily populates it from
-        // `state.store`. `symbol_index` is the SAME `Arc` the boot walk
-        // above is warming in the background (V71-D1b) — constructing a
-        // second instance here would leave that warm work orphaned in a
-        // cache nothing ever reads from again.
-        file_index: Arc::new(search::FileIndex::new()),
+        // in-memory caches (see `search`'s module doc). They are the SAME
+        // `Arc`s the boot walk above is warming in the background (V71-D1b)
+        // — constructing second instances here would leave that warm work
+        // orphaned in a cache nothing ever reads from again.
+        file_index: file_index.clone(),
         symbol_index: symbol_index.clone(),
         search_factors: search_factors_config,
         lanes: config.lanes.clone(),
@@ -1507,10 +1507,11 @@ pub(crate) async fn build_state_for_test(
         .collect();
 
     // V77-P2 — same `sink::spawn` shape `bind_and_spawn` uses, including the
-    // `symbol_index` param; this fixture never enqueues a boot walk at all
-    // (see this fn's own doc — no background work is worth waiting on
-    // here), so `symbol_index` is never warmed, but `spawn`'s signature
-    // still requires one.
+    // `file_index`/`symbol_index` params; this fixture never enqueues a boot
+    // walk at all (see this fn's own doc — no background work is worth waiting
+    // on here), so neither is ever warmed, but `spawn`'s signature still
+    // requires them.
+    let file_index_for_sink = Arc::new(search::FileIndex::new());
     let symbol_index_for_sink = Arc::new(search::SymbolIndex::new());
     let bus = Arc::new(kb_core::events::EventBus::from_env());
     let (index_sink, repo_activity, _sink_worker) = sink::spawn(
@@ -1520,6 +1521,7 @@ pub(crate) async fn build_state_for_test(
         config.occurrences.clone(),
         is_rails_by_repo,
         comments::KeywordSet::from_config(&config.comments.keywords),
+        file_index_for_sink,
         symbol_index_for_sink,
         config.indexer.resolved_walk_workers(),
         security::secrets::SecretPolicy::new(&config.security.secret_globs),
