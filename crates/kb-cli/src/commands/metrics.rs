@@ -18,10 +18,16 @@ fn base_url(daemon: Option<&str>) -> String {
         .to_string()
 }
 
-pub async fn run(daemon: Option<&str>, bearer: Option<&str>, json: bool) -> Result<()> {
+pub async fn run(
+    daemon: Option<&str>,
+    bearer: Option<&str>,
+    memory: bool,
+    json: bool,
+) -> Result<()> {
     let base = base_url(daemon);
     let client = client_with_timeout_and_bearer(5, bearer)?;
-    let url = format!("{base}/api/metrics");
+    let ask = if memory { "?memory=1" } else { "" };
+    let url = format!("{base}/api/metrics{ask}");
     let resp =
         client.get(&url).send().await.map_err(|e| {
             anyhow!("daemon not reachable at {base} ({e}); start it with `kb daemon`")
@@ -54,11 +60,29 @@ pub async fn run(daemon: Option<&str>, bearer: Option<&str>, json: bool) -> Resu
         return Ok(());
     }
     print_human(&base, &body);
+    if memory {
+        println!("\n{}", memory_line(&body));
+    }
     Ok(())
 }
 
 fn u(v: &Value, key: &str) -> u64 {
     v.get(key).and_then(Value::as_u64).unwrap_or(0)
+}
+
+/// The size of the daemon and what it is made of.
+fn memory_line(body: &Value) -> String {
+    let Some(m) = body.get("memory") else {
+        return "memory: this daemon does not say".to_string();
+    };
+    let mb = |key: &str| u(m, key) / (1024 * 1024);
+    format!(
+        "memory: {} MB, of it {} MB data    in use: {} MB    freed but kept: {} MB",
+        mb("resident_bytes"),
+        mb("anonymous_bytes"),
+        mb("in_use_bytes"),
+        mb("kept_free_bytes"),
+    )
 }
 
 fn print_human(base: &str, body: &Value) {

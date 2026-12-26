@@ -55,6 +55,7 @@ pub mod notes;
 pub mod parser;
 pub mod paths;
 pub mod posture;
+pub mod process_memory;
 pub mod procrustes;
 pub mod public_mirror;
 pub mod query;

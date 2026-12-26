@@ -865,7 +865,13 @@ GET  /api/metrics                           request + pipeline timing snapshot.
                                             max_ms, p50/p95/p99 and buckets.
                                             Storage kind `maintenance` = index
                                             updates and compaction, which run
-                                            beside the queue.
+                                            beside the queue. `?memory=1` adds
+                                            `memory`: resident_bytes,
+                                            anonymous_bytes, in_use_bytes,
+                                            kept_free_bytes (freed by kb and
+                                            kept by the allocator); absent when
+                                            not asked for or not Linux with
+                                            glibc.
                                             curl-able companion to the
                                             metrics.tick SSE.
 GET  /metrics                               the same snapshot as Prometheus text

@@ -789,6 +789,10 @@ enum Cmd {
         /// Force HTTP against this daemon URL (default 127.0.0.1:4000).
         #[arg(long)]
         daemon: Option<String>,
+        /// Also ask how much memory the daemon has, how much of it is in use
+        /// and how much its allocator only keeps.
+        #[arg(long)]
+        memory: bool,
         /// Emit the raw JSON snapshot instead of the human-readable tables.
         #[arg(long)]
         json: bool,
@@ -6108,9 +6112,13 @@ async fn run(cli: Cli) -> Result<()> {
         Cmd::Restore { tarball, kb, force } => {
             commands::restore::run(cli.config.as_ref(), &kb, &tarball, force)
         }
-        Cmd::Metrics { daemon, json } => {
+        Cmd::Metrics {
+            daemon,
+            memory,
+            json,
+        } => {
             let bearer = read_bearer();
-            commands::metrics::run(daemon.as_deref(), bearer.as_deref(), json).await
+            commands::metrics::run(daemon.as_deref(), bearer.as_deref(), memory, json).await
         }
         Cmd::Version { contract, json } => commands::version::run(contract, json),
         Cmd::Whoami { daemon, output } => {
