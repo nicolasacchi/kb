@@ -3446,6 +3446,7 @@ mod tests {
             .with_writer(buf.clone())
             .with_max_level(tracing::Level::TRACE)
             .finish();
+        let _all = crate::test_log::ask_every_subscriber();
         let _g = tracing::subscriber::set_default(sub);
 
         let sentinel = format!("ghp_{}", "a1B2c3D4e5".repeat(4).get(..36).unwrap());
@@ -4022,6 +4023,7 @@ mod tests {
             .with_writer(buf.clone())
             .with_max_level(tracing::Level::TRACE)
             .finish();
+        let _all = crate::test_log::ask_every_subscriber();
         let _g = tracing::subscriber::set_default(sub);
         let sentinel = "AUDIT-SENTINEL-PROMPT-7731";
         let r = rig();

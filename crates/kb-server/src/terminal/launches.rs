@@ -1220,6 +1220,7 @@ mod tests {
             .with_max_level(tracing::Level::TRACE)
             .with_ansi(false)
             .finish();
+        let _all = crate::test_log::ask_every_subscriber();
         tracing::subscriber::with_default(sub, || {
             let (_t, paths) = fixture();
             let secret = || TermLaunchAdd {
