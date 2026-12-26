@@ -370,6 +370,19 @@ async fn metrics_endpoint_coarse_always_detailed_null_when_off() {
         body["detailed"].is_null(),
         "detailed must be null when [server] metrics is off"
     );
+    // The memory of the process is an answer to a question, not part of a poll.
+    assert!(body.get("memory").is_none());
+    let asked: serde_json::Value = client
+        .get(url(addr, "/api/metrics?memory=1"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let bytes = |key: &str| asked["memory"][key].as_u64().unwrap();
+    assert!(bytes("in_use_bytes") > 0);
+    assert!(bytes("anonymous_bytes") <= bytes("resident_bytes"));
 }
 
 #[tokio::test]

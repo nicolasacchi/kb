@@ -11,6 +11,10 @@
 //! that took the most time, and the ingest-pipeline snapshot (indexer /
 //! index-side embed / storage actor).
 //!
+//! `?memory=1` adds `memory`: the size of the process, what of it is in use and
+//! what the allocator only keeps. Asked for on purpose, never part of a scrape:
+//! the answer takes the lock of every malloc arena.
+//!
 //! A Read route — it sits in the un-rate-limited api tree behind
 //! `auth_bearer` (loopback bypass), like `/identity` + `/stats`. Percentiles
 //! are bucket-approximated (the same histogram the coarse layer always used);
@@ -23,10 +27,15 @@ use crate::state::{
     LATENCY_BUCKET_COUNT,
 };
 use axum::{
-    extract::State, http::header, middleware::from_fn_with_state, response::IntoResponse,
-    routing::get as route_get, Json, Router,
+    extract::{Query, State},
+    http::header,
+    middleware::from_fn_with_state,
+    response::IntoResponse,
+    routing::get as route_get,
+    Json, Router,
 };
-use serde::Serialize;
+use kb_core::process_memory::ProcessMemory;
+use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
 #[derive(Debug, Serialize)]
@@ -61,6 +70,14 @@ pub struct MetricsResponse {
     /// snapshot byte-identical.
     #[serde(skip)]
     pub client_errors_by_kind: Vec<(&'static str, u64)>,
+    /// `?memory=1` only. Absent when it was not asked for or cannot be told.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory: Option<ProcessMemory>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct MetricsQuery {
+    memory: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -238,12 +255,23 @@ fn snapshot(state: &KbHandles) -> MetricsResponse {
         detailed_enabled,
         detailed,
         client_errors_by_kind: client_error_counts(&state.client_errors),
+        memory: None,
     }
 }
 
-/// `GET /api/metrics` — JSON snapshot. Unchanged shape.
-pub async fn get(State(state): State<Arc<KbHandles>>) -> impl IntoResponse {
-    Json(snapshot(&state))
+/// `GET /api/metrics[?memory=1]` — JSON snapshot.
+pub async fn get(
+    State(state): State<Arc<KbHandles>>,
+    Query(query): Query<MetricsQuery>,
+) -> impl IntoResponse {
+    let mut out = snapshot(&state);
+    if query.memory.as_deref() == Some("1") {
+        out.memory = tokio::task::spawn_blocking(kb_core::process_memory::read)
+            .await
+            .ok()
+            .flatten();
+    }
+    Json(out)
 }
 
 /// `GET /metrics` — Prometheus text of [`snapshot`]. Same counters, no new state.
@@ -756,6 +784,7 @@ mod tests {
             detailed_enabled: false,
             detailed: None,
             client_errors_by_kind: vec![],
+            memory: None,
         };
         let text = render_prometheus(&snap);
         assert!(PROMETHEUS_CONTENT_TYPE.starts_with("text/plain; version=0.0.4"));
@@ -838,6 +867,7 @@ mod tests {
                 },
             }),
             client_errors_by_kind: vec![],
+            memory: None,
         };
         let text = render_prometheus(&snap);
         assert!(text.contains("kb_metrics_detailed 1\n"), "{text}");
@@ -884,6 +914,7 @@ mod tests {
             detailed_enabled: false,
             detailed: None,
             client_errors_by_kind: vec![],
+            memory: None,
         };
         snap.client_errors_by_kind = client_error_counts(&ring);
         let text = render_prometheus(&snap);
