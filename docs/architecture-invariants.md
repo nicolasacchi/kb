@@ -2532,6 +2532,10 @@ the file would have given. kb never writes the harness's file or its lease. The
 copy goes when the file catches up; one whose process ended is kept for 30 days,
 because the capture is a translation and only the copy can be opened again (`kb
 sessions recover --saved-copy`).
+*Addendum (2026-12-26):* a session whose hook is too old to say so is found by the
+daemon (`terminal/unsaved.rs`): turns end and no capture brings them. It sets the
+same `save` note with the state `missing`, never over a `behind` of the hook, from
+ids and times alone, in memory only.
 
 *SUBAGVIEW amendment (2026-12-22): a subagent's turns come out of the same
 engine.* `GET /api/sessions/{sid}/view?fields=turns&agent=<agent_id>` serves the

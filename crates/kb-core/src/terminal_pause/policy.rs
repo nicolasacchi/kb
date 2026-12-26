@@ -26,6 +26,9 @@ pub const RISING_SWAP_PCT: f64 = 62.0;
 pub const ARM_C_SOME: f64 = 60.0;
 /// ... together with `full avg10` at least this.
 pub const ARM_C_FULL: f64 = 15.0;
+/// Available memory below which a full swap arms, on a machine too small for a
+/// quarter of its memory to be more.
+pub const ARM_AVAIL_BYTES: u64 = 6 * 1024 * 1024 * 1024;
 /// Available memory the calm state needs, in bytes (8 GiB).
 pub const RELEASE_AVAIL_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 /// Policy pauses in one unrelieved streak that trip the brake.
@@ -90,7 +93,8 @@ pub struct Params {
     pub arm_psi: f64,
     pub arm_hold_secs: i64,
     pub arm_swap_pct: f64,
-    pub arm_avail_bytes: u64,
+    /// `None`: see [`Sample::memory_low`].
+    pub arm_avail_bytes: Option<u64>,
     pub release_psi: f64,
     pub release_swap_pct: f64,
     pub release_hold_secs: i64,
@@ -117,7 +121,7 @@ impl Params {
             arm_psi: s.arm_psi() as f64,
             arm_hold_secs: s.arm_hold_secs() as i64,
             arm_swap_pct: s.arm_swap_pct() as f64,
-            arm_avail_bytes: s.arm_avail_mib() * mib,
+            arm_avail_bytes: s.arm_avail_mib().map(|m| m * mib),
             release_psi: s.release_psi() as f64,
             release_swap_pct: s.release_swap_pct() as f64,
             release_hold_secs: s.release_hold_secs() as i64,
@@ -155,6 +159,7 @@ pub struct Sample {
     pub swap_total_bytes: Option<u64>,
     pub swap_free_bytes: Option<u64>,
     pub mem_available_bytes: Option<u64>,
+    pub mem_total_bytes: Option<u64>,
 }
 
 impl Sample {
@@ -181,12 +186,24 @@ impl Sample {
         self.psi_full_avg10.is_some_and(|f| f >= p.arm_psi)
     }
 
+    /// Whether little enough memory is available for a full swap to matter.
+    /// systemd-oomd stops a terminal when more than its limit (80 or 90
+    /// percent) of BOTH is used: on a big machine that is many GiB before the
+    /// memory is nearly gone, so without a figure of the operator's a quarter of
+    /// it counts, [`ARM_AVAIL_BYTES`] at least. `None`: not known.
+    fn memory_low(&self, p: &Params) -> Option<bool> {
+        let quarter = || {
+            self.mem_total_bytes
+                .map_or(0, |t| t / 4)
+                .max(ARM_AVAIL_BYTES)
+        };
+        let level = p.arm_avail_bytes.unwrap_or_else(quarter);
+        self.mem_available_bytes.map(|a| a < level)
+    }
+
     /// Arm B: swap high AND memory low (swap alone never arms).
     fn arm_b(&self, p: &Params) -> bool {
-        match (self.swap_pct(), self.mem_available_bytes) {
-            (Some(s), Some(a)) => s >= p.arm_swap_pct && a < p.arm_avail_bytes,
-            _ => false,
-        }
+        self.swap_pct().is_some_and(|s| s >= p.arm_swap_pct) && self.memory_low(p) == Some(true)
     }
 
     /// Arm C: a stall is building but is not yet a full one.
@@ -214,7 +231,8 @@ impl Sample {
     }
 
     /// Every figure that was read is below its release level (and at least
-    /// one was read).
+    /// one was read). Swap that stays full while memory is plentiful does not
+    /// count: the kernel leaves there what nobody asks for, for days.
     fn calm(&self, p: &Params) -> bool {
         let mut any = false;
         if let Some(f) = self.psi_full_avg10 {
@@ -225,7 +243,7 @@ impl Sample {
         }
         if let Some(s) = self.swap_pct() {
             any = true;
-            if s >= p.release_swap_pct {
+            if s >= p.release_swap_pct && self.memory_low(p) != Some(false) {
                 return false;
             }
         }
@@ -693,6 +711,7 @@ mod tests {
             swap_total_bytes: Some(32 * GIB),
             swap_free_bytes: Some(20 * GIB),
             mem_available_bytes: Some(2 * GIB),
+            mem_total_bytes: None,
         }
     }
 
@@ -703,6 +722,7 @@ mod tests {
             swap_total_bytes: Some(32 * GIB),
             swap_free_bytes: Some(28 * GIB),
             mem_available_bytes: Some(20 * GIB),
+            mem_total_bytes: None,
         }
     }
 
@@ -750,12 +770,40 @@ mod tests {
         };
         assert!(both.armed(&params));
         assert!(both.swap_armed(&params));
+        assert!(!both.calm(&params));
+        assert!(swap_only.calm(&params), "a full swap alone is no pressure");
         let none = Sample {
             swap_total_bytes: Some(0),
             ..Sample::default()
         };
         assert_eq!(none.swap_pct(), Some(0.0));
         assert_eq!(Sample::default().swap_pct(), None);
+    }
+
+    /// The figures of a kill by systemd-oomd (2026-12-25): 53.8 of 67.2 GB of
+    /// memory and 27.6 of 34.3 GB of swap in use, over 80% of both.
+    #[test]
+    fn it_arms_before_the_hosts_killer_acts_on_a_big_machine() {
+        let killed = Sample {
+            swap_total_bytes: Some(34_325_131_264),
+            swap_free_bytes: Some(34_325_131_264 - 27_572_035_584),
+            mem_available_bytes: Some(67_191_824_384 - 53_761_073_152),
+            mem_total_bytes: Some(67_191_824_384),
+            ..Sample::default()
+        };
+        assert!(killed.swap_armed(&p()));
+        // The operator's own figure stands.
+        let own = Params {
+            arm_avail_bytes: Some(6 * GIB),
+            ..p()
+        };
+        assert!(!killed.armed(&own));
+        let small = Sample {
+            mem_available_bytes: Some(5 * GIB),
+            mem_total_bytes: Some(16 * GIB),
+            ..killed
+        };
+        assert!(small.armed(&p()), "6 GiB at least");
     }
 
     #[test]

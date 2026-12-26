@@ -15,6 +15,7 @@ use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use kb_core::sessions::live::LiveState;
 use kb_core::terminal_pause::ledger::{Kind, Row};
+use kb_core::terminal_pause::policy::Params;
 use kb_core::terminal_pause::wire::{
     TermEndReason, TermEndedBy, TermMemoryState, TermMemoryView, TermPausePhase,
 };
@@ -378,9 +379,9 @@ pub async fn memory(
     if let Err(e) = gate_read(&state, &headers, &identity).await {
         return e;
     }
-    let (mode, notify) = {
+    let (mode, notify, params) = {
         let p = state.config.read().await.terminal.pause();
-        (p.mode(), p.notify())
+        (p.mode(), p.notify(), Params::from_section(&p))
     };
     let now = pause::now_unix();
     let mem = match pause::sample_memory(&state, now).await {
@@ -422,6 +423,10 @@ pub async fn memory(
             .clone(),
         last_acts: v.last_acts(),
         would_pause_7d: v.would_pause_7d(now),
+        at_risk: (mstate == TermMemoryState::Tight)
+            .then(|| mem.at_risk(sample.swap_armed(&params)))
+            .flatten(),
+        near_limit: mem.near_limit(),
     };
     no_store(Json(view).into_response())
 }
