@@ -131,6 +131,14 @@
   color: var(--ink-mute);
   font-size: var(--fs-sm);
 }
+/* A line each under the words with their arrow, and what that opens under them. */
+.kb-pause__strip > .kb-pause__brake,
+.kb-pause__strip > .kb-pause__muted {
+  order: 1;
+}
+.kb-pause__strip > .kb-pause__region {
+  order: 2;
+}
 .kb-pause__stripbtn {
   display: inline-flex;
   align-items: center;
