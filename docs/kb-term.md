@@ -1496,6 +1496,21 @@ its pin and when it ended.
   holder took its tool, its folder and its name with it, and the row, its Resume and
   its Restart have them from there.
 
+### A session that is not saved
+
+An agent can stop writing its session to its file and go on. Nothing shows it, and what
+is said from then on is gone when it ends. The row of its terminal then says **Not saved
+since ...**, and so do the terminal's title bar and the session's page.
+
+- **Who notices.** The hooks, in omp and Claude Code, and kb itself: turns of the
+  session end, and no capture brings them. kb says it five minutes after the second such
+  turn, or half an hour after a single one, so it also finds an agent that was started
+  before the hooks could tell.
+- **What to do.** While the agent runs it still has everything. Have it write what must
+  stay to a file, then end it and go on from there. Where kb kept a copy the note says
+  so, and `kb sessions recover <id> --saved-copy` gives it back.
+- After a restart of the daemon a session is judged again after its next turns.
+
 ### One page per terminal
 
 `/terminals/:id` is the terminal's own page; `/term/:id` and the old
@@ -3027,6 +3042,12 @@ me**, off by default and set on each device.
   out there when you have read it on the Terminals page meanwhile.
 - **After a restart of the machine** one message says how many terminals can be
   reopened (see [After a restart of the machine](#after-a-restart-of-the-machine)).
+- **When a session is not saved any more** one message says so, with the terminal's
+  name (see [A session that is not saved](#a-session-that-is-not-saved)).
+- **When memory runs out** and kb frees none by itself, one message names the terminal
+  the machine would stop next (see
+  [terminal-pause.md](terminal-pause.md#when-memory-runs-out)). In the quiet hours it
+  is not kept: by the morning it is no news.
 - **Where it is kept.** `term-push.json` in the state dir, with the daemon's signing
   key: a secret, not in a backup. After a restore every device turns it on again.
 

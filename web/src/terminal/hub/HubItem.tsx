@@ -13,6 +13,7 @@ import { memo, useState, type ReactElement } from "react";
 import { Link } from "react-router-dom";
 import { Icon } from "@kb/ui/icons";
 import { relativeAge } from "../../lib/time";
+import { unsavedNote } from "../../lib/unsaved";
 import { TermAnswer } from "../answer/TermAnswer";
 import { Meter, toneForContext } from "../charts";
 import { prepareTerminal } from "../enginePool";
@@ -72,6 +73,7 @@ export const HubItem = memo(function HubItem({ row, now, phone, onBusy, offHint 
   const started = age === "" ? null : age === "now" ? "started just now" : `started ${age} ago`;
   const ctxLabel = activity.contextPct === null ? null : `Context ${Math.round(activity.contextPct)}%`;
   const live = run !== "ended";
+  const unsaved = live ? unsavedNote(row.live?.status?.save, now) : null;
   const finished = finishedSince(run, row.live, useLookedAt(term.session_id));
   const ended = relativeAge(finished, now);
   const news = finished === null ? null : `finished ${ended === "now" ? "just now" : `${ended} ago`}, not looked at since`;
@@ -137,6 +139,11 @@ export const HubItem = memo(function HubItem({ row, now, phone, onBusy, offHint 
           <PausingNote term={term} />
           <KeepMark term={term} />
           <AttentionMarks termId={term.id} />
+          {unsaved === null ? null : (
+            <span className="kb-hub__state kb-hub__state--warn" data-testid="hub-unsaved" title={unsaved.text}>
+              {unsaved.label}
+            </span>
+          )}
           {term.when_done !== undefined ? (
             <span className="kb-hub__state" data-testid="hub-when-done">
               {term.when_done === 1 ? "1 message to send" : `${term.when_done} messages to send`}

@@ -896,8 +896,8 @@ pub struct TerminalPauseSection {
     /// memory. Default 70; clamped to 40..=75.
     #[serde(default)]
     pub arm_swap_pct: Option<u64>,
-    /// Available memory (MiB) below which the swap arm applies. Default
-    /// 6144; clamped to 512..=65536.
+    /// Available memory (MiB) below which the swap arm applies. Default a
+    /// quarter of the host's memory, 6144 at least; clamped to 512..=65536.
     #[serde(default)]
     pub arm_avail_mib: Option<u64>,
     /// Pressure (PSI `full avg10`, percent) below which the host counts as
@@ -1023,8 +1023,8 @@ impl TerminalPauseSection {
         self.arm_swap_pct.unwrap_or(70).clamp(40, 75)
     }
 
-    pub fn arm_avail_mib(&self) -> u64 {
-        self.arm_avail_mib.unwrap_or(6144).clamp(512, 65_536)
+    pub fn arm_avail_mib(&self) -> Option<u64> {
+        self.arm_avail_mib.map(|m| m.clamp(512, 65_536))
     }
 
     pub fn release_psi(&self) -> u64 {

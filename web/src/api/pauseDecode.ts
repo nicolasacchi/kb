@@ -11,7 +11,9 @@ import type { TermEnded } from "./generated/TermEnded";
 import type { TermEndedBy } from "./generated/TermEndedBy";
 import type { TermMemoryFacts } from "./generated/TermMemoryFacts";
 import type { TermMemoryState } from "./generated/TermMemoryState";
+import type { TermAtRisk } from "./generated/TermAtRisk";
 import type { TermMemoryView } from "./generated/TermMemoryView";
+import type { TermNearLimit } from "./generated/TermNearLimit";
 import type { TermPauseAct } from "./generated/TermPauseAct";
 import type { TermPauseCandidate } from "./generated/TermPauseCandidate";
 import type { TermPausePhase } from "./generated/TermPausePhase";
@@ -148,6 +150,20 @@ function decodeCandidate(raw: unknown): TermPauseCandidate | null {
   };
 }
 
+const id = (raw: Record<string, unknown>): string | null => str(raw.id) || null;
+
+function decodeAtRisk(raw: unknown): TermAtRisk | null {
+  if (!isRecord(raw)) return null;
+  const [term, bytes] = [id(raw), nonNeg(raw.bytes)];
+  return term === null || bytes === null ? null : { id: term, bytes };
+}
+
+function decodeNearLimit(raw: unknown): TermNearLimit | null {
+  const risk = decodeAtRisk(raw);
+  const limit = isRecord(raw) ? nonNeg(raw.limit_bytes) : null;
+  return risk === null || limit === null ? null : { ...risk, limit_bytes: limit };
+}
+
 function decodeAct(raw: unknown): TermPauseAct | null {
   if (!isRecord(raw)) return null;
   const term = str(raw.term);
@@ -179,6 +195,8 @@ export function decodeTermMemory(raw: unknown): TermMemoryView | null {
   const state = oneOf(raw.state, STATES);
   if (state === null) return null;
   const total = nonNeg(raw.mem_total_bytes);
+  const risk = decodeAtRisk(raw.at_risk);
+  const near = decodeList(raw.near_limit, decodeNearLimit);
   return {
     mode: decodeMode(raw.mode),
     // An older daemon does not send it: the setting's default is on.
@@ -194,5 +212,7 @@ export function decodeTermMemory(raw: unknown): TermMemoryView | null {
     candidates: decodeList(raw.candidates, decodeCandidate),
     last_acts: decodeList(raw.last_acts, decodeAct),
     would_pause_7d: nonNeg(raw.would_pause_7d) ?? 0,
+    ...(risk === null ? {} : { at_risk: risk }),
+    ...(near.length === 0 ? {} : { near_limit: near }),
   };
 }

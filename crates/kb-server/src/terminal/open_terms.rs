@@ -98,6 +98,11 @@ impl OpenState {
         self.changed.store(true, Ordering::Relaxed);
     }
 
+    /// Whether the newest list had a terminal that runs.
+    pub(crate) fn any_runs(&self) -> bool {
+        self.seen().as_ref().is_some_and(|s| !s.running.is_empty())
+    }
+
     /// The terminal ended.
     pub(crate) fn forget(&self, id: &str) {
         if let Some(seen) = self.seen().as_mut() {

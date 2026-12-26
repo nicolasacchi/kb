@@ -70,6 +70,25 @@ function Queue({ rows, cands, phone }: { rows: readonly HubRow[]; cands: readonl
   );
 }
 
+/** The terminal the machine would stop next, with the one thing that prevents it. */
+function AtRisk({ row, bytes }: { row: HubRow; bytes: number }): ReactElement {
+  const actions = usePauseActions();
+  return (
+    <p className="kb-pause__brake" data-testid="pause-strip-risk">
+      {pauseCopy.atRisk(row.title, formatBytes(bytes))}{" "}
+      <button
+        type="button"
+        className="kb-pause__btn"
+        data-testid="pause-strip-risk-pause"
+        disabled={actions.busy.has(row.term.id)}
+        onClick={() => void actions.pause(row.term, { state: row.live?.state ?? null, blocked: row.live?.blocked === true })}
+      >
+        {pauseCopy.pauseNow}
+      </button>
+    </p>
+  );
+}
+
 /** Draws nothing until the daemon answers (and nothing at all on a daemon without the feature). */
 export function PressureStrip({ rows, phone }: { rows: readonly HubRow[]; phone: boolean }): ReactElement | null {
   const { mem } = useTermMemory({ poll: true });
@@ -77,6 +96,9 @@ export function PressureStrip({ rows, phone }: { rows: readonly HubRow[]; phone:
   const regionId = useId();
   if (mem === null) return null;
   const m = stripModel(mem);
+  const rowOf = (id: string): HubRow | undefined => rows.find((r) => r.term.id === id);
+  const risk = mem.at_risk;
+  const riskRow = risk === undefined ? undefined : rowOf(risk.id);
   const hasQueue = mem.candidates.length > 0 || mem.mode !== "off";
   return (
     <section className="kb-pause__strip" data-testid="pause-strip" data-tone={m.tone} data-mode={mem.mode} aria-label="Memory">
@@ -88,6 +110,12 @@ export function PressureStrip({ rows, phone }: { rows: readonly HubRow[]; phone:
           {m.brake}
         </p>
       ) : null}
+      {risk !== undefined && riskRow !== undefined ? <AtRisk row={riskRow} bytes={risk.bytes} /> : null}
+      {(mem.near_limit ?? []).map((t) => (
+        <p className="kb-pause__muted" key={t.id} data-testid="pause-strip-near" data-term={t.id}>
+          {pauseCopy.nearLimit(rowOf(t.id)?.title ?? t.id, formatBytes(t.bytes), formatBytes(t.limit_bytes))}
+        </p>
+      ))}
       {m.tone === "tight" && mem.nothing_idle ? (
         <p className="kb-pause__muted" data-testid="pause-strip-nothing">
           {pauseCopy.notifyNothingIdle}

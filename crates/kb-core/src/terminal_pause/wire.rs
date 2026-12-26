@@ -338,6 +338,25 @@ pub struct TermPauseAct {
     pub freed_bytes_est: Option<u64>,
 }
 
+// The terminal the host's killer would stop next, and what it holds, swap
+// included.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TermAtRisk {
+    pub id: String,
+    pub bytes: u64,
+}
+
+// A terminal that uses most of the memory it may use before the kernel slows it
+// down.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TermNearLimit {
+    pub id: String,
+    pub bytes: u64,
+    pub limit_bytes: u64,
+}
+
 // `GET /api/terms/memory`.
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -355,6 +374,13 @@ pub struct TermMemoryView {
     pub candidates: Vec<TermPauseCandidate>,
     pub last_acts: Vec<TermPauseAct>,
     pub would_pause_7d: u64,
+    // Only while memory is tight.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub at_risk: Option<TermAtRisk>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts-export", ts(as = "Option<Vec<TermNearLimit>>", optional))]
+    pub near_limit: Vec<TermNearLimit>,
 }
 
 #[cfg(test)]

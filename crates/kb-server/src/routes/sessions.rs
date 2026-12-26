@@ -9502,6 +9502,17 @@ struct SessionStatusPayload<'a> {
     harness: &'a str,
 }
 
+/// A page that shows the row reads its status again.
+pub(crate) fn emit_session_status(state: &KbHandles, session_id: &str, harness: &str) {
+    let payload = SessionStatusPayload {
+        session_id,
+        harness,
+    };
+    if let Ok(payload) = serde_json::to_value(payload) {
+        state.bus.emit("session.status", payload);
+    }
+}
+
 #[derive(Debug, Default, Deserialize)]
 pub struct BeatDetail {
     #[serde(default)]
@@ -9986,12 +9997,7 @@ pub async fn beat(State(state): State<Arc<KbHandles>>, Json(body): Json<BeatBody
             (o.applied, o.changed)
         };
         if changed {
-            if let Ok(payload) = serde_json::to_value(SessionStatusPayload {
-                session_id: &body.session_id,
-                harness: &body.harness,
-            }) {
-                state.bus.emit("session.status", payload);
-            }
+            emit_session_status(&state, &body.session_id, &body.harness);
         }
         return Json(StatusBeatResponse {
             ok: true,
@@ -10200,6 +10206,12 @@ pub async fn beat(State(state): State<Arc<KbHandles>>, Json(body): Json<BeatBody
             .terminals
             .words
             .forget_until(&outcome.row.session_id, at_unix);
+    }
+    let unsaved = &state.terminals.unsaved;
+    match body.event.as_str() {
+        "turn_end" => unsaved.turn_ended(&outcome.row.session_id, &outcome.row.harness, at_unix),
+        "end" => unsaved.forget(&outcome.row.session_id),
+        _ => {}
     }
 
     Json(serde_json::json!({

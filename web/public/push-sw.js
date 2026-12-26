@@ -22,6 +22,8 @@ function digest(m) {
   if (finished) said.push(`${finished} finished`);
   if (asks) said.push(asks === 1 ? "1 asks you something" : `${asks} ask you something`);
   if (reopen) said.push(`the machine restarted (${reopen === 1 ? "1 terminal" : `${reopen} terminals`} can be reopened)`);
+  const unsaved = number(m.unsaved);
+  if (unsaved) said.push(unsaved === 1 ? "1 is not saved" : `${unsaved} are not saved`);
   if (m.timer === true) said.push("a timed launch went wrong");
   return said.length ? said.join(", ") : "something in kb needs you";
 }
@@ -29,7 +31,7 @@ function digest(m) {
 /** The names it has, and how many more there are. */
 function named(m) {
   const names = Array.isArray(m.names) ? m.names.filter((n) => typeof n === "string" && n) : [];
-  const more = number(m.finished) + number(m.asks) - names.length;
+  const more = number(m.finished) + number(m.asks) + number(m.unsaved) - names.length;
   return names.join(", ") + (names.length && more > 0 ? ` and ${more} more` : "");
 }
 
@@ -49,6 +51,10 @@ function sentence(m) {
       return `${name} did not start at its time`;
     case "unsent":
       return `${name} started, but its message was not sent`;
+    case "unsaved":
+      return `${name} is not saved any more`;
+    case "memory":
+      return `Memory is running out: the machine may stop ${name}`;
     case "quiet":
       return `While it was quiet: ${digest(m)}`;
     case "test":
@@ -65,8 +71,8 @@ function mustShow() {
 
 async function show(event) {
   const m = read(event);
-  // An open page says it itself, with a toast. Of a restart, a timed launch and the quiet hours it says nothing.
-  if (m && !["test", "restarted", "notstarted", "unsent", "quiet"].includes(m.kind) && !mustShow()) {
+  // An open page says it itself, with a toast, when a session asks or its turn is over. Of the rest it says nothing.
+  if (m && ["asks", "finished"].includes(m.kind) && !mustShow()) {
     const pages = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
     if (pages.some((p) => p.visibilityState === "visible" && p.focused)) return;
   }

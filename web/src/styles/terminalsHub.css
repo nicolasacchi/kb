@@ -227,6 +227,10 @@
   overflow: hidden;
   font-size: var(--fs-sm);
 }
+.kb-hub__state--warn {
+  flex: none;
+  color: var(--warn);
+}
 /* What the terminal is doing is read, not skimmed past: full ink (the name above it is heavier and
  * larger, the facts below it are the muted line). */
 .kb-hub__headline {

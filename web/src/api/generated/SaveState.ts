@@ -3,5 +3,6 @@
 /**
  * Whether the agent still writes a running session to its own file.
  * `saved` is stored on purpose: it is what clears an earlier `behind`.
+ * `missing` is the daemon's own finding: turns end and kb gets no capture.
  */
-export type SaveState = "saved" | "behind";
+export type SaveState = "saved" | "behind" | "missing";

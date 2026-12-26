@@ -92,6 +92,15 @@ describe("decodeTermMemory", () => {
     expect(m?.candidates[1]?.eligible).toBe(false);
     expect(m?.last_acts).toHaveLength(1);
     expect(m?.mem_total_bytes).toBe(4000);
+    expect(m && ("at_risk" in m || "near_limit" in m)).toBe(false);
+    const tight = decodeTermMemory({
+      state: "tight",
+      at_risk: { id: "a", bytes: 7 },
+      near_limit: [{ id: "a", bytes: 8, limit_bytes: 10 }, { id: "b", bytes: 8 }, { bytes: 8, limit_bytes: 10 }],
+    });
+    expect(tight?.at_risk).toEqual({ id: "a", bytes: 7 });
+    expect(tight?.near_limit).toEqual([{ id: "a", bytes: 8, limit_bytes: 10 }]);
+    expect(decodeTermMemory({ state: "tight", at_risk: { bytes: 7 } })?.at_risk).toBeUndefined();
   });
   it("notify is off only when the daemon says so", () => {
     expect(decodeTermMemory({ state: "calm", notify: false })?.notify).toBe(false);

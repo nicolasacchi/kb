@@ -1942,6 +1942,13 @@ pub struct MemoryFacts {
     /// `memory.peak`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peak_bytes: Option<u64>,
+    /// `memory.high`: above it the kernel slows the terminal down and takes
+    /// memory back from it. Absent without a limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub high_bytes: Option<u64>,
+    /// `memory.max`: at it the kernel stops a program of the terminal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_bytes: Option<u64>,
     /// `oom_kill` from `memory.events`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oom_kills: Option<u64>,

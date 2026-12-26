@@ -716,6 +716,13 @@ impl LiveRegistry {
         }
     }
 
+    /// What the row's note says of its save; `None` without one.
+    pub fn save_of(&self, session_id: &str) -> Option<kb_core::sessions::live::SaveState> {
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let status = g.get(session_id)?.status.as_ref()?;
+        Some(status.save?.state)
+    }
+
     /// Every row, each with a freshly-derived `(state, confidence)` against
     /// `now_unix`. Order is whatever `HashMap` iteration gives — the caller
     /// (the `live-status` route) owns filtering/sorting, matching the

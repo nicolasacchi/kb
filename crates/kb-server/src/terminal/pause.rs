@@ -28,7 +28,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use kb_core::terminal_pause::ledger::{Folded, Kind, Phase, Row, TermPauseLedger, TermRecord};
 use kb_core::terminal_pause::policy::{Monitor, Sample};
 use kb_core::terminal_pause::wire::{
-    TermEndReason, TermEndedBy, TermMemoryFacts, TermMemoryState, TermResumeUnavailable,
+    TermAtRisk, TermEndReason, TermEndedBy, TermMemoryFacts, TermMemoryState, TermNearLimit,
+    TermResumeUnavailable,
 };
 use serde::Deserialize;
 
@@ -101,6 +102,10 @@ pub(crate) struct PauseState {
     pub(crate) sample: Mutex<Option<(i64, Arc<MemoryReply>)>>,
     pub(crate) announced: Mutex<Option<Announced>>,
     pub(crate) nothing_idle: std::sync::atomic::AtomicBool,
+    /// The start of the tight spell the operator was warned of.
+    pub(crate) warned: std::sync::atomic::AtomicI64,
+    /// With `off`: when memory is looked at next; 0 before the first tick.
+    pub(crate) watch_at: std::sync::atomic::AtomicI64,
     /// The newest candidate list the tick computed (for `GET /terms/memory`).
     pub(crate) candidates: Mutex<Vec<kb_core::terminal_pause::wire::TermPauseCandidate>>,
     /// The note of what runs, for a restart of the machine.
@@ -124,6 +129,8 @@ impl Default for PauseState {
             sample: Mutex::new(None),
             announced: Mutex::new(None),
             nothing_idle: std::sync::atomic::AtomicBool::new(false),
+            warned: std::sync::atomic::AtomicI64::new(0),
+            watch_at: std::sync::atomic::AtomicI64::new(0),
             candidates: Mutex::new(Vec::new()),
             open: Default::default(),
         }
@@ -309,6 +316,10 @@ pub(crate) struct CgroupMemory {
     pub(crate) swap_bytes: Option<u64>,
     #[serde(default)]
     pub(crate) peak_bytes: Option<u64>,
+    #[serde(default)]
+    pub(crate) high_bytes: Option<u64>,
+    #[serde(default)]
+    pub(crate) max_bytes: Option<u64>,
 }
 
 impl CgroupMemory {
@@ -387,7 +398,15 @@ impl MemoryTerm {
     pub(crate) fn swap_bytes(&self) -> Option<u64> {
         self.memory().and_then(|m| m.swap_bytes)
     }
+
+    /// What goes with it: its own memory and what of it lies in swap.
+    fn held_bytes(&self) -> u64 {
+        self.anon_bytes().unwrap_or(0) + self.swap_bytes().unwrap_or(0)
+    }
 }
+
+/// From here on a terminal is said to be near its limit.
+const NEAR_LIMIT_PCT: u64 = 80;
 
 /// The runner's `memory` reply.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -407,7 +426,46 @@ impl MemoryReply {
             swap_total_bytes: h.swap_total_bytes,
             swap_free_bytes: h.swap_free_bytes,
             mem_available_bytes: h.mem_available_bytes,
+            mem_total_bytes: h.mem_total_bytes,
         }
+    }
+
+    /// The terminal the host's killer would stop next. systemd-oomd takes the
+    /// unit with the most swap when memory and swap are nearly used up
+    /// (`by_swap`), and one of the biggest when the stall is too long.
+    pub(crate) fn at_risk(&self, by_swap: bool) -> Option<TermAtRisk> {
+        let size = |t: &&MemoryTerm| {
+            let swap = t.swap_bytes().unwrap_or(0);
+            (if by_swap { swap } else { 0 }, t.held_bytes())
+        };
+        let t = self.terms.iter().max_by_key(size)?;
+        let bytes = t.held_bytes();
+        (bytes > 0).then(|| TermAtRisk {
+            id: t.id.clone(),
+            bytes,
+        })
+    }
+
+    /// The terminals that use [`NEAR_LIMIT_PCT`] of the memory they may use, the
+    /// fullest first. Their page cache does not count: the kernel takes that
+    /// back without a pause.
+    pub(crate) fn near_limit(&self) -> Vec<TermNearLimit> {
+        let mut out: Vec<TermNearLimit> = self
+            .terms
+            .iter()
+            .filter_map(|t| {
+                let m = t.memory()?;
+                let limit_bytes = m.high_bytes.or(m.max_bytes)?;
+                let bytes = m.anon_bytes? + m.shmem_bytes.unwrap_or(0);
+                (bytes >= limit_bytes / 100 * NEAR_LIMIT_PCT).then(|| TermNearLimit {
+                    id: t.id.clone(),
+                    bytes,
+                    limit_bytes,
+                })
+            })
+            .collect();
+        out.sort_by_key(|t| std::cmp::Reverse(t.bytes));
+        out
     }
 
     #[cfg(test)]
@@ -1082,6 +1140,36 @@ mod tests {
             .find(|c| c["name"] == name)
             .unwrap_or_else(|| panic!("fixture case {name}"))
             .clone()
+    }
+
+    #[test]
+    fn the_terminal_at_risk_and_the_ones_near_their_limit_are_named() {
+        let term = |id: &str, anon: u64, swap: u64, high: u64| {
+            serde_json::json!({"id": id, "facts": {"memory": {
+                "current_bytes": anon, "anon_bytes": anon, "swap_bytes": swap, "high_bytes": high,
+            }}})
+        };
+        let reply = |terms: serde_json::Value| -> MemoryReply {
+            serde_json::from_value(serde_json::json!({ "terms": terms })).unwrap()
+        };
+        let mem = reply(serde_json::json!([
+            term("big", 900, 10, 1_000),
+            term("swapped", 100, 600, 1_000),
+            {"id": "unread"},
+        ]));
+        let risk = |by_swap: bool| mem.at_risk(by_swap).map(|r| (r.id, r.bytes));
+        assert_eq!(risk(true), Some(("swapped".to_string(), 700)));
+        assert_eq!(risk(false), Some(("big".to_string(), 910)));
+        let near = mem.near_limit();
+        assert_eq!(near.len(), 1);
+        assert_eq!(
+            (near[0].id.as_str(), near[0].bytes, near[0].limit_bytes),
+            ("big", 900, 1_000)
+        );
+        assert_eq!(
+            reply(serde_json::json!([{"id": "unread"}])).at_risk(true),
+            None
+        );
     }
 
     /// The pause ledger is a record, never a signal: the live registry, the
