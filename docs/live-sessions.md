@@ -63,7 +63,7 @@ column above you're reading:**
 
 | Harness | Push (`hook`/`observed`) wiring today | `--local` (pull) |
 |---|---|---|
-| Claude Code | Full lifecycle: `SessionStart`/`UserPromptSubmit`/`Stop`/`SessionEnd`/`Notification` + a throttled `PostToolUse` heartbeat + a deduped `PreToolUse` tool-start beat. | Reads `~/.claude/projects` directly. |
+| Claude Code | Full lifecycle: `SessionStart`/`UserPromptSubmit`/`Stop`/`StopFailure`/`SessionEnd`/`Notification` + a throttled `PostToolUse` heartbeat + a deduped `PreToolUse` tool-start beat. | Reads `~/.claude/projects` directly. |
 | omp | Full lifecycle from the `kb-omp.ts` extension: start, prompt, `session_stop` as `turn_end` (with the final line), end, a tool-start beat from `tool_call`, and blocked/unblocked for tool approvals, the `ask` form and plan review. **No filesystem live adapter**, on purpose (see below). | **None, by choice** (no filesystem adapter; see below). |
 | Codex | `UserPromptSubmit`/`Stop` only — no verified `SessionEnd`/`Notification`-equivalent hook exists yet, so "finished" stays ambiguous for codex (it exits after `exec`, lingers interactively). | Reads `~/.codex/sessions`. |
 | opencode | **Not wired until you apply it** — see below; the plugin file lives outside this repo. | Reads `~/.local/share/opencode/opencode.db` (sqlite; opencode has no durable busy/idle state at all, so this lane is `Presumed`-only by construction — "who spoke last", never a real live signal). |
@@ -302,7 +302,7 @@ the relative paths and the project label, never the host's directory layout.
 ### What's wired by default
 
 Claude Code's own `hooks.json` (`plugins/kb-memory/hooks/hooks.json`) is
-already wired for `SessionStart`/`UserPromptSubmit`/`Stop`/`SessionEnd`/
+already wired for `SessionStart`/`UserPromptSubmit`/`Stop`/`StopFailure`/`SessionEnd`/
 `Notification`, plus `kb-beat-throttle.sh` on `PostToolUse`, which also
 carries the write-tool file-presence beat (below): an `Edit`/`Write`/
 `MultiEdit`/`NotebookEdit` call skips the min-interval gate and goes straight
@@ -317,6 +317,11 @@ daemon, a 404 route, a malformed payload — every path is a silent
 `exit 0`. A beat can never fail a hook chain or slow down typing (the
 POST itself is fire-and-forget: a detached background subshell with
 `curl --max-time 2 --connect-timeout 1`).
+
+A `turn_end` beat of Claude Code or omp also says when the turn ended in an
+error: `detail.failed` is `{why: limit|server|other, until?}`, never the error
+text. The kinds and the rules are in the hooks README, "A turn that ended in an
+error" (`plugins/kb-memory/hooks/README.md`).
 
 ### Env vars (verified against `plugins/kb-memory/hooks/kb-beat.sh` and
 `kb-beat-throttle.sh`)

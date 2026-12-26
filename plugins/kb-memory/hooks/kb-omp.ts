@@ -26,8 +26,11 @@
 //                                    started, not awaited), distill nudge
 //                                    (ui.notify + a ONCE-per-session model-
 //                                    visible continuation), and the turn_end beat
-//                                    unless that continuation follows. Also
-//                                    the one look per turn whether omp still
+//                                    unless that continuation follows. A turn that
+//                                    ended in an error is not continued, and its
+//                                    beat says what kind of error it was, never
+//                                    the text (turnFailure). Also the one look
+//                                    per turn whether omp still
 //                                    writes the session file; while it does not,
 //                                    kb keeps a copy, captures from it and says so.
 //   agent_end (subagents only)     ≈ (no Claude analogue) — a finished subagent
@@ -398,6 +401,83 @@ export function capAnswer(text: string, max = 240): string {
   } catch {
     return "";
   }
+}
+
+/** What ended a turn that did not finish: `kb_failed` of the turn_end beat. `until` is in unix seconds. */
+export type TurnFailure = { why: "limit" | "server" | "other"; until?: number };
+
+/** No plan window is longer than a week; a longer wait is a misread number. */
+const FAILED_WAIT_MAX_MS = 8 * 24 * 3600 * 1000;
+/** omp puts this before the last error once it has stopped trying again. */
+const RETRIES_SPENT_RE = /^\s*retry budget exhausted after \d+ retr(?:y|ies):\s*/i;
+const LEADING_STATUS_RE = /^\s*(?:(?:http|error|status)(?:\s+code)?:?\s+)?([45]\d\d)\b/i;
+const NO_CREDIT_RE =
+  /\b(?:out of|insufficient|not enough|no)\s+credits?\b|\binsufficient[_ ](?:quota|balance|funds)\b|\bpayment required\b|\bbilling\b/i;
+const LIMIT_RE =
+  /(?<![a-z])rate[_ -]?limit|usage[_ -]?limit|too many requests|quota[_ ](?:exceeded|exhausted)|resource[_ ]exhausted/i;
+const SERVER_RE =
+  /server[_ ]error|internal error|overloaded|\bunavailable\b|\btim(?:ed|e)[ -]?out\b|\bgateway\b|\bupstream error\b|\bsocket\b|\bconnection\b[^\n]{0,40}\b(?:closed|reset|refused|lost|error|failed)\b|\bE(?:CONN[A-Z]+|PIPE|TIMEDOUT|AI_AGAIN)\b|\bfetch failed\b|\bnetwork error\b|stream[_ ](?:was )?(?:closed|ended|reset|incomplete|interrupted|terminated)/i;
+const RETRY_AFTER_MS_RE = /\bretry-after-ms["']?\s*[:=]\s*["']?(\d+)/i;
+/** Whole seconds only: the header may also hold a date. */
+const RETRY_AFTER_S_RE = /\bretry-after["']?\s*[:=]\s*["']?(\d+)s?(?![.:-]?\w)/i;
+const TRY_AGAIN_RE =
+  /\b(?:try again|retry) (?:in|after)\s+(?:about\s+|~\s*)?((?:\d+(?:\.\d+)?\s*(?:ms|milliseconds?|s|sec(?:ond)?s?|m|min(?:ute)?s?|h|hrs?|hours?|d|days?)(?![a-z])[\s,]*)+)/i;
+
+/** The wait an error text names, in milliseconds. A clock time ("resets 5pm") has no zone and is not read. */
+function namedWaitMs(text: string): number | undefined {
+  const ms = RETRY_AFTER_MS_RE.exec(text)?.[1];
+  if (ms !== undefined) return Number(ms);
+  const secs = RETRY_AFTER_S_RE.exec(text)?.[1];
+  if (secs !== undefined) return Number(secs) * 1_000;
+  const span = TRY_AGAIN_RE.exec(text)?.[1];
+  if (span === undefined) return undefined;
+  let total = 0;
+  for (const [, n = "0", unit = "s"] of span.matchAll(/(\d+(?:\.\d+)?)\s*([a-z]+)/gi)) {
+    const u = unit.toLowerCase();
+    const size = /^m(?:s|il)/.test(u)
+      ? 1
+      : u.startsWith("s")
+        ? 1_000
+        : u.startsWith("m")
+          ? 60_000
+          : u.startsWith("h")
+            ? 3_600_000
+            : 86_400_000;
+    total += Number(n) * size;
+  }
+  return total;
+}
+
+function failureKind(text: string, namesWait: boolean): TurnFailure["why"] {
+  // A status decides alone: the words after it are the provider's.
+  const status = Number(LEADING_STATUS_RE.exec(text)?.[1] ?? 0);
+  if (status === 429) return "limit";
+  if (status === 408 || status >= 500) return "server";
+  if (status) return "other";
+  // Its own text speaks of a stalled stream, but the same prompt loops again.
+  if (/^\s*thinking loop detected/i.test(text)) return "other";
+  if (NO_CREDIT_RE.test(text)) return "other";
+  if (LIMIT_RE.test(text)) return "limit";
+  if (SERVER_RE.test(text)) return "server";
+  return namesWait ? "limit" : "other";
+}
+
+/**
+ * What a turn failed of, from its last message: `limit` (a plan or rate limit),
+ * `server` (an outage or a broken connection) or `other` (trying again does not
+ * help, or the error is unknown). Null for a turn that ended normally or was
+ * interrupted. `until` only when the error itself says when it is over. The
+ * error text goes no further than this function.
+ */
+export function turnFailure(message: unknown, nowMs: number): TurnFailure | null {
+  if (!message || typeof message !== "object") return null;
+  const { stopReason, errorMessage } = message as { stopReason?: unknown; errorMessage?: unknown };
+  if (stopReason !== "error") return null;
+  const text = typeof errorMessage === "string" ? errorMessage.replace(RETRIES_SPENT_RE, "") : "";
+  const wait = namedWaitMs(text);
+  const why = failureKind(text, wait !== undefined);
+  if (why === "other" || wait === undefined || wait <= 0 || wait > FAILED_WAIT_MAX_MS) return { why };
+  return { why, until: Math.ceil((nowMs + wait) / 1_000) };
 }
 
 // ================================================= a session omp stopped saving
@@ -4688,6 +4768,7 @@ export default function kbMemoryOmp(pi: {
           answer = capAnswer(assistantText(event?.last_assistant_message));
         }
       } catch {}
+      const failed = turnFailure(event?.last_assistant_message, Date.now());
       const turnEnd = () => {
         if (planOpen) return;
         // BPH-S4: subagents still running at the turn end ride as a count
@@ -4701,6 +4782,7 @@ export default function kbMemoryOmp(pi: {
           // A defined count (including 0) is trustworthy; unknown sends nothing,
           // so the daemon can tell "0 in flight" from "never counted".
           ...(bg !== undefined ? { background_known: true } : {}),
+          ...(failed ? { kb_failed: failed } : {}),
         });
       };
       const begun = prompts.get(info.sid);
@@ -4723,7 +4805,9 @@ export default function kbMemoryOmp(pi: {
       const waitForCapture = detach === "0" || (detach !== "1" && !ctx?.hasUI);
       const capturing = lookThenCapture(info, ctx, "turn", waitForCapture ? event?.signal : undefined);
       if (said) void saveQueue.then(() => statusBeat(info, ctx, true));
-      const nudge = info.file
+      // Not after an error: the turn it asks for would run into the same one,
+      // and the nudge speaks once per session. The next good end runs it.
+      const nudge = info.file && !failed
         ? await run(join(HOOKS, "kb-distill-nudge-omp.sh"), [], {
             input: { session_file: info.file, session_id: info.sid, cwd: info.cwd },
             timeoutMs: 10_000,
