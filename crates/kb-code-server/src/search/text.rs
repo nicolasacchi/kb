@@ -34,6 +34,11 @@
 //!
 //! # Caps
 //!
+//! The files are read on several threads ([`crate::fanout::in_parallel`]):
+//! one after the other, a repository of a few thousand files does not fit the
+//! budget even when all of them are in memory. The answer is the one a single
+//! thread would give.
+//!
 //! Two independent stop conditions, surfaced as two independent flags so a
 //! caller can tell them apart: [`MAX_TOTAL_MATCHES`]/[`MAX_MATCHES_PER_FILE`]
 //! (a hard result-count cap → [`TextSearchResponse::truncated`]) and
@@ -81,11 +86,14 @@
 use crate::ingest::{TIER_BINARY, TIER_LFS, TIER_TOO_LARGE};
 use crate::security::paths::ReadGate;
 use crate::security::secrets::builtin_policy;
-use crate::store::{Store, StoreError};
+use crate::store::{FileRow, Store, StoreError};
 use grep_matcher::Matcher as _;
 use grep_regex::{RegexMatcher, RegexMatcherBuilder};
 use grep_searcher::{Searcher, SearcherBuilder, Sink, SinkMatch};
+use std::ops::ControlFlow;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 /// Hard cap on total matches (summed across every file) returned by one
@@ -203,7 +211,6 @@ pub fn search_text(
         .filter(|f| !SKIP_TIERS.contains(&f.lang.as_str()))
         .filter(|f| super::path_prefilter_matches(&f.path, path_filter_lower.as_deref()))
         .collect();
-    let mut total = files.len();
     reorder_candidates_first(&mut files, query, opts.candidate_paths);
     let policy = match opts.secret_policy {
         Some(policy) => policy,
@@ -212,34 +219,28 @@ pub fn search_text(
     let gate = ReadGate::new(repo_root, policy);
 
     let deadline = Instant::now() + time_budget;
-    let mut results = Vec::new();
-    let mut total_matches = 0usize;
-    let mut truncated = false;
-    let mut time_budget_exceeded = false;
-    let mut scanned = 0usize;
-    let mut searcher: Searcher = SearcherBuilder::new().line_number(true).build();
-
-    for file in files {
+    let found: Vec<OnceLock<FileHits>> = files.iter().map(|_| OnceLock::new()).collect();
+    let matched = AtomicUsize::new(0);
+    let scanned = AtomicUsize::new(0);
+    let refused = AtomicUsize::new(0);
+    let late = AtomicBool::new(false);
+    let scan = |searcher: &mut Searcher, i: usize| {
         if Instant::now() >= deadline {
-            time_budget_exceeded = true;
-            break;
+            late.store(true, Ordering::Relaxed);
+            return ControlFlow::Break(());
         }
-        if total_matches >= MAX_TOTAL_MATCHES {
-            truncated = true;
-            break;
+        if matched.load(Ordering::Relaxed) >= MAX_TOTAL_MATCHES {
+            return ControlFlow::Break(());
         }
-        let Ok(abs) = gate.admit(&file.path) else {
-            total -= 1;
-            continue;
+        let Ok(abs) = gate.admit(&files[i].path) else {
+            refused.fetch_add(1, Ordering::Relaxed);
+            return ControlFlow::Continue(());
         };
-        scanned += 1;
-
-        let total_remaining = MAX_TOTAL_MATCHES - total_matches;
+        scanned.fetch_add(1, Ordering::Relaxed);
         let mut sink = CollectSink {
             matcher: &matcher,
             matches: Vec::new(),
             per_file_cap: MAX_MATCHES_PER_FILE,
-            total_remaining,
             deadline,
             hit_deadline: false,
             hit_cap: false,
@@ -250,26 +251,41 @@ pub fn search_text(
         // mirroring `sink.rs`'s own tolerate-and-continue posture for a
         // single bad path.
         if searcher.search_path(&matcher, &abs, &mut sink).is_err() {
-            continue;
+            return ControlFlow::Continue(());
         }
-
+        matched.fetch_add(sink.matches.len(), Ordering::Relaxed);
+        let _ = found[i].set(FileHits {
+            matches: sink.matches,
+            capped: sink.hit_cap,
+        });
         if sink.hit_deadline {
-            time_budget_exceeded = true;
+            late.store(true, Ordering::Relaxed);
+            return ControlFlow::Break(());
         }
-        if sink.hit_cap {
-            truncated = true;
-        }
-        total_matches += sink.matches.len();
-        if !sink.matches.is_empty() {
-            results.push(TextFileResult {
-                path: file.path,
-                matches: sink.matches,
-            });
-        }
-        if total_matches >= MAX_TOTAL_MATCHES {
-            truncated = true;
-        }
-        if time_budget_exceeded {
+        ControlFlow::Continue(())
+    };
+    let searcher = || SearcherBuilder::new().line_number(true).build();
+    crate::fanout::in_parallel(files.len(), searcher, scan);
+
+    // Put together in the order of the list, so the answer does not depend on
+    // which thread was first: the files opened are all those up to some place
+    // in it, and the total cap cuts there.
+    let total = files.len() - refused.into_inner();
+    let mut results = Vec::new();
+    let mut truncated = false;
+    let mut left = MAX_TOTAL_MATCHES;
+    for (file, hits) in files.into_iter().zip(found) {
+        let Some(mut hits) = hits.into_inner().filter(|h| !h.matches.is_empty()) else {
+            continue;
+        };
+        hits.matches.truncate(left);
+        left -= hits.matches.len();
+        truncated |= hits.capped || left == 0;
+        results.push(TextFileResult {
+            path: file.path,
+            matches: hits.matches,
+        });
+        if left == 0 {
             break;
         }
     }
@@ -283,10 +299,46 @@ pub fn search_text(
     Ok(TextSearchResponse {
         results,
         truncated,
-        time_budget_exceeded,
-        scanned,
+        time_budget_exceeded: late.into_inner(),
+        scanned: scanned.into_inner(),
         total,
     })
+}
+
+/// What [`search_text`] found in one file.
+struct FileHits {
+    matches: Vec<TextMatch>,
+    /// The file has more than [`MAX_MATCHES_PER_FILE`].
+    capped: bool,
+}
+
+/// Those of `files` whose work-tree text contains one of `needles`, in the
+/// same order. No budget and no caps: what is left out is known not to match.
+/// A file that cannot be read is kept, for its absence proves nothing.
+///
+/// Nothing of the text leaves this function, so it opens the files without
+/// the [`ReadGate`]; whoever shows a line of one passes the gate for it.
+pub(crate) fn files_containing(
+    root: &Path,
+    files: Vec<FileRow>,
+    needles: &[String],
+) -> Vec<FileRow> {
+    let any = needles
+        .iter()
+        .map(|n| regex::escape(n))
+        .collect::<Vec<_>>()
+        .join("|");
+    let Ok(any) = regex::bytes::Regex::new(&any) else {
+        return files;
+    };
+    let keep = crate::fanout::map_in_parallel(&files, |file| {
+        std::fs::read(root.join(&file.path)).map_or(true, |text| any.is_match(&text))
+    });
+    files
+        .into_iter()
+        .zip(keep)
+        .filter_map(|(file, keep)| keep.then_some(file))
+        .collect()
 }
 
 /// V71-D1b — move likely-relevant files to the FRONT of the walk — see the
@@ -430,14 +482,13 @@ struct CollectSink<'a> {
     matcher: &'a RegexMatcher,
     matches: Vec<TextMatch>,
     per_file_cap: usize,
-    total_remaining: usize,
     deadline: Instant,
     hit_deadline: bool,
     /// Set when this file's own [`Self::matches`] stopped early because
-    /// `per_file_cap` or `total_remaining` was reached — i.e. this FILE has
-    /// more matches than were returned, independent of whether the overall
-    /// [`MAX_TOTAL_MATCHES`] cap was also reached (`search_text` ORs this
-    /// into the response's `truncated` flag).
+    /// `per_file_cap` was reached — i.e. this FILE has more matches than were
+    /// returned, independent of whether the overall [`MAX_TOTAL_MATCHES`] cap
+    /// was also reached (`search_text` ORs this into the response's
+    /// `truncated` flag).
     hit_cap: bool,
 }
 
@@ -478,7 +529,7 @@ impl Sink for CollectSink<'_> {
             line,
             byte_range,
         });
-        if self.matches.len() >= self.per_file_cap || self.matches.len() >= self.total_remaining {
+        if self.matches.len() >= self.per_file_cap {
             self.hit_cap = true;
             return Ok(false);
         }
@@ -806,6 +857,53 @@ mod tests {
         assert_eq!(resp.results.len(), 1);
         assert_eq!(resp.results[0].matches.len(), MAX_MATCHES_PER_FILE);
         assert!(resp.truncated);
+    }
+
+    #[test]
+    fn the_total_cap_keeps_the_first_files_of_the_list_whatever_thread_was_first() {
+        let (_tmp, store) = open_store();
+        let root = tempfile::tempdir().unwrap();
+        let repo_id = store
+            .upsert_repo("r", root.path().to_str().unwrap())
+            .unwrap();
+        let each = 7;
+        let names: Vec<String> = (0..100).map(|i| format!("f{i:03}.txt")).collect();
+        for name in &names {
+            let text = "needle\n".repeat(each);
+            seed(
+                &store,
+                root.path(),
+                repo_id,
+                name,
+                "unknown",
+                text.as_bytes(),
+            );
+        }
+        for _ in 0..5 {
+            let resp = search_text(
+                &store,
+                root.path(),
+                repo_id,
+                "needle",
+                false,
+                true,
+                Duration::from_secs(60),
+                &LaneOpts::default(),
+            )
+            .unwrap();
+            let mut got: Vec<(&str, usize)> = resp
+                .results
+                .iter()
+                .map(|r| (r.path.as_str(), r.matches.len()))
+                .collect();
+            got.sort_unstable();
+            let whole = MAX_TOTAL_MATCHES / each;
+            let mut want: Vec<(&str, usize)> =
+                names[..whole].iter().map(|n| (n.as_str(), each)).collect();
+            want.push((names[whole].as_str(), MAX_TOTAL_MATCHES % each));
+            assert_eq!(got, want);
+            assert!(resp.truncated && !resp.time_budget_exceeded, "{resp:?}");
+        }
     }
 
     #[test]

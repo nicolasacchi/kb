@@ -32,9 +32,74 @@
 //! clones or `&'f` borrows under one lifetime — see [`buffered_join`]'s own
 //! signature) and bake any per-unit identity (a repo name, a kb slug, …)
 //! into the future's `Output` so it travels with the result.
+//!
+//! # Files
+//!
+//! [`map_in_parallel`] and [`in_parallel`] are for work that is not async:
+//! many files to read, search or parse for one request, inside its
+//! `run_blocking` closure. The rules are the same: results in the order of
+//! the input, a bounded number at once.
 
 use futures::future::BoxFuture;
 use futures::stream::{self, StreamExt};
+use std::ops::ControlFlow;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::OnceLock;
+
+/// Threads one request reads files on. They wait for the disk more than they
+/// compute, so the number does not follow the processors.
+const FILE_THREADS: usize = 8;
+
+/// Call `work` with the indexes below `count`, in their order, on
+/// [`FILE_THREADS`] threads until it breaks. Each thread has a `state` of its
+/// own. No index is skipped: those worked on are all the ones below some index.
+pub(crate) fn in_parallel<S>(
+    count: usize,
+    state: impl Fn() -> S + Sync,
+    work: impl Fn(&mut S, usize) -> ControlFlow<()> + Sync,
+) {
+    let next = AtomicUsize::new(0);
+    let done = AtomicBool::new(false);
+    let run = || {
+        let mut state = state();
+        while !done.load(Ordering::Relaxed) {
+            let i = next.fetch_add(1, Ordering::Relaxed);
+            if i >= count {
+                break;
+            }
+            if work(&mut state, i).is_break() {
+                done.store(true, Ordering::Relaxed);
+            }
+        }
+    };
+    std::thread::scope(|threads| {
+        for _ in 1..FILE_THREADS.min(count) {
+            threads.spawn(run);
+        }
+        run();
+    });
+}
+
+/// `work` of every item, on the threads of [`in_parallel`], in the order of
+/// `items`.
+pub(crate) fn map_in_parallel<T: Sync, R: Send + Sync>(
+    items: &[T],
+    work: impl Fn(&T) -> R + Sync,
+) -> Vec<R> {
+    let results: Vec<OnceLock<R>> = items.iter().map(|_| OnceLock::new()).collect();
+    in_parallel(
+        items.len(),
+        || (),
+        |(), i| {
+            let _ = results[i].set(work(&items[i]));
+            ControlFlow::Continue(())
+        },
+    );
+    results
+        .into_iter()
+        .filter_map(OnceLock::into_inner)
+        .collect()
+}
 
 /// Default concurrency cap for [`buffered_join`] when a caller has no more
 /// specific reason to pick another number (mirrors kb-server's own

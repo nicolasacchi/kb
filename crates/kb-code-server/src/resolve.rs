@@ -92,7 +92,7 @@
 //! and tier 2 (`locals`) are indexed lookups — no measurable extra cost.
 
 use crate::config::RepoEntry;
-use crate::routes::{find_repo, read_repo_file, ApiError};
+use crate::routes::{find_repo, read_repo_file, ApiError, FileRead};
 use crate::state::SharedState;
 use crate::store::{Store, StoreBlocking};
 use axum::extract::{Query, State};
@@ -293,10 +293,32 @@ pub(crate) fn resolve_position(
     col: u32,
     rev: Option<&str>,
 ) -> Result<ResolveOut, ApiError> {
+    let read = read_repo_file(repo, path, crate::routes::RevResolver::lookup(store, rev))?;
+    let lang = crate::lang::detect(path, Some(&read.bytes));
+    let _tree = lang.map(|l| crate::lang::share_tree(l.id, &read.bytes));
+    resolve_in(
+        store, repos, repo_ids, repo, repo_id, path, line, col, &read,
+    )
+}
+
+/// [`resolve_position`] in a file already read. A caller with many positions
+/// in one file reads it once and holds one `lang::share_tree` on its bytes, so
+/// the file is parsed once too.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn resolve_in(
+    store: &Store,
+    repos: &[RepoEntry],
+    repo_ids: &HashMap<String, i64>,
+    repo: &RepoEntry,
+    repo_id: i64,
+    path: &str,
+    line: u32,
+    col: u32,
+    read: &FileRead,
+) -> Result<ResolveOut, ApiError> {
     if line < 1 {
         return Err(ApiError::bad_request("line must be >= 1 (1-based)"));
     }
-    let read = read_repo_file(repo, path, crate::routes::RevResolver::lookup(store, rev))?;
     let content = std::str::from_utf8(&read.bytes).map_err(|_| {
         ApiError::bad_request(format!(
             "{path}: not valid UTF-8 — position resolve needs text content"
@@ -529,12 +551,12 @@ pub(crate) fn resolve_position(
 
     // The nearest enclosing symbol's own container at the query position —
     // used to rank same-repo tags below (see the module doc).
-    let repo_symbols = store.symbols_for_repo(repo_id)?;
-    let current_container = repo_symbols
-        .iter()
-        .filter(|(p, s)| p == path && s.line_start <= line && line <= s.line_end)
+    let current_container = store
+        .symbols_for_repo_under(repo_id, path)?
+        .into_iter()
+        .filter(|(_, s)| s.line_start <= line && line <= s.line_end)
         .min_by_key(|(_, s)| s.line_end.saturating_sub(s.line_start))
-        .and_then(|(_, s)| s.container.clone());
+        .and_then(|(_, s)| s.container);
 
     // V3.G2 — import-reachability set for the querying file (direct edges).
     // Lazy repair: if this file has import_specs but zero edges (target
@@ -601,10 +623,7 @@ pub(crate) fn resolve_position(
 
     // (5) same repo — V3.G2 import-filtered cross-file arm.
     // Build name matches, tag by reach, rank, then arity-demote.
-    let name_matches: Vec<(String, crate::extract::Symbol)> = repo_symbols
-        .into_iter()
-        .filter(|(_, s)| s.name == ident)
-        .collect();
+    let name_matches = store.symbols_named_in_repo(repo_id, &ident)?;
     let cand_paths: Vec<String> = name_matches.iter().map(|(p, _)| p.clone()).collect();
     let (tagged, _fuzzy) =
         crate::intel::cross_file::filter_and_tag(path, &cand_paths, &import_targets);
@@ -675,9 +694,8 @@ pub(crate) fn resolve_position(
             continue;
         };
         let mut hits: Vec<Candidate> = store
-            .symbols_for_repo(other_id)?
+            .symbols_named_in_repo(other_id, &ident)?
             .into_iter()
-            .filter(|(_, s)| s.name == ident)
             .map(|(p, s)| {
                 candidate(
                     other.name.clone(),
@@ -701,9 +719,8 @@ pub(crate) fn resolve_position(
     // symbols row exists at (path, name, line). Some early tiers enrich only
     // from the CURRENT blob; cross-file scip/locals misses still need a
     // symbols-table fill-in. Purely additive; never overwrites a present field.
-    enrich_candidates_from_symbols(store, &ident, &mut candidates)?;
-
     candidates.truncate(MAX_CANDIDATES);
+    enrich_candidates_from_symbols(store, &ident, &mut candidates)?;
     let total = candidates.len();
 
     Ok(ResolveOut {
@@ -726,7 +743,10 @@ fn enrich_candidates_from_symbols(
     ident: &str,
     candidates: &mut [Candidate],
 ) -> Result<(), ApiError> {
-    let mut by_path: HashMap<String, Vec<crate::extract::Symbol>> = HashMap::new();
+    // Read once, when the first candidate needs it: a common name has
+    // hundreds of definitions, and asking for them path by path read all of
+    // them each time.
+    let mut named: Option<HashMap<String, Vec<crate::extract::Symbol>>> = None;
     for c in candidates.iter_mut() {
         // Always bound doc length even when already present.
         if c.doc.is_some() {
@@ -735,13 +755,17 @@ fn enrich_candidates_from_symbols(
         if c.kind.is_some() && c.container.is_some() && c.signature.is_some() && c.doc.is_some() {
             continue;
         }
-        if !by_path.contains_key(&c.path) {
-            let hits = store.symbols_at_path_named(&c.path, ident)?;
-            by_path.insert(c.path.clone(), hits);
+        if named.is_none() {
+            let mut by_path: HashMap<_, Vec<_>> = HashMap::new();
+            for (path, symbol) in store.symbols_named(ident)? {
+                by_path.entry(path).or_default().push(symbol);
+            }
+            named = Some(by_path);
         }
-        let hits = by_path.get(&c.path).cloned().unwrap_or_default();
+        let hits = named.as_ref().and_then(|by_path| by_path.get(&c.path));
         if let Some(s) = hits
-            .iter()
+            .into_iter()
+            .flatten()
             .find(|s| s.line_start == c.line || (s.line_start <= c.line && c.line <= s.line_end))
         {
             if c.kind.is_none() {

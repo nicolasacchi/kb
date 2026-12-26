@@ -406,7 +406,8 @@ pub fn build_index(
     let files = store.list_files(repo_id)?;
     let edges = store.rails_edges_for_repo(repo_id)?;
     let entities = store.entity_defs_for_repo(repo_id, None, MAX_ENTITY_DEFS)?;
-    let controller_symbols = store.symbols_for_repo_under_prefix(repo_id, CONTROLLER_DIR)?;
+    let controller_symbols =
+        store.symbols_for_repo_under(repo_id, CONTROLLER_DIR.trim_end_matches('/'))?;
     let generation = store.generation();
 
     let zeitwerk = crate::entities::zeitwerk::zeitwerk_for(repo_root);

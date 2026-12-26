@@ -169,15 +169,16 @@ pub(crate) fn build_map(
     budget: usize,
     now_ms: i64,
 ) -> Result<MapOut, ApiError> {
-    let all = store.symbols_for_repo(repo_id)?;
+    let all = if scope.is_empty() {
+        store.symbols_for_repo(repo_id)?
+    } else {
+        store.symbols_for_repo_under(repo_id, scope)?
+    };
     let recency = store.last_opened_map(repo_id)?;
 
     let mut by_path: BTreeMap<String, Vec<&Symbol>> = BTreeMap::new();
     for (path, symbol) in &all {
         if !is_repo_map_symbol(&symbol.kind) {
-            continue;
-        }
-        if !path_in_scope(path, scope) {
             continue;
         }
         by_path.entry(path.clone()).or_default().push(symbol);
@@ -232,16 +233,6 @@ pub(crate) fn build_map(
         files,
         outline,
     })
-}
-
-/// `true` when `path` is `scope` itself or lives under it, compared
-/// component-wise — see the module doc. `scope == ""` (the repo root,
-/// `safe_rel_path`'s own default) matches every path.
-fn path_in_scope(path: &str, scope: &str) -> bool {
-    if scope.is_empty() {
-        return true;
-    }
-    path == scope || path.starts_with(&format!("{scope}/"))
 }
 
 /// One file's rendered outline entry: a bare path header line, then one

@@ -92,6 +92,11 @@ fn rel(p: &Path) -> String {
 /// see the module doc.
 const GIT_SPAWNING_FILES: &[&str] = &[
     "blame/incremental.rs",
+    // The history of many lines of one file. No caller-supplied REF: the
+    // revisions are `HEAD` and shas git printed itself. The caller-supplied
+    // PATH goes after `--` (asserted below), or behind a sha or a line range
+    // in one argv entry (`<sha>:<path>`, `-L1,:<path>`).
+    "blame/lineage.rs",
     "blame/mod.rs",
     "blame/timeline.rs",
     "behavioral/ingest.rs",
@@ -398,13 +403,27 @@ fn caller_supplied_pathspecs_are_preceded_by_a_double_dash() {
         "facts::touches_path must place `--` immediately before its caller-supplied pathspec"
     );
 
+    // `blame/lineage.rs` gives the caller-supplied PATH to one `git diff` and
+    // one `git log`.
+    let lineage: String = std::fs::read_to_string(src_root().join("blame/lineage.rs"))
+        .unwrap()
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    for argv in ["&[\"HEAD\",\"--\",path]", "&[from,\"--\",path]"] {
+        assert!(
+            lineage.contains(argv),
+            "blame/lineage must place `--` immediately before its caller-supplied pathspec: {argv}"
+        );
+    }
+
     // `blame/timeline.rs` is the ONE documented non-case: it embeds the
-    // path inside `-L <line>,<line>:<path>`, an option VALUE rather than a
+    // path inside `-L<start>,<end>:<path>`, an option VALUE rather than a
     // pathspec position, so `--` neither applies nor helps. Recorded here
     // so the next reader does not "fix" it.
     let tl = std::fs::read_to_string(src_root().join("blame/timeline.rs")).unwrap();
     assert!(
-        tl.contains("{line},{line}:{path}"),
+        tl.contains("\"-L{},{end}:{path}\""),
         "blame/timeline still embeds its path in `-L`; revisit the `--` \
          exception recorded in this test if that changed"
     );
@@ -548,10 +567,11 @@ fn review_store_bypass_tripwire() {
     }
 
     // `Store::repo_root(id)` — the user clone's path, straight from the DB.
-    // ingest.rs and resolve.rs are WORK-TREE reads (indexing, the live
-    // file); prose_refs.rs is the known REVIEW bypass.
+    // ingest.rs, resolve.rs and usages.rs are WORK-TREE reads (indexing, the
+    // live file, which files have a name in their text); prose_refs.rs is the
+    // known REVIEW bypass.
     let repo_root_callers = files_with(".repo_root(", &["fn repo_root("]);
-    let expected: BTreeSet<String> = ["ingest.rs", "prose_refs.rs", "resolve.rs"]
+    let expected: BTreeSet<String> = ["ingest.rs", "prose_refs.rs", "resolve.rs", "usages.rs"]
         .iter()
         .map(|s| s.to_string())
         .collect();

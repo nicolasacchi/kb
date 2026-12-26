@@ -4,8 +4,10 @@
 //! stands right now" view. ADR-4's own wording: a bounded ON-DEMAND `git log
 //! -L` call, not a precomputed/cached structure — a line's touch history is
 //! cheap enough to compute, and rare enough to ask for, that it doesn't
-//! need `cache`'s (commit, path) reuse story.
+//! need `cache`'s (commit, path) reuse story. Many lines of one file are
+//! another matter: [`super::line_timelines`].
 
+use super::lineage::Range;
 use crate::git::user_git;
 use serde::Serialize;
 use std::path::Path;
@@ -59,7 +61,19 @@ pub fn line_timeline(
     line: u32,
     max_entries: usize,
 ) -> Result<Vec<TimelineEntry>> {
-    let range = format!("{line},{line}:{path}");
+    let range = (line.saturating_sub(1), line);
+    log_ranges(repo_root, "HEAD", path, &[range], max_entries)
+}
+
+/// The commits up to `from` that touched any of `ranges` of `path`, which are
+/// lines of the file as it is at `from`. Newest first.
+pub(super) fn log_ranges(
+    repo_root: &Path,
+    from: &str,
+    path: &str,
+    ranges: &[Range],
+    max_entries: usize,
+) -> Result<Vec<TimelineEntry>> {
     // `--format <value>` as TWO separate argv entries does NOT work — unlike
     // `-L`, git's `log --format` only accepts the `=`-attached form; passed
     // as two args, git tries to parse the format STRING itself as the next
@@ -68,7 +82,15 @@ pub fn line_timeline(
     // bounded_by_max_entries` — a real regression once, not a hypothetical).
     let format_arg = format!("--format={FORMAT}");
     let n = max_entries.to_string();
-    let output = user_git(repo_root, ["log", "-L", &range, &format_arg, "-n", &n])
+    let ranges = ranges
+        .iter()
+        .map(|(start, end)| format!("-L{},{end}:{path}", start + 1));
+    let args = ["log", "-s", &format_arg, "-n", &n]
+        .map(str::to_string)
+        .into_iter()
+        .chain(ranges)
+        .chain([from.to_string()]);
+    let output = user_git(repo_root, args)
         .output()
         .map_err(TimelineError::Spawn)?;
     if !output.status.success() {

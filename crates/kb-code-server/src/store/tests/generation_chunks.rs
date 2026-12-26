@@ -148,7 +148,7 @@ fn recent_file_opens_path_filter_applies_in_sql_before_limit() {
 }
 
 #[test]
-fn ref_and_def_occurrences_by_name_in_repo_hide_stale_salt_duplicates() {
+fn occurrences_by_names_hide_stale_salt_duplicates() {
     // V70-A3X — same production bug as symbols, one layer over
     // (`usages.rs`'s "find usages" / Code Vision counts): a stale-salt
     // occurrence row must not double a genuine current-salt hit once
@@ -180,16 +180,26 @@ fn ref_and_def_occurrences_by_name_in_repo_hide_stale_salt_duplicates() {
         )
         .unwrap();
 
-    let refs = store
-        .ref_occurrences_by_name_in_repo(repo_id, "widget")
+    let files = store.list_files(repo_id).unwrap();
+    let widgets = store
+        .occurrences_by_names(&files, &["widget".to_string()])
         .unwrap();
-    assert_eq!(refs.len(), 1, "got {refs:?}");
-    assert_eq!(refs[0].1.line, 2, "must be the CURRENT-salt row's data");
+    assert_eq!(widgets.len(), 1, "got {widgets:?}");
+    assert_eq!(widgets[0].1.line, 2, "must be the CURRENT-salt row's data");
 
-    let by_names = store
-        .occurrences_by_names_in_repo(repo_id, &["widget".to_string()])
+    // A name only the stale row has stays hidden too: the fallback is for a
+    // file with no current rows, not for a name without any.
+    store
+        .lock()
+        .execute(
+            "UPDATE occurrences SET name = 'gone' WHERE salt = 'rust@stale-fake'",
+            [],
+        )
         .unwrap();
-    assert_eq!(by_names.len(), 1, "got {by_names:?}");
+    let gone = store
+        .occurrences_by_names(&files, &["gone".to_string()])
+        .unwrap();
+    assert!(gone.is_empty(), "got {gone:?}");
 
     // Fallback: a repo whose ONLY occurrence rows are under a
     // non-current salt still shows them (no current sibling exists).
@@ -201,7 +211,7 @@ fn ref_and_def_occurrences_by_name_in_repo_hide_stale_salt_duplicates() {
         .replace_occurrences("hashB", "rust@fixture-only", &[occ(0, "gadget", "def", 1)])
         .unwrap();
     let defs = store
-        .def_occurrences_by_name_in_repo(repo_b, "gadget")
+        .occurrences_by_names(&store.list_files(repo_b).unwrap(), &["gadget".to_string()])
         .unwrap();
     assert_eq!(
         defs.len(),

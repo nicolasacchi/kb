@@ -53,6 +53,7 @@ use crate::routes::ApiError;
 use crate::state::SharedState;
 use axum::http::StatusCode;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// git's own sentinel sha for an uncommitted (dirty-blame) line — 40 ASCII
 /// zeroes, `git blame --contents`'s "not yet committed" marker (see
@@ -100,21 +101,18 @@ pub(crate) async fn blame_regions(
     Ok(result.regions)
 }
 
-/// The bounded, on-demand line-history call (`blame::line_timeline`,
-/// `git log -L`), wrapped the same `spawn_blocking` way as
-/// [`blame_regions`] — `story`'s drive-by/historical pass samples this once
-/// per current blame region.
-pub(crate) async fn line_timeline(
-    state: &SharedState,
+/// The bounded history of each of `lines` (`blame::line_timelines`), wrapped
+/// the same `spawn_blocking` way as [`blame_regions`] — `story`'s
+/// drive-by/historical pass samples one line per current blame region.
+pub(crate) async fn line_timelines(
     repo: &RepoEntry,
     path: &str,
-    line: u32,
-) -> Result<Vec<blame::TimelineEntry>, ApiError> {
-    let _ = state; // symmetry with `blame_regions`'s signature; no daemon state needed today.
+    lines: Vec<u32>,
+) -> Result<Vec<Vec<Arc<blame::TimelineEntry>>>, ApiError> {
     let repo_root = repo.path.clone();
     let path_owned = path.to_string();
     crate::exec::spawn_blocking(move || {
-        blame::line_timeline(&repo_root, &path_owned, line, blame::DEFAULT_MAX_ENTRIES)
+        blame::line_timelines(&repo_root, &path_owned, &lines, blame::DEFAULT_MAX_ENTRIES)
     })
     .await
     .map_err(|e| {
