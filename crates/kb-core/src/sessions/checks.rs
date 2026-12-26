@@ -1261,6 +1261,8 @@ pub struct CheckRuns {
     pub pushes: Vec<u32>,
     /// The pull requests it opened, each once, in the order it did.
     pub pulls: Vec<OpenedPull>,
+    /// The ones GitHub told it are merged, likewise.
+    pub merged: Vec<OpenedPull>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1270,6 +1272,8 @@ struct Pend {
     push: Option<u32>,
     /// The call runs `gh pr create`.
     pull: bool,
+    /// The call runs `gh pr view`.
+    view: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -1288,6 +1292,7 @@ pub struct Tracker {
     edits_ignored: u32,
     pushes: Vec<u32>,
     pulls: Vec<OpenedPull>,
+    merged: Vec<OpenedPull>,
     pending: BTreeMap<String, Pend>,
 }
 
@@ -1311,18 +1316,36 @@ lazy_re!(
     // Also as the arguments of a call from a program: `["gh", "pr", "create"`.
     r#"\bgh[\s"',]+pr[\s"',]+create\b"#
 );
+lazy_re!(re_pr_view, r#"\bgh[\s"',]+pr[\s"',]+view\b"#);
+lazy_re!(re_merged, r#""state"\s*:\s*"MERGED""#);
 lazy_re!(
     re_pull_url,
     r"https://github\.com/([A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+)/pull/([1-9][0-9]{0,8})\b"
 );
 
-/// Whether a tool call opens a pull request: a shell command, or a program
-/// that runs one.
-fn opens_pull(block: &Value) -> bool {
+/// Whether a tool call runs `gh`: a shell command, or a program that runs one.
+fn calls(block: &Value, gh: &Regex) -> bool {
     ["/input/command", "/input/code"]
         .iter()
         .filter_map(|at| block.pointer(at).and_then(Value::as_str))
-        .any(|text| re_pr_create().is_match(text))
+        .any(|text| gh.is_match(text))
+}
+
+/// The pull request that `gh pr view --json state,url` says is merged. A text
+/// that names several does not say which of them it is.
+fn merged_pull(text: &str) -> Option<OpenedPull> {
+    if !re_merged().is_match(text) {
+        return None;
+    }
+    let mut urls = re_pull_url().captures_iter(text);
+    let first = urls.next()?;
+    if urls.any(|c| c[0] != first[0]) {
+        return None;
+    }
+    Some(OpenedPull {
+        repo: first[1].to_string(),
+        number: first[2].parse().ok()?,
+    })
 }
 
 /// The pull requests a `gh pr create` reports in its output. It prints the
@@ -1401,7 +1424,8 @@ impl Tracker {
             .and_then(Value::as_str)
             .and_then(parse_iso_utc);
         let mut pend = Pend {
-            pull: opens_pull(block),
+            pull: calls(block, re_pr_create()),
+            view: calls(block, re_pr_view()),
             ..Pend::default()
         };
         match name {
@@ -1453,7 +1477,12 @@ impl Tracker {
             }
             _ => {}
         }
-        if pend.run.is_some() || pend.edit.is_some() || pend.push.is_some() || pend.pull {
+        if pend.run.is_some()
+            || pend.edit.is_some()
+            || pend.push.is_some()
+            || pend.pull
+            || pend.view
+        {
             if let Some(id) = block.get("id").and_then(Value::as_str) {
                 self.pending.insert(id.to_string(), pend);
             }
@@ -1506,6 +1535,12 @@ impl Tracker {
                 if !self.pulls.contains(&pull) {
                     self.pulls.push(pull);
                 }
+            }
+        }
+        if p.view {
+            let merged = merged_pull(&super::tool_result_text(b));
+            if let Some(pull) = merged.filter(|p| !self.merged.contains(p)) {
+                self.merged.push(pull);
             }
         }
         if let Some(r) = p.run {
@@ -1579,6 +1614,7 @@ impl Tracker {
             edits_ignored: self.edits_ignored,
             pushes: self.pushes,
             pulls: self.pulls,
+            merged: self.merged,
         }
     }
 }
@@ -1771,6 +1807,10 @@ pub struct SessionEvidence {
     /// first. Absent in evidence written before it was looked for.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pulls: Vec<OpenedPull>,
+    /// The NEWEST [`MAX_PULLS_KEPT`] GitHub told it are merged, whoever opened
+    /// them. Absent likewise.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub merged: Vec<OpenedPull>,
 }
 
 fn is_zero(n: &u32) -> bool {
@@ -1838,8 +1878,13 @@ pub fn build_evidence(
         first_push_after_edit_seq,
         unnamed_edits: unnamed,
         unnamed_edits_total,
-        pulls: runs.pulls[runs.pulls.len().saturating_sub(MAX_PULLS_KEPT)..].to_vec(),
+        pulls: newest(&runs.pulls),
+        merged: newest(&runs.merged),
     }
+}
+
+fn newest(pulls: &[OpenedPull]) -> Vec<OpenedPull> {
+    pulls[pulls.len().saturating_sub(MAX_PULLS_KEPT)..].to_vec()
 }
 
 /// Parse a persisted column. `None` for garbage or a version this build does
@@ -2555,6 +2600,38 @@ mod tests {
     }
 
     #[test]
+    fn a_pull_request_is_merged_when_github_says_so() {
+        let said = |state: &str, n: u32| {
+            let url = format!("https://github.com/acme/shop/pull/{n}");
+            json!({"state": state, "url": url}).to_string()
+        };
+        let view = "gh pr view 7 -R acme/shop --json state,url";
+        let calls = [
+            (view, said("OPEN", 7)),
+            // It merged something, but GitHub did not say what.
+            ("gh pr merge 5 --squash", String::new()),
+            ("gh pr list --json state,url", said("MERGED", 6)),
+            (view, format!("{}\n{}", said("MERGED", 8), said("OPEN", 9))),
+            (view, said("MERGED", 7)),
+            (view, said("MERGED", 7)),
+        ];
+        let mut ev = Vec::new();
+        for (n, (cmd, out)) in calls.into_iter().enumerate() {
+            let id = format!("c{n}");
+            let call = tu(&id, "Bash", json!({ "command": cmd }));
+            ev.push(asst("2026-06-10T09:00:00Z", vec![call]));
+            ev.push(res(&id, &out, false));
+        }
+        let act = parse_session_activity(&jl(&ev));
+        let merged = build_evidence(&act.check_runs, "claude", None).merged;
+        let seven = OpenedPull {
+            repo: "acme/shop".into(),
+            number: 7,
+        };
+        assert_eq!(merged, [seven]);
+    }
+
+    #[test]
     fn sidechain_checks_are_ignored() {
         let ev = vec![
             asst_side(
@@ -3115,6 +3192,7 @@ mod tests {
             unnamed_edits: vec![],
             unnamed_edits_total: 0,
             pulls: vec![],
+            merged: vec![],
         }
     }
 

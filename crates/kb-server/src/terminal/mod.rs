@@ -133,6 +133,8 @@ pub struct TerminalState {
     /// When the turns of each session ended, and whether a capture brought
     /// them. In memory only; see [`unsaved`].
     pub(crate) unsaved: unsaved::UnsavedBook,
+    /// Around the list of the merges the operator waits for; see [`pulls`].
+    pub(crate) merges: pulls::Merges,
     /// Which terminals go on by themselves after a turn that failed, and how the
     /// last turn of each did. Kept in one small file; see [`go_on`].
     pub(crate) go_on: go_on::GoOnBook,

@@ -1371,6 +1371,16 @@ moves it up the order and puts a pin beside its name.
   repos it is configured for. Without kb-code only the newest one is there, as a link.
   One that a subagent opened, or that was opened on the GitHub site, is not known. The
   cards of [To review](#to-review) have the same line.
+- **Merge when green.** An open one that is no draft and has no failed check has a button,
+  **Merge when green**, or **Merge** when all its checks have passed. It shows the message
+  first and then sends it to the agent of that terminal, by the rules of a message to
+  several: not while the agent asks something. The agent waits for the checks and merges;
+  kb itself has no access to GitHub and merges nothing. If a check fails, the agent says
+  why and does not merge. Beside the pull request stands "told to merge it" for a day, on
+  every device. When the agent has seen on GitHub that it is merged, every device with
+  [push messages](#push-messages) gets one message with its number, after the turn was
+  captured. An agent that merges but does not look afterwards, as the message tells it to,
+  is not reported.
 - **On a phone** the hub is one column. The header holds the title, **To review** and three icon
   buttons, **Search in all terminals** (it opens the field), **Upload a file** and **More** (a sheet headed "N of M terminals", warn at the cap,
   holding Send to several, the way back to the answers compared last and End all live). The filter strip is one scrolling line: the needs-you pill is the
@@ -3082,6 +3092,8 @@ me**, off by default and set on each device.
 - **When a turn failed** the message says that the terminal stopped on a limit or an
   error, also without **Also when an agent finished its turn**. While
   [Go on by itself](#go-on-by-itself) deals with it, it comes only when kb gives up.
+- **When a pull request is merged** that you asked an agent to merge with **Merge when
+  green**. In the quiet hours this is not kept.
 - **When memory runs out** and kb frees none by itself, one message names the terminal
   the machine would stop next (see
   [terminal-pause.md](terminal-pause.md#when-memory-runs-out)). In the quiet hours it

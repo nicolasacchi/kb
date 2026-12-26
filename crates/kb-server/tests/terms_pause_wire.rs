@@ -441,6 +441,37 @@ async fn go_on_is_a_switch_of_the_row_and_survives_the_daemon() {
 }
 
 #[tokio::test]
+async fn a_merge_the_operator_waits_for_is_noted_by_the_page_alone() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path(), HashMap::new());
+    let (state, addr) = boot(&fake, |_| {}).await;
+    let good = serde_json::json!({"session": "sid-1", "repo": "acme/shop", "number": 7});
+    let ask = |body: serde_json::Value| {
+        post(addr, "/api/term-pulls/merge")
+            .header("content-type", "application/json")
+            .body(body.to_string())
+    };
+    let status = |r: reqwest::Response| r.status().as_u16();
+    let bad = serde_json::json!({"session": "sid-1", "repo": "acme", "number": 7});
+    assert_eq!(status(ask(bad).send().await.unwrap()), 400);
+    let bare = reqwest::Client::new()
+        .post(format!("http://{addr}/api/term-pulls/merge"))
+        .header("Origin", format!("http://{addr}"))
+        .body(good.to_string());
+    assert_eq!(status(bare.send().await.unwrap()), 403);
+    let files = || {
+        walkdir::WalkDir::new(state.path())
+            .into_iter()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name() == "term-merges.json")
+            .count()
+    };
+    assert_eq!(files(), 0);
+    assert_eq!(status(ask(good).send().await.unwrap()), 204);
+    assert_eq!(files(), 1);
+}
+
+#[tokio::test]
 async fn resume_relaunches_under_the_same_id_with_the_recorded_session() {
     let paused = golden("paused_memory_survives_reload");
     let mut replies = HashMap::new();

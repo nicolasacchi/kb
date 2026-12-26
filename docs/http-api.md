@@ -5735,7 +5735,7 @@ POST   /api/term-looked                     {looks?:[{session, at, turn}],
                                             cannot be read or written) [terminal]
 GET    /api/term-pulls                      the pull requests the sessions in the
                                             terminals opened: {sessions:[{session,
-                                            pulls:[{repo, number}]}]}, oldest
+                                            pulls:[{repo, number, asked?}]}]}, oldest
                                             first, the newest 40 of each. `repo` is
                                             `owner/name` on github.com. Read from
                                             the captures (`gh pr create` and the
@@ -5743,7 +5743,16 @@ GET    /api/term-pulls                      the pull requests the sessions in th
                                             session as one; a session without any is
                                             left out. How one stands is not here: kb
                                             asks no forge (kb-code's `/api/pulls`
-                                            does) [terminal]
+                                            does). `asked`: its agent was told to
+                                            merge it, less than a day ago [terminal]
+POST   /api/term-pulls/merge                {session, repo, number}: the page told
+                                            the agent of `session` to merge this one.
+                                            Merges nothing and types nothing: when a
+                                            capture of the session shows that
+                                            GitHub says it is merged (`gh pr view
+                                            --json state,url`), the operator's devices
+                                            get one push message. Forgotten after a
+                                            day. 204; 400; 500 `merges-io` [terminal]
 GET    /api/term-push                       {public_key, devices:[{id, name,
                                             finished, always, created_unix}],
                                             quiet:{rev, on, from, to,

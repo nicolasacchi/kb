@@ -1,13 +1,18 @@
 // The pull requests a terminal's agent opened, with their checks, under its row and on its card of To review.
 // `PullsProvider` stands around the page and does the asking once for all rows; a row reads its own session's.
 
-import { createContext, useContext, useMemo, type ReactElement, type ReactNode } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { createContext, useContext, useMemo, useState, type ReactElement, type ReactNode } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Icon } from "@kb/ui/icons";
+import { useConfirmOptional } from "../../components/ConfirmProvider";
 import { useKbs } from "../../hooks/useKbs";
+import { toast } from "../../lib/toast";
+import type { HubRow } from "../hub/termHub";
+import { canChoose, resultNote } from "../many/manyModel";
+import { sendOne } from "../many/manyStore";
 import { httpCodeUrls } from "./codeUrls";
-import { fetchStandings, fetchTermPulls, pullKey, TERM_PULLS_KEY } from "./pullsApi";
-import { pullUrl, pullWords, SHOWN, shownPulls, toAsk, type PullView } from "./pullModel";
+import { fetchStandings, fetchTermPulls, noteMergeAsked, pullKey, TERM_PULLS_KEY } from "./pullsApi";
+import { mergeOffer, mergeText, pullUrl, pullWords, SHOWN, shownPulls, toAsk, type PullView } from "./pullModel";
 import "./pulls.css";
 
 /** While checks run. kb-code asks GitHub no oftener than this. */
@@ -56,25 +61,71 @@ export function PullsProvider({ children }: { children: ReactNode }): ReactEleme
   return <Pulls.Provider value={value}>{children}</Pulls.Provider>;
 }
 
-/** Nothing for a session that opened none. `name`: whose they are, for a screen reader. */
-export function PullList({ sid, name, now }: { sid: string | null | undefined; name: string; now: number }): ReactElement | null {
+/** Nothing for a session that opened none. */
+export function PullList({ row, now }: { row: HubRow; now: number }): ReactElement | null {
   const all = useContext(Pulls);
+  const sid = row.term.session_id;
   const pulls = sid == null ? undefined : all.get(sid);
   if (pulls === undefined) return null;
   const shown = shownPulls(pulls, now);
   if (shown.length === 0) return null;
   const more = shown.length - SHOWN;
   return (
-    <ul className="kb-pulls" data-testid="pulls" aria-label={`Pull requests of ${name}`}>
+    <ul className="kb-pulls" data-testid="pulls" aria-label={`Pull requests of ${row.title}`}>
       {shown.slice(0, SHOWN).map((p) => (
-        <PullItem key={pullKey(p)} pull={p} />
+        <PullItem key={pullKey(p)} pull={p} row={row} />
       ))}
       {more > 0 ? <li className="kb-pulls__more">{`and ${more} more`}</li> : null}
     </ul>
   );
 }
 
-function PullItem({ pull }: { pull: PullView }): ReactElement {
+const ASK = { now: "Merge", green: "Merge when green" } as const;
+
+/** One tap tells the agent to merge it; the agent waits for the checks and does it. */
+function MergeButton({ pull, row }: { pull: PullView; row: HubRow }): ReactElement | null {
+  const confirm = useConfirmOptional();
+  const qc = useQueryClient();
+  const [busy, setBusy] = useState(false);
+  const offer = mergeOffer(pull);
+  const sid = row.term.session_id;
+  if (offer === null || sid == null || !canChoose(row)) return null;
+  if (offer === "asked") return <span className="kb-pulls__asked">told to merge it</span>;
+  const tell = async (): Promise<void> => {
+    const text = mergeText(pull);
+    const title = `Tell ${row.title} to merge #${pull.number}?`;
+    if (confirm === null || !(await confirm({ title, body: text, confirmLabel: "Send", danger: false }))) return;
+    setBusy(true);
+    try {
+      const sent = await sendOne(row, text);
+      if (sent.kind !== "sent") {
+        toast.err(resultNote(sent));
+        return;
+      }
+      toast.ok(resultNote(sent));
+      await noteMergeAsked(sid, pull);
+      await qc.invalidateQueries({ queryKey: TERM_PULLS_KEY });
+    } catch (e) {
+      toast.err(`No message will say when it is merged: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <button
+      type="button"
+      className="kb-pulls__btn"
+      data-testid="pull-merge"
+      aria-label={`${ASK[offer]}: #${pull.number}`}
+      disabled={busy}
+      onClick={() => void tell()}
+    >
+      {ASK[offer]}
+    </button>
+  );
+}
+
+function PullItem({ pull, row }: { pull: PullView; row: HubRow }): ReactElement {
   const { standing } = pull;
   const said = standing === null ? null : pullWords(standing);
   const failed = standing?.checks?.failed_names ?? [];
@@ -99,6 +150,7 @@ function PullItem({ pull }: { pull: PullView }): ReactElement {
         ) : null}
         {said !== null ? <span className="kb-pulls__words">{said.words}</span> : null}
       </a>
+      <MergeButton pull={pull} row={row} />
     </li>
   );
 }

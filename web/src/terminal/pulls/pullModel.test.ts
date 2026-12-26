@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { pullWords, shownPulls, toAsk, type PullView } from "./pullModel";
+import { mergeOffer, pullWords, shownPulls, toAsk, type MergeOffer, type PullView } from "./pullModel";
 import { MAX_ASKED, type PullChecks, type PullStanding } from "./pullsApi";
 
 const NOW = Date.parse("2026-12-25T12:00:00Z");
@@ -19,6 +19,22 @@ const view = (number: number, s: Partial<PullStanding> | null): PullView => ({
   standing: s === null ? null : standing({ number, ...s }),
 });
 const numbers = (pulls: readonly { number: number }[]): number[] => pulls.map((p) => p.number);
+
+describe("what can be asked of the agent", () => {
+  it.each<[string, PullView, MergeOffer | null]>([
+    ["checks run", view(1, { checks: checks(8, 0, 14) }), "green"],
+    ["all passed", view(1, { checks: checks(22, 0, 0) }), "now"],
+    ["it was told", { ...view(1, { checks: checks(22, 0, 0) }), asked: true }, "asked"],
+    ["one failed", view(1, { checks: checks(8, 1, 0) }), null],
+    ["no checks", view(1, { checks: checks(0, 0, 0) }), null],
+    ["not known", view(1, {}), null],
+    ["a draft", view(1, { draft: true, checks: checks(22, 0, 0) }), null],
+    ["merged", { ...view(1, { state: "merged" }), asked: true }, null],
+    ["nothing known", view(1, null), null],
+  ])("%s", (_, pull, offer) => {
+    expect(mergeOffer(pull)).toBe(offer);
+  });
+});
 
 describe("the words of a pull request", () => {
   it.each<[Partial<PullStanding>, string, string]>([
