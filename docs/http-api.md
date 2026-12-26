@@ -468,12 +468,13 @@ GET  /api/ebook/plan, GET /api/ebook        the same two answers for a book from
                                             no document tagged `no-book`. Nothing new, or
                                             nothing left of it = 404
                                             `urn:kb:errors:nothing-new`; a malformed entry
-                                            in the two lists = 409.
+                                            in the two lists = 409 without `all`.
 POST /api/ebook/send                        the same send. Body: {list: ["<kb>/<id>"],
                                             kindle, kindle_days?, keep?} or {new: "7d",
                                             kb: "a,b", all?, kindle, kindle_days?,
                                             keep?}. Without `kindle_days` a book of what
-                                            is new has `[ebook]` new_kindle_days.
+                                            is new has `[ebook]` new_kindle_days; 409
+                                            when that is not 1 to 365.
 GET  /api/ebooks                            the books that were sent, the last one first:
                                             {books: [{key, title, url, source_label, kb,
                                             keep, last_sent, problem: null | {text,

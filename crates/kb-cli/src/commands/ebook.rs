@@ -52,7 +52,9 @@ pub struct EbookArgs {
     pub new: Option<String>,
     /// With `--new`: also what `[ebook] new_skip` and `new_only` leave out,
     /// this once. A document with the tag `no-book` stays out.
-    #[arg(long, requires = "new")]
+    // The clashes too: `requires` alone passes when what is there excludes
+    // `--new`.
+    #[arg(long, requires = "new", conflicts_with_all = ["target", "list", "sent"])]
     pub all: bool,
     /// The books sent to Folio: which are kept up to date, when they were
     /// last sent, and what is wrong.
@@ -88,6 +90,7 @@ pub struct EbookArgs {
         long,
         value_name = "N",
         requires = "kindle",
+        conflicts_with_all = ["out", "manifest", "sent"],
         value_parser = clap::value_parser!(u32)
             .range(i64::from(*KINDLE_DAYS.start())..=i64::from(*KINDLE_DAYS.end()))
     )]
@@ -330,7 +333,12 @@ async fn key_of_sent(
     bearer: Option<&str>,
 ) -> Result<String> {
     let planned = async {
-        let subject = Subject::of(args, client, api, bearer).await?;
+        let mut subject = Subject::of(args, client, api, bearer).await?;
+        // It is the same book with and without the filters, and they may leave
+        // nothing of it by now.
+        if args.new.is_some() && !args.all {
+            subject.query.push(("all", "1".to_string()));
+        }
         let preview = send_json(client.get(subject.url("/plan")?), "ebook").await?;
         anyhow::Ok((preview, subject.command))
     }

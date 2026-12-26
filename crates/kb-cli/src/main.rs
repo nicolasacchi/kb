@@ -9308,7 +9308,11 @@ mod tests {
         for wrong in [
             &["faro", "--all"][..],
             &["--list", "Da leggere", "--all"],
+            &["--sent", "--all"],
             &["faro", "--folio", "--kindle-days", "14"],
+            &["faro", "-o", "a.epub", "--kindle-days", "14"],
+            &["faro", "--manifest", "--kindle-days", "14"],
+            &["--sent", "--kindle-days", "14"],
             &["faro", "--kindle", "--kindle-days", "0"],
             &["faro", "--kindle", "--kindle-days", "366"],
         ] {

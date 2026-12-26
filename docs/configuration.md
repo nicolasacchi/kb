@@ -1211,9 +1211,10 @@ A send needs both `folio_url` and `folio_token_file`; `kb config validate`
 warns when only one is set. The `[kb.<name>.outbound]` rules apply to every
 book, also for a caller on the daemon's own machine.
 
-An entry of `new_skip` or `new_only` that is written wrong is an error, and no
-book of what is new is made while it is there. A pattern that starts with the
-name of a kb this file does not have is a warning.
+An entry of `new_skip` or `new_only` that is written wrong is an error. While it
+is there, no book of what is new is made without `--all`, and the Settings page
+of the web app refuses every save, also of another setting. A pattern that
+starts with the name of a kb this file does not have is a warning.
 
 ```toml
 [ebook]

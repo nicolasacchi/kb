@@ -339,6 +339,15 @@ async fn a_send_of_what_is_new_says_what_was_left_out() {
     assert!(plan.contains("La partenza"), "{plan}");
     assert!(plan.contains("`kb ebook --new 7d --all -o"), "{plan}");
 
+    // A kept book can be stopped also when the settings leave nothing of it.
+    let (code, _, stderr) = st.kb_ebook(&["--new", "7d", "--all", "--folio", "--keep"]);
+    assert_eq!(code, 0, "{stderr}");
+    let (code, _, stderr) = st.kb_ebook(&["--new", "7d", "--no-keep"]);
+    assert_eq!(code, 0, "{stderr}");
+    let (_, stdout, _) = st.kb_ebook(&["--sent"]);
+    let sent = String::from_utf8(stdout).unwrap();
+    assert!(sent.contains("kept      no"), "{sent}");
+
     let page = st.tmp.path().join("corpus/porto.md");
     std::fs::write(page, "# Il porto\n\nLe barche erano tornate.\n").unwrap();
     let printed = common::poll_until("the harbour is new", || async {
@@ -350,6 +359,6 @@ async fn a_send_of_what_is_new_says_what_was_left_out() {
     assert!(printed.contains("new_skip: 2 documents"), "{printed}");
     assert!(printed.contains("stays on the Kindle"), "{printed}");
     let calls = folio.calls();
-    let line = calls[0].0.lines().next().unwrap();
+    let line = calls.last().unwrap().0.lines().next().unwrap();
     assert!(line.contains("kindle=1&keep_days=3"), "{line}");
 }

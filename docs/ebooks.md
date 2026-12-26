@@ -169,6 +169,8 @@ empty, and no entry of `new_skip` does. An entry is one of these:
   all of a folder is `books/drafts/**`.
 * `tag:draft`: the documents with this tag. A document that names no tags has
   those of its two nearest folders, in small letters with `-` between the words.
+  Names such as `docs` or `src` do not count, and folders above the kb do. To
+  name a folder, a pattern is the safe way.
 * `category:notes`: the documents with this `kb-category`.
 
 A document with the tag `no-book` never goes in, with or without these lists.

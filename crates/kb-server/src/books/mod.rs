@@ -215,17 +215,22 @@ pub struct OnKindle {
 impl OnKindle {
     /// `days` as a caller gave them.
     pub fn asked(kindle: bool, days: Option<u32>) -> Result<Option<Self>, BookError> {
-        if days.is_some_and(|days| !KINDLE_DAYS.contains(&days)) {
-            return Err(BookError::new(
-                BookErrorKind::BadRequest,
-                format!(
-                    "`kindle_days` is {} to {} days",
-                    KINDLE_DAYS.start(),
-                    KINDLE_DAYS.end()
-                ),
-            ));
-        }
+        check_days(days, "`kindle_days`", BookErrorKind::BadRequest)?;
         Ok(kindle.then_some(Self { days }))
+    }
+}
+
+fn check_days(days: Option<u32>, name: &str, kind: BookErrorKind) -> Result<(), BookError> {
+    match days {
+        Some(days) if !KINDLE_DAYS.contains(&days) => Err(BookError::new(
+            kind,
+            format!(
+                "{name} must be {} to {} days, not {days}",
+                KINDLE_DAYS.start(),
+                KINDLE_DAYS.end()
+            ),
+        )),
+        _ => Ok(()),
     }
 }
 
@@ -278,10 +283,13 @@ pub async fn send(
 ) -> Result<EbookSent, BookError> {
     let (state, source) = (state.clone(), source.clone());
     let work = async move {
-        if let (Some(OnKindle { days }), BookSource::New { .. }) = (&mut kindle, &source) {
+        if let (Some(OnKindle { days: days @ None }), BookSource::New { .. }) =
+            (&mut kindle, &source)
+        {
             let config = state.config.read().await;
-            let usual = config.ebook.as_ref().and_then(|e| e.new_kindle_days);
-            *days = days.or(usual);
+            *days = config.ebook.as_ref().and_then(|e| e.new_kindle_days);
+            // Validation does not stop a daemon from starting.
+            check_days(*days, "[ebook] new_kindle_days", BookErrorKind::Conflict)?;
         }
         let job = Job::open(&state, &source).await?;
         // Before the book is made: without a Folio the work would be for

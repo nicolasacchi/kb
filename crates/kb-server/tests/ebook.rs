@@ -554,8 +554,8 @@ async fn an_updated_book_goes_on_to_the_kindle_when_asked() {
     assert_eq!(folio.calls.lock().unwrap()[0].query, "kindle=1");
 }
 
-/// `[ebook] new_kindle_days` is for the books of what is new, the number of a
-/// send for any book.
+/// `[ebook] new_kindle_days` is for the books of what is new alone, the number
+/// of a send for any book.
 #[tokio::test]
 async fn a_book_can_leave_the_kindle_by_itself() {
     let kindle = json!({ "status": "queued", "device": "Kindle di Egon", "keep_days": 14 });
@@ -564,6 +564,8 @@ async fn a_book_can_leave_the_kindle_by_itself() {
     let st = boot(&format!("new_kindle_days = 14\n{keys}")).await;
     let documents = FILES.iter().filter(|(rel, _)| rel.ends_with(".md")).count();
     st.new_ones("new=7d", documents).await;
+    let head = json!({ "title": "Da leggere" });
+    let list = st.list("libri", head, &[("viaggio.md", "")]).await;
 
     let diary = |mut body: Value| {
         body["target"] = json!("nord/diario.md");
@@ -580,6 +582,10 @@ async fn a_book_can_leave_the_kindle_by_itself() {
             "kindle=1&keep_days=3",
         ),
         (diary(json!({ "kindle_days": 3 })), ""),
+        (
+            ("ebook/send", json!({ "list": [list], "kindle": true })),
+            "kindle=1",
+        ),
         (news(json!({ "kindle": true })), "kindle=1&keep_days=14"),
         (
             news(json!({ "kindle": true, "kindle_days": 3 })),
@@ -607,6 +613,16 @@ async fn a_book_can_leave_the_kindle_by_itself() {
             assert!(detail.contains("1 to 365"), "{detail}");
         }
     }
+    // A daemon starts with a mistake in its settings; it is named as it is
+    // written there, before the book goes out.
+    let mut config = st.handles.config.write().await;
+    config.ebook.as_mut().unwrap().new_kindle_days = Some(400);
+    drop(config);
+    let (route, body) = news(json!({ "kindle": true }));
+    let (status, answer) = st.ask("POST", route, body).await;
+    assert_eq!(status, 409, "{answer}");
+    let detail = answer["detail"].as_str().unwrap();
+    assert!(detail.contains("[ebook] new_kindle_days"), "{detail}");
     assert_eq!(folio.calls.lock().unwrap().len(), calls);
 }
 
@@ -1779,6 +1795,17 @@ async fn a_kept_book_of_what_is_new_stays_as_it_was_asked_for() {
     let filtered = library.last();
     assert!(!filtered.text.contains("Da finire"), "{}", filtered.text);
 
+    // Another choice is a change of the book, as another text is.
+    st.choose(&[], &[]).await;
+    let mut clock = Clock::new();
+    clock.at(&st, 0).await;
+    clock.at(&st, 15).await;
+    assert_eq!(library.sends(), 2);
+    let chosen = library.last();
+    assert!(chosen.text.contains("Da finire"), "{}", chosen.text);
+    assert_eq!(chosen.key, filtered.key);
+
+    st.choose(&["tag:bozza"], &[]).await;
     let (_, sent) = send(true).await;
     let notes = sent["notes"].to_string();
     assert!(!notes.contains("lavoro/arco.md"), "{notes}");
@@ -1791,7 +1818,7 @@ async fn a_kept_book_of_what_is_new_stays_as_it_was_asked_for() {
     let mut clock = Clock::new();
     clock.at(&st, 0).await;
     clock.at(&st, 15).await;
-    assert_eq!(library.sends(), 3);
+    assert_eq!(library.sends(), 4);
     let again = library.last();
     assert!(again.text.contains("Prima il ponte"), "{}", again.text);
     assert!(again.text.contains("Da finire"), "{}", again.text);
