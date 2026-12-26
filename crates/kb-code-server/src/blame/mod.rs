@@ -85,10 +85,12 @@
 
 pub mod cache;
 pub mod incremental;
+pub mod lineage;
 pub mod timeline;
 
 pub use cache::BlameCache;
 pub use incremental::{BlameOptions, BlameRegion, IncrementalError};
+pub use lineage::line_timelines;
 pub use timeline::{line_timeline, TimelineEntry, TimelineError, DEFAULT_MAX_ENTRIES};
 
 use crate::git::{GitError, GitRepo};

@@ -125,7 +125,8 @@ beat.
   sends neither the count nor the marker for that turn and the policy treats the
   background state as unknown (veto `needs_count`). A positive count always
   vetoes. Claude is different: its Stop hook always carries the task list, so an
-  absent count there means 0.
+  absent count there means 0. `StopFailure`, which ends a Claude turn after an
+  API error, carries no list, and its absent count is read as 0 too.
 - `KB_BEAT_BACKGROUND=0` omits the attribute and the marker for every harness. The marker is a strict JSON boolean `true` and is read from omp beats only; anything else is dropped.
 
 Limits worth knowing: the count is only as good as the events omp delivers to

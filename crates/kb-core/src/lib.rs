@@ -19,6 +19,7 @@ pub mod chunk;
 pub mod coderefs;
 pub mod config;
 pub mod corkboard;
+pub mod desk;
 pub mod dispatch;
 pub mod docs_query;
 pub mod embed;

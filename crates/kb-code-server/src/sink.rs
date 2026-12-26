@@ -454,8 +454,8 @@ impl IndexSink {
 /// per-message: this worker drains ONE file-change event at a time, so a
 /// `Gemfile`+`routes.rb` re-check on every keystroke-triggered save in an
 /// active Rails repo would defeat the whole point of caching it.
-/// `symbol_index` (V77-P2) is the SAME per-boot `SymbolIndex` instance
-/// `AppState` shares — the worker warms it for a repo right after that
+/// `file_index` and `symbol_index` (V77-P2) are the SAME per-boot instances
+/// `AppState` shares — the worker warms them for a repo right after that
 /// repo's boot-walk job finishes, mirroring what `lib.rs`'s old direct
 /// boot task used to do inline (see [`finish_boot_job`]).
 /// `secret_policy` is the configured policy: a path it denies is never
@@ -468,6 +468,7 @@ pub fn spawn(
     occurrences: crate::config::OccurrencesSection,
     is_rails: HashMap<String, bool>,
     comment_keywords: crate::comments::KeywordSet,
+    file_index: Arc<crate::search::FileIndex>,
     symbol_index: Arc<crate::search::SymbolIndex>,
     // V77-P3 (Task 1) — `[indexer] walk_workers` (already `.max(1)`-coerced
     // by `config::IndexerSection::resolved_walk_workers`), bounding the
@@ -492,6 +493,7 @@ pub fn spawn(
         Arc::new(occurrences),
         Arc::new(is_rails),
         Arc::new(comment_keywords),
+        file_index,
         symbol_index,
         activity.clone(),
         walk_workers,
@@ -588,6 +590,7 @@ async fn worker(
     // vocabulary can never differ between the boot walk and a later
     // watcher event.
     comment_keywords: Arc<crate::comments::KeywordSet>,
+    file_index: Arc<crate::search::FileIndex>,
     symbol_index: Arc<crate::search::SymbolIndex>,
     activity: Arc<RepoActivity>,
     // V77-P3 (Task 1) — `[indexer] walk_workers`, resolved ONCE at boot
@@ -708,7 +711,9 @@ async fn worker(
                 let repo_name = job.repo_name().to_string();
                 match job {
                     SlowJob::Reconcile(_) => {}
-                    SlowJob::Boot(job) => finish_boot_job(job, &store, &symbol_index).await,
+                    SlowJob::Boot(job) => {
+                        finish_boot_job(job, &store, &file_index, &symbol_index).await
+                    }
                 }
                 activity.mark_drained(&repo_name);
             }
@@ -988,9 +993,13 @@ async fn step_reconcile_job(
 /// vanished repo root, …) — logged, matching the old direct boot task's
 /// blanket "log and skip this repo" posture.
 ///
-/// Rows this walk would not write are deleted here, before the walk: one
-/// under a path the policy denies, and one under a path `HEAD` holds as a
-/// symbolic link.
+/// Rows the index should not hold are deleted here, before the walk: one
+/// under a path the policy denies, one under a path `HEAD` holds as a
+/// symbolic link, and one of a file that is neither in `HEAD` nor in the work
+/// tree as git sees it. The last kind is build output indexed before it was
+/// ignored, or by a version that did not ask git, and files deleted while the
+/// daemon was down. Nothing else would ever remove them: no event comes for a
+/// file that does not change.
 #[allow(clippy::too_many_arguments)]
 async fn start_boot_job(
     store: &Arc<Store>,
@@ -1026,6 +1035,28 @@ async fn start_boot_job(
         for path in &tree.symlinks {
             if fingerprints.remove(path).is_some() {
                 store2.delete_file(repo_id, path)?;
+            }
+        }
+        // Empty when git could not list them, and then nothing is known.
+        let listed = crate::mirror::working_tree_files(&repo_root2);
+        if !listed.is_empty() {
+            let here: HashSet<&str> = tree
+                .files
+                .iter()
+                .map(|(path, _)| path.as_str())
+                .chain(listed.iter().filter_map(|path| path.to_str()))
+                .collect();
+            let strays: Vec<String> = fingerprints
+                .extract_if(|path, _| !here.contains(path.as_str()))
+                .map(|(path, _)| path)
+                .collect();
+            if !strays.is_empty() {
+                tracing::info!(
+                    repo_id,
+                    files = strays.len(),
+                    "kb-code sink: dropping rows of files that are ignored or gone",
+                );
+                store2.delete_files(repo_id, &strays)?;
             }
         }
         Ok((fingerprints, derived_preload, tree.files))
@@ -1301,13 +1332,15 @@ async fn step_boot_job(
 /// direct boot task (`lib.rs`) used to do inline, right after its own
 /// unchunked `ingest::index_repo_working_tree` call returned: rebuild
 /// import edges (the walk's own W1.6 "second pass"), log the same
-/// completion summary, and warm the shared `SymbolIndex` for this repo.
+/// completion summary, and warm the shared `FileIndex` and `SymbolIndex` for
+/// this repo.
 /// `RepoActivity::mark_drained` is the caller's job, not this fn's — it
 /// runs regardless of which `SlowJob` variant just finished (see
 /// `worker`'s step 3).
 async fn finish_boot_job(
     job: BootJob,
     store: &Arc<Store>,
+    file_index: &Arc<crate::search::FileIndex>,
     symbol_index: &Arc<crate::search::SymbolIndex>,
 ) {
     let store2 = store.clone();
@@ -1346,9 +1379,13 @@ async fn finish_boot_job(
         "kb-code initial index complete",
     );
     let store3 = store.clone();
-    let symbol_index2 = symbol_index.clone();
+    let (file_index2, symbol_index2) = (file_index.clone(), symbol_index.clone());
     let repo_id2 = job.repo_id;
-    match crate::exec::spawn_blocking(move || symbol_index2.warm(&store3, repo_id2)).await {
+    let warm = move || {
+        file_index2.warm(&store3, repo_id2)?;
+        symbol_index2.warm(&store3, repo_id2)
+    };
+    match crate::exec::spawn_blocking(warm).await {
         Ok(Ok(())) => {}
         Ok(Err(e)) => tracing::warn!(
             repo = %job.repo_name, error = %e,
@@ -1860,6 +1897,7 @@ mod tests {
             crate::config::OccurrencesSection::default(),
             HashMap::new(),
             crate::comments::KeywordSet::defaults(),
+            Arc::new(crate::search::FileIndex::new()),
             Arc::new(crate::search::SymbolIndex::new()),
             // V77-P3 — a small, deterministic fixed worker count for tests
             // (never `IndexerSection::default_walk_workers`'s host-core-
@@ -2044,6 +2082,41 @@ mod tests {
             .map(|f| f.path)
             .collect();
         assert_eq!(stored, vec!["a.rs"]);
+    }
+
+    #[tokio::test]
+    async fn the_boot_walk_drops_rows_of_ignored_and_vanished_files() {
+        let (_repo_tmp, store, repo_ids, repo_dir) = setup();
+        let repo_id = *repo_ids.get("fixture").unwrap();
+        std::fs::write(repo_dir.join(".gitignore"), "dist/\n").unwrap();
+        git(&repo_dir, &["add", "-A"]);
+        git(&repo_dir, &["commit", "-q", "-m", "c2"]);
+        std::fs::create_dir(repo_dir.join("dist")).unwrap();
+        std::fs::write(repo_dir.join("dist/bundle.js"), "function f() {}\n").unwrap();
+        // Not committed and not ignored: the work tree has it.
+        std::fs::write(repo_dir.join("draft.rs"), "fn draft() {}\n").unwrap();
+        // Committed and deleted by hand: the walk indexes what HEAD has.
+        std::fs::remove_file(repo_dir.join("a.rs")).unwrap();
+        for path in ["a.rs", "draft.rs", "dist/bundle.js", "gone.rs"] {
+            store.upsert_file(repo_id, path, "h", "rust", 10).unwrap();
+        }
+
+        start_boot_job(
+            &store,
+            repo_id,
+            "fixture".to_string(),
+            repo_dir.clone(),
+            true,
+            false,
+            2,
+            &Arc::new(SecretPolicy::default()),
+        )
+        .await
+        .expect("start_boot_job");
+
+        let files = store.list_files(repo_id).unwrap();
+        let stored: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(stored, ["a.rs", "draft.rs"]);
     }
 
     #[tokio::test]

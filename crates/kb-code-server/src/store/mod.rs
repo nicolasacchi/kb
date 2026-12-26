@@ -71,6 +71,7 @@ mod annotations;
 mod behavioral;
 mod bookmarks;
 mod canvas;
+mod changes;
 mod claims;
 mod comments;
 mod doclens;
@@ -333,11 +334,10 @@ pub struct FileRow {
 pub struct Store {
     conn: Mutex<Connection>,
     /// W2.1 — bumped on every mutating call (`upsert_file`/`delete_file`/
-    /// `replace_symbols`/`bump_file_open`). The search lanes' in-memory
-    /// per-repo caches (`search::files::FileIndex`, `search::symbols::
-    /// SymbolIndex`) compare their cached snapshot's generation against
-    /// `self.generation()` on every call and rebuild only when it has
-    /// moved — a lazy, pull-based invalidation rather than a subscribed
+    /// `replace_symbols`), for whoever keeps an answer about any repo
+    /// (`git_status`, `rails`, `recipe`). The search lanes' in-memory per-repo
+    /// caches ask the per-repo counterpart, see [`changes`]. Either way it is
+    /// a lazy, pull-based invalidation rather than a subscribed
     /// bus listener: every search-lane call already holds a `&Store`
     /// (from the request handler), so checking one atomic counter per call
     /// is simpler than wiring a background `EventBus` subscriber into
@@ -350,6 +350,8 @@ pub struct Store {
     /// case of a relaxed race is one extra query cycle served from a
     /// microseconds-stale cache, not a wrong answer.
     generation: AtomicU64,
+    /// What changed in each repo, see [`changes`].
+    changes: Mutex<std::collections::HashMap<i64, changes::RepoChanges>>,
     /// V70-A3X — a SEPARATE monotonic counter for `bump_file_open` ONLY.
     /// Before this split, every `GET /api/file` bumped the SAME
     /// `generation` a real content mutation does, which meant every file
@@ -565,6 +567,7 @@ impl Store {
         Ok(Self {
             conn: Mutex::new(conn),
             generation: AtomicU64::new(0),
+            changes: Default::default(),
             opens_generation: AtomicU64::new(0),
             git_fallbacks: Default::default(),
             review_store_readable: AtomicBool::new(true),
