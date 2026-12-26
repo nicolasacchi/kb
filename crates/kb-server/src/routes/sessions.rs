@@ -12380,6 +12380,7 @@ mod lsc2_tests {
             background: None,
             background_known: None,
             request: None,
+            failed: None,
         }
     }
 
