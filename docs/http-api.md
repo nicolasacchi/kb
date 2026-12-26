@@ -219,7 +219,9 @@ POST /api/kb/{kb}/folders/rename            batch-relocate every artifact under
                                             files that skip_patterns hide now but
                                             would not hide at the new path, and
                                             files that a link at the new path
-                                            would put into a dot directory.
+                                            would put into a dot directory. A
+                                            directory that cannot be read stays
+                                            too (500 if it holds a document).
                                             Every target name follows the `move`
                                             rules and is checked before the first
                                             file moves; 409 when one is taken.

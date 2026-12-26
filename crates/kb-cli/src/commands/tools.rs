@@ -255,7 +255,7 @@ fn example_for(name: &str) -> Option<&'static str> {
             "kb desk offer draft.md --kb canon --as ticket-123 --ttl 24h\n\
              kb desk wait --kb canon --path handoff/ticket-123.md --once --timeout 900\n\
              kb desk ls --all                                          # fleet-wide, * = attention\n\
-             kb desk promote ticket-123 --to notes/ticket-123.md --category note",
+             kb desk promote handoff/ticket-123.md --to notes/ticket-123.md --category note",
         ),
         "chores" => Some(
             "kb chores                 # what agent-layer upkeep is due, and which skill runs it\n\

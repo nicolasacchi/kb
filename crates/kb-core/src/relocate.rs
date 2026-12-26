@@ -816,7 +816,9 @@ pub async fn relocate_folder(
 /// under a new name, and comments kept without a document would lose their
 /// file. A file that a skip pattern keeps out of the index stays when no
 /// pattern covers the place it would land in. A file that a link in the new
-/// folder would put into a dot directory (`.git/hooks`) stays too.
+/// folder would put into a dot directory (`.git/hooks`) stays too, and so does a
+/// directory that cannot be read, unless it holds a document of the move: that
+/// one could not move either, and the folder is left as it was.
 async fn other_files(
     ctx: &RelocateCtx,
     root: &Path,
@@ -843,7 +845,23 @@ async fn other_files(
             .sort_by_file_name()
             .into_iter();
         while let Some(entry) = entries.next() {
-            let entry = entry.map_err(|e| Error::Io(e.into()))?;
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(e) => {
+                    let unread = e
+                        .path()
+                        .map(|p| doc_rel_path_from_canonical(&p.to_string_lossy(), &root))
+                        .filter(|rel| {
+                            let inside = format!("{rel}/");
+                            *rel != old_folder && !docs.iter().any(|d| d.starts_with(&inside))
+                        });
+                    let Some(rel) = unread else {
+                        return Err(Error::Io(e.into()));
+                    };
+                    left.push((rel, format!("cannot be read: {}", std::io::Error::from(e))));
+                    continue;
+                }
+            };
             let rel = doc_rel_path_from_canonical(&entry.path().to_string_lossy(), &root);
             let is_dir = entry.file_type().is_dir();
             if entry.file_name().to_string_lossy().starts_with('.') {
@@ -2413,6 +2431,44 @@ mod tests {
         assert!(reason.contains("skip_patterns"), "{reason}");
         assert!(fx.source_root.join(path).is_file());
         assert!(!fx.source_root.join("projects/b/private").exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn folder_move_leaves_a_directory_it_cannot_read() {
+        use std::os::unix::fs::PermissionsExt;
+        let fx = setup().await;
+        index_file(&fx, "a/one.html", None).await;
+        index_file(&fx, "a/docs/two.html", None).await;
+        write_html(&fx.source_root, "a/locked/x.png", "x");
+        write_html(&fx.source_root, "a/z.png", "z");
+        let chmod = |rel: &str, mode| {
+            let mode = std::fs::Permissions::from_mode(mode);
+            std::fs::set_permissions(fx.source_root.join(rel), mode).unwrap();
+        };
+        chmod("a/locked", 0o000);
+        if std::fs::read_dir(fx.source_root.join("a/locked")).is_ok() {
+            return; // root reads everything
+        }
+
+        // With a document inside, nothing moves.
+        chmod("a/docs", 0o000);
+        let refused = relocate_folder(&fx.ctx, "a", "b").await;
+        chmod("a/docs", 0o755);
+        assert!(refused.is_err());
+        assert!(fx.source_root.join("a/one.html").is_file());
+
+        let moved = relocate_folder(&fx.ctx, "a", "b").await;
+        chmod("a/locked", 0o755);
+        let out = moved.unwrap();
+        assert!(fx.source_root.join("b/one.html").is_file());
+        assert!(fx.source_root.join("b/docs/two.html").is_file());
+        assert!(fx.source_root.join("b/z.png").is_file());
+        assert!(fx.source_root.join("a/locked/x.png").is_file());
+        assert_eq!(out.left_behind.len(), 1, "{:?}", out.left_behind);
+        let (path, reason) = &out.left_behind[0];
+        assert_eq!(path, "a/locked");
+        assert!(reason.contains("cannot be read"), "{reason}");
     }
 
     #[tokio::test(flavor = "multi_thread")]

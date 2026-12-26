@@ -3747,7 +3747,8 @@ if one is taken. Dot files, links, excluded files and files whose comments have
 no document stay where they are and are reported as `left_behind`. So does a
 file that `skip_patterns` keep out of the index, if no pattern covers the path it
 would land at: the move would put it into the index. A file that a link in the
-new folder would put into a dot directory stays as well.
+new folder would put into a dot directory stays as well. A directory that cannot
+be read stays too, but if it holds a document the whole move is refused.
 
 *Manual renames (`kb_core::follow`).* A file renamed or moved with `mv`, a file
 manager, `git mv` or a checkout is already at its new path, so the indexer task
