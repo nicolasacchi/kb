@@ -461,7 +461,15 @@ kb mv <target> <new-path> [--kb NAME] [--json] [--daemon URL]
                                     (id changes with the path; old permalinks
                                     301 via the moves log). Target resolves like
                                     kb find (id, source-rel path, unique
-                                    filename). POST .../docs/{id}/move,
+                                    filename). A folder takes its other files
+                                    (images, data) along; one that exists at the
+                                    new path refuses the whole move. Dot files,
+                                    links and excluded files stay and are listed,
+                                    and so does a file that skip_patterns hide
+                                    now but would not hide in the new folder.
+                                    A single page moves alone, with a warning for
+                                    each relative link that breaks.
+                                    POST .../docs/{id}/move,
                                     .../folders/rename. A plain mv or git mv
                                     keeps everything too: the daemon follows it
                                     when it sees the rename or finds the same

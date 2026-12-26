@@ -668,6 +668,8 @@ export type MoveDocResponse = MovePathResult;
 
 export type RenameFolderResponse = {
   moved: MovePathResult[];
+  /** Files that are still in the old folder (absent on an older daemon). */
+  left_behind?: { source_rel: string; reason: string }[];
 };
 
 /// POST …/docs/{id}/move — body `{ to: source-rel path }`. Id changes when

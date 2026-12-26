@@ -24143,6 +24143,11 @@ async fn relocate_folder_rename_remaps_nested_docs() {
     ] {
         std::fs::write(source.join(rel), body).unwrap();
     }
+    std::fs::create_dir(source.join("ideas/assets")).unwrap();
+    std::fs::write(source.join("ideas/assets/x.png"), "png").unwrap();
+    std::fs::write(source.join("ideas/.keep"), "").unwrap();
+    std::fs::create_dir(source.join("ideas/private")).unwrap();
+    std::fs::write(source.join("ideas/private/s.html"), "<p>s</p>").unwrap();
     let daemon_name = format!(
         "test-reloc-folder-{}",
         tmp.path().file_name().unwrap().to_string_lossy()
@@ -24151,8 +24156,8 @@ async fn relocate_folder_rename_remaps_nested_docs() {
     kb_map.insert(
         KbName::new("nested").unwrap(),
         KbSection {
-            path: source,
-            skip_patterns: Vec::new(),
+            path: source.clone(),
+            skip_patterns: vec!["ideas/private/**".into()],
             ui: UiSection::default(),
             embedding_model: None,
             reranker_model: None,
@@ -24242,6 +24247,18 @@ async fn relocate_folder_rename_remaps_nested_docs() {
         .collect();
     assert!(new_rels.contains(&"archive/a.html"), "{new_rels:?}");
     assert!(new_rels.contains(&"archive/deep/b.html"), "{new_rels:?}");
+    assert_eq!(
+        body["files_moved"],
+        serde_json::json!([{
+            "old_source_rel": "ideas/assets/x.png",
+            "new_source_rel": "archive/assets/x.png",
+        }])
+    );
+    assert!(source.join("archive/assets/x.png").is_file());
+    let left = body["left_behind"].as_array().unwrap();
+    let left: Vec<_> = left.iter().map(|f| &f["source_rel"]).collect();
+    assert_eq!(left, ["ideas/.keep", "ideas/private/s.html"]);
+    assert!(source.join("ideas/private/s.html").is_file());
 
     // Live index reflects new paths.
     let _ = wait_for_doc(&client, addr, "nested", |d| {
@@ -24252,6 +24269,35 @@ async fn relocate_folder_rename_remaps_nested_docs() {
         d["source_relative"].as_str() == Some("archive/deep/b.html")
     })
     .await;
+}
+
+/// A page that moves alone leaves its images: the answer names the links.
+#[tokio::test]
+async fn relocate_single_move_names_the_links_it_breaks() {
+    let (tmp, addr) = boot().await;
+    let client = reqwest::Client::new();
+    let corpus = tmp.path().join("corpus");
+    std::fs::create_dir_all(corpus.join("page/assets")).unwrap();
+    std::fs::write(corpus.join("page/assets/x.png"), "png").unwrap();
+    std::fs::write(
+        corpus.join("page/p.html"),
+        "<html><title>P</title><body><img src=\"assets/x.png\"></body></html>",
+    )
+    .unwrap();
+    let doc = wait_for_doc(&client, addr, "smoke", |d| {
+        d["source_relative"].as_str() == Some("page/p.html")
+    })
+    .await;
+    let id = doc["id"].as_str().unwrap();
+    let r = client
+        .post(url(addr, &format!("/api/kb/smoke/docs/{id}/move")))
+        .json(&serde_json::json!({ "to": "else/p.html" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let body: serde_json::Value = r.json().await.unwrap();
+    assert_eq!(body["broken_links"], serde_json::json!(["assets/x.png"]));
 }
 
 /// F3b — validation: move onto existing path → 4xx; outside root → 4xx;
