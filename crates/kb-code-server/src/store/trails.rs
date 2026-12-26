@@ -21,7 +21,7 @@ impl Store {
     /// opted in — which every read treats as `off`. The absence of a row
     /// is the absence of a decision (D17: "off on first boot").
     pub fn trails_state(&self) -> Result<Option<(String, i64)>> {
-        self.lock()
+        self.read()?
             .query_row(
                 "SELECT mode, changed_unix FROM trails_state WHERE id = 1",
                 [],
@@ -143,7 +143,7 @@ impl Store {
 
     /// How many steps a trail already holds — the cap check's input.
     pub fn trail_step_count(&self, trail_id: &str) -> Result<i64> {
-        self.lock()
+        self.read()?
             .query_row(
                 "SELECT COUNT(*) FROM trail_steps WHERE trail_id = ?1",
                 params![trail_id],
@@ -178,7 +178,7 @@ impl Store {
 
     /// Trails in one repo, newest first, with their step counts.
     pub fn list_trails(&self, repo_id: i64, limit: usize) -> Result<Vec<TrailSummaryRow>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT t.id, t.origin, t.title, t.day, t.parent_id, t.parent_ordinal,
                     t.created_unix, t.updated_unix,
@@ -210,7 +210,7 @@ impl Store {
     /// One trail by id, scoped to a repo so a caller cannot read another
     /// repo's trail by guessing an id.
     pub fn get_trail(&self, repo_id: i64, id: &str) -> Result<Option<TrailSummaryRow>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         conn.query_row(
             "SELECT t.id, t.origin, t.title, t.day, t.parent_id, t.parent_ordinal,
                     t.created_unix, t.updated_unix,
@@ -246,7 +246,7 @@ impl Store {
         from_ordinal: i64,
         limit: usize,
     ) -> Result<Vec<TrailStepRow>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT ordinal, via, path, line_start, line_end, symbol, blob_sha,
                     entered_at, dwell_secs, day, note
@@ -285,7 +285,7 @@ impl Store {
         until: Option<&str>,
         limit: usize,
     ) -> Result<Vec<TrailAggregateRow>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT s.path, s.symbol, COUNT(*), COALESCE(SUM(s.dwell_secs), 0),
                     COUNT(DISTINCT s.day), MIN(s.day), MAX(s.day)
@@ -397,7 +397,7 @@ impl Store {
     /// the same `trail_id` (`routes::inherit_scope_field`), which is what
     /// keeps this one predicate rather than a two-step.
     pub fn trail_notes(&self, trail_id: &str, limit: usize) -> Result<Vec<TrailNoteRow>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT id, parent_id, author, intent, body, path, resolved, created_at
              FROM annotations WHERE trail_id = ?1

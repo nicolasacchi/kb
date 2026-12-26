@@ -46,7 +46,7 @@ impl Store {
     /// then anonymous ones), then `created_at` ASC — `GET
     /// /api/bookmarks?repo=`'s data source.
     pub fn list_bookmarks(&self, repo: &str) -> Result<Vec<BookmarkRow>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT id, repo, path, line, mnemonic, note, created_at, updated_at
              FROM bookmarks
@@ -66,7 +66,7 @@ impl Store {
     /// it whole rather than paginating — `branch-facts/1` needs the whole
     /// set to mark rows anyway, not just the starred page.
     pub fn list_branch_favourites(&self, repo: &str) -> Result<Vec<String>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT ref_name FROM branch_favourites
              WHERE repo = ?1
@@ -109,7 +109,7 @@ impl Store {
 
     /// Single bookmark lookup by id.
     pub fn get_bookmark(&self, id: i64) -> Result<Option<BookmarkRow>> {
-        self.lock()
+        self.read()?
             .query_row(
                 "SELECT id, repo, path, line, mnemonic, note, created_at, updated_at
                  FROM bookmarks WHERE id = ?1",
@@ -127,7 +127,7 @@ impl Store {
         repo: &str,
         mnemonic: &str,
     ) -> Result<Option<BookmarkRow>> {
-        self.lock()
+        self.read()?
             .query_row(
                 "SELECT id, repo, path, line, mnemonic, note, created_at, updated_at
                  FROM bookmarks WHERE repo = ?1 AND mnemonic = ?2",

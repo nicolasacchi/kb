@@ -20,7 +20,7 @@ impl Store {
     /// caller's decision (`join::ladder::is_fresh`), not this method's — the
     /// store hands back whatever's on disk, stale or not.
     pub fn get_commit_session(&self, repo_id: i64, sha: &str) -> Result<Option<CommitSessionRow>> {
-        self.lock()
+        self.read()?
             .query_row(
                 "SELECT confidence, via, session_id, kb, display_name, started_at, resolved_at
                  FROM commit_sessions WHERE repo_id = ?1 AND sha = ?2",
@@ -90,7 +90,7 @@ impl Store {
         sid: &str,
         limit: usize,
     ) -> Result<Vec<(String, String, CommitSessionRow)>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT r.name, cs.sha, cs.confidence, cs.via, cs.session_id, cs.kb,
                     cs.display_name, cs.started_at, cs.resolved_at
@@ -134,7 +134,7 @@ impl Store {
     /// the `V0003` schema) — `transcripts::indexer::tail_file`'s
     /// "have I seen this file before, and from where do I resume" check.
     pub fn get_transcript_file(&self, src_file: &str) -> Result<Option<TranscriptFileRow>> {
-        self.lock()
+        self.read()?
             .query_row(
                 "SELECT id, inode, byte_offset, mtime FROM transcript_files WHERE src_file = ?1",
                 params![src_file],
@@ -264,7 +264,7 @@ impl Store {
         session: Option<&str>,
         kind: Option<&str>,
     ) -> Result<Vec<TranscriptSearchRow>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT tt.session_id, tt.uuid, tt.ts, tt.kind, tt.tool_name, tf.project_dir,
                     tf.src_file, tt.byte_offset, tt.byte_len, tt.is_sidechain
@@ -308,7 +308,7 @@ impl Store {
     /// need for, so this is a distinct row type rather than a widened
     /// `TranscriptSearchRow`.
     pub fn transcript_turns_for_session(&self, session: &str) -> Result<Vec<TranscriptTurnRow>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT tt.session_id, tt.uuid, tt.parent_uuid, tt.ts, tt.kind, tt.tool_name,
                     tt.file_paths, tt.is_sidechain, tf.project_dir, tf.src_file,
@@ -358,7 +358,7 @@ impl Store {
     /// summed byte_len is a always-available, honest proxy for "how much
     /// transcript content is covered").
     pub fn transcript_stats(&self) -> Result<TranscriptStats> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let files: i64 =
             conn.query_row("SELECT COUNT(*) FROM transcript_files", [], |r| r.get(0))?;
         let turns: i64 =
@@ -395,7 +395,7 @@ impl Store {
         abs_path: &str,
         limit: usize,
     ) -> Result<Vec<TranscriptPathHit>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let escaped = abs_path
             .replace('\\', "\\\\")
             .replace('%', "\\%")

@@ -25,7 +25,7 @@ impl Store {
         from: Option<i64>,
         to: Option<i64>,
     ) -> Result<Vec<AnalyticsFindingRow>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT rf.review_id, rf.severity, rf.category, rf.location_path,
                     rf.disposition, rf.disposition_at, rf.published_state,
@@ -56,7 +56,7 @@ impl Store {
         to: Option<i64>,
         min_reviews: i64,
     ) -> Result<Vec<RecurrenceRow>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT rf.category, rf.location_path,
                     COUNT(DISTINCT rf.review_id) AS review_count,

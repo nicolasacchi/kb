@@ -46,7 +46,7 @@ impl Store {
     /// this method takes whatever it is given so the clamp lives in ONE
     /// place (the route) rather than two that could drift.
     pub fn list_mutations(&self, since_unix: i64, limit: usize) -> Result<Vec<MutationRow>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT id, ts_unix, route, method, admission, repo, target,
                     blob_before, blob_after, request_id, outcome

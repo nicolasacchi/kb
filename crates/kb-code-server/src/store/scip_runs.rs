@@ -37,7 +37,7 @@ impl Store {
     /// ingest) break toward the row inserted LAST (`rowid DESC` as the
     /// tiebreak) rather than an arbitrary one.
     pub fn latest_scip_run(&self, repo_id: i64) -> Result<Option<ScipRunRow>> {
-        self.lock()
+        self.read()?
             .query_row(
                 "SELECT head_sha, ingested_at, docs_accepted FROM scip_runs
                  WHERE repo_id = ?1 ORDER BY ingested_at DESC, rowid DESC LIMIT 1",

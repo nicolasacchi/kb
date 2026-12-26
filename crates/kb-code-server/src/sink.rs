@@ -45,7 +45,7 @@
 //! of how large the queued slow job is) but can never livelock the slow
 //! job forever, because the loop always attempts exactly one slow chunk
 //! per burst regardless of how much fast-lane traffic remains. This is
-//! queue-level fairness only — `Store`'s own single connection/mutex is
+//! queue-level fairness only — the one connection of `Store` that writes is
 //! still the final serialization point every message (fast or slow) goes
 //! through, unchanged.
 //!

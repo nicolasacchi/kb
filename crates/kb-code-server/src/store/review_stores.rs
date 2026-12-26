@@ -46,7 +46,7 @@ impl Store {
     }
 
     pub fn get_review_store(&self, id: i64) -> Result<Option<ReviewStoreRow>> {
-        self.lock()
+        self.read()?
             .query_row(
                 "SELECT id, uuid, store_key, git_dir, base_url, base_url_source, forge_kind,
                         forge_host, forge_slug, forge_verified, cred_kind, cred_reason,
@@ -62,7 +62,7 @@ impl Store {
     /// Look up by the store's own directory identity (`<root>/<uuid>.git`,
     /// README §5.1) — the manifest-checked identity, not the DB row id.
     pub fn get_review_store_by_uuid(&self, uuid: &str) -> Result<Option<ReviewStoreRow>> {
-        self.lock()
+        self.read()?
             .query_row(
                 "SELECT id, uuid, store_key, git_dir, base_url, base_url_source, forge_kind,
                         forge_host, forge_slug, forge_verified, cred_kind, cred_reason,
@@ -81,7 +81,7 @@ impl Store {
     /// `store_key` carries its own UNIQUE index (see the migration
     /// header), so this can never return more than one row.
     pub fn get_review_store_by_key(&self, store_key: &str) -> Result<Option<ReviewStoreRow>> {
-        self.lock()
+        self.read()?
             .query_row(
                 "SELECT id, uuid, store_key, git_dir, base_url, base_url_source, forge_kind,
                         forge_host, forge_slug, forge_verified, cred_kind, cred_reason,
@@ -95,7 +95,7 @@ impl Store {
     }
 
     pub fn list_review_stores(&self) -> Result<Vec<ReviewStoreRow>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT id, uuid, store_key, git_dir, base_url, base_url_source, forge_kind,
                     forge_host, forge_slug, forge_verified, cred_kind, cred_reason,
@@ -261,7 +261,7 @@ impl Store {
 
     /// This repo's own membership row, if it has one.
     pub fn repo_store(&self, repo_id: i64) -> Result<Option<RepoStoreRow>> {
-        self.lock()
+        self.read()?
             .query_row(
                 "SELECT repo_id, store_id, legacy_import_json, legacy_refs_state
                  FROM repo_stores WHERE repo_id = ?1",
@@ -278,7 +278,7 @@ impl Store {
     /// can return more than one row, which is the whole point of a shared
     /// store.
     pub fn store_members(&self, store_id: i64) -> Result<Vec<i64>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt =
             conn.prepare("SELECT repo_id FROM repo_stores WHERE store_id = ?1 ORDER BY repo_id")?;
         let rows = stmt
@@ -333,7 +333,7 @@ impl Store {
     /// into `find_review_store`, U6's capture path, …) to reinvent the
     /// two-hop by hand.
     pub fn store_for_repo_name(&self, repo_name: &str) -> Result<Option<ReviewStoreRow>> {
-        self.lock()
+        self.read()?
             .query_row(
                 "SELECT rs.id, rs.uuid, rs.store_key, rs.git_dir, rs.base_url, rs.base_url_source,
                         rs.forge_kind, rs.forge_host, rs.forge_slug, rs.forge_verified,
@@ -359,7 +359,7 @@ impl Store {
     /// `DEFAULT`) — see the migration header on why that is a real,
     /// self-describing value rather than a placeholder.
     pub fn get_review_base(&self, id: i64) -> Result<Option<ReviewBaseRow>> {
-        self.lock()
+        self.read()?
             .query_row(
                 "SELECT base_mode, base_branch, base_member, base_set_by, base_status, objects_state
                  FROM reviews WHERE id = ?1",
@@ -489,7 +489,7 @@ impl Store {
         review_id: i64,
         ps_number: i64,
     ) -> Result<Option<PatchsetBaseFields>> {
-        self.lock()
+        self.read()?
             .query_row(
                 "SELECT base_tip_sha, kind FROM review_patchsets
                  WHERE review_id = ?1 AND ps_number = ?2",
@@ -552,7 +552,7 @@ impl Store {
     /// base-URL ladder's rung 3 (README §5.1: "the slug shared by the
     /// repo's existing PR bindings").
     pub fn review_pr_slugs(&self, repo: &str) -> Result<Vec<String>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT DISTINCT pr_repo_slug FROM reviews
              WHERE repo = ?1 AND pr_repo_slug IS NOT NULL AND pr_repo_slug != ''
@@ -567,7 +567,7 @@ impl Store {
     /// Every repo NAME that has at least one review (any state) — the boot
     /// seeding job's scope (D4: "for repos that have reviews").
     pub fn repos_with_reviews(&self) -> Result<Vec<String>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare("SELECT DISTINCT repo FROM reviews ORDER BY repo")?;
         let rows = stmt
             .query_map([], |r| r.get::<_, String>(0))?
@@ -582,7 +582,7 @@ impl Store {
         &self,
         repos: &[String],
     ) -> Result<Vec<(i64, String, String, String, Option<String>)>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT id, repo, state, base_ref, base_branch FROM reviews
              WHERE repo = ?1 ORDER BY id",
@@ -607,7 +607,7 @@ impl Store {
         &self,
         repos: &[String],
     ) -> Result<Vec<(i64, i64, String, String, Option<String>)>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT p.review_id, p.ps_number, p.tip_sha, p.base_sha, p.base_tip_sha
              FROM review_patchsets p JOIN reviews r ON r.id = p.review_id
@@ -629,7 +629,7 @@ impl Store {
     /// member of store `store_id` (same DB-only two-hop join as
     /// [`Self::review_ids_for_store`]).
     pub fn patchset_keys_for_store(&self, store_id: i64) -> Result<Vec<(i64, i64)>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT p.review_id, p.ps_number FROM review_patchsets p
              JOIN reviews r ON r.id = p.review_id
@@ -653,7 +653,7 @@ impl Store {
     /// from a keep-set, or store-wide GC would delete its still-live
     /// review refs.
     pub fn review_ids_for_store(&self, store_id: i64) -> Result<Vec<i64>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT r.id FROM reviews r
              JOIN repos p ON p.name = r.repo
@@ -671,7 +671,7 @@ impl Store {
     /// belonging to any member of store `store_id` — same DB-only two-hop
     /// join as [`Self::review_ids_for_store`], for the same reason.
     pub fn pr_bound_reviews_for_store(&self, store_id: i64) -> Result<Vec<(i64, i64, String)>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT r.id, r.pr_number, r.state FROM reviews r
              JOIN repos p ON p.name = r.repo
@@ -705,7 +705,7 @@ impl Store {
     /// apply on that signal (`restore-suspected`), unconditionally — no
     /// `--yes` can bypass it, unlike the sentinel guard.
     pub fn reviews_high_water_id(&self) -> Result<i64> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let seq: Option<i64> = conn
             .query_row(
                 "SELECT seq FROM sqlite_sequence WHERE name = 'reviews'",

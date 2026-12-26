@@ -725,8 +725,7 @@ fn index_file_inner(
 /// this fan-out or the sequential [`index_one_tree_file`], which has no
 /// second thread to hand work to and calls [`index_file`] directly.
 ///
-/// Store access here is READ-ONLY (`Store::is_derived`) — `Store`'s single
-/// connection mutex serializes concurrent readers safely; every WRITE for
+/// Store access here is READ-ONLY (`Store::is_derived`); every WRITE for
 /// this blob happens later, in [`apply_precomputed_file`], from the
 /// chunk's single writer.
 pub(crate) enum PureExtraction {

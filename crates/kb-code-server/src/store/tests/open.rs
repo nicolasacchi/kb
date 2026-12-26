@@ -108,12 +108,10 @@ fn a_read_of_a_whole_repo_sees_one_state() {
         conn.query_row("SELECT COUNT(*) FROM files", [], |r| r.get(0))
             .unwrap()
     };
-    let seen = store.aside(|conn| {
-        let before = count(conn);
-        store.upsert_file(repo_id, "a.rs", "h1", "rust", 1)?;
-        Ok((before, count(conn)))
-    });
-    assert_eq!(seen.unwrap(), (0, 0));
+    let reading = store.read().unwrap();
+    assert_eq!(count(&reading), 0);
+    store.upsert_file(repo_id, "a.rs", "h1", "rust", 1).unwrap();
+    assert_eq!(count(&reading), 0);
     assert_eq!(store.file_count(repo_id).unwrap(), 1);
 }
 

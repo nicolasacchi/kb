@@ -868,9 +868,7 @@ fn run_agent_only(
     let symbols = store.symbols_for_repo(repo_id)?;
     let mut blame_by_path: HashMap<String, Vec<blame::BlameRegion>> = HashMap::new();
     // One sqlite round trip per DISTINCT sha, not per covering region per
-    // symbol. The same handful of shas recurs across thousands of symbols
-    // and each lookup takes the store's single connection mutex — the
-    // 2026-08-31 starvation incident's pressure shape, in a loop.
+    // symbol. The same handful of shas recurs across thousands of symbols.
     let mut session_by_sha: HashMap<String, bool> = HashMap::new();
     let mut items = Vec::new();
 

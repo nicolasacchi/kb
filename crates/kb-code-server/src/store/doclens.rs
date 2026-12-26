@@ -7,7 +7,7 @@ use super::*;
 
 impl Store {
     pub fn get_doc_lens_pin(&self, kb: &str, doc_id: &str) -> Result<Option<DocLensPin>> {
-        self.lock()
+        self.read()?
             .query_row(
                 "SELECT kb, doc_id, repo, repo_root, doc_hash, pinned_at
                  FROM doc_lens_pins WHERE kb = ?1 AND doc_id = ?2",
@@ -56,7 +56,7 @@ impl Store {
 
     /// All pins, `kb` then `doc_id` ordered; `Some(kb)` scopes to one corpus.
     pub fn list_doc_lens_pins(&self, kb: Option<&str>) -> Result<Vec<DocLensPin>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         match kb {
             Some(kb) => {
                 let mut stmt = conn.prepare(
@@ -167,7 +167,7 @@ impl Store {
     /// lookup, served by `idx_doc_refs_resolved_path`. Deterministic order
     /// (kb, doc_id, ordinal) so a response never depends on insert order.
     pub fn doc_refs_for_path(&self, repo_id: i64, path: &str) -> Result<Vec<DocRefRow>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare(
             "SELECT kb, doc_id, ordinal, kind, raw_hint, resolved_path, line_start, line_end,
                     line_state, group_key, group_label, doc_title, doc_path, doc_hash,
@@ -208,7 +208,7 @@ impl Store {
     /// kb` so a `batch_cap` truncation always favours the same corpora rather
     /// than being iteration-order flaky.
     pub fn doc_lens_pin_kbs(&self) -> Result<Vec<String>> {
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut stmt = conn.prepare("SELECT DISTINCT kb FROM doc_lens_pins ORDER BY kb")?;
         let rows = stmt
             .query_map([], |r| r.get::<_, String>(0))?
@@ -217,7 +217,7 @@ impl Store {
     }
 
     pub fn get_doclens_sync_cursor(&self, kb: &str) -> Result<Option<DoclensSyncCursor>> {
-        self.lock()
+        self.read()?
             .query_row(
                 "SELECT kb, cursor, last_run_at, last_error FROM doclens_sync_cursors WHERE kb = ?1",
                 params![kb],

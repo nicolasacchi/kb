@@ -244,7 +244,7 @@ impl Store {
             .iter()
             .map(|table| format!("SELECT MIN(blob_hash) AS blob FROM {table} WHERE blob_hash > ?1"))
             .collect();
-        let conn = self.lock();
+        let conn = self.read()?;
         let mut next_blob = conn.prepare(&format!(
             "SELECT MIN(blob) FROM ({})",
             firsts.join(" UNION ALL ")
