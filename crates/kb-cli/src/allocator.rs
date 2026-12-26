@@ -15,11 +15,13 @@ use tikv_jemalloc_ctl::{epoch, stats};
 static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
 /// Read by jemalloc before `main`. A thread of its own gives pages back two
-/// seconds after they were freed, so an idle daemon shrinks as well. The
-/// environment variable `MALLOC_CONF` overrides it.
+/// seconds after they were freed, so an idle daemon shrinks as well. Eight
+/// arenas: the default of four for each core kept 60 MB more on eight cores and
+/// was not faster. The environment variable `MALLOC_CONF` overrides it.
 #[allow(non_upper_case_globals)]
 #[export_name = "malloc_conf"]
-pub static malloc_conf: &[u8] = b"background_thread:true,dirty_decay_ms:2000,muzzy_decay_ms:0\0";
+pub static malloc_conf: &[u8] =
+    b"background_thread:true,dirty_decay_ms:2000,muzzy_decay_ms:0,narenas:8\0";
 
 /// Lets `kb metrics --memory` ask this allocator instead of the one of glibc.
 pub fn install_reader() {
@@ -62,6 +64,7 @@ mod tests {
         let decay: isize =
             unsafe { tikv_jemalloc_ctl::raw::read(b"opt.dirty_decay_ms\0") }.unwrap();
         assert_eq!(decay, 2000);
+        assert_eq!(tikv_jemalloc_ctl::opt::narenas::read().unwrap(), 8);
     }
 
     #[test]
