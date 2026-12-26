@@ -435,13 +435,21 @@ GET  /api/kb/{kb}/ebook/manifest?target=<t> an `ebook.toml` to start from, as
 POST /api/kb/{kb}/ebook/send                make the book and send it to the
                                             configured Folio. A caller that hangs up
                                             does not stop it. Body: {target, kindle,
-                                            keep?}: `keep` = send it again by itself
+                                            kindle_days?, keep?}: `kindle_days` =
+                                            with `kindle`, the book leaves the Kindle
+                                            again after so many days, 1 to 365, else
+                                            400; `keep` = send it again by itself
                                             when its documents change; left out, that
                                             stays as it is.
                                             Returns {status: created|updated|
                                             unchanged, title, url, kindle: null |
-                                            {status: queued|already|none, device},
-                                            keep}.
+                                            {status: queued|already|none, device,
+                                            keep_days?}, keep, notes}. `keep_days` =
+                                            the days as Folio took them, absent when
+                                            the book stays; `notes` = what of the
+                                            lists or of the new documents was left
+                                            out, and that this Folio does not know
+                                            the days.
                                             Errors of the four routes: 400 when the
                                             target cannot be a book, its manifest is
                                             wrong or a file name is not unique; 404
@@ -453,13 +461,20 @@ POST /api/kb/{kb}/ebook/send                make the book and send it to the
 GET  /api/ebook/plan, GET /api/ebook        the same two answers for a book from reading
                                             lists, `?list=<kb>/<list id>` (more than one
                                             are joined in this order), or of what is
-                                            new, `?new=<days>d[&kb=a,b]`: the documents
-                                            first seen in the last days, today included.
-                                            Nothing new = 404
-                                            `urn:kb:errors:nothing-new`.
+                                            new, `?new=<days>d[&kb=a,b][&all=1]`: the
+                                            documents first seen in the last days, today
+                                            included, without what `[ebook]` new_skip and
+                                            new_only leave out. `all` takes that too, but
+                                            no document tagged `no-book`. Nothing new, or
+                                            nothing left of it = 404
+                                            `urn:kb:errors:nothing-new`; a malformed entry
+                                            in the two lists = 409 without `all`.
 POST /api/ebook/send                        the same send. Body: {list: ["<kb>/<id>"],
-                                            kindle, keep?} or {new: "7d", kb: "a,b",
-                                            kindle, keep?}.
+                                            kindle, kindle_days?, keep?} or {new: "7d",
+                                            kb: "a,b", all?, kindle, kindle_days?,
+                                            keep?}. Without `kindle_days` a book of what
+                                            is new has `[ebook]` new_kindle_days; 409
+                                            when that is not 1 to 365.
 GET  /api/ebooks                            the books that were sent, the last one first:
                                             {books: [{key, title, url, source_label, kb,
                                             keep, last_sent, problem: null | {text,

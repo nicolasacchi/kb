@@ -316,7 +316,7 @@ async fn renew(
         return Ok(());
     }
     let desk = Desk::of(state);
-    if let Some(sent) = desk.hand_over(folio, made, false, None, Some(book)).await? {
+    if let Some(sent) = desk.hand_over(folio, made, None, None, Some(book)).await? {
         tracing::info!(title = %sent.title, status = ?sent.status, "ebook: sent again by itself");
     }
     Ok(())

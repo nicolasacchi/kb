@@ -814,7 +814,7 @@ fn natural(a: &str, b: &str) -> Ordering {
 ///
 /// All possible positions in the pattern are followed at the same time, so no
 /// pattern takes longer than its length times that of the path.
-struct Glob {
+pub struct Glob {
     tokens: Vec<Token>,
 }
 
@@ -837,7 +837,7 @@ enum Token {
 }
 
 impl Glob {
-    fn new(pattern: &str) -> Self {
+    pub fn new(pattern: &str) -> Self {
         let chars: Vec<char> = pattern.chars().collect();
         let mut tokens = Vec::with_capacity(chars.len());
         let mut at = 0;
@@ -864,7 +864,7 @@ impl Glob {
         Self { tokens }
     }
 
-    fn matches(&self, path: &str) -> bool {
+    pub fn matches(&self, path: &str) -> bool {
         let mut now = vec![false; self.tokens.len() + 1];
         let mut next = now.clone();
         now[0] = true;

@@ -2,11 +2,12 @@
 //! documents that are new. [`Job::open`] turns each into the input of
 //! `kb_ebook`, owned, so that the book can be made off the runtime.
 
+use super::filter::{reasons, Filter, Reason};
 use super::{BookError, BookErrorKind, Made};
 use crate::routes::{boundary, buffered_join, docs, lookup, CorpusFut};
 use crate::state::{KbContext, KbHandles};
 use chrono::{DateTime, Datelike, Days, Local, NaiveDate, Utc};
-use kb_core::config::KbConfig;
+use kb_core::config::{EbookSection, KbConfig};
 use kb_core::docs_query::{folder_matches, DocRow};
 use kb_core::extmap::ExtensionMap;
 use kb_core::paths::doc_rel_path;
@@ -33,7 +34,7 @@ static BOOKS: Semaphore = Semaphore::const_new(2);
 
 /// Documents an ambiguous file name lists.
 const CANDIDATES_SHOWN: usize = 5;
-/// Entries of a list that are named when the book has to leave them out.
+/// Entries or documents that are named when the book leaves them out.
 const LEFT_OUT_SHOWN: usize = 10;
 /// Documents in a book of what is new. More is no longer read, only carried.
 pub const NEW_SHOWN: usize = 40;
@@ -53,11 +54,14 @@ pub enum BookSource {
     /// One or more reading lists, joined in this order.
     Lists { lists: Vec<ListRef> },
     /// The documents kb saw first in a period, in Unix seconds, both ends
-    /// included. No kb = the ones for reading.
+    /// included. No kb = the ones for reading. `all`: also what `[ebook]
+    /// new_skip` and `new_only` leave out.
     New {
         kbs: Vec<String>,
         since: i64,
         until: i64,
+        #[serde(default)]
+        all: bool,
     },
 }
 
@@ -70,7 +74,12 @@ pub struct ListRef {
 impl BookSource {
     /// What is new in the last `days` days, today included. The days are whole,
     /// so asking twice on one day names the same book.
-    pub fn new_in(days: u32, kbs: Vec<String>, today: NaiveDate) -> Result<Self, BookError> {
+    pub fn new_in(
+        days: u32,
+        kbs: Vec<String>,
+        all: bool,
+        today: NaiveDate,
+    ) -> Result<Self, BookError> {
         if !NEW_DAYS.contains(&days) {
             return Err(BookError::new(
                 BookErrorKind::BadRequest,
@@ -85,6 +94,7 @@ impl BookSource {
             kbs,
             since: midnight(today - Days::new(u64::from(days - 1))),
             until: midnight(today + Days::new(1)) - 1,
+            all,
         })
     }
 
@@ -165,16 +175,21 @@ impl Job {
             };
             (config.ebook.clone().unwrap_or_default(), reading)
         };
-        let set = |value: Option<String>| value.filter(|v| !v.trim().is_empty());
-        let (author, language) = (set(defaults.author), set(defaults.language));
         let picked = match source {
             BookSource::Target { kb, target } => of_target(state, kb, target).await?,
             BookSource::Lists { lists } => of_lists(state, lists).await?,
-            BookSource::New { kbs, since, until } => {
+            BookSource::New {
+                kbs,
+                since,
+                until,
+                all,
+            } => {
                 let kbs = if kbs.is_empty() { &reading } else { kbs };
-                of_new(state, kbs, language.as_deref(), *since, *until).await?
+                of_new(state, kbs, &defaults, *since, *until, *all).await?
             }
         };
+        let set = |value: Option<String>| value.filter(|v| !v.trim().is_empty());
+        let (author, language) = (set(defaults.author), set(defaults.language));
         let mut shelves = Vec::with_capacity(picked.kbs.len());
         let mut asleep = None;
         let mut names = Vec::with_capacity(picked.kbs.len());
@@ -235,7 +250,8 @@ impl Job {
     /// meanwhile makes the next stamp another one, never this one wrong. The
     /// pictures are known only afterwards, so one that changed just now is
     /// stamped as if it had changed since.
-    pub async fn build(self, known: Vec<PathBuf>) -> Result<Made, BookError> {
+    pub async fn build(mut self, known: Vec<PathBuf>) -> Result<Made, BookError> {
+        let notes = std::mem::take(&mut self.notes);
         self.run(move |job| {
             let (documents, _) = job.documents(&job.docs());
             let seen = with_pictures(&documents, &known, None);
@@ -251,6 +267,7 @@ impl Job {
                 source: job.source,
                 stamp,
                 seen: (after == seen).then_some(seen),
+                notes,
             })
         })
         .await
@@ -847,10 +864,16 @@ async fn new_in<'a>(
 async fn of_new(
     state: &KbHandles,
     kbs: &[String],
-    language: Option<&str>,
+    ebook: &EbookSection,
     since: i64,
     until: i64,
+    all: bool,
 ) -> Result<Picked, BookError> {
+    let filter = if all {
+        Filter::default()
+    } else {
+        Filter::of(ebook)?
+    };
     let mut names: Vec<String> = Vec::new();
     for kb in kbs {
         let (name, _) = corpus(state, kb)?;
@@ -873,16 +896,39 @@ async fn of_new(
     for of_kb in buffered_join(asked, state.fanout_cap).await {
         found.extend(of_kb?);
     }
+    let mut left_out = Vec::new();
+    found.retain(|(_, _, name, ctx, doc)| {
+        let path = format!(
+            "{}/{}",
+            name.as_str(),
+            doc_rel_path(&doc.path, &ctx.source_path)
+        );
+        let reason = filter.leaves_out(&path, doc);
+        left_out.extend(reason.map(|reason| (path, reason)));
+        reason.is_none()
+    });
+    let mut notes = Vec::new();
+    if !left_out.is_empty() {
+        left_out.sort();
+        notes.push(left_out_note(&left_out));
+    }
     let (from, to) = (day(since), day(until));
     if found.is_empty() {
-        return Err(BookError::new(
-            BookErrorKind::NothingNew,
-            format!(
-                "Nothing new in {} in this period ({}).",
-                names.join(", "),
-                period(from, to, Words::English)
-            ),
-        ));
+        let mut why = format!(
+            "Nothing new {}in {} in this period ({}).",
+            if left_out.is_empty() {
+                ""
+            } else {
+                "for a book "
+            },
+            names.join(", "),
+            period(from, to, Words::English)
+        );
+        for note in &notes {
+            why.push(' ');
+            why.push_str(note);
+        }
+        return Err(BookError::new(BookErrorKind::NothingNew, why));
     }
     // The newest stay when there are too many; then the order of reading.
     found.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.4.path.cmp(&b.4.path)));
@@ -901,7 +947,6 @@ async fn of_new(
             note: None,
         })
         .collect();
-    let mut notes = Vec::new();
     if too_many > 0 {
         notes.push(format!(
             "{too_many} more {} new in this period; the book has the newest {NEW_SHOWN}.",
@@ -912,7 +957,7 @@ async fn of_new(
             }
         ));
     }
-    let words = Words::of(language);
+    let words = Words::of(ebook.language.as_deref());
     let mut identity = names.clone();
     identity.sort();
     Ok(Picked {
@@ -920,6 +965,7 @@ async fn of_new(
             kbs: names,
             since,
             until,
+            all,
         },
         kbs: stock.kbs,
         stock: Stock::Chosen(stock.docs),
@@ -933,6 +979,26 @@ async fn of_new(
         }),
         notes,
     })
+}
+
+/// `Left out by [ebook] new_skip: 20 documents (libri/a.md, libri/b.md, …).`
+fn left_out_note(left_out: &[(String, Reason)]) -> String {
+    let shown = left_out.iter().take(LEFT_OUT_SHOWN);
+    let mut names: Vec<&str> = shown.map(|(path, _)| path.as_str()).collect();
+    if left_out.len() > names.len() {
+        names.push("…");
+    }
+    format!(
+        "Left out by {}: {} {} ({}).",
+        reasons(left_out),
+        left_out.len(),
+        if left_out.len() == 1 {
+            "document"
+        } else {
+            "documents"
+        },
+        names.join(", ")
+    )
 }
 
 /// The kbs a person reads: those of the reader when it has some, else all but
@@ -1083,7 +1149,7 @@ mod tests {
     #[test]
     fn seven_days_are_today_and_the_six_before_it() {
         let today = date(2026, 12, 25);
-        let source = BookSource::new_in(7, Vec::new(), today).unwrap();
+        let source = BookSource::new_in(7, Vec::new(), false, today).unwrap();
         let BookSource::New { since, until, .. } = source else {
             unreachable!()
         };
@@ -1091,9 +1157,17 @@ mod tests {
         assert_eq!(day(since - 1), date(2026, 12, 18), "from its first second");
         assert_eq!(day(until + 1), date(2026, 12, 26), "to its last");
         for days in [0, 367] {
-            let refused = BookSource::new_in(days, Vec::new(), today).unwrap_err();
+            let refused = BookSource::new_in(days, Vec::new(), false, today).unwrap_err();
             assert_eq!(refused.kind, BookErrorKind::BadRequest);
         }
+    }
+
+    /// The ledger of a kb that knew no filter is read as before.
+    #[test]
+    fn a_book_that_was_sent_before_there_were_filters_has_them_now() {
+        let stored = r#"{"from":"new","kbs":["libri"],"since":1,"until":2}"#;
+        let source: BookSource = serde_json::from_str(stored).unwrap();
+        assert!(matches!(source, BookSource::New { all: false, .. }));
     }
 
     fn list_of(root: &Path, rels: &[&str]) -> Job {

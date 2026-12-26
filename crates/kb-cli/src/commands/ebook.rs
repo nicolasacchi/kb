@@ -12,6 +12,7 @@
 //!   PATCH /api/ebooks/{key}            (--keep, --no-keep without a send)
 
 use anyhow::{bail, Context, Result};
+use kb_core::config::KINDLE_DAYS;
 use kb_core::reader_html::percent_decode;
 use reqwest::header::{HeaderMap, CONTENT_DISPOSITION};
 use serde_json::{json, Value};
@@ -49,6 +50,12 @@ pub struct EbookArgs {
     /// Exit code 3 when there is nothing.
     #[arg(long, value_name = "DAYS", conflicts_with_all = ["manifest", "sent"])]
     pub new: Option<String>,
+    /// With `--new`: also what `[ebook] new_skip` and `new_only` leave out,
+    /// this once. A document with the tag `no-book` stays out.
+    // The clashes too: `requires` alone passes when what is there excludes
+    // `--new`.
+    #[arg(long, requires = "new", conflicts_with_all = ["target", "list", "sent"])]
+    pub all: bool,
     /// The books sent to Folio: which are kept up to date, when they were
     /// last sent, and what is wrong.
     #[arg(
@@ -76,6 +83,18 @@ pub struct EbookArgs {
     /// is implied.
     #[arg(long, conflicts_with = "manifest")]
     pub kindle: bool,
+    /// With `--kindle`: the book leaves the Kindle by itself after so many
+    /// days, 1 to 365, and stays in Folio. A book of `--new` has the days of
+    /// `[ebook] new_kindle_days` without it.
+    #[arg(
+        long,
+        value_name = "N",
+        requires = "kindle",
+        conflicts_with_all = ["out", "manifest", "sent"],
+        value_parser = clap::value_parser!(u32)
+            .range(i64::from(*KINDLE_DAYS.start())..=i64::from(*KINDLE_DAYS.end()))
+    )]
+    pub kindle_days: Option<u32>,
     /// Keep the book up to date: kb sends it again by itself when its
     /// documents have changed. With `--folio` or `--kindle`, or alone for a
     /// book that was sent before.
@@ -179,6 +198,9 @@ async fn go(args: &EbookArgs, bearer: Option<&str>) -> Result<()> {
     if sends {
         let mut body = subject.body;
         body["kindle"] = json!(args.kindle);
+        if let Some(days) = args.kindle_days {
+            body["kindle_days"] = json!(days);
+        }
         if let Some(keep) = keep {
             body["keep"] = json!(keep);
         }
@@ -226,9 +248,13 @@ impl Subject {
             command.push_str(&format!("--new {}", sh_quote(days)));
             let mut query = vec![("new", days.clone())];
             query.extend(kb.map(|kb| ("kb", kb.to_string())));
+            if args.all {
+                command.push_str(" --all");
+                query.push(("all", "1".to_string()));
+            }
             Self {
                 base: format!("{api}/ebook"),
-                body: json!({ "new": days, "kb": kb }),
+                body: json!({ "new": days, "kb": kb, "all": args.all }),
                 query,
                 command,
             }
@@ -307,7 +333,12 @@ async fn key_of_sent(
     bearer: Option<&str>,
 ) -> Result<String> {
     let planned = async {
-        let subject = Subject::of(args, client, api, bearer).await?;
+        let mut subject = Subject::of(args, client, api, bearer).await?;
+        // It is the same book with and without the filters, and they may leave
+        // nothing of it by now.
+        if args.new.is_some() && !args.all {
+            subject.query.push(("all", "1".to_string()));
+        }
         let preview = send_json(client.get(subject.url("/plan")?), "ebook").await?;
         anyhow::Ok((preview, subject.command))
     }
@@ -449,18 +480,7 @@ fn render_plan(preview: &Value, again: &str) -> String {
         ));
     }
 
-    let notes: Vec<&str> = plan["notes"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .collect();
-    if !notes.is_empty() {
-        s.push_str("\nnotes:\n");
-        for note in notes {
-            s.push_str(&format!("  - {note}\n"));
-        }
-    }
+    s.push_str(&render_notes(plan));
 
     let send = if preview["folio"].as_bool().unwrap_or(false) {
         format!("send it with `{again} --folio` or, for the Kindle too, `--kindle`")
@@ -474,8 +494,21 @@ fn render_plan(preview: &Value, again: &str) -> String {
     s
 }
 
+/// The `notes` of an answer, nothing when it has none.
+fn render_notes(of: &Value) -> String {
+    let notes = of["notes"].as_array().into_iter().flatten();
+    let lines: String = notes
+        .filter_map(Value::as_str)
+        .map(|note| format!("  - {note}\n"))
+        .collect();
+    if lines.is_empty() {
+        return lines;
+    }
+    format!("\nnotes:\n{lines}")
+}
+
 /// What became of a send: the book, then its Kindle copy when one was asked
-/// for, then where the book is.
+/// for, then where the book is, then what there is to know about it.
 fn render_sent(sent: &Value) -> String {
     let happened = match text(sent, "status") {
         "created" => "new in Folio",
@@ -490,11 +523,18 @@ fn render_sent(sent: &Value) -> String {
             "already" => format!("{device}: already has it\n"),
             _ => "Kindle: Folio has none to send it to\n".to_string(),
         });
+        if let Some(days) = sent["kindle"]["keep_days"].as_u64() {
+            s.push_str(&format!(
+                "{device}: the book leaves it after {days} {}, unless somebody makes a note in it\n",
+                if days == 1 { "day" } else { "days" }
+            ));
+        }
     }
     s.push_str(&format!("{}\n", text(sent, "url")));
     if sent["keep"].as_bool().unwrap_or(false) {
         s.push_str("kb sends it again when its documents change\n");
     }
+    s.push_str(&render_notes(sent));
     s
 }
 
@@ -641,6 +681,14 @@ mod tests {
         );
         let none = sent("created", json!({ "status": "none", "device": null }));
         assert!(none.contains("Folio has none"), "{none}");
+        let again = sent(
+            "created",
+            json!({ "status": "queued", "device": device, "keep_days": 14 }),
+        );
+        assert!(
+            again.contains("Kindle di Egon: the book leaves it after 14 days"),
+            "{again}"
+        );
     }
 
     #[test]

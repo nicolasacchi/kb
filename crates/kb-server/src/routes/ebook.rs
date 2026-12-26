@@ -5,11 +5,14 @@
 //!   GET  /api/kb/{kb}/ebook/manifest?target=  an `ebook.toml` to start from
 //!   POST /api/kb/{kb}/ebook/send              make it and hand it to Folio
 //!   GET  /api/ebook/plan, /api/ebook, POST /api/ebook/send
-//!        the same with `list=<kb>/<id>` (more than one) or `new=7d&kb=a,b`
+//!        the same with `list=<kb>/<id>` (more than one) or
+//!        `new=7d&kb=a,b&all=1`
 //!
 //! The work is in [`crate::books`].
 
-use crate::books::{self, BookError, BookErrorKind, BookSource, EbookPreview, EbookSent, ListRef};
+use crate::books::{
+    self, BookError, BookErrorKind, BookSource, EbookPreview, EbookSent, ListRef, OnKindle,
+};
 use crate::routes::docs;
 use crate::state::KbHandles;
 use axum::{
@@ -36,6 +39,9 @@ pub struct SendBody {
     /// Also put the book on the Kindle.
     #[serde(default)]
     pub kindle: bool,
+    /// With `kindle`: it leaves the Kindle again after so many days.
+    #[serde(default)]
+    pub kindle_days: Option<u32>,
     /// Send it again when its documents change. Left out leaves that as it is.
     #[serde(default)]
     pub keep: Option<bool>,
@@ -53,8 +59,13 @@ pub struct CollectionBody {
     /// The kbs of `new`, separated by commas.
     #[serde(default)]
     pub kb: Option<String>,
+    /// With `new`: also what the configuration leaves out.
+    #[serde(default)]
+    pub all: bool,
     #[serde(default)]
     pub kindle: bool,
+    #[serde(default)]
+    pub kindle_days: Option<u32>,
     #[serde(default)]
     pub keep: Option<bool>,
 }
@@ -72,6 +83,7 @@ fn asked(query: Vec<(String, String)>) -> Result<BookSource, BookError> {
             "list" => body.list.push(value),
             "new" => body.new = Some(value),
             "kb" => kbs.push(value),
+            "all" => body.all = matches!(value.as_str(), "1" | "true"),
             _ => {}
         }
     }
@@ -116,6 +128,7 @@ impl CollectionBody {
                 BookSource::new_in(
                     number,
                     kbs.map(str::to_string).collect(),
+                    self.all,
                     chrono::Local::now().date_naive(),
                 )
             }
@@ -196,8 +209,9 @@ pub async fn send(
     Path(kb): Path<String>,
     Json(body): Json<SendBody>,
 ) -> Result<Json<EbookSent>, BookError> {
+    let kindle = OnKindle::asked(body.kindle, body.kindle_days)?;
     let source = target(kb, body.target);
-    let sent = books::send(&state, &source, body.kindle, body.keep).await?;
+    let sent = books::send(&state, &source, kindle, body.keep).await?;
     Ok(Json(sent))
 }
 
@@ -205,6 +219,7 @@ pub async fn send_collection(
     State(state): State<Arc<KbHandles>>,
     Json(body): Json<CollectionBody>,
 ) -> Result<Json<EbookSent>, BookError> {
-    let sent = books::send(&state, &body.source()?, body.kindle, body.keep).await?;
+    let kindle = OnKindle::asked(body.kindle, body.kindle_days)?;
+    let sent = books::send(&state, &body.source()?, kindle, body.keep).await?;
     Ok(Json(sent))
 }
