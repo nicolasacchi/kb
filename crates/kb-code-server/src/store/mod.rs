@@ -51,11 +51,18 @@
 //! sustained contention, bounding a reader's wait to roughly one sink
 //! message. Both halves are needed: `run_blocking` keeps the RUNTIME alive
 //! regardless of how long the wait is; fairness keeps the wait SHORT.
+//!
+//! What reads a whole repo at once ([`Store::list_files`],
+//! [`Store::symbols_for_repo`] and the like) does so on a read-only
+//! connection of its own (`Store::aside`). At a start with a cold page cache
+//! one such read took 3.5 minutes in production, and `/api/repos` waited.
 
 pub(in crate::store) use parking_lot::Mutex;
-pub(in crate::store) use rusqlite::{params, Connection, OptionalExtension, Transaction};
+pub(in crate::store) use rusqlite::{
+    params, Connection, OpenFlags, OptionalExtension, Transaction,
+};
 pub(in crate::store) use std::collections::HashMap;
-pub(in crate::store) use std::path::Path;
+pub(in crate::store) use std::path::{Path, PathBuf};
 pub(in crate::store) use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 pub(in crate::store) use crate::extract::Symbol;
@@ -331,8 +338,14 @@ pub struct FileRow {
     pub mtime: u64,
 }
 
+/// How many read-only connections stay open for the next [`Store::aside`].
+const IDLE_READERS: usize = 2;
+
 pub struct Store {
     conn: Mutex<Connection>,
+    path: PathBuf,
+    /// The idle ones, see [`Self::aside`].
+    readers: Mutex<Vec<Connection>>,
     /// W2.1 — bumped on every mutating call (`upsert_file`/`delete_file`/
     /// `replace_symbols`), for whoever keeps an answer about any repo
     /// (`git_status`, `rails`, `recipe`). The search lanes' in-memory per-repo
@@ -341,14 +354,10 @@ pub struct Store {
     /// bus listener: every search-lane call already holds a `&Store`
     /// (from the request handler), so checking one atomic counter per call
     /// is simpler than wiring a background `EventBus` subscriber into
-    /// `bind_and_spawn`, with no task lifetime to manage. `Relaxed` is
-    /// deliberate, not an oversight: every sqlite read/write already goes
-    /// through the SAME single `Mutex<Connection>` (never a per-reader
-    /// connection), so a query always sees whatever the connection's own
-    /// state is regardless of this counter's memory ordering — the counter
-    /// only decides whether an in-memory CACHE gets rebuilt, and the worst
-    /// case of a relaxed race is one extra query cycle served from a
-    /// microseconds-stale cache, not a wrong answer.
+    /// `bind_and_spawn`, with no task lifetime to manage. Bumped with
+    /// `Release` after the commit and read with `Acquire`: who sees the new
+    /// number and then reads on another connection ([`Self::aside`]) sees the
+    /// change too.
     generation: AtomicU64,
     /// What changed in each repo, see [`changes`].
     changes: Mutex<std::collections::HashMap<i64, changes::RepoChanges>>,
@@ -566,6 +575,8 @@ impl Store {
 
         Ok(Self {
             conn: Mutex::new(conn),
+            path: path.to_path_buf(),
+            readers: Default::default(),
             generation: AtomicU64::new(0),
             changes: Default::default(),
             opens_generation: AtomicU64::new(0),
@@ -612,6 +623,31 @@ impl Store {
         // reader starve for the whole burst. No poisoning in parking_lot,
         // so the old `PoisonError::into_inner` recovery is moot.
         self.conn.lock()
+    }
+
+    /// `read` on a connection of its own, for what reads much of a repo at
+    /// once. From a file that is not in the page cache that can take minutes,
+    /// and on `conn` every other request would wait for it.
+    fn aside<T>(&self, read: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+        let idle = self.readers.lock().pop();
+        let conn = match idle {
+            Some(conn) => conn,
+            None => Connection::open_with_flags(
+                &self.path,
+                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            )?,
+        };
+        let out = read(&conn);
+        let mut readers = self.readers.lock();
+        if readers.len() < IDLE_READERS {
+            readers.push(conn);
+        }
+        out
+    }
+
+    /// The path of `name` in the directory of the database.
+    pub(crate) fn beside(&self, name: &str) -> PathBuf {
+        self.path.with_file_name(name)
     }
 
     /// TEST-ONLY (compiled unconditionally so INTEGRATION tests — a separate
@@ -680,11 +716,11 @@ impl Store {
     /// Current generation — see the field doc. Monotonically increasing for
     /// the lifetime of this `Store`; never resets.
     pub fn generation(&self) -> u64 {
-        self.generation.load(Ordering::Relaxed)
+        self.generation.load(Ordering::Acquire)
     }
 
     fn bump_generation(&self) {
-        self.generation.fetch_add(1, Ordering::Relaxed);
+        self.generation.fetch_add(1, Ordering::Release);
     }
 
     /// Current opens-generation — see the field doc (V70-A3X). Monotonically

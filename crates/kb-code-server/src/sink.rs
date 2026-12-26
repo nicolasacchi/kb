@@ -1383,7 +1383,8 @@ async fn finish_boot_job(
     let repo_id2 = job.repo_id;
     let warm = move || {
         file_index2.warm(&store3, repo_id2)?;
-        symbol_index2.warm(&store3, repo_id2)
+        symbol_index2.warm(&store3, repo_id2)?;
+        crate::search::remember_counts(&file_index2, &symbol_index2, &store3, repo_id2)
     };
     match crate::exec::spawn_blocking(warm).await {
         Ok(Ok(())) => {}
@@ -1860,25 +1861,22 @@ mod tests {
     }
 
     fn setup() -> (tempfile::TempDir, Arc<Store>, HashMap<String, i64>, PathBuf) {
-        let repo_tmp = tempfile::tempdir().unwrap();
-        let repo_dir = std::fs::canonicalize(repo_tmp.path()).unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let repo_dir = std::fs::canonicalize(tmp.path()).unwrap().join("repo");
+        std::fs::create_dir(&repo_dir).unwrap();
         init_repo(&repo_dir);
         std::fs::write(repo_dir.join("a.rs"), b"fn a() {}\n").unwrap();
         git(&repo_dir, &["add", "-A"]);
         git(&repo_dir, &["commit", "-q", "-m", "c1"]);
 
-        let store_tmp = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(&store_tmp.path().join("index.db")).unwrap());
+        let store = Arc::new(Store::open(&tmp.path().join("index.db")).unwrap());
         let repo_id = store
             .upsert_repo("fixture", repo_dir.to_str().unwrap())
             .unwrap();
         let mut repo_ids = HashMap::new();
         repo_ids.insert("fixture".to_string(), repo_id);
-        // Keep both tempdirs alive for the caller by leaking repo_tmp's
-        // drop guard into the return tuple (store_tmp only needs to outlive
-        // `store`, already true via the Arc; repo_tmp must outlive every fs
-        // op the test performs against repo_dir).
-        (repo_tmp, store, repo_ids, repo_dir)
+        // The directory holds the repo and the index: the caller keeps it.
+        (tmp, store, repo_ids, repo_dir)
     }
 
     /// Every test in this module spawns the SAME shape of sink — a fresh

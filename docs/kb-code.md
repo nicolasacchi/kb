@@ -5713,6 +5713,10 @@ The web UI shows a "catching up…" chip beside the existing watcher badge
 `true`; it disappears once the repo settles. Home also names the repos that are
 still indexing in one line beside its "Repos" title.
 
+After a restart `file_count` and `symbol_count` are those of the previous
+start (`<state>/kb-code/repo-counts.json`) until the walk of the repo ends:
+counting them in an index that is not in the page cache can take minutes.
+
 ### `@ref` frames (D14)
 
 `GET /api/frames` → `kbc-frames/1`, and `kb-code frames [--json]`. A Rust

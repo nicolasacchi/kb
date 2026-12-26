@@ -151,15 +151,44 @@ pub(crate) fn up_to_date<T: Clone>(
 
 /// How much of a repo is indexed. Files with the same content count their
 /// symbols once.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct RepoCounts {
     pub(crate) files: u64,
     pub(crate) symbols: u64,
 }
 
+/// The counts of the repos when their last walk at a start ended. A file
+/// beside the index, like the other markers: a table would be a migration.
+const LAST_COUNTS: &str = "repo-counts.json";
+
+fn last_counts(store: &Store) -> HashMap<i64, RepoCounts> {
+    std::fs::read(store.beside(LAST_COUNTS))
+        .ok()
+        .and_then(|json| serde_json::from_slice(&json).ok())
+        .unwrap_or_default()
+}
+
+/// Write down the counts of `repo_id` for the next start.
+pub(crate) fn remember_counts(
+    files: &FileIndex,
+    symbols: &SymbolIndex,
+    store: &Store,
+    repo_id: i64,
+) -> Result<(), StoreError> {
+    let counts = repo_counts(files, symbols, store, repo_id)?;
+    let mut all = last_counts(store);
+    if all.insert(repo_id, counts) != Some(counts) {
+        let json = serde_json::to_vec(&all)?;
+        kb_core::fsx::write_atomic(&store.beside(LAST_COUNTS), &json)
+            .map_err(std::io::Error::other)?;
+    }
+    Ok(())
+}
+
 /// The counts of `repo_id`, from what is in memory. Until the walk at the
-/// start has put the symbols there they are counted in the index, because
-/// reading them all for this takes longer.
+/// start has put the symbols there they are those of the last start, because
+/// counting them in a cold index can take minutes. At the first start there
+/// are none, and the index is small.
 pub(crate) fn repo_counts(
     files: &FileIndex,
     symbols: &SymbolIndex,
@@ -167,10 +196,13 @@ pub(crate) fn repo_counts(
     repo_id: i64,
 ) -> Result<RepoCounts, StoreError> {
     if !symbols.holds(repo_id) {
-        return Ok(RepoCounts {
-            files: store.file_count(repo_id)?,
-            symbols: store.symbol_count_for_repo(repo_id)?,
-        });
+        return match last_counts(store).get(&repo_id) {
+            Some(counts) => Ok(*counts),
+            None => Ok(RepoCounts {
+                files: store.file_count(repo_id)?,
+                symbols: store.symbol_count_for_repo(repo_id)?,
+            }),
+        };
     }
     let files = files.snapshot(store, repo_id)?;
     let blob_of = |path: &str| {
@@ -461,6 +493,16 @@ mod mod_tests {
         assert_eq!(counts(), (2, 4));
         store.delete_file(repo, "b.rs").unwrap();
         assert_eq!(counts(), (1, 1));
+
+        // The next start has nothing in memory. It says what this one knew
+        // until it has read the symbols.
+        remember_counts(&files, &symbols, &store, repo).unwrap();
+        file("c.rs", "h2");
+        let started = SymbolIndex::new();
+        let at_start = || repo_counts(&files, &started, &store, repo).unwrap().files;
+        assert_eq!(at_start(), 1);
+        started.warm(&store, repo).unwrap();
+        assert_eq!(at_start(), 2);
     }
 
     #[test]
