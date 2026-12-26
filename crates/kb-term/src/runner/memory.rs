@@ -11,8 +11,8 @@
 //!
 //! The cgroup of a terminal is NEVER a hard-coded path. It is resolved from
 //! the live system: from `/proc/<pid>/cgroup` when a pid of the holder is
-//! known, else beside the runner's own unit or in a slice right below. Either way the last
-//! path component must be exactly `kb-term@<id>.service`, so a runner in
+//! known, else beside the runner's own unit or in a slice right below. Either
+//! way the last path component must be exactly `kb-term@<id>.service`, so a runner in
 //! direct mode (where every process shares one cgroup) reports `facts: null`
 //! instead of someone else's memory. A file that cannot be read (no
 //! permission, a vanished unit) also degrades to `null`; no read here ever
@@ -576,7 +576,10 @@ mod tests {
     #[test]
     fn the_sibling_lookup_finds_the_unit_beside_the_runner() {
         let (_root, roots, unit) = fixture("abcd1234");
-        assert_eq!(cgroup_dir_beside_runner(&roots, "abcd1234"), Some(unit));
+        assert_eq!(
+            cgroup_dir_beside_runner(&roots, "abcd1234"),
+            Some(unit.clone())
+        );
         assert_eq!(cgroup_dir_beside_runner(&roots, "nope0000"), None);
 
         // As systemd really lays them out: the instances of kb-term@ in a slice
