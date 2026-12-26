@@ -332,6 +332,8 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | GET | `/api/terms/{id}/file` | `terminal::files_read::file` |
 | POST | `/api/terms/{id}/files` | `terminal::upload::terms_files` |
 | POST | `/api/terms/{id}/files/keep` | `terminal::upload::terms_files_keep` |
+| DELETE | `/api/terms/{id}/go-on` | `terminal::go_on::turn_off` |
+| PUT | `/api/terms/{id}/go-on` | `terminal::go_on::turn_on` |
 | GET | `/api/terms/{id}/grid` | `routes::terms::grid` |
 | GET | `/api/terms/{id}/history` | `routes::terms::history` |
 | DELETE | `/api/terms/{id}/keep` | `routes::terms_pause::keep_off` |

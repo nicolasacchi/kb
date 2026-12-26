@@ -179,7 +179,7 @@ impl Facts {
     /// Whether it is still news: not answered, not looked at, not over.
     fn holds(&self, held: &Held) -> bool {
         match held.kind {
-            Kind::Asks | Kind::Finished | Kind::Unsaved => {}
+            Kind::Asks | Kind::Finished | Kind::Limit | Kind::Failed | Kind::Unsaved => {}
             Kind::Restarted => return self.reopen > 0,
             Kind::Notstarted | Kind::Unsent => return self.timer,
             // The spell is over, or the terminal's row says what became of it.
@@ -252,6 +252,9 @@ pub(super) struct Digest {
     /// How many terminals' sessions are not saved.
     #[serde(skip_serializing_if = "is_zero")]
     unsaved: usize,
+    /// How many stopped on a limit or an error.
+    #[serde(skip_serializing_if = "is_zero")]
+    stopped: usize,
     /// A timed launch went wrong. The page says which and why.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     timer: bool,
@@ -270,12 +273,18 @@ impl Digest {
             .any(|h| matches!(h.kind, Kind::Notstarted | Kind::Unsent));
         let mut terms: Vec<&Held> = left
             .iter()
-            .filter(|h| matches!(h.kind, Kind::Asks | Kind::Finished | Kind::Unsaved))
+            .filter(|h| {
+                matches!(
+                    h.kind,
+                    Kind::Asks | Kind::Finished | Kind::Limit | Kind::Failed | Kind::Unsaved
+                )
+            })
             .collect();
         // Who asks is named first.
         terms.sort_by_key(|h| (h.kind != Kind::Asks, h.at_unix));
         let of_kind = |kind: Kind| terms.iter().filter(|h| h.kind == kind).count();
         let (asks, unsaved) = (of_kind(Kind::Asks), of_kind(Kind::Unsaved));
+        let stopped = of_kind(Kind::Limit) + of_kind(Kind::Failed);
         Digest {
             v: 1,
             kind: Kind::Quiet,
@@ -283,9 +292,10 @@ impl Digest {
                 [one] if !restarted && !timer => one.term.clone(),
                 _ => None,
             },
-            finished: terms.len() - asks - unsaved,
+            finished: terms.len() - asks - unsaved - stopped,
             asks,
             unsaved,
+            stopped,
             reopen: if restarted { reopen } else { 0 },
             timer,
             names: terms.iter().take(MAX_NAMES).map(|h| name(h)).collect(),
@@ -636,6 +646,13 @@ mod tests {
             ..Facts::default()
         };
         assert!(unread(true).holds(&timed) && !unread(false).holds(&timed));
+        let failed = [
+            one[0].clone(),
+            held(Kind::Limit, 2, 100),
+            held(Kind::Failed, 3, 100),
+        ];
+        let message = Digest::of(&failed, 0, name);
+        assert_eq!((message.finished, message.stopped), (1, 2));
         let many: Vec<Held> = (0..5).map(|n| held(Kind::Finished, n, 1)).collect();
         assert_eq!(Digest::of(&many, 0, name).names.len(), 3);
     }

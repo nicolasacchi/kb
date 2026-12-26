@@ -18,6 +18,7 @@ import { TermAnswer } from "../answer/TermAnswer";
 import { Meter, toneForContext } from "../charts";
 import { prepareTerminal } from "../enginePool";
 import { focusOnOpen } from "../focusIntent";
+import { stopNote } from "../goOn/goOn";
 import { useLookedAt } from "../looked";
 import { ManyCheck, ManyNote } from "../many/ManyRow";
 import { usePeekTrigger } from "../peek";
@@ -74,6 +75,7 @@ export const HubItem = memo(function HubItem({ row, now, phone, onBusy, offHint 
   const ctxLabel = activity.contextPct === null ? null : `Context ${Math.round(activity.contextPct)}%`;
   const live = run !== "ended";
   const unsaved = live ? unsavedNote(row.live?.status?.save, now) : null;
+  const stopped = live ? stopNote(term.go_on, now) : null;
   const finished = finishedSince(run, row.live, useLookedAt(term.session_id));
   const ended = relativeAge(finished, now);
   const news = finished === null ? null : `finished ${ended === "now" ? "just now" : `${ended} ago`}, not looked at since`;
@@ -144,6 +146,11 @@ export const HubItem = memo(function HubItem({ row, now, phone, onBusy, offHint 
               {unsaved.label}
             </span>
           )}
+          {stopped === null ? null : (
+            <span className="kb-hub__state kb-hub__state--warn" data-testid="hub-stopped" title={stopped.text}>
+              {stopped.label}
+            </span>
+          )}
           {term.when_done !== undefined ? (
             <span className="kb-hub__state" data-testid="hub-when-done">
               {term.when_done === 1 ? "1 message to send" : `${term.when_done} messages to send`}
@@ -201,6 +208,11 @@ export const HubItem = memo(function HubItem({ row, now, phone, onBusy, offHint 
             {started !== null ? (
               <span className="kb-hub__fact" data-fact="started">
                 {started}
+              </span>
+            ) : null}
+            {live && term.go_on?.on === true ? (
+              <span className="kb-hub__fact" data-fact="go-on">
+                goes on by itself
               </span>
             ) : null}
             {live && term.renderer === "fullscreen" ? (

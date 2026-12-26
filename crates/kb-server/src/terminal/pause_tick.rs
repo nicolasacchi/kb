@@ -374,6 +374,12 @@ async fn dispatch_in_flight(state: &Arc<KbHandles>, now: i64) -> HashSet<String>
     busy
 }
 
+/// Something goes into terminal `id` by itself later: a message marked "send
+/// when done", or the word to go on after a turn that failed.
+fn goes_later(state: &KbHandles, id: &str) -> bool {
+    state.terminals.when_done.waits_for(id) || state.terminals.go_on.waits_for(id)
+}
+
 /// The facts the policy reads for every live terminal the runner reported.
 async fn build_facts(
     state: &Arc<KbHandles>,
@@ -415,12 +421,17 @@ async fn build_facts(
                 *s,
                 (now - r.last_activity_unix).max(0),
                 r.blocked || r.request.is_some(),
-                policy::background_for(
-                    &harness,
-                    t.pause_auto,
-                    r.background_known,
-                    r.background.map(|b| b.total()),
-                ),
+                // The hook of a turn that failed cannot count what still runs.
+                if r.background.is_none() && state.terminals.go_on.has_failed(&t.id) {
+                    policy::Background::Unreported
+                } else {
+                    policy::background_for(
+                        &harness,
+                        t.pause_auto,
+                        r.background_known,
+                        r.background.map(|b| b.total()),
+                    )
+                },
             ),
             None => (
                 false,
@@ -451,9 +462,9 @@ async fn build_facts(
             blocked,
             background,
             dispatch_in_flight: busy_dispatch,
-            // A message that goes by itself when the agent is done is a draft
-            // too, and a pause would end it unsent.
-            draft_queued: draft || state.terminals.when_done.waits_for(&t.id),
+            // What goes by itself later is a draft too, and a pause would end it
+            // unsent.
+            draft_queued: draft || goes_later(state, &t.id),
             viewed: t.viewers.is_some_and(|n| n > 0),
             keep_running: v.is_kept(&t.id),
             paused_or_pausing: planned.contains(&t.id)
@@ -628,7 +639,7 @@ async fn policy_tick(state: &Arc<KbHandles>, now: i64, p: &Params) {
             .is_some_and(|(r, _, _)| r.last_activity_unix > pl.planned_at)
         {
             Some("activity")
-        } else if state.terminals.when_done.waits_for(&id) {
+        } else if goes_later(state, &id) {
             Some("a message waits")
         } else {
             None

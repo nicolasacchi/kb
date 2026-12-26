@@ -1238,7 +1238,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
           </p>
         </div>
       ) : null}
-      <WhenDoneBar termId={props.termId} count={termRow?.when_done} place="over" />
+      <WhenDoneBar termId={props.termId} count={termRow?.when_done} goOn={termRow?.go_on} place="over" />
       <div className="kb-term__announce" role="status" aria-live="polite" data-testid="kb-term-announce">
         {announce}
       </div>

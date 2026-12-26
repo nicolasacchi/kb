@@ -48,6 +48,7 @@ use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::{Instant, MissedTickBehavior};
 
 use super::gate::{gate, gate_read};
+use super::go_on;
 use super::prompts::{
     bad_request, no_store, parse_body, parse_if_match, problem, stale_problem, with_etag, IfMatch,
     ERR_PRECONDITION_REQUIRED,
@@ -234,6 +235,10 @@ struct Message<'a> {
 pub(crate) enum Kind {
     Asks,
     Finished,
+    /// Its turn ended because a limit is reached, and nobody goes on by himself.
+    Limit,
+    /// Its turn ended with an error, likewise.
+    Failed,
     Restarted,
     /// A saved launch with a timer did not start.
     Notstarted,
@@ -264,6 +269,8 @@ impl Kind {
         match self {
             Kind::Asks => "asks",
             Kind::Finished => "finished",
+            Kind::Limit => "limit",
+            Kind::Failed => "failed",
             Kind::Restarted => "restarted",
             Kind::Notstarted => "notstarted",
             Kind::Unsent => "unsent",
@@ -449,7 +456,9 @@ fn still_true(state: &KbHandles, news: &News) -> Option<String> {
     let holds = match news.kind {
         Kind::Asks => gate.blocked,
         Kind::Finished => !gate.blocked && gate.state == Some(LiveState::Waiting),
-        Kind::Restarted
+        Kind::Limit
+        | Kind::Failed
+        | Kind::Restarted
         | Kind::Notstarted
         | Kind::Unsent
         | Kind::Unsaved
@@ -465,8 +474,14 @@ async fn tell(state: &Arc<KbHandles>, news: News) {
     let Some(term) = still_true(state, &news) else {
         return;
     };
+    let kind = match (news.kind, state.terminals.go_on.ended(&term)) {
+        // It is told when kb gives up.
+        (Kind::Finished, go_on::Ended::GoesOn) => return,
+        (Kind::Finished, go_on::Ended::Failed(why)) => go_on::kind_of(why),
+        (kind, _) => kind,
+    };
     let note = Note {
-        kind: news.kind,
+        kind,
         term: Some(term),
         session: Some(news.session),
         name: None,
