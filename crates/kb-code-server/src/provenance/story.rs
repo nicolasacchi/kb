@@ -13,9 +13,10 @@
 //!    one, else the bare sha) — `lines_touched` sums the CURRENT line count
 //!    across every region sharing that identity, `first_seen` is the
 //!    earliest region author-time.
-//! 2. **Historical (drive-by)** — for each of those same regions, one
-//!    bounded `git log -L` line-timeline sample at the region's own
-//!    representative line (`provenance::line_timeline`,
+//! 2. **Historical (drive-by)** — for each of those same regions, the
+//!    bounded history `git log -L` gives the region's own first line, all of
+//!    them from one walk over the file's history
+//!    (`provenance::line_timelines`,
 //!    `blame::DEFAULT_MAX_ENTRIES`-capped). Any timeline sha that is NOT
 //!    among the file's current owning shas is a superseded, drive-by touch
 //!    — also ladder-resolved, grouped the SAME way. An identity already
@@ -313,7 +314,7 @@ fn resolve_symbol_range(
     path: &str,
     symbol: &str,
 ) -> Result<(u32, u32), ApiError> {
-    let symbols = state.store.symbols_for_repo(repo_id)?;
+    let symbols = state.store.symbols_for_repo_under(repo_id, path)?;
     symbols
         .into_iter()
         .find(|(p, s)| p == path && s.name == symbol)
@@ -361,11 +362,12 @@ pub(crate) async fn build_story(
     }
 
     let mut historical: BTreeMap<String, StoryAgg> = BTreeMap::new();
-    for region in &regions {
-        if region.sha == provenance::UNCOMMITTED_SHA {
-            continue;
-        }
-        let timeline = provenance::line_timeline(state, repo, path, region.final_start).await?;
+    let lines = regions
+        .iter()
+        .filter(|region| region.sha != provenance::UNCOMMITTED_SHA)
+        .map(|region| region.final_start)
+        .collect();
+    for timeline in provenance::line_timelines(repo, path, lines).await? {
         for entry_t in timeline {
             if owning_shas.contains(&entry_t.sha) {
                 continue; // already covered as owns-lines

@@ -32,13 +32,14 @@ use crate::intel::{access, arity, cross_file};
 use crate::resolve::{word_at, CLASS_CANDIDATE, CLASS_EXACT, CLASS_LIKELY};
 use crate::routes::{find_repo, read_repo_file, ApiError};
 use crate::state::SharedState;
-use crate::store::{Store, StoreBlocking};
+use crate::store::{FileRow, Store, StoreBlocking};
 use axum::extract::{Query, State};
 use axum::http::header;
 use axum::response::IntoResponse;
 use axum::Json;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 pub const USAGES_SCHEMA: &str = "usages/1";
 pub const DEFAULT_LIMIT: usize = 500;
@@ -307,10 +308,7 @@ pub(crate) fn usages_core(
         .first()
         .map(|c| (c.path.clone(), c.line));
 
-    let import_targets: HashSet<String> = match store.file_id(repo_id, path)? {
-        Some(fid) => store.import_target_paths(fid)?.into_iter().collect(),
-        None => HashSet::new(),
-    };
+    let import_targets = import_targets_of(store, repo_id, path)?;
 
     let mut exact: Vec<CoreRow> = Vec::new();
     let mut likely: Vec<CoreRow> = Vec::new();
@@ -321,6 +319,7 @@ pub(crate) fn usages_core(
     // Locals: every ref in THIS blob whose local_def_ordinal points at the
     // def occurrence for `ident` (if we have one).
     if let Some(s) = salt {
+        let _tree = lang_info.map(|l| crate::lang::share_tree(l.id, &read.bytes));
         if let Some(ref hit_occ) = hit {
             // If the position itself is a def, use its ordinal as the def.
             let def_ord = if hit_occ.role == "def" && hit_occ.name == ident {
@@ -384,26 +383,36 @@ pub(crate) fn usages_core(
     }
 
     // --- repo-wide name matches from occurrences -------------------------
-    let refs = store.ref_occurrences_by_name_in_repo(repo_id, &ident)?;
-    let defs = store.def_occurrences_by_name_in_repo(repo_id, &ident)?;
+    let names = std::slice::from_ref(&ident);
+    let files = files_naming(store, repo_id, names)?;
+    let mut defs = Vec::new();
+    let mut refs = Vec::new();
+    for hit in store.occurrences_by_names(&files, names)? {
+        match hit.1.role.as_str() {
+            crate::occurrences::ROLE_DEF => defs.push(hit),
+            crate::occurrences::ROLE_REF => refs.push(hit),
+            _ => {}
+        }
+    }
 
     // Load file texts lazily for context/access.
-    let mut file_text_cache: std::collections::HashMap<String, String> =
-        std::collections::HashMap::new();
-    file_text_cache.insert(path.to_string(), content.to_string());
+    let mut file_text_cache: HashMap<String, Arc<str>> = HashMap::new();
+    file_text_cache.insert(path.to_string(), content.into());
 
-    let get_text =
-        |p: &str, cache: &mut std::collections::HashMap<String, String>| -> Option<String> {
-            if let Some(t) = cache.get(p) {
-                return Some(t.clone());
-            }
-            // The caller is shown a line of this file, so it passes the
-            // same gate as a direct read.
-            let abs = crate::security::paths::contained_abs_path(&repo.path, p).ok()?;
-            let t = std::fs::read_to_string(abs).ok()?;
-            cache.insert(p.to_string(), t.clone());
-            Some(t)
-        };
+    let read_text = |p: &str| -> Option<Arc<str>> {
+        // The caller is shown a line of this file, so it passes the
+        // same gate as a direct read.
+        let abs = crate::security::paths::contained_abs_path(&repo.path, p).ok()?;
+        Some(std::fs::read_to_string(abs).ok()?.into())
+    };
+    let get_text = |p: &str, cache: &mut HashMap<String, Arc<str>>| -> Option<Arc<str>> {
+        if let Some(t) = cache.get(p) {
+            return Some(t.clone());
+        }
+        let t = read_text(p)?;
+        cache.insert(p.to_string(), t.clone());
+        Some(t)
+    };
 
     // Defs first as likely/candidate based on import filter.
     let def_paths: Vec<String> = defs.iter().map(|(p, _)| p.clone()).collect();
@@ -415,7 +424,7 @@ pub(crate) fn usages_core(
         }
         let text = get_text(p, &mut file_text_cache).unwrap_or_default();
         let row = CoreRow {
-            row: make_row(p, occ, &text, "def", None),
+            row: make_row(p, occ, line_at(&text, occ.line), "def", None),
             detail: RowDetail {
                 precision: prec,
                 occ_role: Some(occ.role.clone()),
@@ -439,38 +448,35 @@ pub(crate) fn usages_core(
         .as_ref()
         .map(|(p, _)| p.as_str())
         .unwrap_or(path);
+    let def_targets = import_targets_of(store, repo_id, def_path)?;
+    // The definition itself, for the number of arguments it takes.
+    let def_symbol = match &primary_def {
+        Some((def_path, def_line)) => store
+            .symbols_named_in_repo(repo_id, &ident)?
+            .into_iter()
+            .find(|(p, s)| p == def_path && s.line_start == *def_line)
+            .map(|(_, s)| s),
+        None => None,
+    };
 
-    for (p, occ) in &refs {
-        if seen.contains(&(p.clone(), occ.line, occ.col_start)) {
-            continue;
-        }
-        // Skip if this is a same-file locals-bound ref already in exact
-        // (seen handles it). Classify:
-        let text = get_text(p, &mut file_text_cache).unwrap_or_default();
+    // File by file, several at once: the text is split, parsed and placed
+    // among the imports once, whatever the number of references in it.
+    let by_file: Vec<&[_]> = refs.chunk_by(|a, b| a.0 == b.0).collect();
+    let classified = crate::fanout::map_in_parallel(&by_file, |in_file| {
+        let p = in_file[0].0.as_str();
+        let text = if p == path {
+            content.into()
+        } else {
+            read_text(p).unwrap_or_default()
+        };
+        let lines: Vec<&str> = text.lines().collect();
         let lang = crate::lang::detect(p, Some(text.as_bytes())).map(|l| l.id);
-        let acc =
-            lang.and_then(|lid| access::access_at(lid, text.as_bytes(), occ.line, occ.col_start));
+        let _tree = lang.map(|id| crate::lang::share_tree(id, text.as_bytes()));
 
         // Import filter: is the ref's file import-related to the def file?
         // Check both directions + same-dir.
-        let ref_fid = store.file_id(repo_id, p).ok().flatten();
-        let def_fid = store.file_id(repo_id, def_path).ok().flatten();
-        let mut targets = HashSet::new();
-        if let Some(fid) = ref_fid {
-            if let Ok(ps) = store.import_target_paths(fid) {
-                targets.extend(ps);
-            }
-        }
-        // Also: def file imports ref file? less relevant. Reach of def
-        // from ref:
+        let targets = import_targets_of(store, repo_id, p)?;
         let reach = cross_file::classify_reach(p, def_path, &targets);
-        // Or def's import targets contain ref? reverse.
-        let mut def_targets = HashSet::new();
-        if let Some(fid) = def_fid {
-            if let Ok(ps) = store.import_target_paths(fid) {
-                def_targets.extend(ps);
-            }
-        }
         let reverse_reach = cross_file::classify_reach(def_path, p, &def_targets);
         let is_likely = matches!(
             reach,
@@ -482,62 +488,56 @@ pub(crate) fn usages_core(
             cross_file::Reach::SameDir | cross_file::Reach::ImportReachable
         );
 
-        // Arity: if this ref is a call site, demote when arity rejects the
-        // primary def's param range.
-        let mut class = if is_likely {
-            CLASS_LIKELY
-        } else {
-            CLASS_CANDIDATE
-        };
-        // V71-E1 — the tier that produced this row, named with the SAME
-        // vocabulary `resolve.rs` already uses (`class_for_precision` maps
-        // it back to `class`). An arity demotion below rewrites it to
-        // `tags-approx`, exactly as `resolve.rs:617` does for its own
-        // candidates.
-        let mut precision = if is_likely {
-            cross_file::PRECISION_IMPORT_FILTERED
-        } else {
-            cross_file::PRECISION_TAGS_APPROX
-        };
-        if class == CLASS_LIKELY {
-            if let (Some(lid), Some((_, def_line))) = (lang, primary_def.as_ref()) {
-                if let Some(argc) =
-                    arity::call_arg_count_at(lid, text.as_bytes(), occ.line, occ.col_start)
-                {
-                    // Look up def symbol params.
-                    if let Some((_, sym)) = store
-                        .symbols_for_repo(repo_id)
-                        .ok()
-                        .into_iter()
-                        .flatten()
-                        .find(|(sp, s)| {
-                            sp == def_path && s.name == ident && s.line_start == *def_line
-                        })
-                    {
-                        if arity::arity_rejects(argc, sym.param_min, sym.param_max) {
-                            class = CLASS_CANDIDATE;
-                            precision = cross_file::PRECISION_TAGS_APPROX;
-                        }
-                    }
-                }
+        let mut rows: Vec<(&'static str, CoreRow)> = Vec::with_capacity(in_file.len());
+        for (_, occ) in in_file.iter() {
+            // A same-file locals-bound ref is already in exact.
+            if seen.contains(&(p.to_string(), occ.line, occ.col_start)) {
+                continue;
+            }
+            let (line, col) = (occ.line, occ.col_start);
+            let acc = lang.and_then(|l| access::access_at(l, text.as_bytes(), line, col));
+            // Arity: if this ref is a call site, demote when arity rejects
+            // the primary def's param range.
+            let args =
+                || lang.and_then(|l| arity::call_arg_count_at(l, text.as_bytes(), line, col));
+            let rejected = is_likely
+                && def_symbol.as_ref().is_some_and(|def| {
+                    args().is_some_and(|n| arity::arity_rejects(n, def.param_min, def.param_max))
+                });
+            // V71-E1 — the tier that produced this row, named with the SAME
+            // vocabulary `resolve.rs` already uses (`class_for_precision`
+            // maps it back to the class). A rejected arity makes it
+            // `tags-approx`, exactly as `resolve.rs` does for its own
+            // candidates.
+            let (class, precision) = if is_likely && !rejected {
+                (CLASS_LIKELY, cross_file::PRECISION_IMPORT_FILTERED)
+            } else {
+                (CLASS_CANDIDATE, cross_file::PRECISION_TAGS_APPROX)
+            };
+            let shown = lines.get(line.saturating_sub(1) as usize);
+            let row = CoreRow {
+                row: make_row(p, occ, shown.copied().unwrap_or(""), "ref", acc),
+                detail: RowDetail {
+                    precision,
+                    occ_role: Some(occ.role.clone()),
+                    rails_kind: None,
+                    col_end: Some(occ.col_end),
+                },
+            };
+            rows.push((class, row));
+        }
+        Ok::<_, ApiError>(rows)
+    });
+    for rows in classified {
+        for (class, row) in rows? {
+            if !seen.insert((row.row.path.clone(), row.row.line, row.row.col)) {
+                continue;
+            }
+            match class {
+                CLASS_LIKELY => likely.push(row),
+                _ => candidate.push(row),
             }
         }
-
-        let row = CoreRow {
-            row: make_row(p, occ, &text, "ref", acc),
-            detail: RowDetail {
-                precision,
-                occ_role: Some(occ.role.clone()),
-                rails_kind: None,
-                col_end: Some(occ.col_end),
-            },
-        };
-        match class {
-            CLASS_LIKELY => likely.push(row),
-            CLASS_EXACT => exact.push(row),
-            _ => candidate.push(row),
-        }
-        seen.insert((p.clone(), occ.line, occ.col_start));
     }
 
     // PRR-N5 — reverse framework lookup: usages of a view/partial/
@@ -572,14 +572,7 @@ pub(crate) fn usages_core(
             continue;
         }
         let text = get_text(&edge.src_path, &mut file_text_cache).unwrap_or_default();
-        let context: String = text
-            .lines()
-            .nth((src_line.saturating_sub(1)) as usize)
-            .unwrap_or("")
-            .trim()
-            .chars()
-            .take(200)
-            .collect();
+        let context = context_of(line_at(&text, src_line));
         let row = CoreRow {
             row: UsageRow {
                 path: edge.src_path.clone(),
@@ -643,7 +636,7 @@ fn push_usage(
     }
     let acc = lang_id.and_then(|lid| access::access_at(lid, bytes, occ.line, occ.col_start));
     out.push(CoreRow {
-        row: make_row(path, occ, content, kind, acc),
+        row: make_row(path, occ, line_at(content, occ.line), kind, acc),
         detail: RowDetail {
             precision,
             occ_role: Some(occ.role.clone()),
@@ -653,28 +646,59 @@ fn push_usage(
     });
 }
 
+/// The files of a repo that may hold an occurrence of one of `names`: those
+/// whose text has it.
+///
+/// The index stores a name as it stands in the text, and it is ordered by
+/// file. Asking it for a name in every file of a repo is a read in thousands
+/// of places of the disk, minutes when they are not in memory; most files of
+/// a work tree are. A file that cannot be read stays in, and so does every
+/// file of a repo with a SCIP index, whose names come from symbols.
+fn files_naming(store: &Store, repo_id: i64, names: &[String]) -> Result<Vec<FileRow>, ApiError> {
+    let mut files = store.list_files(repo_id)?;
+    files.retain(|f| crate::lang::for_id(&f.lang).is_some());
+    match store.repo_root(repo_id)? {
+        Some(root) if store.latest_scip_run(repo_id)?.is_none() => Ok(
+            crate::search::text::files_containing(std::path::Path::new(&root), files, names),
+        ),
+        _ => Ok(files),
+    }
+}
+
+/// The files `path` imports.
+fn import_targets_of(store: &Store, repo_id: i64, path: &str) -> Result<HashSet<String>, ApiError> {
+    Ok(match store.file_id(repo_id, path)? {
+        Some(fid) => store.import_target_paths(fid)?.into_iter().collect(),
+        None => HashSet::new(),
+    })
+}
+
+/// Line `line` of `text`, counted from 1; empty when there is none.
+fn line_at(text: &str, line: u32) -> &str {
+    text.lines()
+        .nth(line.saturating_sub(1) as usize)
+        .unwrap_or("")
+}
+
+/// What a row shows of its line.
+fn context_of(line: &str) -> String {
+    line.trim().chars().take(200).collect()
+}
+
 fn make_row(
     path: &str,
     occ: &crate::occurrences::Occurrence,
-    content: &str,
+    line: &str,
     kind: &str,
     access: Option<&'static str>,
 ) -> UsageRow {
-    let context = content
-        .lines()
-        .nth((occ.line.saturating_sub(1)) as usize)
-        .unwrap_or("")
-        .trim()
-        .chars()
-        .take(200)
-        .collect();
     UsageRow {
         path: path.to_string(),
         line: occ.line,
         col: occ.col_start,
         kind: kind.to_string(),
         access,
-        context,
+        context: context_of(line),
     }
 }
 
@@ -762,7 +786,6 @@ pub fn usages_counts_for_names(
     salt: Option<&str>,
     blob_hash: &str,
 ) -> Result<std::collections::HashMap<String, UsagesCounts>, ApiError> {
-    use std::collections::HashMap;
     let mut out: HashMap<String, UsagesCounts> = HashMap::new();
     if names.is_empty() {
         return Ok(out);
@@ -815,7 +838,8 @@ pub fn usages_counts_for_names(
     }
 
     // One cross-file scan for all names.
-    let all = store.occurrences_by_names_in_repo(repo_id, &name_list)?;
+    let files = files_naming(store, repo_id, &name_list)?;
+    let all = store.occurrences_by_names(&files, &name_list)?;
 
     // Per-file import targets cache.
     let mut import_cache: HashMap<String, HashSet<String>> = HashMap::new();
@@ -915,6 +939,75 @@ mod tests {
             .upsert_repo(name, root.path().to_str().unwrap())
             .unwrap();
         (root, entry, repo_id)
+    }
+
+    /// Write `src` to the work tree and index it, as ingest does.
+    fn indexed(store: &Store, root: &std::path::Path, repo_id: i64, path: &str, src: &str) {
+        write_file(root, path, src);
+        let bytes = src.as_bytes();
+        let blob = crate::ingest::git_blob_hash(bytes);
+        let salt = crate::lang::RUST.symbol_salt;
+        let symbols = crate::extract::extract_symbols("rust", bytes).unwrap();
+        let occurrences = crate::occurrences::extract_occurrences("rust", bytes).unwrap();
+        store
+            .upsert_file(repo_id, path, &blob, "rust", bytes.len() as u64)
+            .unwrap();
+        store.replace_symbols(&blob, salt, &symbols).unwrap();
+        store
+            .replace_occurrences(&blob, salt, &occurrences)
+            .unwrap();
+    }
+
+    #[test]
+    fn a_file_is_parsed_once_whatever_the_number_of_its_references() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::open(&tmp.path().join("index.db")).unwrap();
+        let (root, repo, repo_id) = fixture_repo(&store, "fixture");
+        let def = "pub fn widget(size: i32) -> i32 {\n    size\n}\n";
+        indexed(&store, root.path(), repo_id, "a.rs", def);
+
+        let parses_with = |calls: usize| {
+            let calls_src = "    widget(1);\n".repeat(calls);
+            let src = format!("fn user() {{\n{calls_src}    widget(1, 2, 3);\n}}\n");
+            indexed(&store, root.path(), repo_id, "b.rs", &src);
+            crate::lang::test_reset_parse_count();
+            let out = usages_at(&store, &repo, repo_id, "a.rs", 1, 7, None, 500).unwrap();
+            let lines = |rows: &[UsageRow]| -> Vec<u32> {
+                let refs = rows.iter().filter(|r| r.path == "b.rs");
+                refs.map(|r| r.line).collect()
+            };
+            // Too many arguments: this call is of something else.
+            let odd = calls as u32 + 2;
+            assert_eq!(lines(&out.likely), (2..odd).collect::<Vec<_>>());
+            assert_eq!(lines(&out.candidate), [odd]);
+            assert!(out.likely.iter().any(|r| r.context == "widget(1);"));
+            crate::lang::test_parse_count()
+        };
+        assert_eq!(parses_with(1), parses_with(20));
+    }
+
+    #[test]
+    fn files_naming_leaves_out_only_files_known_not_to_have_the_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::open(&tmp.path().join("index.db")).unwrap();
+        let (root, _, repo_id) = fixture_repo(&store, "fixture");
+        for (path, src) in [
+            ("has.rs", "fn widget() {}\n"),
+            ("lacks.rs", "fn gadget() {}\n"),
+            ("gone.rs", "fn gone() {}\n"),
+        ] {
+            indexed(&store, root.path(), repo_id, path, src);
+        }
+        std::fs::remove_file(root.path().join("gone.rs")).unwrap();
+        let naming = |name: &str| -> Vec<String> {
+            let files = files_naming(&store, repo_id, &[name.to_string()]).unwrap();
+            files.into_iter().map(|f| f.path).collect()
+        };
+        assert_eq!(naming("widget"), ["gone.rs", "has.rs"]);
+
+        // A SCIP index names symbols, and those need not be in the text.
+        store.record_scip_run(repo_id, "head", 1, 3).unwrap();
+        assert_eq!(naming("widget"), ["gone.rs", "has.rs", "lacks.rs"]);
     }
 
     #[test]

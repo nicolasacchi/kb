@@ -59,7 +59,8 @@ team. See [self-host.md → Team identities](self-host.md#team-identities-v034).
   reindex it still binds as long as one block of the document holds the words
   of the snippet, whatever else changed in it (a word or two count only in the
   place they were in); when the words themselves changed, a block that is very
-  much like the snippet will do.
+  much like the snippet will do, or one with a passage that is. What no reader
+  sees (a `<template>`, a script) does not count.
 
 When a reindex breaks an anchor the daemon emits `comment.anchor_stale`;
 when a later edit re-binds it, `comment.anchor_resolved`. The SPA's

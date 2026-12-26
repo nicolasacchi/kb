@@ -507,3 +507,231 @@ async fn desk_ls_rides_aggregate_and_all() {
         "{human}"
     );
 }
+
+/// Offer `text` as `<slug>.<ext>`, wait until it is indexed, return its id.
+async fn offer(
+    tmp: &tempfile::TempDir,
+    url: &str,
+    slug: &str,
+    ext: &str,
+    text: &str,
+    extra: &[&str],
+) -> String {
+    let src = tmp.path().join(format!("{slug}-src.{ext}"));
+    std::fs::write(&src, text).unwrap();
+    let mut args = vec!["offer", src.to_str().unwrap(), "--as", slug];
+    args.extend_from_slice(&["--kb", "smoke", "--json"]);
+    args.extend_from_slice(extra);
+    let out: serde_json::Value = serde_json::from_str(&run_ok(url, &args)).unwrap();
+    let id = out["id"].as_str().unwrap().to_string();
+    wait_indexed(url, &id).await;
+    id
+}
+
+fn run_err(url: &str, args: &[&str]) -> String {
+    let out = kb_cmd(url, args).assert().failure();
+    String::from_utf8_lossy(&out.get_output().stderr).into_owned()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn desk_expire_deletes_only_the_named_draft() {
+    let (tmp, url) = boot().await;
+    let corpus = tmp.path().join("corpus");
+    let old_id = offer(&tmp, &url, "keep", "html", "<h1>Keep</h1>", &[]).await;
+
+    let expire = |target: &str| {
+        run_err(
+            &url,
+            &["expire", target, "--kb", "smoke", "--yes", "--force"],
+        )
+    };
+    let err = expire("kitchen-sink.html");
+    assert!(err.contains("not under handoff/"), "{err}");
+    assert!(corpus.join("kitchen-sink.html").exists());
+
+    run_ok(
+        &url,
+        &[
+            "promote",
+            "handoff/keep.html",
+            "--to",
+            "notes/keep.html",
+            "--kb",
+            "smoke",
+        ],
+    );
+    for target in ["handoff/keep.html", "/handoff/keep.html", &old_id] {
+        let err = expire(target);
+        assert!(err.contains("moved to notes/keep.html"), "{target}: {err}");
+        assert!(corpus.join("notes/keep.html").exists(), "{target}");
+    }
+
+    // The slug is free again: the draft that has it now is the one to delete.
+    offer(&tmp, &url, "keep", "html", "<h1>Next</h1>", &[]).await;
+    run_ok(
+        &url,
+        &["expire", "handoff/keep.html", "--kb", "smoke", "--yes"],
+    );
+    assert!(!corpus.join("handoff/keep.html").exists());
+    assert!(corpus.join("notes/keep.html").exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn desk_update_keeps_the_marks_of_the_draft() {
+    let (tmp, url) = boot().await;
+    let line = |text: &str, name: &str| -> String {
+        let found: Vec<&str> = text.lines().filter(|l| l.contains(name)).collect();
+        assert_eq!(found.len(), 1, "{name} once in: {text}");
+        found[0].to_string()
+    };
+    for (ext, first, second) in [
+        ("md", "# First\n", "# Second\n"),
+        ("html", "<h1>First</h1>\n", "<h1>Second</h1>\n"),
+    ] {
+        let extra = ["--ttl", "24h", "--tags", "topic"];
+        let id = offer(&tmp, &url, "upd", ext, first, &extra).await;
+        let draft = tmp.path().join(format!("corpus/handoff/upd.{ext}"));
+        let read = || std::fs::read_to_string(&draft).unwrap();
+        let offered = read();
+        let next = tmp.path().join(format!("next.{ext}"));
+        std::fs::write(&next, second).unwrap();
+        let next = next.to_str().unwrap();
+
+        // Twice: the marks must not pile up either.
+        for _ in 0..2 {
+            run_ok(&url, &["update", &id, next, "--kb", "smoke"]);
+        }
+        let updated = read();
+        assert!(
+            updated.contains("Second") && !updated.contains("First"),
+            "{updated}"
+        );
+        for name in ["kb-category", "kb-tags", "kb-capture-at", "kb-expires-at"] {
+            assert_eq!(line(&updated, name), line(&offered, name));
+        }
+
+        run_ok(&url, &["update", &id, next, "--kb", "smoke", "--ttl", "7d"]);
+        let renewed = read();
+        assert_ne!(
+            line(&renewed, "kb-expires-at"),
+            line(&offered, "kb-expires-at")
+        );
+        assert_eq!(line(&renewed, "kb-tags"), line(&offered, "kb-tags"));
+
+        // Offered again without --ttl.
+        offer(&tmp, &url, "upd", ext, first, &[]).await;
+        assert_eq!(
+            line(&read(), "kb-expires-at"),
+            line(&renewed, "kb-expires-at")
+        );
+    }
+
+    // Not a draft: refused, and the file stays as it was.
+    let other = tmp.path().join("corpus/kitchen-sink.html");
+    let before = std::fs::read(&other).unwrap();
+    let next = tmp.path().join("next.html");
+    let args = ["update", "kitchen-sink.html", next.to_str().unwrap()];
+    let err = run_err(&url, &[&args[..], &["--kb", "smoke"]].concat());
+    assert!(err.contains("not under handoff/"), "{err}");
+    assert_eq!(std::fs::read(&other).unwrap(), before);
+
+    // The route itself, without `restamp`, stays a plain replace.
+    let id = offer(&tmp, &url, "plain", "md", "# First\n", &[]).await;
+    let part = reqwest::multipart::Part::text("# Raw\n").file_name("raw.md");
+    let resp = reqwest::Client::new()
+        .put(format!("{url}/api/kb/smoke/artifacts/{id}/content"))
+        .multipart(reqwest::multipart::Form::new().part("files", part))
+        .send()
+        .await
+        .unwrap();
+    assert!(resp.status().is_success());
+    let raw = std::fs::read_to_string(tmp.path().join("corpus/handoff/plain.md")).unwrap();
+    assert_eq!(raw, "# Raw\n");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn desk_refuses_text_that_is_not_utf8() {
+    let (tmp, url) = boot().await;
+    let handoff = tmp.path().join("corpus/handoff");
+    for (ext, good, bad) in [
+        ("md", "# Good\n", &b"# Caf\xe9\n"[..]),
+        ("html", "<h1>Good</h1>\n", &b"<h1>Caf\xe9</h1>\n"[..]),
+    ] {
+        let id = offer(&tmp, &url, "enc", ext, good, &[]).await;
+        let draft = handoff.join(format!("enc.{ext}"));
+        let before = std::fs::read(&draft).unwrap();
+        let src = tmp.path().join(format!("latin1.{ext}"));
+        std::fs::write(&src, bad).unwrap();
+        let src = src.to_str().unwrap();
+
+        // An update, an offer over the draft, and an offer of a new one.
+        for args in [
+            ["update", &id, src].to_vec(),
+            ["offer", src, "--as", "enc"].to_vec(),
+            ["offer", src, "--as", "enc-new"].to_vec(),
+        ] {
+            let err = run_err(&url, &[&args[..], &["--kb", "smoke"]].concat());
+            assert!(err.contains("not valid UTF-8"), "{args:?}: {err}");
+        }
+        assert_eq!(std::fs::read(&draft).unwrap(), before);
+        assert!(!handoff.join(format!("enc-new.{ext}")).exists());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn desk_promote_leaves_no_draft_marks_and_keeps_the_file_type() {
+    let (tmp, url) = boot().await;
+    let corpus = tmp.path().join("corpus");
+    let html =
+        "<head><title>T</title><meta name=\"kb-tags\" content=\"R&amp;D, Own_Tag\"></head><p>x</p>";
+    for (ext, text, tags) in [
+        ("md", "# T\n", "source:upload, from:cli, x-y"),
+        (
+            "html",
+            html,
+            "R&amp;D, Own_Tag, source:upload, from:cli, x-y",
+        ),
+    ] {
+        let id = offer(
+            &tmp,
+            &url,
+            "fin",
+            ext,
+            text,
+            &["--ttl", "1h", "--tags", "x-y"],
+        )
+        .await;
+        let wrong = if ext == "md" {
+            "notes/fin.html"
+        } else {
+            "notes/fin.md"
+        };
+        let err = run_err(&url, &["promote", &id, "--to", wrong, "--kb", "smoke"]);
+        assert!(err.contains("file type"), "{err}");
+        assert!(!corpus.join(wrong).exists());
+        assert!(corpus.join(format!("handoff/fin.{ext}")).exists());
+
+        let to = format!("done/fin.{ext}");
+        run_ok(&url, &["promote", &id, "--to", &to, "--kb", "smoke"]);
+        let done = std::fs::read_to_string(corpus.join(&to)).unwrap();
+        for gone in ["handoff", "kb-expires-at", "draft"] {
+            assert!(!done.contains(gone), "{gone}: {done}");
+        }
+        assert!(done.contains(tags), "{done}");
+        assert!(done.contains("kb-capture-at"), "{done}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn desk_promote_can_keep_the_draft_tag_alone() {
+    let (tmp, url) = boot().await;
+    let id = offer(&tmp, &url, "wip", "md", "# T\n", &["--ttl", "1h"]).await;
+    let args = ["promote", &id, "--to", "notes/wip.md", "--keep-draft-tag"];
+    run_ok(&url, &[&args[..], &["--kb", "smoke"]].concat());
+    let done = std::fs::read_to_string(tmp.path().join("corpus/notes/wip.md")).unwrap();
+    assert!(done.contains("draft"), "{done}");
+    assert!(
+        !done.contains("kb-category") && !done.contains("kb-expires-at"),
+        "{done}"
+    );
+}

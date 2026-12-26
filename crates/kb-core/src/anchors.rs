@@ -28,10 +28,13 @@
 //! cleanly into v3 entries with default metadata; older v1 still
 //! loads as empty (forces rebuild on next reindex).
 
+use crate::review::ReviewFile;
+use crate::storage::StorageHandle;
 use crate::Result;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 const FILE_NAME: &str = ".anchors-stale.json";
 const SCHEMA_VERSION: u32 = 3;
@@ -69,6 +72,9 @@ pub struct StaleAnchorEntry {
     pub fuzzy_score: f32,
 }
 
+/// The stale anchors of one kb, keyed on `(artifact_id, comment_id)`.
+pub type StaleSet = HashMap<(String, String), StaleAnchorEntry>;
+
 /// Sidecar path for a kb whose review directory is `review_dir`
 /// (`<state>/<kb>/.review`). The sidecar sits beside it at
 /// `<state>/<kb>/.anchors-stale.json`.
@@ -95,7 +101,7 @@ pub fn sidecar_path(review_dir: &Path) -> PathBuf {
 /// on. A v1 sidecar (bare comment-id strings, not objects) or a
 /// corrupt file loads as empty with a `warn` log; a bad sidecar must
 /// never wedge the indexer.
-pub fn load(path: &Path) -> HashMap<(String, String), StaleAnchorEntry> {
+pub fn load(path: &Path) -> StaleSet {
     let bytes = match std::fs::read(path) {
         Ok(b) => b,
         Err(_) => return HashMap::new(),
@@ -141,7 +147,7 @@ pub fn load(path: &Path) -> HashMap<(String, String), StaleAnchorEntry> {
 /// Persist the stale anchor map atomically. Entries are sorted by
 /// `(artifact, comment)` so the on-disk form is stable (no spurious
 /// diffs / etag churn).
-pub fn save(path: &Path, stale: &HashMap<(String, String), StaleAnchorEntry>) -> Result<()> {
+pub fn save(path: &Path, stale: &StaleSet) -> Result<()> {
     let mut entries: Vec<((String, String), StaleAnchorEntry)> =
         stale.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
     entries.sort_by(|a, b| a.0.cmp(&b.0));
@@ -161,6 +167,110 @@ pub fn save(path: &Path, stale: &HashMap<(String, String), StaleAnchorEntry>) ->
     crate::fsx::write_atomic_private(path, &json)
 }
 
+/// The sidecar is the only copy of the stale set and has several writers (the
+/// indexer, the comment routes, a move, a delete). Every load → change → save
+/// runs under this lock, or one writer would undo another's change. A guard is
+/// never held across an `.await`.
+static WRITE: Mutex<()> = Mutex::new(());
+
+/// Change the stale set on disk. `change` says whether it changed anything;
+/// without a change nothing is written, so a kb that never had a stale anchor
+/// gets no file.
+pub fn update(path: &Path, change: impl FnOnce(&mut StaleSet) -> bool) -> Result<bool> {
+    let _guard = WRITE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut stale = load(path);
+    if !change(&mut stale) {
+        return Ok(false);
+    }
+    save(path, &stale)?;
+    Ok(true)
+}
+
+/// Drop one comment's row. `Ok(false)` when there was none.
+pub fn remove(path: &Path, artifact: &str, comment: &str) -> Result<bool> {
+    let key = (artifact.to_string(), comment.to_string());
+    update(path, |stale| stale.remove(&key).is_some())
+}
+
+/// Drop every row of a document whose comments are gone.
+pub fn remove_artifact(path: &Path, artifact: &str) -> Result<bool> {
+    update(path, |stale| {
+        let before = stale.len();
+        stale.retain(|(aid, _), _| aid != artifact);
+        stale.len() != before
+    })
+}
+
+/// Give the rows of `old_id` to `new_id`, after a move took the comments there.
+pub fn rekey(path: &Path, old_id: &str, new_id: &str) -> Result<bool> {
+    update(path, |stale| {
+        let moved: Vec<_> = stale.keys().filter(|k| k.0 == old_id).cloned().collect();
+        for key in &moved {
+            if let Some(meta) = stale.remove(key) {
+                stale
+                    .entry((new_id.to_string(), key.1.clone()))
+                    .or_insert(meta);
+            }
+        }
+        !moved.is_empty()
+    })
+}
+
+/// Drop the rows of `artifact` that belong to no open comment of `file`: a
+/// deleted comment has nothing to flag, and only open ones are checked again.
+/// Returns whether any row went.
+pub fn retain_open(stale: &mut StaleSet, artifact: &str, file: &ReviewFile) -> bool {
+    let open: HashSet<&str> = file
+        .comments
+        .iter()
+        .filter(|c| c.is_open())
+        .map(|c| c.id.as_str())
+        .collect();
+    let before = stale.len();
+    stale.retain(|(aid, cid), _| aid != artifact || open.contains(cid.as_str()));
+    stale.len() != before
+}
+
+/// Startup cleanup: rows whose document was moved go to its present id, and
+/// rows without an open comment are dropped. An older daemon left both kinds
+/// behind. A review file or a move log that cannot be read says nothing about
+/// its rows, so those stay.
+pub async fn reconcile(storage: &StorageHandle, review_dir: &Path) -> Result<bool> {
+    let path = sidecar_path(review_dir);
+    let review_file = |id: &str| review_dir.join(format!("{id}.json"));
+    let artifacts: BTreeSet<String> = load(&path).into_keys().map(|(aid, _)| aid).collect();
+    let mut moves: Vec<(String, String)> = Vec::new();
+    for id in &artifacts {
+        if !matches!(crate::review::load(&review_file(id)), Ok(None)) {
+            continue;
+        }
+        match crate::relocate::moves_lookup(storage, id).await {
+            Ok(Some((new_id, _))) => moves.push((id.clone(), new_id)),
+            Ok(None) => {}
+            Err(_) => return Ok(false),
+        }
+    }
+    let mut changed = false;
+    for (old_id, new_id) in &moves {
+        changed |= rekey(&path, old_id, new_id)?;
+    }
+    changed |= update(&path, |stale| {
+        let artifacts: BTreeSet<String> = stale.keys().map(|k| k.0.clone()).collect();
+        let before = stale.len();
+        for id in &artifacts {
+            match crate::review::load(&review_file(id)) {
+                Ok(Some(file)) => {
+                    retain_open(stale, id, &file);
+                }
+                Ok(None) => stale.retain(|(aid, _), _| aid != id),
+                Err(_) => {}
+            }
+        }
+        stale.len() != before
+    })?;
+    Ok(changed)
+}
+
 /// Drop `(artifact, comment)` from the stale-anchor sidecar when a comment
 /// is resolved. A non-resolve (`resolved == false`) does not read or write
 /// the file — reopening must not clear a flag the indexer still owns.
@@ -178,15 +288,57 @@ pub fn prune_if_resolved(
     if !resolved {
         return Ok(false);
     }
-    let mut stale = load(path);
-    if stale
-        .remove(&(artifact.to_string(), comment.to_string()))
-        .is_none()
-    {
-        return Ok(false);
-    }
-    save(path, &stale)?;
-    Ok(true)
+    remove(path, artifact, comment)
+}
+
+/// Write a review file for `artifact`, one `(comment id, status)` each, with
+/// an anchor that no page has.
+#[cfg(test)]
+pub(crate) fn write_review(review_dir: &Path, artifact: &str, comments: &[(&str, &str)]) {
+    let comments: Vec<serde_json::Value> = comments
+        .iter()
+        .map(|(id, status)| {
+            serde_json::json!({
+                "id": id, "status": status, "file": artifact, "fileLabel": "main",
+                "anchor": {"kind": "section", "id": "no-such-id"}, "author": "you",
+                "body": "q", "createdAt": "2026-05-14T10:00:00Z", "editedAt": null, "replies": [],
+            })
+        })
+        .collect();
+    let file = serde_json::json!({
+        "schema": "kb-comments/1", "generatedAt": "2026-05-14T10:00:00Z", "comments": comments,
+        "artifact": {"id": artifact, "title": "T", "kb": "testkb", "tags": [], "pages": []},
+    });
+    std::fs::create_dir_all(review_dir).unwrap();
+    std::fs::write(
+        review_dir.join(format!("{artifact}.json")),
+        file.to_string(),
+    )
+    .unwrap();
+}
+
+/// Mark `(artifact, comment)` pairs as stale.
+#[cfg(test)]
+pub(crate) fn mark_stale(review_dir: &Path, keys: &[(&str, &str)]) {
+    update(&sidecar_path(review_dir), |stale| {
+        for (artifact, comment) in keys {
+            let meta = StaleAnchorEntry {
+                anchor_kind: "section".into(),
+                fuzzy_score: 0.0,
+            };
+            stale.insert((artifact.to_string(), comment.to_string()), meta);
+        }
+        true
+    })
+    .unwrap();
+}
+
+/// The stale `(artifact, comment)` pairs, sorted.
+#[cfg(test)]
+pub(crate) fn stale_keys(review_dir: &Path) -> Vec<(String, String)> {
+    let mut keys: Vec<_> = load(&sidecar_path(review_dir)).into_keys().collect();
+    keys.sort();
+    keys
 }
 
 #[cfg(test)]

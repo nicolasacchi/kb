@@ -18,7 +18,9 @@
 //! since-changed file's stale symbol rows are invisible to this join even
 //! though the raw `symbols` table rows may still be on disk, uncollected).
 //! Same in-memory cache shape as [`crate::search::files::FileIndex`] — see
-//! that module's doc for the generation-counter rebuild rationale.
+//! that module's doc for the generation-counter rebuild rationale. The symbols
+//! of a whole repo are too many to read again after every saved file: only
+//! those of the files that changed are.
 //!
 //! # Ranking
 //!
@@ -69,9 +71,31 @@ pub struct SymbolHit {
     pub explain: Option<super::Explain>,
 }
 
-/// `(path, symbol)` rows for one repo — `store::Store::symbols_for_repo`'s
-/// own return shape, cached verbatim.
-pub(crate) type SymbolRows = Vec<(String, Symbol)>;
+/// The symbols of one file, in the order they have in it.
+#[derive(Debug, PartialEq)]
+pub(crate) struct FileSymbols {
+    pub(crate) path: String,
+    pub(crate) symbols: Vec<Symbol>,
+}
+
+/// The files of one repo that have symbols, by path. Each is shared with the
+/// copy it was carried over from.
+pub(crate) type SymbolRows = Vec<Arc<FileSymbols>>;
+
+/// `rows` have the ones of each file together, in the file's order.
+fn by_file(rows: Vec<(String, Symbol)>) -> SymbolRows {
+    let mut files: Vec<FileSymbols> = Vec::new();
+    for (path, symbol) in rows {
+        match files.last_mut() {
+            Some(file) if file.path == path => file.symbols.push(symbol),
+            _ => files.push(FileSymbols {
+                path,
+                symbols: vec![symbol],
+            }),
+        }
+    }
+    files.into_iter().map(Arc::new).collect()
+}
 
 #[derive(Default)]
 pub struct SymbolIndex {
@@ -83,26 +107,25 @@ impl SymbolIndex {
         Self::default()
     }
 
-    fn snapshot(&self, store: &Store, repo_id: i64) -> Result<Arc<SymbolRows>, StoreError> {
-        let current_gen = store.generation();
-        {
-            let cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(entry) = cache.get(&repo_id) {
-                if entry.generation == current_gen {
-                    return Ok(entry.value.clone());
-                }
-            }
-        }
-        let rows: Arc<SymbolRows> = Arc::new(store.symbols_for_repo(repo_id)?);
-        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-        cache.insert(
-            repo_id,
-            GenCached {
-                generation: current_gen,
-                value: rows.clone(),
-            },
-        );
-        Ok(rows)
+    /// Every symbol of `repo_id` as the index has it now.
+    pub(crate) fn snapshot(
+        &self,
+        store: &Store,
+        repo_id: i64,
+    ) -> Result<Arc<SymbolRows>, StoreError> {
+        let path: fn(&Arc<FileSymbols>) -> &str = |file| &file.path;
+        super::up_to_date(&self.cache, store, repo_id, path, |changed| {
+            Ok(by_file(match changed {
+                Some(paths) => store.symbols_of_files(repo_id, paths)?,
+                None => store.symbols_for_repo(repo_id)?,
+            }))
+        })
+    }
+
+    /// Whether the symbols of `repo_id` are in memory, up to date or not.
+    pub(crate) fn holds(&self, repo_id: i64) -> bool {
+        let cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        cache.contains_key(&repo_id)
     }
 
     /// V71-D1b — populate `repo_id`'s cache entry NOW, paying
@@ -120,12 +143,12 @@ impl SymbolIndex {
     }
 
     /// V71-D1b — a NON-REBUILDING peek: `Some` only if `repo_id`'s cache
-    /// entry is already populated AND current (`store.generation()` has not
-    /// moved since it was built); `None` otherwise, INCLUDING "never warmed
+    /// entry is already populated AND current (`store.repo_generation()` has
+    /// not moved since it was built); `None` otherwise, INCLUDING "never warmed
     /// yet" and "stale" — this never falls back to
     /// `store::symbols_for_repo`. Only cheap work happens on the calling
-    /// thread: one atomic load (`Store::generation`) and one lock over the
-    /// small in-memory cache map, never the sqlite connection. This is what
+    /// thread: two locks over small in-memory maps (this one and
+    /// `Store::repo_generation`'s), never the sqlite connection. This is what
     /// lets `search::text`'s candidate-first reorder (a best-effort ranking
     /// HINT, not a correctness requirement) consult the symbol table
     /// without risking turning the text lane's ~300ms budget into the same
@@ -136,7 +159,7 @@ impl SymbolIndex {
         store: &Store,
         repo_id: i64,
     ) -> Option<Arc<SymbolRows>> {
-        let current_gen = store.generation();
+        let current_gen = store.repo_generation(repo_id);
         let cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
         cache.get(&repo_id).and_then(|entry| {
             if entry.generation == current_gen {
@@ -178,10 +201,10 @@ impl SymbolIndex {
 
         for (repo_name, repo_id) in repos {
             let rows = self.snapshot(store, *repo_id)?;
-            for (path, symbol) in rows.iter() {
-                if !super::path_prefilter_matches(path, path_filter_lower.as_deref()) {
-                    continue;
-                }
+            let files = rows
+                .iter()
+                .filter(|f| super::path_prefilter_matches(&f.path, path_filter_lower.as_deref()));
+            for (path, symbol) in files.flat_map(|f| f.symbols.iter().map(move |s| (&f.path, s))) {
                 haystack.clear();
                 if let Some(container) = &symbol.container {
                     haystack.push_str(container);
@@ -616,8 +639,75 @@ mod tests {
             .cached_snapshot_if_warm(&store, repo_id)
             .expect("warm() must populate the cache");
         assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].0, "a.rs");
-        assert_eq!(rows[0].1.name, "run");
+        assert_eq!(rows[0].path, "a.rs");
+        assert_eq!(rows[0].symbols[0].name, "run");
+    }
+
+    /// After every kind of change the copy that was brought up to date is the
+    /// one a new index reads from scratch, and only the repo that changed was
+    /// looked at.
+    #[test]
+    fn a_copy_brought_up_to_date_is_the_one_read_from_scratch() {
+        let (_tmp, store) = open_store();
+        let repo = store.upsert_repo("r", "/tmp/r").unwrap();
+        let other = store.upsert_repo("other", "/tmp/other").unwrap();
+        let file = |id, path: &str, blob: &str| {
+            store.upsert_file(id, path, blob, "rust", 1).unwrap();
+        };
+        let symbols = |blob: &str, names: &[&str]| {
+            let specs: Vec<_> = names.iter().map(|n| (*n, "fn", None)).collect();
+            store
+                .replace_symbols(blob, "rust@1", &syms(&specs))
+                .unwrap();
+        };
+        for (path, blob, name) in [("b.rs", "h1", "one"), ("d.rs", "h2", "two")] {
+            file(repo, path, blob);
+            symbols(blob, &[name]);
+        }
+        file(other, "o.rs", "h9");
+        symbols("h9", &["elsewhere"]);
+
+        let index = SymbolIndex::new();
+        let mut before = index.snapshot(&store, repo).unwrap();
+        let elsewhere = index.snapshot(&store, other).unwrap();
+        let changes: [(&str, &dyn Fn()); 7] = [
+            ("a new file, first in the order", &|| {
+                symbols("h3", &["three", "drei"]);
+                file(repo, "a.rs", "h3");
+            }),
+            ("a file with other content", &|| {
+                file(repo, "b.rs", "h4");
+                symbols("h4", &["four"]);
+            }),
+            ("a second file with the same content", &|| {
+                file(repo, "c.rs", "h4")
+            }),
+            ("other symbols for content two files have", &|| {
+                symbols("h4", &["vier", "quattro"])
+            }),
+            ("a file without symbols now", &|| {
+                file(repo, "a.rs", "h5");
+                symbols("h5", &[]);
+            }),
+            ("a file deleted", &|| {
+                store.delete_file(repo, "d.rs").unwrap()
+            }),
+            ("more files than are remembered", &|| {
+                for i in 0..1500 {
+                    file(repo, &format!("m/{i:04}.rs"), "h1");
+                }
+            }),
+        ];
+        for (what, change) in changes {
+            change();
+            let after = index.snapshot(&store, repo).unwrap();
+            assert_ne!(after, before, "{what}: nothing changed");
+            let fresh = SymbolIndex::new().snapshot(&store, repo).unwrap();
+            assert_eq!(after, fresh, "{what}");
+            before = after;
+        }
+        let still = index.snapshot(&store, other).unwrap();
+        assert!(Arc::ptr_eq(&still, &elsewhere));
     }
 
     #[test]
@@ -634,7 +724,7 @@ mod tests {
         index.warm(&store, repo_id).unwrap();
         assert!(index.cached_snapshot_if_warm(&store, repo_id).is_some());
 
-        // Any mutating call bumps `Store::generation()` — the warm entry is
+        // A change to the repo bumps `Store::repo_generation()` — the warm entry is
         // now stale, and the peek must say so rather than serving it (or
         // silently rebuilding).
         store

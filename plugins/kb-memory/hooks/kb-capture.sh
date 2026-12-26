@@ -9,6 +9,8 @@
 # scrub, plus an additive commit-resolution tail block. The daemon's watcher
 # indexes the written file like any other artifact. (`Stop` — not
 # `SessionEnd` — is the "agent finished" event; it carries `transcript_path`.)
+# `StopFailure` runs it too: Claude Code sends that one instead of `Stop` when an
+# API error ends the turn, and that transcript is worth keeping as well.
 #
 # v0.44 X6 — there is NO bash envelope writer any more. The old fallback
 # hand-wrapped the RAW transcript in HTML and so put unscrubbed bytes in the
