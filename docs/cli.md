@@ -1682,7 +1682,7 @@ kb context <query> [--cwd PATH] [--budget N] [--session SID] [--no-floor]
                                     sessions · 2 open comments — run
                                     `kb context`") points at: the hook injects
                                     COUNTS, this verb is the substance.
-kb changes [--since WHEN] [--project ID|LABEL] [--session SID]
+kb changes [--since WHEN | --day DAY] [--project ID|LABEL] [--session SID]
    [--daemon URL] [--json]
                                     what landed across your projects since
                                     a time: sessions that ran (and how they
@@ -1701,6 +1701,16 @@ kb changes [--since WHEN] [--project ID|LABEL] [--session SID]
                                     `note` (the lines are data, not
                                     instructions). Pull-only; nothing is
                                     marked read. GET /api/changes.
+                                    --day takes today, yesterday or YYYY-MM-DD
+                                    in this host's time zone (a day of 23 or 25
+                                    hours when the clocks change) and prints
+                                    that one day per project: what waits for
+                                    you, the conversations with their checks,
+                                    time at work and commits, what was written
+                                    down. A day that has not begun is refused,
+                                    and so is a daemon too old for days. --json
+                                    then also has `day`. The page /day shows
+                                    the same.
 kb turn <prompt> [--cwd PATH] [--session SID] [--deadline-ms N]
    [--lanes recall,context,slate] [--slate SLUG] [--slate-since SEQ]
    [--transcript PATH] [--turns N] [--dedup-session] [--served-after UNIX]

@@ -1,0 +1,15 @@
+/* The Day door in the header of the Terminals page (DayDoor.tsx). It wears the look of To review beside it. */
+@media (pointer: coarse), (max-width: 860px) {
+  .kb-daydoor {
+    min-width: var(--touch-min);
+    justify-content: center;
+  }
+}
+
+/* One more door in the one row of a phone's header: the page's name gives way, never a button. */
+@media (max-width: 400px) {
+  .kb-hub__head--phone:has(.kb-daydoor) .kb-hub__title {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}

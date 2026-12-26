@@ -19,6 +19,7 @@ const ROUTES: [string, string | null][] = [
   ["/slates", "worklog"],
   ["/slates/kb", "worklog"],
   ["/replay/mem/abc", "worklog"],
+  ["/day", "worklog"],
   ["/terminals", "terminals"],
   ["/terminals/t1", "terminals"],
   ["/term/t1", "terminals"],
@@ -85,13 +86,17 @@ describe("NAV_ITEMS (OL-L2 + HUBDOOR: six doors)", () => {
 
 describe("sub-nav rows", () => {
   it("Worklog row: Sessions (kb-scoped) and Slates (never kb-scoped), each lit on its own routes", () => {
-    const [sessions, slates] = WORKLOG_TABS;
+    const [sessions, slates, day] = WORKLOG_TABS;
     expect(sessions.href({ kb: "mem" })).toBe("/sessions?kb=mem");
     expect(slates.href({ kb: "mem" })).toBe("/slates");
     expect(slates.testid).toBe("header-slates-tab");
     expect(sessions.isActive("/replay/mem/x")).toBe(true);
     expect(sessions.isActive("/slates")).toBe(false);
     expect(slates.isActive("/slates/p")).toBe(true);
+    // A day is of all projects, so no kb is carried into it either.
+    expect(day.href({ kb: "mem" })).toBe("/day");
+    expect(day.isActive("/day")).toBe(true);
+    expect(sessions.isActive("/day")).toBe(false);
   });
 
   it("Lists row: Lists and Notes, Notes keeps its testid", () => {

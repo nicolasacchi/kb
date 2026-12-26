@@ -5,4 +5,4 @@ import type { UsageProviderRow } from "./UsageProviderRow";
 import type { UsageSessionRow } from "./UsageSessionRow";
 import type { UsageTokens } from "./UsageTokens";
 
-export type UsageBySessionReply = { window: "5h" | "7d", from: number, as_of: number, provider: string | null, tokens: UsageTokens, cost_usd: number | null, providers: Array<UsageProviderRow>, projects: Array<UsageProjectRow>, projects_total: number, sessions: Array<UsageSessionRow>, sessions_total: number, not_covered: UsageNotCovered, };
+export type UsageBySessionReply = { window: "5h" | "7d" | "day", from: number, as_of: number, provider: string | null, tokens: UsageTokens, cost_usd: number | null, providers: Array<UsageProviderRow>, projects: Array<UsageProjectRow>, projects_total: number, sessions: Array<UsageSessionRow>, sessions_total: number, not_covered: UsageNotCovered, };

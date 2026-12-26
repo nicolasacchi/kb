@@ -115,7 +115,7 @@ export const NAV_ITEMS: NavItem[] = [
     isActive: (p) => p === "/memory",
   },
   {
-    // Sessions, Slates and session replays: the record of work done.
+    // Sessions, Slates, session replays and the Day page: the record of work done.
     id: "worklog",
     label: "Worklog",
     Glyph: Icon.Terminal,
@@ -123,7 +123,8 @@ export const NAV_ITEMS: NavItem[] = [
     isActive: (p) =>
       underPath(p, "/sessions") ||
       underPath(p, "/slates") ||
-      underPath(p, "/replay"),
+      underPath(p, "/replay") ||
+      underPath(p, "/day"),
     testid: "header-sessions-tab",
   },
   {
@@ -194,6 +195,14 @@ export const WORKLOG_TABS: SectionTab[] = [
     href: () => "/slates",
     isActive: (p) => underPath(p, "/slates"),
     testid: "header-slates-tab",
+  },
+  {
+    // One day over all projects: no kb is carried, like Slates.
+    id: "day",
+    label: "Day",
+    href: () => "/day",
+    isActive: (p) => underPath(p, "/day"),
+    testid: "worklog-tab-day",
   },
 ];
 

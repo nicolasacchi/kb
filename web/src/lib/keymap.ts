@@ -52,6 +52,8 @@ export type Scope =
   | "replay"
   // The sessions list (`routes/sessions.tsx`), only while a row has the focus.
   | "sessions"
+  // The Day page (`routes/day.tsx`): `[`/`]` again, never mounted with the others that use them.
+  | "day"
   // SL4 — the slate board (`routes/slateBoard.tsx`). Its own scope for the
   // same reason `replay` has one: it reuses `j`/`k` (the gallery roving
   // cursor), `m` (marks) and `p` (the reading-list trail), and it is never
@@ -161,6 +163,9 @@ export const REGISTRY: readonly Binding[] = [
   { keys: "↑ / ↓", scope: "sessions", group: "Sessions", label: "Move between the sessions of the list", actionId: "sessions.rowMove", when: "hooks/useRowRoving.ts - a row of the list has the focus" },
   { keys: "Home / End", scope: "sessions", group: "Sessions", label: "Jump to the first / last session shown", actionId: "sessions.rowEnds", when: "hooks/useRowRoving.ts - a row of the list has the focus" },
   { keys: "Escape", scope: "sessions", group: "Sessions", label: "Close the session's details", actionId: "sessions.closeDetails", when: "routes/sessions.tsx - details open" },
+
+  // Day — doc-only: `routes/day.tsx` owns one window listener, live on that route alone.
+  { keys: "[ / ]", scope: "day", group: "Day", label: "Previous / next day", actionId: "day.step", when: "routes/day.tsx" },
 
   // Replay (W3.R-c) — the session-replay reader's playhead. Doc-only rows
   // (the W2.6a two-layer rule): `routes/replay.tsx` owns a single route-local

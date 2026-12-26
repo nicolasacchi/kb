@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { decodeUsageBySession, fetchUsageBySession } from "./usageBySession";
+import { decodeUsageBySession, fetchUsageBySession, fetchUsageOfDay } from "./usageBySession";
 
 const tokens = { input: 1, output: 2, cache_read: 3, cache_write: 4, total: 10 };
 const reply = {
@@ -36,6 +36,10 @@ describe("decodeUsageBySession", () => {
     expect(decodeUsageBySession(reply)).toEqual(reply);
   });
 
+  it("reads the answer for one day", () => {
+    expect(decodeUsageBySession({ ...reply, window: "day" })?.window).toBe("day");
+  });
+
   it("drops a row it cannot show and keeps the rest", () => {
     const got = decodeUsageBySession({ ...reply, sessions: [{ name: "no id" }, reply.sessions[0], 7], not_covered: undefined });
     expect(got?.sessions).toEqual(reply.sessions);
@@ -56,6 +60,11 @@ describe("fetchUsageBySession", () => {
     });
     expect(await fetchUsageBySession("5h", null)).toBeNull();
     expect(await fetchUsageBySession("7d", "openai-codex")).toBeNull();
-    expect(asked).toEqual(["/api/usage-by-session?window=5h", "/api/usage-by-session?window=7d&provider=openai-codex"]);
+    expect(await fetchUsageOfDay(100, 86_500)).toBeNull();
+    expect(asked).toEqual([
+      "/api/usage-by-session?window=5h",
+      "/api/usage-by-session?window=7d&provider=openai-codex",
+      "/api/usage-by-session?window=day&from=100&until=86500",
+    ]);
   });
 });

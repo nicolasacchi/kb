@@ -1,5 +1,7 @@
 //! `GET /api/usage-by-session?window=5h|7d[&provider=<id>]`: whose tokens the
 //! last five hours or seven days were, by project and by session.
+//! `?window=day&from=<unix>&until=<unix>` asks the same of one day, whose two
+//! ends the caller knows: the daemon has no time zone.
 //!
 //! It stands beside [`super::usage_limits`], which says how full a plan is. The
 //! two do not count alike: a plan weighs its tokens by rules of its own, so the
@@ -63,7 +65,7 @@ const NO_PROJECT: &str = "No project";
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct UsageBySessionReply {
-    #[cfg_attr(feature = "ts-export", ts(type = "\"5h\" | \"7d\""))]
+    #[cfg_attr(feature = "ts-export", ts(type = "\"5h\" | \"7d\" | \"day\""))]
     pub window: &'static str,
     pub from: i64,
     pub as_of: i64,
@@ -161,20 +163,30 @@ pub struct UsageNoFigures {
 pub struct UsageQuery {
     window: Option<String>,
     provider: Option<String>,
+    from: Option<i64>,
+    until: Option<i64>,
 }
 
-/// The windows that can be asked for: those of the plans.
+/// The longest day: one with a clock change has 25 hours.
+const DAY_MOST_SECS: i64 = 26 * 3600;
+
+/// The windows that can be asked for: those of the plans, and one day.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Window {
     FiveHours,
     SevenDays,
+    Day { from: i64, until: i64 },
 }
 
 impl Window {
-    fn parse(word: Option<&str>) -> Option<Self> {
-        match word {
-            Some("5h") => Some(Window::FiveHours),
-            Some("7d") => Some(Window::SevenDays),
+    fn parse(q: &UsageQuery) -> Option<Self> {
+        match (q.window.as_deref()?, q.from, q.until) {
+            ("5h", None, None) => Some(Window::FiveHours),
+            ("7d", None, None) => Some(Window::SevenDays),
+            ("day", Some(from), Some(until)) => {
+                let long = until.checked_sub(from)?;
+                (long > 0 && long <= DAY_MOST_SECS).then_some(Window::Day { from, until })
+            }
             _ => None,
         }
     }
@@ -183,16 +195,26 @@ impl Window {
         match self {
             Window::FiveHours => "5h",
             Window::SevenDays => "7d",
+            Window::Day { .. } => "day",
         }
     }
 
     /// Where the window starts: the figures are kept in steps, so at a step.
     fn start(self, now: i64) -> i64 {
-        let secs = match self {
-            Window::FiveHours => 5 * 3600,
-            Window::SevenDays => 7 * 86_400,
-        };
-        usage_slot(now - secs)
+        usage_slot(match self {
+            Window::FiveHours => now - 5 * 3600,
+            Window::SevenDays => now - 7 * 86_400,
+            Window::Day { from, .. } => from,
+        })
+    }
+
+    /// The first step that is not in the window any more. The step a day ends
+    /// in is the one the next day starts in, so none counts to both.
+    fn end(self) -> i64 {
+        match self {
+            Window::FiveHours | Window::SevenDays => i64::MAX,
+            Window::Day { until, .. } => usage_slot(until),
+        }
     }
 }
 
@@ -270,6 +292,7 @@ fn compose(
     resolver: Resolver<'_>,
 ) -> UsageBySessionReply {
     let from = window.start(now);
+    let end = window.end();
     // A session two corpora hold is one session: the later capture knows more.
     let mut by_id: BTreeMap<String, SessionUsageRow> = BTreeMap::new();
     for row in rows {
@@ -306,14 +329,17 @@ fn compose(
         if told.contains(&row.session_id) {
             continue;
         }
+        // Without figures there is only the time it was last at work, and after
+        // the end of the window that says nothing about the window.
+        let of_window = row.active_at < end;
         let Some(usage) = usage else {
-            waiting += 1;
+            waiting += u32::from(of_window);
             continue;
         };
         let plan = plan_of(&row.harness);
         if usage.models.is_empty() {
             let asked = provider.is_none() || plan.is_none() || plan == provider.as_deref();
-            if usage.unplaced > 0 && asked {
+            if usage.unplaced > 0 && asked && of_window {
                 *no_figures.entry(row.harness).or_default() += 1;
             }
             continue;
@@ -321,7 +347,8 @@ fn compose(
         let group = groups.entry(row.root_id.clone()).or_default();
         for model in usage.models {
             let mut sum = UsageSlot::default();
-            for slot in model.slots.iter().filter(|s| s.at >= from) {
+            let in_window = |s: &&UsageSlot| s.at >= from && s.at < end;
+            for slot in model.slots.iter().filter(in_window) {
                 sum.add(slot);
                 sum.at = sum.at.max(slot.at);
             }
@@ -478,8 +505,8 @@ pub async fn get(
     let Ok(Query(q)) = query else {
         return bad_request("invalid query");
     };
-    let Some(window) = Window::parse(q.window.as_deref()) else {
-        return bad_request("window is `5h` or `7d`");
+    let Some(window) = Window::parse(&q) else {
+        return bad_request("window is `5h` or `7d`, or `day` with `from` and `until`");
     };
     let provider = match q.provider.as_deref() {
         None => None,
@@ -515,7 +542,12 @@ pub async fn get(
     let running = running
         .iter()
         .filter(|(_, s, _)| matches!(s, LiveState::Working | LiveState::Stalled));
-    let running = count(running.count());
+    // What runs now counts to no day that is over.
+    let running = if window.end() > now {
+        count(running.count())
+    } else {
+        0
+    };
     // A busy week is thousands of small texts to parse.
     let composed = tokio::task::spawn_blocking(move || {
         let resolver = kb_core::sessions::resolve_registry_project;
@@ -688,6 +720,62 @@ mod tests {
     }
 
     #[test]
+    fn a_day_counts_its_own_steps_and_two_days_share_none() {
+        let midnight = NOW - 86_400;
+        let used = usage(
+            None,
+            vec![
+                slot(midnight - USAGE_SLOT_SECS, 1),
+                slot(midnight, 10),
+                slot(NOW - USAGE_SLOT_SECS, 100),
+                slot(NOW, 1000),
+            ],
+        );
+        let mut later = row("later", "claude", &SessionUsage::default());
+        later.usage_json = None;
+        let rows = vec![row("s", "claude", &used), later];
+        let day = |from: i64, until: i64| {
+            let got = reply(rows.clone(), Window::Day { from, until }, None);
+            assert_eq!((got.window, got.from), ("day", from));
+            (got.tokens.total, got.not_covered.waiting)
+        };
+        // The uncounted one was last at work after the first two days.
+        assert_eq!(day(midnight - 86_400, midnight), (1, 0));
+        assert_eq!(day(midnight, NOW), (110, 0));
+        assert_eq!(day(NOW, NOW + 86_400), (1000, 1));
+    }
+
+    #[test]
+    fn a_day_needs_its_two_ends_and_the_other_windows_take_none() {
+        let ask = |window: &str, from: Option<i64>, until: Option<i64>| {
+            Window::parse(&UsageQuery {
+                window: Some(window.into()),
+                provider: None,
+                from,
+                until,
+            })
+        };
+        assert_eq!(ask("7d", None, None), Some(Window::SevenDays));
+        // The day the clocks go back is an hour longer.
+        let long = 25 * 3600;
+        let day = Window::Day {
+            from: 0,
+            until: long,
+        };
+        assert_eq!(ask("day", Some(0), Some(long)), Some(day));
+        for (window, from, until) in [
+            ("day", None, None),
+            ("day", Some(0), None),
+            ("day", Some(5), Some(5)),
+            ("day", Some(0), Some(7 * 86_400)),
+            ("day", Some(i64::MIN), Some(i64::MAX)),
+            ("5h", Some(0), Some(long)),
+        ] {
+            assert_eq!(ask(window, from, until), None, "{window} {from:?}");
+        }
+    }
+
+    #[test]
     fn a_subagent_counts_to_its_session_once() {
         let mut root = usage(Some("p"), vec![slot(NOW, 50)]);
         root.includes = vec!["told".into(), "root".into()];
@@ -843,6 +931,10 @@ mod tests {
             ("routes/context.rs", include_str!("../routes/context.rs")),
             ("routes/memory.rs", include_str!("../routes/memory.rs")),
             ("routes/changes.rs", include_str!("../routes/changes.rs")),
+            (
+                "routes/changes/day.rs",
+                include_str!("../routes/changes/day.rs"),
+            ),
             ("routes/sessions.rs", include_str!("../routes/sessions.rs")),
         ];
         for (name, src) in RANKERS {

@@ -6631,6 +6631,32 @@ impl Db {
         Ok(rows)
     }
 
+    /// [`Self::sessions_active_since`] for a window with an end: also only
+    /// sessions that had started before `until_unix`. One that went on after
+    /// the end is included, because its last activity says nothing about when
+    /// it was at work before. The end is in the SQL and not a filter over the
+    /// rows, so what came later cannot use up `limit`.
+    pub fn sessions_active_between(
+        &self,
+        since_unix: i64,
+        until_unix: i64,
+        limit: u32,
+    ) -> Result<Vec<SessionRow>> {
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT {SESSION_ROW_COLS} FROM sessions \
+             WHERE is_newest = 1 AND MAX(ended_at, started_at) > ?1 AND started_at < ?2 \
+             ORDER BY MAX(ended_at, started_at) DESC, session_id ASC, artifact_id ASC \
+             LIMIT ?3"
+        ))?;
+        let rows = stmt
+            .query_map(
+                rusqlite::params![since_unix, until_unix, limit as i64],
+                Self::map_session_row,
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
     /// `MAX(ended_at, started_at)` must match the expression
     /// `idx_sessions_newest_activity` (V0049) is built on, argument order
     /// included, or SQLite falls back to a scan and a sort.
@@ -12348,6 +12374,29 @@ mod tests {
             ["sid-d", "sid-a"],
             "limit keeps the newest"
         );
+    }
+
+    #[test]
+    fn sessions_active_between_leaves_out_what_started_at_or_after_the_end() {
+        let mut db = db();
+        for (aid, sid, start, end) in [
+            ("before", "sid-before", 100, 1_000),
+            ("inside", "sid-inside", 1_100, 1_200),
+            ("over", "sid-over", 900, 9_000),
+            ("edge", "sid-edge", 2_000, 2_100),
+            ("after", "sid-after", 3_000, 3_100),
+        ] {
+            let mut r = session_row(aid, sid, start);
+            r.ended_at = end;
+            db.sessions_upsert(&r).unwrap();
+        }
+        let ids = |limit: u32| -> Vec<String> {
+            let rows = db.sessions_active_between(1_000, 2_000, limit).unwrap();
+            rows.into_iter().map(|r| r.session_id).collect()
+        };
+        assert_eq!(ids(50), ["sid-over", "sid-inside"]);
+        // Later sessions do not use up the limit of an earlier window.
+        assert_eq!(ids(2), ["sid-over", "sid-inside"]);
     }
 
     #[test]

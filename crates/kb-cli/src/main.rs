@@ -956,11 +956,18 @@ enum Cmd {
     /// what was posted on each project's slate. `--since` takes unix
     /// seconds, a `YYYY-MM-DD` date, or `<N>h`/`<N>d` (default 24h). Reads
     /// `GET /api/changes`; the corpus side (artifacts, memories, comments)
-    /// is `kb daycard --since`. Pull-only: nothing is marked read.
+    /// is `kb daycard --since`. Pull-only: nothing is marked read. `--day`
+    /// shows one day instead, as the Day page of the web UI does: per project
+    /// the conversations with their checks and time at work, the commits, what
+    /// was written down and what waits for you.
     Changes {
         /// Window start: unix seconds, `YYYY-MM-DD`, `<N>h` or `<N>d`.
         #[arg(long)]
         since: Option<String>,
+        /// One day of this host's time zone: `today`, `yesterday` or
+        /// `YYYY-MM-DD`.
+        #[arg(long, conflicts_with = "since")]
+        day: Option<String>,
         /// Keep only the project whose id or label equals this.
         #[arg(long)]
         project: Option<String>,
@@ -7528,6 +7535,7 @@ async fn run(cli: Cli) -> Result<()> {
         }
         Cmd::Changes {
             since,
+            day,
             project,
             session,
             json,
@@ -7536,6 +7544,7 @@ async fn run(cli: Cli) -> Result<()> {
             let bearer = read_bearer();
             commands::changes::run(
                 since.as_deref(),
+                day.as_deref(),
                 project.as_deref(),
                 session.as_deref(),
                 json,

@@ -93,7 +93,7 @@ function decodeNotCovered(raw: unknown): UsageNotCovered {
 /** The reply decoded; null when the body is not one. */
 export function decodeUsageBySession(raw: unknown): UsageBySessionReply | null {
   if (!isRecord(raw)) return null;
-  const window = oneOf(raw.window, ["5h", "7d"] as const);
+  const window = oneOf(raw.window, ["5h", "7d", "day"] as const);
   const from = num(raw.from);
   const as_of = num(raw.as_of);
   const tokens = decodeTokens(raw.tokens);
@@ -124,6 +124,15 @@ export async function fetchUsageBySession(
 ): Promise<UsageBySessionReply | null> {
   const query = new URLSearchParams({ window });
   if (provider !== null) query.set("provider", provider);
+  return ask(query, signal);
+}
+
+/** The same for one day, whose two ends (unix seconds, the second one exclusive) the caller knows. */
+export async function fetchUsageOfDay(since: number, until: number, signal?: AbortSignal): Promise<UsageBySessionReply | null> {
+  return ask(new URLSearchParams({ window: "day", from: String(since), until: String(until) }), signal);
+}
+
+async function ask(query: URLSearchParams, signal?: AbortSignal): Promise<UsageBySessionReply | null> {
   const res = await fetch(`${currentDaemonBase()}/api/usage-by-session?${query.toString()}`, {
     headers: { Accept: "application/json", [TERMINAL_INTENT_HEADER]: TERMINAL_INTENT_VALUE },
     signal,

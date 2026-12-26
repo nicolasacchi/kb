@@ -411,6 +411,16 @@ describe("SSE → TanStack invalidation bridge (invariant #23)", () => {
     queryClient.removeQueries({ queryKey: ["sessions", "card"] });
   });
 
+  // The Day page keeps its answers under the same prefix as the strip.
+  it.each(["session.captured", "slate.updated"])("real cache: %s reaches a day that is held", (t) => {
+    spy.mockRestore();
+    const day = ["changes", "day", 100, 86_500];
+    queryClient.setQueryData(day, { projects: [] });
+    emit(t, { kb: "demo", session_id: "s1", slug: "kb" });
+    expect(queryClient.getQueryState(day)?.isInvalidated).toBe(true);
+    queryClient.removeQueries({ queryKey: ["changes"] });
+  });
+
   // CONVRAIL — the Conversation rail's projection is built from the capture: a
   // live-state change cannot move it.
   it("session.state does not invalidate the conversation projection", () => {

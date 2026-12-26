@@ -70,6 +70,7 @@ import { usePauseActions, useTermMemory } from "../terminal/pause/usePause";
 import { RestartedGroup } from "../terminal/pause/RestartedGroup";
 import { HubFab, HubMenuSheet } from "../terminal/hub/HubPhone";
 import { CompareDoor } from "../terminal/compare/CompareDoor";
+import { DayDoor } from "../components/day/DayDoor";
 import { forgetQuestion } from "../terminal/compare/lastQuestion";
 import { PullsProvider } from "../terminal/pulls/Pulls";
 import { ReviewDoor } from "../terminal/review/ReviewDoor";
@@ -380,6 +381,7 @@ function HubList(): ReactElement {
         <h1 className="kb-hub__title">Terminals</h1>
         <ReviewDoor rows={all} />
         {phone ? null : <CompareDoor />}
+        <DayDoor />
         {phone ? (
           <>
             {searchable ? (

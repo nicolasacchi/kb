@@ -4721,7 +4721,8 @@ GET  /api/turn?q=…|prompt=…[&session=SID&cwd=PATH&deadline_ms=N
                                             answer. No re-ranking.
 
 # OL IDEA5 — "since you left", the PROJECT axis
-GET  /api/changes?since=<unix>[&project=ID_OR_LABEL&session=SID]
+GET  /api/changes?since=<unix>[&until=<unix>&detail=day
+                    &project=ID_OR_LABEL&session=SID]
                                             what happened across PROJECTS
                                             since a time: the sessions that
                                             ran (and how they closed), the
@@ -4822,6 +4823,75 @@ GET  /api/changes?since=<unix>[&project=ID_OR_LABEL&session=SID]
                                             /api/slates*, never widens them.
                                             Responses are `Cache-Control:
                                             no-store`. CLI: `kb changes`.
+                                            `until` (unix seconds, exclusive)
+                                            ends the window: a session that
+                                            started at or after it, or a slate
+                                            post of then, is left out.
+                                            `until_unix` echoes it, `to_unix`
+                                            is it once it has passed, and the
+                                            31 days are counted back from it,
+                                            so a day of last year can be asked
+                                            for. Unparseable, or not after
+                                            `since`, is a 400.
+                                            `detail=day` (the only value;
+                                            another is a 400) is one day,
+                                            project by project; the caller
+                                            works out both ends, the daemon has
+                                            no time zone. `since` is then
+                                            inclusive, so days follow each
+                                            other without a gap. `sessions[]`
+                                            holds whole CONVERSATIONS: the
+                                            parts of a chain, a session's
+                                            subagents and a copy in a second
+                                            corpus are one entry, up to 40 a
+                                            project (`sessions_total` counts
+                                            all). `commits[]` holds kind
+                                            `commit` only, each sha once,
+                                            newest first, up to 60 a project
+                                            (`commit_count` and each
+                                            `commits_total` count all). Per
+                                            conversation also: `active_secs`
+                                            (time at work in the window;
+                                            `active_is_most` when it also
+                                            worked outside it, for a capture
+                                            has one figure for the whole
+                                            session), `went_on` (at work again
+                                            after `until`; its closing line and
+                                            commits are then its latest),
+                                            `checks` {passed, failed, unknown}
+                                            (each check of the window once, by
+                                            how its last run ended, from the 16
+                                            newest runs a capture keeps), and,
+                                            as of now and absent when it is not
+                                            open: `live` (the state of
+                                            `live-status`), `blocked`, `term`.
+                                            Per project: `active_secs`,
+                                            `checks`, `written` {memories,
+                                            documents, items[5]} (what its
+                                            sessions wrote: memories by
+                                            creation, documents by last change;
+                                            transcripts and forgotten memories
+                                            left out) and, only while the day
+                                            is not over, `waiting` {asks,
+                                            asks_total, sessions}: open slate
+                                            asks to `you` (20 listed) and
+                                            sessions blocked now, longest
+                                            first. `totals` {projects,
+                                            conversations, commits, checks,
+                                            active_secs, active_is_most,
+                                            waiting} sums every project, the
+                                            unlisted ones too. Order: time,
+                                            then name. A lane that fails is
+                                            named in `degraded[]` (`sessions`,
+                                            `commits`, `written`) and leaves
+                                            the others. Comments are not read,
+                                            so private notes cannot show. What
+                                            the day used of a plan is terminal
+                                            tier and not here: GET
+                                            /api/usage-by-session?window=day.
+                                            Without `until` and `detail` the
+                                            body is what it was. CLI: `kb
+                                            changes --day`; page: `/day`.
 
 # v0.38 CT-D1 — the ONE context pack
 GET  /api/context?q=…[&cwd=PATH&budget=N&session=SID&no_floor=true
@@ -5964,7 +6034,18 @@ GET    /api/usage-by-session                whose tokens the last hours were:
                                             (`older_left_out` when there are more),
                                             never a transcript. `gate_read`,
                                             `no-store`, in no log. Shown, never
-                                            scored [terminal]
+                                            scored [terminal].
+                                            `?window=day&from=<unix>&until=<unix>`
+                                            asks the same of one day (both
+                                            required, at most 26 hours apart,
+                                            refused with the other windows):
+                                            the ten-minute steps from the one
+                                            `from` falls in up to, not
+                                            including, the one `until` falls
+                                            in. `running` is 0 once the day is
+                                            over, and `waiting` and
+                                            `no_figures` name only sessions
+                                            last at work before its end.
 GET    /api/usage-limits                    how much of each plan signed in on
                                             the host is used, and when it resets:
                                             {checked_at, reason, plans:[{provider,

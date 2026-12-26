@@ -20,16 +20,26 @@
 //! scored: groups are ordered by time (#10). Nothing is persisted, no new
 //! SSE kind exists (#23/#24), kb never calls kb-code (#2).
 //!
+//! `until=` ends the window and `detail=day` turns on the lanes of one day
+//! ([`day`]): whole conversations with their checks and time at work, what
+//! was written down, what waits for the operator. Without the two the answer
+//! is what it always was.
+//!
 //! ## Honesty rules
 //!
-//! * The window is wall-clock (`to_unix` = now) and not reproducible across
-//!   requests. These lanes are "activity since", never "events since".
+//! * The window is wall-clock (`to_unix` = now, or `until` once that has
+//!   passed) and not reproducible across requests. These lanes are "activity
+//!   since", never "events since".
 //! * kb stores no commit time. Commits are listed under the session that
 //!   recorded them, so a session with `started_before_since` may list
-//!   commits made before the watermark.
+//!   commits made before the watermark, and one that went on after `until`
+//!   (`went_on`) commits made after it. Its closing line is its latest too.
 //! * The wire NEVER carries `cwd`, `repo_root`, transcript text, or a slate
 //!   post's `body`/`refs`/`prov` — only the closing line (<= 160 chars), the
-//!   commit subjects (<= 120 chars), slate lines and the author tag.
+//!   commit subjects (<= 120 chars), slate lines and the author tag. A day
+//!   adds titles, a document's path inside its kb, and the question a session
+//!   is blocked on, as `live-status` serves it. Private review notes are
+//!   comments, and no lane reads comments.
 //!
 //! ## Posture
 //!
@@ -41,7 +51,9 @@
 use crate::middleware::error_to_problem_json;
 use crate::routes::context::{classify_query_error, degraded_of, DegradedLane, QueryErrorClass};
 use crate::routes::sessions::{display_name_of, project_identity, ProjectIdentity};
-use crate::routes::slates::{facts_opts, list_slugs, load_for_read, presence_slice};
+use crate::routes::slates::{
+    asks_for_you, facts_opts, list_slugs, load_for_read, presence_slice, Loaded,
+};
 use crate::state::KbHandles;
 use axum::{
     body::Body,
@@ -51,13 +63,15 @@ use axum::{
     Json,
 };
 use kb_core::paths::KbPaths;
-use kb_core::sessions::live::LivePolicy;
+use kb_core::sessions::live::{LivePolicy, LiveState};
 use kb_core::sessions::ResolvedProject;
 use kb_core::slate::{self, HideReason, Kind, Post, Presence, SlateSlug};
 use kb_core::storage::sqlite::{SessionCommitRow, SessionRow};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
+
+mod day;
 
 /// Newest sessions kept per corpus (one extra row is fetched to detect the cap).
 pub const SESSIONS_SCAN_CAP: usize = 500;
@@ -115,6 +129,114 @@ pub struct ChangesSession {
     pub closing: Option<String>,
     pub commits: Vec<ChangesCommit>,
     pub commits_total: u64,
+    // The rest only with `detail=day`. Seconds at work in the window;
+    // `active_is_most`: the session was also at work outside it, so the figure
+    // is the most it can have been.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub active_secs: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub active_is_most: Option<bool>,
+    // It was at work again after `until`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub went_on: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub checks: Option<ChangesChecks>,
+    // Absent: not open now.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub live: Option<LiveState>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub blocked: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub term: Option<String>,
+}
+
+// Checks of the window. One that ran several times in a conversation counts
+// once, by how it ended last.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct ChangesChecks {
+    pub passed: u64,
+    pub failed: u64,
+    pub unknown: u64,
+}
+
+// One memory or document a session of the project wrote in the window.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ChangesWrittenItem {
+    pub kb: String,
+    pub id: String,
+    pub title: String,
+    pub source_relative: String,
+    pub memory: bool,
+    pub at: i64,
+}
+
+// The newest titles; the counts are of all.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct ChangesWritten {
+    pub memories: u64,
+    pub documents: u64,
+    pub items: Vec<ChangesWrittenItem>,
+}
+
+// One open question to the operator on the project's slate.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ChangesAsk {
+    pub slug: String,
+    pub seq: u64,
+    pub line: String,
+    pub who: String,
+    pub at: i64,
+}
+
+// One session that is blocked on the operator now.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ChangesBlocked {
+    pub session_id: String,
+    pub name: String,
+    pub harness: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub question: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub since: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub term: Option<String>,
+}
+
+// What waits for the operator now, longest first.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct ChangesWaiting {
+    pub asks: Vec<ChangesAsk>,
+    pub asks_total: u64,
+    pub sessions: Vec<ChangesBlocked>,
+}
+
+// The head of a day: the sums over every project, the unlisted ones too.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct ChangesTotals {
+    pub projects: u64,
+    pub conversations: u64,
+    pub commits: u64,
+    pub checks: ChangesChecks,
+    pub active_secs: i64,
+    pub active_is_most: bool,
+    pub waiting: u64,
 }
 
 // One slate post that landed inside the window.
@@ -159,6 +281,22 @@ pub struct ChangesProject {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub slate: Option<ChangesSlate>,
+    // The rest only with `detail=day`, over all sessions of the group.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub active_secs: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub active_is_most: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub checks: Option<ChangesChecks>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub written: Option<ChangesWritten>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub waiting: Option<ChangesWaiting>,
 }
 
 // The whole response.
@@ -182,12 +320,24 @@ pub struct ChangesResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub degraded: Option<Vec<DegradedLane>>,
+    // The `until` that was asked for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub until_unix: Option<i64>,
+    // Only with `detail=day`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub totals: Option<ChangesTotals>,
 }
 
 #[derive(Debug, Deserialize, Default)]
 pub struct ChangesParams {
     /// Required unix seconds.
     pub since: Option<String>,
+    /// End of the window in unix seconds, exclusive. Absent: now.
+    pub until: Option<String>,
+    /// `day` turns on the lanes of one day; there is no other value.
+    pub detail: Option<String>,
     /// Keep groups whose `project` or `label` equals this exactly.
     pub project: Option<String>,
     /// The caller's own session id (it and its segments are excluded).
@@ -201,11 +351,18 @@ pub struct ChangesParams {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Window {
     pub since: i64,
+    pub until: Option<i64>,
     pub clamped: bool,
 }
 
-/// Validate and normalise `since`. `Err` is the 400 detail.
-pub(crate) fn resolve_window(raw: Option<&str>, now: i64) -> Result<Window, String> {
+/// Validate and normalise `since` and `until`. `Err` is the 400 detail. The
+/// longest window is counted back from its end, so a day of last year is as
+/// good as one of last week.
+pub(crate) fn resolve_window(
+    raw: Option<&str>,
+    until: Option<&str>,
+    now: i64,
+) -> Result<Window, String> {
     let raw = raw
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -224,16 +381,22 @@ pub(crate) fn resolve_window(raw: Option<&str>, now: i64) -> Result<Window, Stri
         // Client clock skew: nothing can have happened after "now".
         since = now;
     }
-    let floor = now - MAX_WINDOW_SECS;
-    if since < floor {
-        return Ok(Window {
-            since: floor,
-            clamped: true,
-        });
+    let until: Option<i64> = until
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|raw| {
+            raw.parse()
+                .map_err(|_| format!("until must be unix seconds, got {raw:?}"))
+        })
+        .transpose()?;
+    if let Some(until) = until.filter(|u| *u <= since) {
+        return Err(format!("until {until} is not after since {since}"));
     }
+    let floor = until.map_or(now, |u| u.min(now)) - MAX_WINDOW_SECS;
     Ok(Window {
-        since,
-        clamped: false,
+        since: since.max(floor),
+        until,
+        clamped: since < floor,
     })
 }
 
@@ -264,6 +427,8 @@ pub(crate) struct Group {
     logical: HashSet<(String, String)>,
     commit_count: u64,
     slate: Option<ChangesSlate>,
+    /// Filled by [`day`] alone.
+    day: day::Lanes,
 }
 
 impl Group {
@@ -277,7 +442,13 @@ impl Group {
             logical: HashSet::new(),
             commit_count: 0,
             slate: None,
+            day: day::Lanes::default(),
         }
+    }
+
+    /// Whether `?project=` keeps this group; without one every group is kept.
+    fn is_named(&self, project_filter: Option<&str>) -> bool {
+        project_filter.is_none_or(|f| self.project == f || self.label == f)
     }
 }
 
@@ -299,6 +470,60 @@ fn min_opt(a: Option<String>, b: Option<&str>) -> Option<String> {
     }
 }
 
+/// `(min repo_root, min cwd)` by project key.
+type KeyRoots = BTreeMap<String, (Option<String>, Option<String>)>;
+
+/// The project key of a row, its roots added to `roots`.
+fn note_project_key(row: &SessionRow, roots: &mut KeyRoots) -> String {
+    let key = row
+        .project_key
+        .clone()
+        .or_else(|| row.cwd.clone().filter(|c| !c.is_empty()))
+        .unwrap_or_default();
+    let known = roots.entry(key.clone()).or_default();
+    known.0 = min_opt(known.0.take(), row.repo_root.as_deref());
+    known.1 = min_opt(known.1.take(), row.cwd.as_deref());
+    key
+}
+
+/// Resolve each KEY once, from the min repo_root / min cwd the facet sees.
+fn resolve_keys(roots: &KeyRoots, resolver: Resolver<'_>) -> HashMap<String, ProjectIdentity> {
+    let mut out = HashMap::new();
+    for (key, (repo_root, cwd)) in roots {
+        let ident = if key.is_empty() {
+            ProjectIdentity {
+                id: String::new(),
+                label: UNATTRIBUTED_LABEL.to_string(),
+                source: "derived",
+            }
+        } else {
+            let resolved = resolver(repo_root.as_deref(), cwd.as_deref());
+            project_identity(key, repo_root.as_deref(), cwd.as_deref(), resolved.as_ref())
+        };
+        out.insert(key.clone(), ident);
+    }
+    out
+}
+
+fn wire_commit(c: &SessionCommitRow) -> ChangesCommit {
+    ChangesCommit {
+        kind: c.kind.clone(),
+        sha: c.sha.clone(),
+        subject: c
+            .subject
+            .as_deref()
+            .map(|s| one_line(s, SUBJECT_MAX_CHARS))
+            .filter(|s| !s.is_empty()),
+    }
+}
+
+fn wire_closing(row: &SessionRow) -> Option<String> {
+    row.last_assistant_text
+        .as_deref()
+        .map(|t| one_line(t, CLOSING_MAX_CHARS))
+        .filter(|t| !t.is_empty())
+}
+
 /// Fold per-corpus session reads into project groups. Pure: no I/O, no
 /// clock, an injected registry resolver.
 pub(crate) fn fold_sessions(
@@ -317,9 +542,9 @@ pub(crate) fn fold_sessions(
     let mut degraded: Vec<DegradedLane> = Vec::new();
     let mut scan_capped = false;
     let mut items: Vec<Item> = Vec::new();
-    // Per key: (min repo_root, min cwd) over EVERY in-window row, trivial
-    // included — the inputs the projects facet's SQL MIN() sees.
-    let mut key_roots: BTreeMap<String, (Option<String>, Option<String>)> = BTreeMap::new();
+    // Over EVERY in-window row, trivial included — the inputs the projects
+    // facet's SQL MIN() sees.
+    let mut key_roots = KeyRoots::new();
     let mut trivial_logical: HashSet<(String, String)> = HashSet::new();
 
     for input in inputs {
@@ -348,14 +573,7 @@ pub(crate) fn fold_sessions(
                     continue;
                 }
             }
-            let key = row
-                .project_key
-                .clone()
-                .or_else(|| row.cwd.clone().filter(|c| !c.is_empty()))
-                .unwrap_or_default();
-            let roots = key_roots.entry(key.clone()).or_default();
-            roots.0 = min_opt(roots.0.take(), row.repo_root.as_deref());
-            roots.1 = min_opt(roots.1.take(), row.cwd.as_deref());
+            let key = note_project_key(&row, &mut key_roots);
             let logical = (
                 kb.clone(),
                 row.segment_of
@@ -374,15 +592,7 @@ pub(crate) fn fold_sessions(
                 .iter()
                 .rev()
                 .take(MAX_COMMITS_PER_SESSION)
-                .map(|c| ChangesCommit {
-                    kind: c.kind.clone(),
-                    sha: c.sha.clone(),
-                    subject: c
-                        .subject
-                        .as_deref()
-                        .map(|s| one_line(s, SUBJECT_MAX_CHARS))
-                        .filter(|s| !s.is_empty()),
-                })
+                .map(wire_commit)
                 .collect();
             let activity = row.ended_at.max(row.started_at);
             let session = ChangesSession {
@@ -401,13 +611,16 @@ pub(crate) fn fold_sessions(
                 started_at: row.started_at,
                 ended_at: row.ended_at,
                 started_before_since: row.started_at <= since,
-                closing: row
-                    .last_assistant_text
-                    .as_deref()
-                    .map(|t| one_line(t, CLOSING_MAX_CHARS))
-                    .filter(|t| !t.is_empty()),
+                closing: wire_closing(&row),
                 commits: listed,
                 commits_total,
+                active_secs: None,
+                active_is_most: None,
+                went_on: None,
+                checks: None,
+                live: None,
+                blocked: None,
+                term: None,
             };
             items.push(Item {
                 key,
@@ -419,21 +632,7 @@ pub(crate) fn fold_sessions(
         }
     }
 
-    // Resolve each KEY once, from the min repo_root / min cwd the facet sees.
-    let mut key_ident: HashMap<String, ProjectIdentity> = HashMap::new();
-    for (key, (repo_root, cwd)) in &key_roots {
-        let ident = if key.is_empty() {
-            ProjectIdentity {
-                id: String::new(),
-                label: UNATTRIBUTED_LABEL.to_string(),
-                source: "derived",
-            }
-        } else {
-            let resolved = resolver(repo_root.as_deref(), cwd.as_deref());
-            project_identity(key, repo_root.as_deref(), cwd.as_deref(), resolved.as_ref())
-        };
-        key_ident.insert(key.clone(), ident);
-    }
+    let key_ident = resolve_keys(&key_roots, resolver);
 
     // Groups merge by RESOLVED id (two keys under one registry entry merge).
     let mut groups: BTreeMap<String, Group> = BTreeMap::new();
@@ -477,12 +676,14 @@ pub(crate) fn build_slate(
     closed: bool,
     posts: &[Post],
     since: i64,
+    until: Option<i64>,
     now: i64,
     presence: &[Presence],
     archive_mtime: Option<i64>,
 ) -> Option<SlateLane> {
-    let archived_in_window = archive_mtime.map(|m| m > since).unwrap_or(false);
-    let mut fresh: Vec<&Post> = posts.iter().filter(|p| p.at > since).collect();
+    let in_window = |at: i64| at > since && until.is_none_or(|u| at < u);
+    let archived_in_window = archive_mtime.map(in_window).unwrap_or(false);
+    let mut fresh: Vec<&Post> = posts.iter().filter(|p| in_window(p.at)).collect();
     if fresh.is_empty() && !archived_in_window {
         return None;
     }
@@ -550,16 +751,64 @@ fn file_mtime_secs(path: &std::path::Path) -> Option<i64> {
         .map(|d| d.as_secs() as i64)
 }
 
+/// The open questions to the operator on one slate, longest waiting first. A
+/// closed slate takes no answer, so it has none.
+fn open_asks(
+    slug: &SlateSlug,
+    loaded: &Loaded,
+    now: i64,
+    presence: &[Presence],
+) -> Vec<ChangesAsk> {
+    let asked = |p: &Post| p.kind == Kind::Ask && p.to.as_deref() == Some("you");
+    if loaded.meta.closed() || !loaded.posts.iter().any(asked) {
+        return Vec::new();
+    }
+    let digest = slate::project(
+        &loaded.posts,
+        now,
+        &LivePolicy::default(),
+        presence,
+        &facts_opts(slug),
+    );
+    let mut asks: Vec<ChangesAsk> = asks_for_you(&digest, &loaded.posts)
+        .into_iter()
+        .filter_map(|ask| {
+            let post = loaded.posts.iter().find(|p| p.seq == ask.seq)?;
+            Some(ChangesAsk {
+                slug: slug.to_string(),
+                seq: ask.seq,
+                line: one_line(&ask.line, SLATE_LINE_MAX_CHARS),
+                who: slate::author_tag(post),
+                // An edited question is as old as its first version.
+                at: now - ask.age_secs,
+            })
+        })
+        .collect();
+    asks.sort_by_key(|a| (a.at, a.seq));
+    asks
+}
+
+/// What one walk of the slates found.
+#[derive(Default)]
+pub(crate) struct SlateWalk {
+    pub lanes: Vec<SlateLane>,
+    pub skipped: Vec<String>,
+    /// Only when asked for, grouped by slate.
+    pub asks: Vec<Vec<ChangesAsk>>,
+}
+
 /// One blocking walk of every slate. A slate whose meta or ledger is
-/// unreadable is named in the second tuple member, never a 500.
+/// unreadable is named in `skipped`, never a 500. `want_asks` also reads the
+/// slates nothing landed on, because a question waits however old it is.
 pub(crate) fn slate_lane(
     paths: &KbPaths,
     since: i64,
+    until: Option<i64>,
     now: i64,
     presence: &[Presence],
-) -> (Vec<SlateLane>, Vec<String>) {
-    let mut out = Vec::new();
-    let mut skipped = Vec::new();
+    want_asks: bool,
+) -> SlateWalk {
+    let mut walk = SlateWalk::default();
     for slug in list_slugs(paths) {
         // Cheap pre-check: an append bumps the ledger mtime and a rotate or
         // close rewrites the meta, so both older than `since` means no post
@@ -568,7 +817,8 @@ pub(crate) fn slate_lane(
         // falls through to the full load.
         let m_ledger = file_mtime_secs(&paths.slate_ledger_file(&slug));
         let m_meta = file_mtime_secs(&paths.slate_meta_file(&slug));
-        if matches!((m_ledger, m_meta), (Some(a), Some(b)) if a < since && b < since) {
+        let untouched = matches!((m_ledger, m_meta), (Some(a), Some(b)) if a < since && b < since);
+        if untouched && !want_asks {
             continue;
         }
         // `loopback = false`: the strictest scrub floor, always.
@@ -576,10 +826,16 @@ pub(crate) fn slate_lane(
             Ok(Some(l)) => l,
             Ok(None) => continue,
             Err(_) => {
-                skipped.push(slug.to_string());
+                walk.skipped.push(slug.to_string());
                 continue;
             }
         };
+        if want_asks {
+            let asks = open_asks(&slug, &loaded, now, presence);
+            if !asks.is_empty() {
+                walk.asks.push(asks);
+            }
+        }
         // Rotate renames the ledger, so the archive's mtime is that
         // generation's last append. Archived posts are named, not read.
         let archive_mtime = if loaded.meta.generation > 1 {
@@ -597,39 +853,39 @@ pub(crate) fn slate_lane(
             loaded.meta.closed(),
             &loaded.posts,
             since,
+            until,
             now,
             presence,
             archive_mtime,
         ) {
-            out.push(lane);
+            walk.lanes.push(lane);
         }
     }
-    (out, skipped)
+    walk
 }
 
-/// Join slate entries to groups: exact `project` id, else exact `label`
-/// (lowest project id wins), else the slate is its own `source: "slate"` group.
+/// The group a slate belongs to: exact `project` id, else exact `label`
+/// (lowest project id wins), else a `source: "slate"` group of its own.
+fn slate_group<'g>(groups: &'g mut BTreeMap<String, Group>, slug: &str) -> &'g mut Group {
+    let id = if groups.contains_key(slug) {
+        slug.to_string()
+    } else {
+        // BTreeMap iterates ids ascending, so the first label hit is the
+        // lowest project id.
+        groups
+            .iter()
+            .find(|(_, g)| g.label == slug)
+            .map_or_else(|| slug.to_string(), |(id, _)| id.clone())
+    };
+    groups
+        .entry(id)
+        .or_insert_with(|| Group::new(slug.to_string(), slug.to_string(), "slate"))
+}
+
+/// Join slate entries to their groups ([`slate_group`]).
 pub(crate) fn join_slates(groups: &mut BTreeMap<String, Group>, slates: Vec<SlateLane>) {
     for lane in slates {
-        let slug = lane.slate.slug.clone();
-        let target = if groups.contains_key(&slug) {
-            slug.clone()
-        } else {
-            // BTreeMap iterates ids ascending, so the first label hit is the
-            // lowest project id.
-            groups
-                .iter()
-                .find(|(_, g)| g.label == slug)
-                .map(|(id, _)| id.clone())
-                .unwrap_or_else(|| {
-                    groups.insert(
-                        slug.clone(),
-                        Group::new(slug.clone(), slug.clone(), "slate"),
-                    );
-                    slug.clone()
-                })
-        };
-        let g = groups.get_mut(&target).expect("target group exists");
+        let g = slate_group(groups, &lane.slate.slug);
         g.latest_unix = g.latest_unix.max(lane.latest_at);
         g.slate = Some(lane.slate);
     }
@@ -646,12 +902,9 @@ pub(crate) fn finalize_groups(
     project_filter: Option<&str>,
     cap: usize,
 ) -> (Vec<ChangesProject>, u64, bool) {
-    let mut out: Vec<ChangesProject> = groups
+    let out: Vec<ChangesProject> = groups
         .into_values()
-        .filter(|g| match project_filter {
-            Some(f) => g.project == f || g.label == f,
-            None => true,
-        })
+        .filter(|g| g.is_named(project_filter))
         .filter(|g| !g.sessions.is_empty() || g.slate.is_some())
         .map(|mut g| {
             g.sessions.sort_by(|a, b| {
@@ -677,9 +930,19 @@ pub(crate) fn finalize_groups(
                 sessions_truncated,
                 commit_count: g.commit_count,
                 slate: g.slate,
+                active_secs: None,
+                active_is_most: None,
+                checks: None,
+                written: None,
+                waiting: None,
             }
         })
         .collect();
+    order_and_cap(out, cap)
+}
+
+/// Latest first, then by name, at most `cap`: `(projects, total, truncated)`.
+fn order_and_cap(mut out: Vec<ChangesProject>, cap: usize) -> (Vec<ChangesProject>, u64, bool) {
     out.sort_by(|a, b| {
         b.latest_unix
             .cmp(&a.latest_unix)
@@ -692,7 +955,6 @@ pub(crate) fn finalize_groups(
     (out, total, truncated)
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn compose(
     window: Window,
     now: i64,
@@ -702,11 +964,23 @@ pub(crate) fn compose(
     slates_skipped: Vec<String>,
 ) -> ChangesResponse {
     join_slates(&mut fold.groups, slates);
-    let (projects, projects_total, projects_truncated) =
-        finalize_groups(fold.groups, project_filter, MAX_PROJECTS);
+    let groups = std::mem::take(&mut fold.groups);
+    let listed = finalize_groups(groups, project_filter, MAX_PROJECTS);
+    respond(window, now, project_filter, fold, listed, slates_skipped)
+}
+
+/// The response around the finished groups.
+fn respond(
+    window: Window,
+    now: i64,
+    project_filter: Option<&str>,
+    fold: SessionsFold,
+    (projects, projects_total, projects_truncated): (Vec<ChangesProject>, u64, bool),
+    slates_skipped: Vec<String>,
+) -> ChangesResponse {
     ChangesResponse {
         since_unix: window.since,
-        to_unix: now,
+        to_unix: window.until.map_or(now, |u| u.min(now)),
         window_clamped: window.clamped,
         project: project_filter.map(str::to_string),
         projects,
@@ -716,6 +990,8 @@ pub(crate) fn compose(
         trivial_sessions_hidden: fold.trivial_hidden,
         slates_skipped: (!slates_skipped.is_empty()).then_some(slates_skipped),
         degraded: (!fold.degraded.is_empty()).then_some(fold.degraded),
+        until_unix: window.until,
+        totals: None,
     }
 }
 
@@ -723,15 +999,21 @@ pub(crate) fn compose(
 // Handler
 // ---------------------------------------------------------------------------
 
-/// `GET /api/changes?since=<unix>&project=&session=`
+/// `GET /api/changes?since=<unix>&until=<unix>&detail=day&project=&session=`
 pub async fn get(
     State(state): State<Arc<KbHandles>>,
     Query(params): Query<ChangesParams>,
 ) -> Response<Body> {
     let now = chrono::Utc::now().timestamp();
-    let window = match resolve_window(params.since.as_deref(), now) {
+    let refuse = |detail: String| error_to_problem_json(&kb_core::Error::BadRequest(detail));
+    let window = match resolve_window(params.since.as_deref(), params.until.as_deref(), now) {
         Ok(w) => w,
-        Err(detail) => return error_to_problem_json(&kb_core::Error::BadRequest(detail)),
+        Err(detail) => return refuse(detail),
+    };
+    let whole_day = match params.detail.as_deref().map(str::trim) {
+        None | Some("") => false,
+        Some("day") => true,
+        Some(other) => return refuse(format!("detail must be `day`, got {other:?}")),
     };
     let project_filter = params
         .project
@@ -743,20 +1025,28 @@ pub async fn get(
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    let since = window.since;
+    // Days follow each other without a gap, so the first second of a day is in
+    // it. `since` alone keeps its old meaning: what came after.
+    let since = window.since - i64::from(whole_day);
+    let until = window.until;
 
     // Sessions + commits: one fan-out, submission order (#28).
     let mut futs: Vec<super::CorpusFut<'_, CorpusSessions>> = Vec::new();
     for (kb_name, ctx) in state.kbs.iter() {
         futs.push(Box::pin(async move {
-            let rows = ctx
-                .storage
-                .sessions_active_since(since, (SESSIONS_SCAN_CAP + 1) as u32)
-                .await
-                .map_err(|e| {
-                    tracing::warn!(kb = %kb_name, error = %e, "sessions_active_since failed in changes");
-                    classify_query_error(&e.to_string())
-                });
+            let limit = (SESSIONS_SCAN_CAP + 1) as u32;
+            let read = match until {
+                Some(until) => {
+                    ctx.storage
+                        .sessions_active_between(since, until, limit)
+                        .await
+                }
+                None => ctx.storage.sessions_active_since(since, limit).await,
+            };
+            let rows = read.map_err(|e| {
+                tracing::warn!(kb = %kb_name, error = %e, "sessions of the window failed in changes");
+                classify_query_error(&e.to_string())
+            });
             let commits = match &rows {
                 Ok(r) if !r.is_empty() => {
                     let mut ids: Vec<String> = r.iter().map(|s| s.session_id.clone()).collect();
@@ -780,22 +1070,34 @@ pub async fn get(
         }));
     }
     let inputs = super::buffered_join(futs, state.fanout_cap).await;
-    let fold = fold_sessions(
-        inputs,
-        since,
-        caller,
-        &kb_core::sessions::resolve_registry_project,
-    );
 
-    // Slate lane: one blocking walk.
+    // Slate lane: one blocking walk. What waits is a fact of now, so only a
+    // day that is not over has it.
+    let waiting = whole_day && until.is_none_or(|u| u > now);
     let presence = presence_slice(&state, now);
     let paths = state.paths.clone();
-    let (slates, skipped) =
-        tokio::task::spawn_blocking(move || slate_lane(&paths, since, now, &presence))
-            .await
-            .unwrap_or_default();
+    let slates = tokio::task::spawn_blocking(move || {
+        slate_lane(&paths, since, until, now, &presence, waiting)
+    });
 
-    let body = compose(window, now, project_filter, fold, slates, skipped);
+    let resolver = &kb_core::sessions::resolve_registry_project;
+    let body = if whole_day {
+        let terminals = state.config.read().await.terminal.enabled();
+        let live = day::live_now(&state, terminals, now);
+        let span = day::Span::of(window, now);
+        let mut fold = day::fold(inputs, span, caller, resolver, &live);
+        let written = day::read_written(&state, &fold.known, span).await;
+        day::join_written(&mut fold, written);
+        if waiting {
+            day::join_blocked(&mut fold, &live, caller, resolver);
+        }
+        let walk = slates.await.unwrap_or_default();
+        day::compose(window, now, project_filter, fold, walk)
+    } else {
+        let fold = fold_sessions(inputs, since, caller, resolver);
+        let walk = slates.await.unwrap_or_default();
+        compose(window, now, project_filter, fold, walk.lanes, walk.skipped)
+    };
     let mut resp = (StatusCode::OK, Json(body)).into_response();
     resp.headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -875,27 +1177,47 @@ mod tests {
     #[test]
     fn window_clamps_to_31_days_and_flags() {
         let now = 10_000_000;
-        let w = resolve_window(Some("9999000"), now).unwrap();
+        let since_only = |raw: Option<&str>| resolve_window(raw, None, now);
         assert_eq!(
-            w,
+            since_only(Some("9999000")).unwrap(),
             Window {
                 since: 9_999_000,
+                until: None,
                 clamped: false
             }
         );
-        let old = resolve_window(Some("1"), now).unwrap();
+        let old = since_only(Some("1")).unwrap();
         assert_eq!(old.since, now - MAX_WINDOW_SECS);
         assert!(old.clamped);
         // Exactly at the floor is not clamped.
-        let at_floor = resolve_window(Some(&(now - MAX_WINDOW_SECS).to_string()), now).unwrap();
+        let at_floor = since_only(Some(&(now - MAX_WINDOW_SECS).to_string())).unwrap();
         assert!(!at_floor.clamped);
         // Small skew clamps to now; large skew and junk are refused.
-        let skew = resolve_window(Some(&(now + 100).to_string()), now).unwrap();
+        let skew = since_only(Some(&(now + 100).to_string())).unwrap();
         assert_eq!(skew.since, now);
-        assert!(resolve_window(Some(&(now + SKEW_SECS + 1).to_string()), now).is_err());
-        assert!(resolve_window(Some("yesterday"), now).is_err());
-        assert!(resolve_window(None, now).is_err());
-        assert!(resolve_window(Some("  "), now).is_err());
+        assert!(since_only(Some(&(now + SKEW_SECS + 1).to_string())).is_err());
+        assert!(since_only(Some("yesterday")).is_err());
+        assert!(since_only(None).is_err());
+        assert!(since_only(Some("  ")).is_err());
+    }
+
+    #[test]
+    fn an_end_bounds_the_window_and_moves_its_longest_length() {
+        let now = 10_000_000;
+        // A day far back is whole: 31 days are counted from its end.
+        let day = resolve_window(Some("100000"), Some("186400"), now).unwrap();
+        assert_eq!((day.since, day.until), (100_000, Some(186_400)));
+        assert!(!day.clamped);
+        // An end in the future does not shorten what is counted from now.
+        let open = resolve_window(Some("1"), Some("20000000"), now).unwrap();
+        assert_eq!(open.since, now - MAX_WINDOW_SECS);
+        assert!(open.clamped);
+        for bad in ["100000", "99999", "tomorrow"] {
+            assert!(
+                resolve_window(Some("100000"), Some(bad), now).is_err(),
+                "{bad}"
+            );
+        }
     }
 
     #[test]
@@ -1238,7 +1560,20 @@ mod tests {
             post(7, 105, "done", "finished", json!({"re": 6})),
             post(8, 106, "idea", "an idea", json!({})),
         ];
-        let lane = build_slate(&slug("proj"), 8, false, &posts, 50, 1_000, &[], None).unwrap();
+        let build = |since: i64, until: Option<i64>, archive: Option<i64>| {
+            build_slate(
+                &slug("proj"),
+                8,
+                false,
+                &posts,
+                since,
+                until,
+                1_000,
+                &[],
+                archive,
+            )
+        };
+        let lane = build(50, None, None).unwrap();
         let s = &lane.slate;
         let fresh = 7u64;
         assert_eq!(s.posts_total + s.other_total + s.retracted_total, fresh);
@@ -1253,12 +1588,16 @@ mod tests {
         assert_eq!(lane.latest_at, 106);
         assert_eq!(s.posts[0].who, "claude/abcd");
         // Nothing fresh and no archive: no entry.
-        assert!(build_slate(&slug("proj"), 8, false, &posts, 500, 1_000, &[], None).is_none());
+        assert!(build(500, None, None).is_none());
         // An archive in the window alone makes an entry.
-        let only_archive =
-            build_slate(&slug("proj"), 8, false, &posts, 500, 1_000, &[], Some(600)).unwrap();
+        let only_archive = build(500, None, Some(600)).unwrap();
         assert!(only_archive.slate.archived_in_window);
         assert!(only_archive.slate.posts.is_empty());
+        // The end is exclusive, for posts and for the archive.
+        let ended = build(50, Some(104), Some(104)).unwrap();
+        assert_eq!(ended.latest_at, 103);
+        assert!(!ended.slate.archived_in_window);
+        assert_eq!(ended.slate.posts_total, 1, "only the fresh status");
     }
 
     #[test]
@@ -1321,10 +1660,11 @@ mod tests {
                 "prov": {"harness": "claude", "session_id": "abcd1234", "cwd": "/srv/abs/secret", "model": "m-secret"},
             }),
         )];
-        let lane = build_slate(&slug("kb"), 1, false, &posts, 50, 1_000, &[], None).unwrap();
+        let lane = build_slate(&slug("kb"), 1, false, &posts, 50, None, 1_000, &[], None).unwrap();
         let resp = compose(
             Window {
                 since: 50,
+                until: None,
                 clamped: false,
             },
             1_000,
@@ -1351,6 +1691,7 @@ mod tests {
         let resp = compose(
             Window {
                 since: 50,
+                until: None,
                 clamped: false,
             },
             100,
@@ -1374,6 +1715,51 @@ mod tests {
         assert!(v.get("project").is_none());
     }
 
+    /// Without `until` and `detail` the body is, byte for byte, the one from
+    /// before the two existed.
+    #[test]
+    fn the_answer_without_an_end_or_a_detail_is_unchanged() {
+        let mut r = row("s1", 100, 200);
+        r.title = Some("wire the route".into());
+        r.last_assistant_text = Some("done".into());
+        r.active_secs = 60;
+        r.evidence_json = Some("{\"v\":1}".into());
+        let mut map = HashMap::new();
+        map.insert(
+            "s1".to_string(),
+            vec![commit("s1", 0, "commit", "abc1234", "feat: the route")],
+        );
+        let f = fold(
+            vec![CorpusSessions {
+                kb: "k".into(),
+                rows: Ok(vec![r]),
+                commits: Ok(map),
+            }],
+            150,
+            None,
+        );
+        let window = Window {
+            since: 150,
+            until: None,
+            clamped: false,
+        };
+        let resp = compose(window, 1_000, None, f, vec![], vec![]);
+        assert_eq!(
+            serde_json::to_string(&resp).unwrap(),
+            concat!(
+                r#"{"since_unix":150,"to_unix":1000,"window_clamped":false,"projects":[{"#,
+                r#""project":"-srv-abs-kb","label":"kb","source":"derived","latest_unix":200,"#,
+                r#""sessions":[{"kb":"k","session_id":"s1","display_name":"wire the route","#,
+                r#""harness":"claude","started_at":100,"ended_at":200,"#,
+                r#""started_before_since":true,"closing":"done","commits":[{"kind":"commit","#,
+                r#""sha":"abc1234","subject":"feat: the route"}],"commits_total":1}],"#,
+                r#""sessions_total":1,"sessions_truncated":false,"commit_count":1}],"#,
+                r#""projects_total":1,"projects_truncated":false,"sessions_scan_capped":false,"#,
+                r#""trivial_sessions_hidden":0}"#
+            )
+        );
+    }
+
     #[test]
     fn slate_lane_skips_untouched_slates_before_loading() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1385,12 +1771,19 @@ mod tests {
         std::fs::write(paths.slate_ledger_file(&slug), "not json\n").unwrap();
         let now = chrono::Utc::now().timestamp();
         // Files were touched before `since`: skipped without a load.
-        let (lanes, skipped) = slate_lane(&paths, now + 3600, now + 3600, &[]);
-        assert!(lanes.is_empty());
-        assert!(skipped.is_empty(), "the pre-check must precede the load");
+        let later = now + 3600;
+        let walk = slate_lane(&paths, later, None, later, &[], false);
+        assert!(walk.lanes.is_empty());
+        assert!(
+            walk.skipped.is_empty(),
+            "the pre-check must precede the load"
+        );
         // Files touched inside the window: the load runs and the corrupt
         // slate is named.
-        let (_, skipped) = slate_lane(&paths, 0, now, &[]);
-        assert_eq!(skipped, vec!["stale-one".to_string()]);
+        let walk = slate_lane(&paths, 0, None, now, &[], false);
+        assert_eq!(walk.skipped, vec!["stale-one".to_string()]);
+        // A question waits on a slate nothing landed on, so that is read too.
+        let walk = slate_lane(&paths, later, None, later, &[], true);
+        assert_eq!(walk.skipped, vec!["stale-one".to_string()]);
     }
 }

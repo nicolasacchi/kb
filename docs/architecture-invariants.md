@@ -2539,7 +2539,7 @@ of the last eight days are counted once after a boot by a slow background task t
 never writes over a capture's own figures. `GET /api/usage-by-session` (terminal
 tier, #4) reads those sums for the newest captures active in the window, bounded per
 kb, folds them by `COALESCE(root_session_id, segment_of, session_id)` and opens no
-transcript. What it does not cover is a field of the answer, never an estimate; a
+transcript. With `window=day` it cuts the same steps by the two ends of one day. What it does not cover is a field of the answer, never an estimate; a
 cost is there only where the harness reported one per answer. SURFACED, NEVER
 SCORED: no index on the column, no log, no event, not in the R1 digest, and no other
 reader sorts, filters or ranks sessions by it (pinned by
@@ -3401,6 +3401,15 @@ if the answer is stale, and a manual Refresh. The launcher reads the same key an
 never polls. `["term","who-used",span,provider]` (`GET /api/usage-by-session`,
 `web/src/terminal/limits/useUsageBySession.ts`) is one more: finite `staleTime`
 (1 min), read only while "Who used it" is open, no poll, a manual Refresh.
+
+*Day page addendum (2026-12-26).* `["changes","day",since,until]` (`GET
+/api/changes?detail=day`, `web/src/hooks/useDay.ts`) is bridged like
+`["changes",since]`: the same prefix, the same burst gate on `session.captured`,
+`slate.updated` and `slate.deleted`. What is open or waits now has no event
+there, so it also has a finite `staleTime` (1 min) and, on a day that is not
+over, one read on window focus when it is stale; no poll.
+`["term","who-used","day",since,until]` is read beside it, finite-stale, for
+admitted callers only.
 
 *TAILCORE addendum (2026-12-11): the tail poll.* `["term","conversation","tail",
 termId, sid, after]` (the Conversation view's live tail, `GET

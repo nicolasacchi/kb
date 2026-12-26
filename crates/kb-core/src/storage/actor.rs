@@ -1538,9 +1538,11 @@ pub enum StorageMsg {
         offset: u32,
         reply: oneshot::Sender<Result<Vec<CommitMapRow>>>,
     },
-    /// OL IDEA5 — sessions with activity after `since_unix` (read lane).
+    /// OL IDEA5 — sessions with activity after `since_unix`, with `until_unix`
+    /// only those that had started before it (read lane).
     SessionsActiveSince {
         since_unix: i64,
+        until_unix: Option<i64>,
         limit: u32,
         reply: oneshot::Sender<Result<Vec<SessionRow>>>,
     },
@@ -4884,10 +4886,14 @@ impl StorageActor {
             }
             StorageMsg::SessionsActiveSince {
                 since_unix,
+                until_unix,
                 limit,
                 reply,
             } => {
-                let _ = reply.send(self.db.sessions_active_since(since_unix, limit));
+                let _ = reply.send(match until_unix {
+                    Some(until) => self.db.sessions_active_between(since_unix, until, limit),
+                    None => self.db.sessions_active_since(since_unix, limit),
+                });
             }
             StorageMsg::SessionsSetUsage {
                 artifact_id,
@@ -7511,6 +7517,24 @@ impl StorageHandle {
     ) -> Result<Vec<SessionRow>> {
         self.send_and_await(|reply| StorageMsg::SessionsActiveSince {
             since_unix,
+            until_unix: None,
+            limit,
+            reply,
+        })
+        .await
+    }
+
+    /// The same for a window with an end: only sessions that had started
+    /// before `until_unix`.
+    pub async fn sessions_active_between(
+        &self,
+        since_unix: i64,
+        until_unix: i64,
+        limit: u32,
+    ) -> Result<Vec<SessionRow>> {
+        self.send_and_await(|reply| StorageMsg::SessionsActiveSince {
+            since_unix,
+            until_unix: Some(until_unix),
             limit,
             reply,
         })
@@ -9474,6 +9498,7 @@ mod tests {
         // OL IDEA5 — the activity-window sessions read.
         assert!(lane(|reply| StorageMsg::SessionsActiveSince {
             since_unix: 0,
+            until_unix: None,
             limit: 1,
             reply
         }));

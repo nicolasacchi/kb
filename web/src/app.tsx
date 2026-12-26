@@ -68,6 +68,8 @@ const ListDetailRoute = lazy(() => import("./routes/listDetail"));
 const BoardRoute = lazy(() => import("./routes/board"));
 const SessionsRoute = lazy(() => import("./routes/sessions"));
 const SessionPageRoute = lazy(() => import("./routes/sessionPage"));
+// One day, project by project.
+const DayRoute = lazy(() => import("./routes/day"));
 // DISP14 — the Dispatch board (who told which session to do what).
 const DispatchBoardRoute = lazy(() => import("./routes/dispatchBoard"));
 // GSPA1 — the Guests board (keys, what they reached, what left, and pause).
@@ -396,6 +398,15 @@ export default function App() {
           element={
             <RailShell rail={false}>
               <SessionsRoute />
+            </RailShell>
+          }
+        />
+        {/* What happened on one day; `?d=YYYY-MM-DD` in the browser's own time zone, today without it. */}
+        <Route
+          path="/day"
+          element={
+            <RailShell rail={false}>
+              <DayRoute />
             </RailShell>
           }
         />

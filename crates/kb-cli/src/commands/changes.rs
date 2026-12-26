@@ -10,10 +10,15 @@
 //! The corpus axis (artifacts, memories, comments raised) is `kb daycard
 //! --since`; the footer names the exact command. Truncation is never silent:
 //! every `*_truncated` flag and every not-listed count gets its own line.
+//!
+//! `--day` asks for one day of THIS host's time zone (`until=`,
+//! `detail=day`): the daemon has no time zone, so both ends are worked out
+//! here. The `/day` page of the web UI shows the same answer.
 
 use crate::commands::context::more_line;
 use crate::http;
 use anyhow::{anyhow, Result};
+use chrono::{NaiveDate, TimeZone};
 use serde_json::Value;
 
 /// Printed under the header AND carried as the `--json` `note` field: what
@@ -28,9 +33,55 @@ fn now_unix() -> i64 {
         .unwrap_or(0)
 }
 
-/// `kb changes [--since WHEN] [--project ID|LABEL] [--session SID] [--json]`.
+/// One day of a time zone: its first second, and the first of the next day.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Day {
+    date: NaiveDate,
+    since: i64,
+    until: i64,
+}
+
+/// The first second of `date`. Where the clocks go forward at midnight the
+/// day starts later than 00:00.
+fn day_start<Tz: TimeZone>(tz: &Tz, date: NaiveDate) -> Option<i64> {
+    let midnight = date.and_hms_opt(0, 0, 0)?;
+    (0..=12)
+        .find_map(|n| {
+            let local = midnight + chrono::Duration::minutes(15 * n);
+            tz.from_local_datetime(&local).earliest()
+        })
+        .map(|t| t.timestamp())
+}
+
+/// `today`, `yesterday` or `YYYY-MM-DD`, in `tz`.
+fn parse_day<Tz: TimeZone>(word: &str, tz: &Tz, now: i64) -> Result<Day> {
+    let today = chrono::DateTime::from_timestamp(now, 0)
+        .ok_or_else(|| anyhow!("the clock of this host is out of range"))?
+        .with_timezone(tz)
+        .date_naive();
+    let date = match word.trim() {
+        "today" => Some(today),
+        "yesterday" => today.pred_opt(),
+        date => NaiveDate::parse_from_str(date, "%Y-%m-%d").ok(),
+    }
+    .ok_or_else(|| {
+        anyhow!("invalid --day {word:?}: expected today, yesterday or a date like 2026-05-01")
+    })?;
+    if date > today {
+        anyhow::bail!("{date} has not started yet");
+    }
+    let ends = date
+        .succ_opt()
+        .and_then(|next| Some((day_start(tz, date)?, day_start(tz, next)?)));
+    let (since, until) = ends.ok_or_else(|| anyhow!("{date} is not a day of this time zone"))?;
+    Ok(Day { date, since, until })
+}
+
+/// `kb changes [--since WHEN | --day DAY] [--project ID|LABEL] [--session SID]
+/// [--json]`.
 pub async fn run(
     since: Option<&str>,
+    day: Option<&str>,
     project: Option<&str>,
     session: Option<&str>,
     json: bool,
@@ -39,7 +90,13 @@ pub async fn run(
 ) -> Result<()> {
     let now = now_unix();
     // Parsed client-side so the wire always carries unix seconds.
-    let since_unix = crate::commands::sessions::parse_since(since.unwrap_or("24h"), now)?;
+    let day = day
+        .map(|word| parse_day(word, &chrono::Local, now))
+        .transpose()?;
+    let since_unix = match day {
+        Some(day) => day.since,
+        None => crate::commands::sessions::parse_since(since.unwrap_or("24h"), now)?,
+    };
     let url = http::detect_daemon(daemon, bearer).await.ok_or_else(|| {
         anyhow!(
             "daemon not reachable{} — start it with `kb daemon`",
@@ -50,6 +107,10 @@ pub async fn run(
     let mut req = client
         .get(format!("{url}/api/changes"))
         .query(&[("since", since_unix.to_string())]);
+    if let Some(day) = day {
+        req = req.query(&[("until", day.until.to_string())]);
+        req = req.query(&[("detail", "day")]);
+    }
     if let Some(p) = project {
         req = req.query(&[("project", p)]);
     }
@@ -70,14 +131,25 @@ pub async fn run(
         anyhow::bail!("changes failed: HTTP {status} — {detail}");
     }
     let mut body: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+    // A daemon from before days ignores what it does not know and answers for
+    // everything since then, which is not what was asked.
+    if day.is_some() && !body["totals"].is_object() {
+        anyhow::bail!("this daemon does not know --day yet; update it");
+    }
     if json {
         if let Some(obj) = body.as_object_mut() {
             obj.insert("note".into(), Value::String(DATA_NOTE.into()));
+            if let Some(day) = day {
+                obj.insert("day".into(), Value::String(day.date.to_string()));
+            }
         }
         println!("{}", serde_json::to_string_pretty(&body)?);
         return Ok(());
     }
-    print!("{}", render_human(&body, now));
+    match day {
+        Some(day) => print!("{}", render_day(&body, day.date)),
+        None => print!("{}", render_human(&body, now)),
+    }
     Ok(())
 }
 
@@ -149,7 +221,15 @@ pub(crate) fn render_human(resp: &Value, now_unix: i64) -> String {
                 .unwrap_or_else(|| "  …more projects, not shown\n".into()),
         );
     }
+    render_left_out(resp, &mut s);
+    s.push_str(&format!(
+        "\ncorpus activity (artifacts, memories, comments): kb daycard --since {since} --kb <name>\n"
+    ));
+    s
+}
 
+/// What is not in the lines above, one line each.
+fn render_left_out(resp: &Value, s: &mut String) {
     let trivial = u(resp, "trivial_sessions_hidden");
     if trivial > 0 {
         s.push_str(&format!(
@@ -179,10 +259,188 @@ pub(crate) fn render_human(resp: &Value, now_unix: i64) -> String {
             ));
         }
     }
-    s.push_str(&format!(
-        "\ncorpus activity (artifacts, memories, comments): kb daycard --since {since} --kb <name>\n"
-    ));
+}
+
+fn list(v: &Value) -> &[Value] {
+    v.as_array().map(Vec::as_slice).unwrap_or_default()
+}
+
+fn short_id(v: &Value) -> String {
+    text(v, "session_id").chars().take(8).collect()
+}
+
+/// "2h 5m at work", or "at most": a session has one figure for all its days.
+fn at_work(v: &Value) -> Option<String> {
+    let secs = v["active_secs"].as_i64().filter(|s| *s > 0)?;
+    let most = if flag(v, "active_is_most") {
+        "at most "
+    } else {
+        ""
+    };
+    Some(format!("{most}{} at work", age(secs)))
+}
+
+/// "checks: 3 passed, 1 failed"; nothing when none ran.
+fn check_words(checks: &Value) -> Option<String> {
+    let said: Vec<String> = [
+        ("passed", u(checks, "passed")),
+        ("failed", u(checks, "failed")),
+        ("without a clear end", u(checks, "unknown")),
+    ]
+    .into_iter()
+    .filter(|(_, n)| *n > 0)
+    .map(|(word, n)| format!("{n} {word}"))
+    .collect();
+    (!said.is_empty()).then(|| format!("checks: {}", said.join(", ")))
+}
+
+/// One day, project by project. Pure, like [`render_human`].
+fn render_day(resp: &Value, date: NaiveDate) -> String {
+    let totals = &resp["totals"];
+    let mut head = vec![
+        plural(u(totals, "projects"), "project", "projects"),
+        plural(u(totals, "conversations"), "conversation", "conversations"),
+        plural(u(totals, "commits"), "commit", "commits"),
+    ];
+    head.extend(check_words(&totals["checks"]));
+    head.extend(at_work(totals));
+    if u(totals, "waiting") > 0 {
+        head.push(format!("{} waiting for you", u(totals, "waiting")));
+    }
+    let mut s = format!("{}\n", date.format("%A %Y-%m-%d"));
+    let projects = list(&resp["projects"]);
+    if projects.is_empty() {
+        s.push_str("nothing recorded on this day\n");
+    } else {
+        s.push_str(&format!("{}\n{DATA_NOTE}\n", head.join(" · ")));
+        s.push_str(
+            "commits stand under the conversation that recorded them: kb stores no commit time\n",
+        );
+    }
+    s.push('\n');
+    for p in projects {
+        render_day_project(p, &mut s);
+    }
+    if flag(resp, "projects_truncated") {
+        s.push_str(&more_line(u(resp, "projects_total"), projects.len()).unwrap_or_default());
+    }
+    render_left_out(resp, &mut s);
     s
+}
+
+fn render_day_project(p: &Value, s: &mut String) {
+    let sessions = list(&p["sessions"]);
+    let mut counts = Vec::new();
+    if u(p, "sessions_total") > 0 {
+        counts.push(plural(
+            u(p, "sessions_total"),
+            "conversation",
+            "conversations",
+        ));
+    }
+    if u(p, "commit_count") > 0 {
+        counts.push(plural(u(p, "commit_count"), "commit", "commits"));
+    }
+    counts.extend(check_words(&p["checks"]));
+    counts.extend(at_work(p));
+    let line = format!("{}  {}", text(p, "label"), counts.join(" · "));
+    s.push_str(line.trim_end());
+    s.push('\n');
+
+    let waiting = &p["waiting"];
+    for blocked in list(&waiting["sessions"]) {
+        s.push_str(&format!(
+            "  WAITING  {} {} {}: {}\n",
+            text(blocked, "harness"),
+            short_id(blocked),
+            text(blocked, "name"),
+            blocked["question"].as_str().unwrap_or("needs an answer")
+        ));
+    }
+    let asks = list(&waiting["asks"]);
+    for ask in asks {
+        s.push_str(&format!(
+            "  WAITING  #{} on slate {}: {} ({})\n",
+            u(ask, "seq"),
+            text(ask, "slug"),
+            text(ask, "line"),
+            text(ask, "who")
+        ));
+    }
+    s.push_str(&more_line(u(waiting, "asks_total"), asks.len()).unwrap_or_default());
+
+    for sess in sessions {
+        render_conversation(sess, s);
+    }
+    s.push_str(&more_line(u(p, "sessions_total"), sessions.len()).unwrap_or_default());
+
+    let written = &p["written"];
+    if written.is_object() {
+        s.push_str(&format!(
+            "  written down: {}, {}\n",
+            plural(u(written, "memories"), "memory", "memories"),
+            plural(u(written, "documents"), "document", "documents")
+        ));
+        for item in list(&written["items"]) {
+            s.push_str(&format!(
+                "    {} ({}/{})\n",
+                text(item, "title"),
+                text(item, "kb"),
+                text(item, "source_relative")
+            ));
+        }
+    }
+    let slate = &p["slate"];
+    if slate.is_object() {
+        let n = u(slate, "posts_total") + u(slate, "other_total") + u(slate, "retracted_total");
+        s.push_str(&format!(
+            "  slate {}: {}\n",
+            text(slate, "slug"),
+            plural(n, "post", "posts")
+        ));
+    }
+    s.push('\n');
+}
+
+fn render_conversation(sess: &Value, s: &mut String) {
+    s.push_str(&format!(
+        "  {} {} {}",
+        text(sess, "harness"),
+        short_id(sess),
+        text(sess, "display_name")
+    ));
+    if let Some(c) = sess["closing"].as_str() {
+        s.push_str(&format!(": {c}"));
+    }
+    s.push('\n');
+    let mut facts = Vec::new();
+    facts.extend(at_work(sess));
+    facts.extend(check_words(&sess["checks"]));
+    if flag(sess, "blocked") {
+        facts.push("waits for you".to_string());
+    } else if sess["live"].is_string() {
+        facts.push("still open".to_string());
+    }
+    if flag(sess, "started_before_since") {
+        facts.push("began before this day".to_string());
+    }
+    if flag(sess, "went_on") {
+        facts.push("went on after this day".to_string());
+    }
+    if !facts.is_empty() {
+        s.push_str(&format!("      {}\n", facts.join(" · ")));
+    }
+    let commits = list(&sess["commits"]);
+    for c in commits {
+        s.push_str(&format!(
+            "      commit {} {}\n",
+            c["sha"].as_str().unwrap_or("-"),
+            text(c, "subject")
+        ));
+    }
+    if let Some(m) = more_line(u(sess, "commits_total"), commits.len()) {
+        s.push_str(&format!("    {m}"));
+    }
 }
 
 fn render_project(p: &Value, s: &mut String) {
@@ -382,6 +640,180 @@ mod tests {
         assert!(out.contains("kb daycard --since"), "{out}");
         assert!(!out.contains("degraded"), "{out}");
         assert!(!out.contains("not listed"), "{out}");
+    }
+
+    /// A zone whose offset changes once, at `at`.
+    #[derive(Clone)]
+    struct Shift {
+        at: i64,
+        before: i32,
+        after: i32,
+    }
+
+    fn hours(n: i32) -> chrono::FixedOffset {
+        chrono::FixedOffset::east_opt(n * 3600).unwrap()
+    }
+
+    impl TimeZone for Shift {
+        type Offset = chrono::FixedOffset;
+
+        fn from_offset(_: &Self::Offset) -> Self {
+            unreachable!("no test makes a zone from an offset")
+        }
+
+        fn offset_from_local_date(
+            &self,
+            local: &NaiveDate,
+        ) -> chrono::offset::LocalResult<Self::Offset> {
+            self.offset_from_local_datetime(&local.and_hms_opt(0, 0, 0).unwrap())
+        }
+
+        fn offset_from_local_datetime(
+            &self,
+            local: &chrono::NaiveDateTime,
+        ) -> chrono::offset::LocalResult<Self::Offset> {
+            use chrono::offset::LocalResult;
+            let wall = local.and_utc().timestamp();
+            let old = wall - i64::from(self.before) * 3600 < self.at;
+            let new = wall - i64::from(self.after) * 3600 >= self.at;
+            match (old, new) {
+                (true, true) => LocalResult::Ambiguous(hours(self.before), hours(self.after)),
+                (true, false) => LocalResult::Single(hours(self.before)),
+                (false, true) => LocalResult::Single(hours(self.after)),
+                (false, false) => LocalResult::None,
+            }
+        }
+
+        fn offset_from_utc_date(&self, utc: &NaiveDate) -> Self::Offset {
+            self.offset_from_utc_datetime(&utc.and_hms_opt(0, 0, 0).unwrap())
+        }
+
+        fn offset_from_utc_datetime(&self, utc: &chrono::NaiveDateTime) -> Self::Offset {
+            if utc.and_utc().timestamp() < self.at {
+                hours(self.before)
+            } else {
+                hours(self.after)
+            }
+        }
+    }
+
+    fn utc(s: &str) -> i64 {
+        chrono::DateTime::parse_from_rfc3339(s).unwrap().timestamp()
+    }
+
+    #[test]
+    fn a_day_has_23_24_or_25_hours() {
+        let spring = Shift {
+            at: utc("2026-03-29T01:00:00Z"),
+            before: 1,
+            after: 2,
+        };
+        let now = utc("2026-12-01T12:00:00Z");
+        let long = |zone: &Shift, date: &str| {
+            let day = parse_day(date, zone, now).unwrap();
+            (day.until - day.since) / 3600
+        };
+        assert_eq!(long(&spring, "2026-03-28"), 24);
+        assert_eq!(long(&spring, "2026-03-29"), 23);
+        let day = parse_day("2026-03-29", &spring, now).unwrap();
+        assert_eq!(day.since, utc("2026-03-28T23:00:00Z"));
+        let autumn = Shift {
+            at: utc("2026-10-25T01:00:00Z"),
+            before: 2,
+            after: 1,
+        };
+        assert_eq!(long(&autumn, "2026-10-25"), 25);
+        // Clocks that go forward at midnight: the day starts at 01:00.
+        let midnight = Shift {
+            at: utc("2026-09-06T04:00:00Z"),
+            before: -4,
+            after: -3,
+        };
+        let day = parse_day("2026-09-06", &midnight, now).unwrap();
+        assert_eq!(day.since, utc("2026-09-06T04:00:00Z"));
+        assert_eq!(long(&midnight, "2026-09-06"), 23);
+        assert_eq!(long(&midnight, "2026-09-05"), 24);
+    }
+
+    #[test]
+    fn today_and_yesterday_are_those_of_the_time_zone() {
+        // Half past eleven in the evening in UTC is the next day further east.
+        let now = utc("2026-05-01T23:30:00Z");
+        let date = |word: &str, east: i32| {
+            let day = parse_day(word, &hours(east), now).unwrap();
+            day.date.to_string()
+        };
+        assert_eq!(date("today", 0), "2026-05-01");
+        assert_eq!(date("today", 2), "2026-05-02");
+        assert_eq!(date("yesterday", 2), "2026-05-01");
+        assert!(parse_day("2026-05-02", &hours(0), now).is_err(), "future");
+        assert!(parse_day("friday", &hours(0), now).is_err());
+    }
+
+    #[test]
+    fn a_day_names_what_waits_first_and_everything_that_was_cut() {
+        let resp = json!({
+            "since_unix": NOW, "to_unix": NOW + 86_400, "until_unix": NOW + 86_400,
+            "window_clamped": false,
+            "totals": {
+                "projects": 1, "conversations": 3, "commits": 5,
+                "checks": {"passed": 2, "failed": 1, "unknown": 0},
+                "active_secs": 7_500, "active_is_most": true, "waiting": 2
+            },
+            "projects": [{
+                "project": "kb", "label": "kb", "source": "registry", "latest_unix": NOW,
+                "sessions": [{
+                    "kb": "sessions", "session_id": "0123456789abcdef", "harness": "claude",
+                    "display_name": "wire the route", "started_at": NOW, "ended_at": NOW,
+                    "started_before_since": true, "went_on": true, "closing": "landed",
+                    "commits": [{"kind": "commit", "sha": "abc1234", "subject": "feat: it"}],
+                    "commits_total": 4, "active_secs": 600, "live": "working",
+                    "checks": {"passed": 0, "failed": 1, "unknown": 0}
+                }],
+                "sessions_total": 3, "sessions_truncated": true, "commit_count": 5,
+                "active_secs": 7_500, "active_is_most": true,
+                "written": {"memories": 1, "documents": 0, "items": [{
+                    "kb": "memory", "id": "a", "title": "a fact",
+                    "source_relative": "m/a.html", "memory": true, "at": NOW
+                }]},
+                "waiting": {
+                    "asks": [{"slug": "kb", "seq": 7, "line": "Which?", "who": "omp/ab12", "at": NOW}],
+                    "asks_total": 1,
+                    "sessions": [{"session_id": "ffff0000aaaa", "name": "ask me", "harness": "omp"}]
+                }
+            }],
+            "projects_total": 1, "projects_truncated": false,
+            "sessions_scan_capped": false, "trivial_sessions_hidden": 2,
+            "degraded": [{"kb": "notes", "lane": "written", "error_class": "storage"}]
+        });
+        let out = render_day(&resp, NaiveDate::from_ymd_opt(2026, 5, 1).unwrap());
+        assert!(out.starts_with("Friday 2026-05-01\n"), "{out}");
+        for needle in [
+            "1 project · 3 conversations · 5 commits · checks: 2 passed, 1 failed",
+            "at most 2h 5m at work · 2 waiting for you",
+            "WAITING  omp ffff0000 ask me: needs an answer",
+            "WAITING  #7 on slate kb: Which? (omp/ab12)",
+            "claude 01234567 wire the route: landed",
+            "10m at work · checks: 1 failed · still open · began before this day · went on after",
+            "commit abc1234 feat: it",
+            "…3 more, not shown",
+            "…2 more, not shown",
+            "written down: 1 memory, 0 documents",
+            "a fact (memory/m/a.html)",
+            "2 trivial sessions not listed",
+            "degraded: notes written (storage)",
+        ] {
+            assert!(out.contains(needle), "missing {needle:?} in:\n{out}");
+        }
+        let at = |needle: &str| out.find(needle).unwrap();
+        assert!(at("WAITING") < at("wire the route"), "{out}");
+    }
+
+    #[test]
+    fn a_day_without_anything_says_so() {
+        let resp = json!({"projects": [], "totals": {}, "trivial_sessions_hidden": 0});
+        let out = render_day(&resp, NaiveDate::from_ymd_opt(2026, 5, 1).unwrap());
+        assert_eq!(out, "Friday 2026-05-01\nnothing recorded on this day\n\n");
     }
 
     #[test]

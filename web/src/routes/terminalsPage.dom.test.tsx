@@ -1845,3 +1845,12 @@ describe("HUBEND: End all live follows the filter", () => {
     expect(posts().map((c) => c.url).sort()).toEqual(["/api/terms/o1/kill", "/api/terms/o2/kill"]);
   });
 });
+
+describe("the door to the Day page", () => {
+  it("is in the header, with no terminal at all too", () => {
+    mount();
+    const door = screen.getByRole("link", { name: "Day" });
+    expect(door.closest(".kb-hub__head")).not.toBeNull();
+    expect(door.getAttribute("href")).toBe("/day");
+  });
+});

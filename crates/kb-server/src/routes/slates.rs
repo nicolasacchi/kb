@@ -677,12 +677,16 @@ pub async fn list(
     no_store_json(StatusCode::OK, rows)
 }
 
-/// The operator's unanswered addressed asks, counted per LOGICAL ask: a
-/// branched edit (two live edits of one root) shows two board rows but is
-/// one question. `answers`/`done` are already chain-wide and a `done` on any
-/// version hides every version (kb_core's `ask_done_by_root`), so this is the
-/// same definition the board and `ask_state` use.
-fn ask_for_you_count(d: &slate::SlateDigest, posts: &[Post]) -> usize {
+/// The operator's unanswered addressed asks, one row per LOGICAL ask, oldest
+/// question first: a branched edit (two live edits of one root) shows two
+/// board rows but is one question, given here by its newest version.
+/// `answers`/`done` are already chain-wide and a `done` on any version hides
+/// every version (kb_core's `ask_done_by_root`), so this is the same
+/// definition the board and `ask_state` use.
+pub(crate) fn asks_for_you<'d>(
+    d: &'d slate::SlateDigest,
+    posts: &[Post],
+) -> Vec<&'d slate::Projected> {
     let supersedes: std::collections::HashMap<u64, u64> = posts
         .iter()
         .filter_map(|p| p.supersedes.map(|t| (p.seq, t)))
@@ -696,13 +700,17 @@ fn ask_for_you_count(d: &slate::SlateDigest, posts: &[Post]) -> usize {
         }
         seq
     };
-    d.sections
-        .ask
-        .iter()
-        .filter(|p| p.to.as_deref() == Some("you") && p.answers.unwrap_or(0) == 0)
-        .map(|p| root(p.seq))
-        .collect::<std::collections::HashSet<u64>>()
-        .len()
+    let mut by_root: BTreeMap<u64, &'d slate::Projected> = BTreeMap::new();
+    for p in &d.sections.ask {
+        if p.to.as_deref() != Some("you") || p.answers.unwrap_or(0) > 0 {
+            continue;
+        }
+        let newest = by_root.entry(root(p.seq)).or_insert(p);
+        if p.seq > newest.seq {
+            *newest = p;
+        }
+    }
+    by_root.into_values().collect()
 }
 
 fn summarize(
@@ -744,7 +752,7 @@ fn summarize(
         // keeps counting what the board shows.
         0
     } else {
-        ask_for_you_count(&d, &loaded.posts)
+        asks_for_you(&d, &loaded.posts).len()
     };
     SlateSummary {
         slug: slug.to_string(),

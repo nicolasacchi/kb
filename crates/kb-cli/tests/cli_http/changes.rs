@@ -79,4 +79,22 @@ async fn kb_changes_json_lists_a_fresh_slate_post() {
     let text = String::from_utf8(out).unwrap();
     assert!(text.contains("the pump is flaky"), "{text}");
     assert!(text.contains("kb daycard --since"), "{text}");
+
+    // The post is of today. One day is asked for by its two ends, and has the
+    // totals that `--since` does not.
+    let out = kb(&tmp, &url, &["changes", "--day", "today", "--json"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let v: Value = serde_json::from_slice(&out).expect("json stdout");
+    let secs = v["until_unix"].as_i64().unwrap() - v["since_unix"].as_i64().unwrap();
+    assert!((23 * 3600..=25 * 3600).contains(&secs), "{v}");
+    assert!(v["totals"].is_object(), "{v}");
+    assert!(v["day"].is_string(), "{v}");
+    // The two kinds of window exclude each other.
+    kb(&tmp, &url, &["changes", "--day", "today", "--since", "1h"])
+        .assert()
+        .failure();
 }

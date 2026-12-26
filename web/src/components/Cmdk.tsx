@@ -246,6 +246,16 @@ const COMMANDS: Command[] = [
     },
   },
   {
+    id: "go-day",
+    label: "Day: what happened today, project by project",
+    hint: "/day",
+    glyph: Icon.Clock,
+    run: ({ navigate, onClose }) => {
+      navigate("/day");
+      onClose();
+    },
+  },
+  {
     id: "go-settings",
     label: "Settings — operator dashboard",
     hint: "/settings",

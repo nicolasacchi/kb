@@ -272,6 +272,9 @@ export const queryClient = new QueryClient({
 //                                   `terminal/limits/useUsageBySession.ts`). Read
 //                                   only while "Who used it" is open: finite
 //                                   staleTime (1 min), no poll, a Refresh button.
+//                                   `["term","who-used","day",since,until]` is
+//                                   the same of one day, for the Day page
+//                                   (`hooks/useDay.ts`), read with it.
 //   ["sessions", "card", sid]      A4 — one session's `kb-session-card/1`
 //                                   (`GET /api/sessions/{sid}/card`,
 //                                   `hooks/useSessionCard.ts`). Finite
@@ -492,6 +495,12 @@ export const queryClient = new QueryClient({
 //                                  slate.updated and slate.deleted below. No
 //                                  new SSE kind: a capture or a slate append
 //                                  is the only thing that can change it.
+//   ["changes", "day", since, until]  the Day page (`hooks/useDay.ts`), one
+//                                  day of the same route. The gate above
+//                                  reaches it by prefix. What is open or waits
+//                                  now has no event there, so it is also
+//                                  finite-stale (1 min) and, on a day that is
+//                                  not over, read again on window focus.
 //   ["slates"]                     SL4 — GET /api/slates: every slate's slug,
 //                                  head seq, topics and per-section counts.
 //                                  ONE entry shared by the /slates list and

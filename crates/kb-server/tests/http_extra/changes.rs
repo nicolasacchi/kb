@@ -6,6 +6,9 @@
 //! scrub floor on the wire.
 use crate::slates::{body, boot, post, url, FIXTURE_TOKEN};
 
+use kb_core::paths::KbPaths;
+use kb_core::storage::sqlite::{Db, SessionRow};
+use kb_core::types::KbName;
 use serde_json::{json, Value};
 
 fn now() -> i64 {
@@ -288,4 +291,95 @@ async fn changes_window_older_than_31_days_is_clamped() {
     assert_eq!(v["window_clamped"], true);
     let span = v["to_unix"].as_i64().unwrap() - v["since_unix"].as_i64().unwrap();
     assert_eq!(span, 31 * 86_400);
+}
+
+/// A session of the `smoke` corpus that ran from `started` to `ended`, and a
+/// private note on a document it edited.
+fn seed_day(paths: &KbPaths, started: i64, ended: i64) {
+    let kb = KbName::new("smoke").unwrap();
+    let mut db = Db::open(&paths.kb_sqlite(&kb)).unwrap();
+    db.sessions_upsert(&SessionRow {
+        artifact_id: "art-day".into(),
+        session_id: "sess-day".into(),
+        title: Some("prune the orchard".into()),
+        started_at: started,
+        ended_at: ended,
+        active_secs: 60,
+        harness: "claude".into(),
+        project_key: Some("orchard".into()),
+        ..Default::default()
+    })
+    .unwrap();
+    let mut review = kb_core::review::ReviewFile::empty_skeleton(&kb, "doc-day", "Synthetic");
+    review.add_comment(kb_core::review::NewComment {
+        file: "a.html".into(),
+        file_label: "a".into(),
+        anchor: kb_core::review::Anchor::File,
+        author: kb_core::review::Author::You,
+        body: "PRIVATE-MARKER".into(),
+        choices: Vec::new(),
+        attachments: Vec::new(),
+        user: None,
+        tags: Vec::new(),
+        private: true,
+    });
+    let path = paths.kb_review_dir(&kb).join("doc-day.json");
+    kb_core::review::save_atomic(&path, &review, None).expect("save review file");
+}
+
+#[tokio::test]
+async fn a_day_has_its_lanes_and_only_an_open_one_says_what_waits() {
+    let (_tmp, addr, paths) = boot().await;
+    let client = reqwest::Client::new();
+    let now = now();
+    seed_day(&paths, now - 3_000, now - 2_000);
+    let mut ask = body("ask", "Which tree first?", Some("sess-a"));
+    ask["to"] = json!("you");
+    let (status, v) = post(&client, addr, "orchard", ask).await;
+    assert_eq!(status, 201, "{v}");
+
+    // The day is not over: the question waits.
+    let open = format!("?since={}&until={}&detail=day", now - 3_000, now + 3_600);
+    let (status, v) = changes(&client, addr, &open).await;
+    assert_eq!(status, 200, "{v}");
+    let p = &v["projects"][0];
+    assert_eq!(p["project"], "orchard", "{v}");
+    assert_eq!(p["sessions"][0]["display_name"], "prune the orchard");
+    assert_eq!(p["sessions"][0]["active_secs"], 60);
+    assert_eq!(p["waiting"]["asks"][0]["line"], "Which tree first?");
+    assert_eq!(p["waiting"]["asks_total"], 1);
+    assert_eq!(v["totals"]["conversations"], 1);
+    assert_eq!(v["totals"]["waiting"], 1, "a private note is not counted");
+    assert!(p.get("written").is_none(), "nor is it a document: {v}");
+    assert!(!v.to_string().contains("PRIVATE-MARKER"), "{v}");
+
+    // Over: the same session, and nothing that is a fact of now.
+    let over = format!("?since={}&until={}&detail=day", now - 3_000, now - 1_000);
+    let (_, v) = changes(&client, addr, &over).await;
+    assert_eq!(v["totals"]["conversations"], 1, "{v}");
+    assert_eq!(v["totals"]["waiting"], 0);
+    assert_eq!(v["to_unix"], now - 1_000);
+    assert!(v["projects"][0].get("slate").is_none(), "{v}");
+
+    // A day that ends when the session starts does not have it.
+    let before = format!("?since={}&until={}&detail=day", now - 9_000, now - 3_000);
+    let (_, v) = changes(&client, addr, &before).await;
+    assert_eq!(v["projects"], json!([]));
+    assert_eq!(v["totals"]["projects"], 0);
+}
+
+#[tokio::test]
+async fn changes_refuses_an_unknown_detail_and_an_end_before_the_start() {
+    let (_tmp, addr, _paths) = boot().await;
+    let client = reqwest::Client::new();
+    let since = now() - 3_600;
+    for (query, word) in [
+        (format!("?since={since}&detail=week"), "detail"),
+        (format!("?since={since}&until={since}"), "until"),
+        (format!("?since={since}&until=tonight"), "until"),
+    ] {
+        let (status, v) = changes(&client, addr, &query).await;
+        assert_eq!(status, 400, "{query}: {v}");
+        assert!(v["detail"].as_str().unwrap().contains(word), "{v}");
+    }
 }
