@@ -23,7 +23,7 @@ use std::ops::Range;
 /// HTML-attribute escape, identical to `memory::render_artifact`'s private
 /// `escape_attr`, so an edited meta line is byte-identical to a freshly
 /// rendered one (clean round-trips).
-fn escape_attr(s: &str) -> String {
+pub(crate) fn escape_attr(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
@@ -60,6 +60,54 @@ pub fn set_meta_content(html: &str, name: &str, content: Option<&str>) -> String
     }
 }
 
+/// What [`edit_metas`] does with one matched tag.
+pub enum MetaEdit {
+    Keep,
+    /// Replace the text of `content` as it is: the caller took it from the
+    /// document, so it is already escaped.
+    SetRaw(String),
+    Remove,
+}
+
+/// Visit EVERY `<meta name="…">` matching `name`, not only the first one, with
+/// the raw (still escaped) text of its `content`. A tag without `content` is
+/// left alone. The rest of the document stays byte for byte.
+pub fn edit_metas(html: &str, name: &str, mut edit: impl FnMut(&str) -> MetaEdit) -> String {
+    let mut found = Vec::new();
+    let mut from = 0;
+    while let Some(m) = find_meta_from(html, name, from) {
+        from = m.tag_end;
+        found.push(m);
+    }
+    let edits: Vec<_> = found
+        .into_iter()
+        .filter_map(|m| {
+            let inner = m.content_inner.clone()?;
+            Some((edit(&html[inner.clone()]), m, inner))
+        })
+        .collect();
+    let mut out = html.to_string();
+    // Last tag first, so that the ranges of the others stay valid.
+    for (edit, m, inner) in edits.into_iter().rev() {
+        match edit {
+            MetaEdit::Keep => {}
+            MetaEdit::SetRaw(raw) => out = splice(&out, inner, &raw),
+            MetaEdit::Remove => out = remove_tag_line(&out, m.tag_start, m.tag_end),
+        }
+    }
+    out
+}
+
+/// The raw `content` of every `<meta name="…">` matching `name`, in order.
+pub fn meta_contents(html: &str, name: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    edit_metas(html, name, |raw| {
+        out.push(raw.to_string());
+        MetaEdit::Keep
+    });
+    out
+}
+
 // --- internals ---------------------------------------------------------------
 
 /// A matched head `<meta>` tag and the spans needed to edit its content.
@@ -91,8 +139,13 @@ struct Attr {
 }
 
 fn find_meta(html: &str, name: &str) -> Option<MetaTag> {
+    find_meta_from(html, name, 0)
+}
+
+/// `from` must be 0 or just past a tag.
+fn find_meta_from(html: &str, name: &str, from: usize) -> Option<MetaTag> {
     let b = html.as_bytes();
-    let mut i = 0;
+    let mut i = from;
     while i < b.len() {
         if b[i] == b'<' {
             if let Some(end) = skip_region_end(b, i) {
@@ -696,5 +749,26 @@ mod tests {
     fn no_op_remove_when_absent() {
         let html = "<head><title>t</title></head>";
         assert_eq!(set_tags(html, &[]), html);
+    }
+
+    #[test]
+    fn edit_metas_reaches_every_tag_and_only_the_real_ones() {
+        let html = "<head>\n  <meta name=\"kb-tags\" content=\"a &amp; b, draft\">\n\
+                    <template><meta name=\"kb-tags\" content=\"draft\"></template>\n\
+                    <meta name='kb-tags' content='draft'>\n<meta name=\"kb-tags\">\n</head>";
+        assert_eq!(
+            meta_contents(html, "kb-tags"),
+            ["a &amp; b, draft", "draft"]
+        );
+        let out = edit_metas(html, "kb-tags", |raw| match raw {
+            "draft" => MetaEdit::Remove,
+            _ => MetaEdit::SetRaw("a &amp; b".into()),
+        });
+        assert_eq!(
+            out,
+            "<head>\n  <meta name=\"kb-tags\" content=\"a &amp; b\">\n\
+             <template><meta name=\"kb-tags\" content=\"draft\"></template>\n\
+             <meta name=\"kb-tags\">\n</head>"
+        );
     }
 }

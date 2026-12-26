@@ -319,6 +319,20 @@ fn split_list(val: &str) -> Vec<String> {
         .collect()
 }
 
+/// The text of a flat-frontmatter `key` as written (trimmed, quotes and
+/// brackets kept). The last line wins, as in [`parse_frontmatter`].
+pub fn frontmatter_field<'a>(src: &'a str, key: &str) -> Option<&'a str> {
+    let (_, body) = parse_frontmatter(src);
+    let head = &src[..src.len() - body.len()];
+    head.lines()
+        .map(str::trim)
+        .filter(|l| !l.starts_with('#'))
+        .filter_map(|l| l.split_once(':'))
+        .filter(|(k, v)| k.trim() == key && !v.trim().is_empty())
+        .map(|(_, v)| v.trim())
+        .next_back()
+}
+
 /// Set / insert / remove a flat-frontmatter `key` in a Markdown source,
 /// preserving the body and every other frontmatter line byte-for-byte —
 /// the write-side inverse of [`parse_frontmatter`]. Backs the
@@ -559,6 +573,14 @@ mod tests {
         let (fm, body) = parse_frontmatter(src);
         assert_eq!(fm, FrontMatter::default());
         assert_eq!(body, src);
+    }
+
+    #[test]
+    fn frontmatter_field_reads_the_raw_text_of_the_last_line() {
+        let src = "\u{feff}---\n#kb-tags: no\nkb-tags: a\n kb-tags : [\"b\", c]\n---\nkb-x: body\n";
+        assert_eq!(frontmatter_field(src, "kb-tags"), Some("[\"b\", c]"));
+        assert_eq!(frontmatter_field(src, "kb-x"), None);
+        assert_eq!(frontmatter_field("kb-tags: a\n", "kb-tags"), None);
     }
 
     #[test]

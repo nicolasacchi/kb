@@ -194,6 +194,12 @@ fn parse_ttl_secs(raw: &str) -> Result<u64, Response<Body>> {
     Ok(n)
 }
 
+/// `ttl_secs` as an absolute `kb-expires-at`.
+#[allow(clippy::result_large_err)]
+pub(crate) fn expiry_from_ttl(raw: &str) -> Result<u64, Response<Body>> {
+    Ok(now_unix().saturating_add(parse_ttl_secs(raw)?))
+}
+
 fn now_unix() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -290,21 +296,18 @@ async fn finish_desk(
     fname: Option<String>,
     bytes: Vec<u8>,
 ) -> Response<Body> {
-    let ttl = match form.ttl_secs.as_deref() {
-        Some(raw) => match parse_ttl_secs(raw) {
-            Ok(n) => Some(n),
-            Err(resp) => return resp,
-        },
+    let expires_at = match form.ttl_secs.as_deref().map(expiry_from_ttl) {
+        Some(Ok(at)) => Some(at),
+        Some(Err(resp)) => return resp,
         None => None,
     };
-    let expires_at = ttl.map(|secs| now_unix().saturating_add(secs));
 
     if !form
         .tags
         .iter()
         .any(|t| kb_core::parser::slugify_tag(t) == "draft")
     {
-        form.tags.push("draft".to_string());
+        form.tags.push(kb_core::desk::DRAFT_TAG.to_string());
     }
 
     let from = from_default(headers);
@@ -324,7 +327,7 @@ async fn finish_desk(
         stable_name: Some(&name),
         session_id: form.session.as_deref(),
         expires_at,
-        category: Some("handoff"),
+        category: Some(kb_core::desk::CATEGORY),
     });
     let out = match out {
         Ok(o) => o,

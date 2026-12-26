@@ -2616,7 +2616,8 @@ path for free. Two load-bearing constraints: (a) the HTML rewriter **skips
 another tag's attribute values — a naive "first `<meta name=kb-tags>`" match
 would corrupt `<template id="kb-prompt">` (#5); dedicated
 `kb_prompt_template_untouched` test; (b) **strictly scoped to `kb-tags` +
-`kb-category`** — never the memory metas
+`kb-category`**, plus the removal of `kb-expires-at` when a draft leaves the desk
+(`kb_core::desk`) — never the memory metas
 (`kb-salience`/`kb-decay`/`kb-global`/`kb-linked-kbs`; #10). Clearing all tags
 reverts to path-derived; the response echoes the effective set.
 
