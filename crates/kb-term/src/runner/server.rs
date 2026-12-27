@@ -149,9 +149,10 @@ pub async fn serve<S: Supervisor + 'static>(
     }
 }
 
-/// Close the hidden clients that nobody has typed through for a while, once
-/// per [`IDLE_CHECK_EVERY`](crate::viewer::IDLE_CHECK_EVERY). Holds the runner
-/// only during a pass, so a dropped runner ends the task.
+/// Close the hidden clients that nobody has typed through for a while and finish
+/// the pauses whose stop gave no answer, once per
+/// [`IDLE_CHECK_EVERY`](crate::viewer::IDLE_CHECK_EVERY). Holds the runner only
+/// during a pass, so a dropped runner ends the task.
 async fn close_idle_viewers_forever<S: Supervisor + 'static>(runner: std::sync::Weak<Runner<S>>) {
     loop {
         tokio::time::sleep(crate::viewer::IDLE_CHECK_EVERY).await;
@@ -159,6 +160,7 @@ async fn close_idle_viewers_forever<S: Supervisor + 'static>(runner: std::sync::
             return;
         };
         runner.close_idle_viewers().await;
+        crate::runner::pause::finish_lost(&runner).await;
     }
 }
 

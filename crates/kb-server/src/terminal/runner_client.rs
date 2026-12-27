@@ -92,20 +92,21 @@ pub(crate) struct UnixRunner {
 ///
 /// Runner durations from the merged `kb-term` code: `enter` waits up
 /// to `enter_max_wait_ms` (5 s) + quiet, `kill` polls the exit-keys
-/// grace (5 s default) plus two 2 s supervisory sleeps and a possible
-/// 10 s systemctl stop, `launch` stacks the holder poll, anchor polls
+/// grace (5 s default) plus two 2 s supervisory sleeps and a systemctl
+/// stop, which has up to 40 s and is followed by a look of 15 s when it gives
+/// no answer (`pause` waits for its guards before all that), `launch` stacks the holder poll, anchor polls
 /// and up to the 10 s tap wait, and `list` starts one tmux process per
 /// session. A flat 5 s base would race successful ops and then
 /// report 503 while the runner kept mutating. Input ops (paste,
 /// keys) and the other single-step ops use the base; `list` gets 30 s
 /// (a large session count is the slow case); `launch`/`kill`/
-/// `read`/`history` get 60 s. `exec` is the one op whose floor depends
+/// `read`/`history` get 60 s, twice that where a holder is stopped. `exec` is the one op whose floor depends
 /// on the request: the command's own limit (as the runner applies it)
 /// plus [`EXEC_REPLY_SLACK`].
 fn op_budget(req: &RunnerRequest, base: Duration) -> Duration {
     let floor = match req {
+        RunnerRequest::Kill { .. } | RunnerRequest::Pause { .. } => Duration::from_secs(120),
         RunnerRequest::Launch { .. }
-        | RunnerRequest::Kill { .. }
         | RunnerRequest::Reap { .. }
         | RunnerRequest::Read { .. }
         | RunnerRequest::History { .. } => Duration::from_secs(60),
@@ -136,8 +137,6 @@ fn op_budget(req: &RunnerRequest, base: Duration) -> Duration {
         RunnerRequest::UsageLimits {} => Duration::from_secs(30),
         RunnerRequest::List {} => Duration::from_secs(30),
         RunnerRequest::Memory { .. } | RunnerRequest::Ended {} => Duration::from_secs(30),
-        // stop grace plus the runner's own polls
-        RunnerRequest::Pause { .. } => Duration::from_secs(60),
         // EXEC — the runner answers only when the command ends or its
         // limit passes, so the relay must outlast that limit.
         RunnerRequest::Exec { timeout_secs, .. } => {
@@ -1108,7 +1107,8 @@ mod tests {
                     grace_secs: None
                 },
                 base
-            ) >= Duration::from_secs(60)
+            ) >= Duration::from_secs(120),
+            "the runner waits 40 s for systemd and looks for 15 s more"
         );
         assert!(
             op_budget(

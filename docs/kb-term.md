@@ -4490,7 +4490,11 @@ record (no socket) is listed as a stale row that carries its `ended` block.
   finalises the record. It keeps the terminal's directory (the record is the
   durable half) and removes only the socket. A runner restart during a pause
   is adopted: a holder that still answers has its stop resumed, one that is
-  gone has its record finalised, a silent one is left alone.
+  gone has its record finalised, a silent one is left alone. On a busy disk
+  systemd can need longer than the runner waits for it (40 s). When its answer
+  is lost, the runner looks whether the holder is gone and then counts the pause
+  as done (`forced`); what is still open after that is put right by a look once a
+  minute.
 
 #### Who loads the machine
 

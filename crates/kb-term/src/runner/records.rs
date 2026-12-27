@@ -23,6 +23,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::runner::ids::valid_id;
 use crate::wire::{EndReason, EndedBy, EndedInfo, ExitState};
 
 /// File name of the launch record.
@@ -143,6 +144,24 @@ pub fn remove_own_pausing(dir: &Path) {
             let _ = std::fs::remove_file(dir.join(EXIT_FILE));
         }
     }
+}
+
+/// What a pause that is not finished wrote; `None` for any other record.
+pub fn read_pausing(dir: &Path) -> Option<EndedInfo> {
+    let info = read_exit(dir)?.info;
+    (info.state == ExitState::Pausing && info.reason.is_pause()).then_some(info)
+}
+
+/// The terminals with a [`read_pausing`] record.
+pub fn pausing_ids(sessions_dir: &Path) -> Vec<String> {
+    let dirs = std::fs::read_dir(sessions_dir)
+        .into_iter()
+        .flatten()
+        .flatten();
+    dirs.filter(|d| read_pausing(&d.path()).is_some())
+        .filter_map(|d| d.file_name().into_string().ok())
+        .filter(|id| valid_id(id))
+        .collect()
 }
 
 fn unique_suffix() -> String {

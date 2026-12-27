@@ -27,7 +27,8 @@
 //!    `dirty_cwd`).
 //!
 //! A runner that restarts mid-pause finishes it ([`adopt_pausing`]): the
-//! `pausing` record is durable, and the stop is idempotent.
+//! `pausing` record is durable, and the stop is idempotent. So does a runner
+//! that got no answer to its stop, once the holder is gone ([`finish_lost`]).
 
 use std::time::{Duration, Instant};
 
@@ -360,7 +361,8 @@ pub async fn pause_session<S: Supervisor>(
         Ok(o) => o,
         Err(e) => {
             // The holder did not stop. If it still answers it is a live
-            // terminal again: take the record back so no row says "paused".
+            // terminal again: take the record back so no row says "paused". If
+            // it does not answer, the record waits for `finish_lost`.
             let alive = discovery::describe_session(runner, id)
                 .await
                 .is_some_and(|d| !d.entry.stale);
@@ -439,38 +441,69 @@ pub async fn adopt_pausing<S: Supervisor>(
     }
     let lock = runner.id_lock(&entry.id).await;
     let _held = lock.lock().await;
-    let mut done = rec.info.clone();
-    done.state = ExitState::Done;
-    if !entry.stale {
-        let Some(_mark) = runner.begin_pausing(&entry.id) else {
+    if entry.stale {
+        finalise_gone(runner, &entry.id, rec.info).await;
+        return true;
+    }
+    let Some(_mark) = runner.begin_pausing(&entry.id) else {
+        return true;
+    };
+    let grace = clamp_grace(None, runner.cfg.kill_grace_secs);
+    let stopped = match kill::stop_holder(runner, &entry.id, grace, false).await {
+        Ok(o) => o,
+        Err(e) => {
+            tracing::warn!(id = %entry.id, error = %e, "could not resume the stop of a pausing terminal");
             return true;
+        }
+    };
+    let mut done = rec.info;
+    done.exit_status = stopped.exit_code;
+    done.forced = Some(stopped.forced);
+    finalise_gone(runner, &entry.id, done).await;
+    true
+}
+
+/// Finalise the `pausing` record `info` of a terminal whose holder is gone. The
+/// caller holds the per-id lock.
+async fn finalise_gone<S: Supervisor>(runner: &Runner<S>, id: &str, mut info: EndedInfo) {
+    // The socket may still be there as a leftover.
+    let _ = tokio::fs::remove_file(runner.holder_socket(id)).await;
+    runner.supervisor.forget(id).await;
+    info.state = ExitState::Done;
+    let dir = records::session_dir(&runner.sessions_dir(), id);
+    if let Err(e) = records::finalise_pause(&dir, &ExitRecord::new(info)) {
+        tracing::warn!(id, error = %e, "could not finalise the exit record");
+    }
+}
+
+/// Finish the pauses whose stop gave no answer: the holder went away later than
+/// the runner waited for it, and without this the terminal would be listed as
+/// stale until the next start of the runner, neither running nor paused. One
+/// whose holder answers after all is a live terminal again.
+pub async fn finish_lost<S: Supervisor>(runner: &Runner<S>) {
+    let sessions = runner.sessions_dir();
+    for id in records::pausing_ids(&sessions) {
+        // Taken: the pause is still at it.
+        let lock = runner.id_lock(&id).await;
+        let Some(_held) = lock.try_lock() else {
+            continue;
         };
-        match kill::stop_holder(
-            runner,
-            &entry.id,
-            clamp_grace(None, runner.cfg.kill_grace_secs),
-            false,
-        )
-        .await
-        {
-            Ok(o) => {
-                done.exit_status = o.exit_code;
-                done.forced = Some(o.forced);
+        // It may have ended, and the terminal started again, before the lock.
+        let dir = records::session_dir(&sessions, &id);
+        let Some(info) = records::read_pausing(&dir) else {
+            continue;
+        };
+        match discovery::describe_session(runner, &id).await {
+            Some(d) if d.entry.unresponsive => {}
+            Some(d) if !d.entry.stale => {
+                records::remove_own_pausing(&dir);
             }
-            Err(e) => {
-                tracing::warn!(id = %entry.id, error = %e, "could not resume the stop of a pausing terminal");
-                return true;
+            _ => {
+                tracing::info!(%id, "a pause whose stop gave no answer is finished");
+                finalise_gone(runner, &id, info).await;
             }
         }
-    } else {
-        // The holder is gone: its socket may still be there as a leftover.
-        let _ = tokio::fs::remove_file(runner.holder_socket(&entry.id)).await;
     }
-    runner.supervisor.forget(&entry.id).await;
-    if let Err(e) = records::finalise_pause(&dir, &ExitRecord::new(done)) {
-        tracing::warn!(id = %entry.id, error = %e, "could not finalise the exit record");
-    }
-    true
 }
 
 #[cfg(test)]
@@ -676,6 +709,9 @@ mod tests {
 
     const SCRIPT: &str = r##"#!/bin/sh
 printf '%s\n' "$*" >> '__DIR__/calls.log'
+if [ -e '__DIR__/goes-away' ] && [ -e '__DIR__/keys-sent' ]; then
+  echo 'no server running on /x' >&2; exit 1
+fi
 case "$*" in
   *send-keys*) : > '__DIR__/keys-sent'; exit 0 ;;
   *'#{pane_dead} #{pane_dead_status}'*)
@@ -746,6 +782,22 @@ exit 0
         fn keys_were_sent(&self) -> bool {
             self.dir.path().join("keys-sent").exists()
         }
+
+        /// The stop gives no answer; `gone`: the holder is not there after its
+        /// exit keys all the same.
+        fn loses_the_stop(&self, gone: bool) {
+            let why = "systemctl timed out".to_string();
+            *self.runner.supervisor.stop_fails.lock().unwrap() = Some(why);
+            if gone {
+                std::fs::write(self.dir.path().join("goes-away"), b"").unwrap();
+            }
+        }
+
+        /// A pause that stopped nobody knows where.
+        fn left_pausing(&self) {
+            let info = EndedInfo::new(ExitState::Pausing, EndReason::PausedMemory, EndedBy::Policy);
+            records::create_exit_exclusive(&self.id_dir(), &ExitRecord::new(info)).unwrap();
+        }
     }
 
     fn quiet_facts() -> String {
@@ -807,6 +859,56 @@ exit 0
         assert_eq!(kinds, vec!["stop", "forget"], "{calls:?}");
         // The pausing mark is released.
         assert!(!host.runner.is_pausing("abcd1234"));
+    }
+
+    /// systemd was slower than the answer: the terminal is gone, so it is paused.
+    #[tokio::test]
+    async fn a_stop_without_an_answer_is_a_pause_when_the_holder_is_gone() {
+        let host = Host::new(&quiet_facts());
+        host.loses_the_stop(true);
+        let out = pause_session(&host.runner, "abcd1234", args(guards()))
+            .await
+            .expect("the holder is gone");
+        assert!(out.forced, "nobody can say how it ended");
+        let rec = records::read_exit(&host.id_dir()).unwrap();
+        assert_eq!(rec.info.state, ExitState::Done);
+        assert!(!host.runner.holder_socket("abcd1234").exists());
+    }
+
+    #[tokio::test]
+    async fn a_failed_stop_of_a_holder_that_answers_takes_the_record_back() {
+        let host = Host::new(&quiet_facts());
+        host.loses_the_stop(false);
+        let err = pause_session(&host.runner, "abcd1234", args(guards()))
+            .await
+            .expect_err("it still runs");
+        assert_eq!(err.code(), "tmux-failed");
+        assert_eq!(records::read_exit(&host.id_dir()), None);
+        assert!(host.runner.holder_socket("abcd1234").exists());
+    }
+
+    /// What no answer left behind is put right without a restart.
+    #[tokio::test]
+    async fn a_lost_pause_is_finished_when_its_holder_is_gone() {
+        let host = Host::new(&quiet_facts());
+        host.loses_the_stop(true);
+        std::fs::write(host.dir.path().join("keys-sent"), b"").unwrap();
+        host.left_pausing();
+        let lock = host.runner.id_lock("abcd1234").await;
+        let held = lock.lock().await;
+        finish_lost(&host.runner).await;
+        let state = || records::read_exit(&host.id_dir()).unwrap().info.state;
+        assert_eq!(state(), ExitState::Pausing, "a pause is still at it");
+        drop(held);
+        finish_lost(&host.runner).await;
+        assert_eq!(state(), ExitState::Done);
+        assert!(!host.runner.holder_socket("abcd1234").exists());
+
+        let alive = Host::new(&quiet_facts());
+        alive.left_pausing();
+        finish_lost(&alive.runner).await;
+        assert_eq!(records::read_exit(&alive.id_dir()), None, "it runs again");
+        assert!(!alive.keys_were_sent());
     }
 
     /// The record precedes every key: the tmux log shows the option write

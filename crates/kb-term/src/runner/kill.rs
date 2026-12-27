@@ -239,16 +239,20 @@ pub(crate) async fn stop_holder<S: Supervisor>(
     runner.take_anchor(id).await;
     // Hidden viewers go with the session.
     runner.close_viewers_for(id).await;
-    let sigkill_ran = runner
-        .supervisor
-        .stop(
-            id,
-            StopCtx {
-                pane_pid,
-                server_pid,
-            },
-        )
-        .await?;
+    let ctx = StopCtx {
+        pane_pid,
+        server_pid,
+    };
+    let sigkill_ran = match runner.supervisor.stop(id, ctx).await {
+        Ok(ran) => ran,
+        // The answer was lost, the stop maybe not: a holder that is gone was
+        // stopped, and nobody can say how.
+        Err(e) if is_gone_soon(runner, id).await => {
+            tracing::warn!(id, error = %e, "the stop gave no answer, but the holder is gone");
+            true
+        }
+        Err(e) => return Err(e),
+    };
     if remove_files {
         crate::runner::launch::remove_session_files(runner, id).await;
     } else {
@@ -259,6 +263,25 @@ pub(crate) async fn stop_holder<S: Supervisor>(
         forced: forced_kill(pane_died, sigkill_ran),
         stale_removed: false,
     })
+}
+
+/// How long a holder whose stop failed is looked at: systemd may still be at it.
+const LOST_STOP_WAIT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 15 });
+
+/// Whether no holder of `id` is left, now or in a moment. One that does not
+/// answer in time proves nothing.
+async fn is_gone_soon<S: Supervisor>(runner: &Runner<S>, id: &str) -> bool {
+    let deadline = tokio::time::Instant::now() + LOST_STOP_WAIT;
+    loop {
+        let left = discovery::describe_session(runner, id).await;
+        if left.is_none_or(|d| d.entry.stale && !d.entry.unresponsive) {
+            return true;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
 }
 
 /// Whether a failed `tmux list-sessions` says "there is no server here":

@@ -58,12 +58,12 @@ impl Supervisor for SystemdSupervisor {
     }
 
     async fn stop(&self, id: &str, _ctx: StopCtx) -> Result<bool, RunnerError> {
-        systemctl(&[
+        let units = [
             "stop",
             &format!("kb-tap@{id}.service"),
             &format!("kb-term@{id}.service"),
-        ])
-        .await?;
+        ];
+        systemctl_within(STOP_WAIT, &units).await?;
         // systemd reaps the cgroup itself (`KillMode=control-group` +
         // `SendSIGKILL=yes`); there is no runner-side SIGKILL path to
         // report, so the answer is always "not needed".
@@ -101,13 +101,25 @@ fn systemctl_env() -> Vec<(String, String)> {
     bus_env_for(|k| std::env::var(k).ok())
 }
 
+/// How long `systemctl` may take to answer.
+const SYSTEMCTL_WAIT: Duration = Duration::from_secs(10);
+/// How long a stop may take. systemd ends the holder by force ten seconds after
+/// it asked it to go (`TimeoutStopSec`), and before that it waits for the tap,
+/// which can need as long when the disks are busy. A client that gives up earlier
+/// reports a failure while systemd goes on and stops the terminal.
+const STOP_WAIT: Duration = Duration::from_secs(40);
+
 async fn systemctl(args: &[&str]) -> Result<(), RunnerError> {
+    systemctl_within(SYSTEMCTL_WAIT, args).await
+}
+
+async fn systemctl_within(wait: Duration, args: &[&str]) -> Result<(), RunnerError> {
     let mut cmd = Command::new("systemctl");
     cmd.arg("--user").args(args);
     for (k, v) in systemctl_env() {
         cmd.env(k, v);
     }
-    let out = tokio::time::timeout(Duration::from_secs(10), cmd.output())
+    let out = tokio::time::timeout(wait, cmd.output())
         .await
         .map_err(|_| RunnerError::TmuxFailed("systemctl timed out".to_string()))?
         .map_err(|e| RunnerError::TmuxFailed(format!("spawn systemctl: {e}")))?;
@@ -458,6 +470,8 @@ pub mod fake {
         pub stop_ctxs: Mutex<StopCtxs>,
         /// What `stop` answers (the SIGKILL-path verdict).
         pub stop_sigkill: Mutex<bool>,
+        /// `stop` fails with this instead.
+        pub stop_fails: Mutex<Option<String>>,
     }
 
     impl FakeSupervisor {
@@ -492,6 +506,9 @@ pub mod fake {
                 .lock()
                 .unwrap()
                 .push((id.to_string(), ctx.pane_pid, ctx.server_pid));
+            if let Some(why) = self.stop_fails.lock().unwrap().clone() {
+                return Err(RunnerError::TmuxFailed(why));
+            }
             Ok(*self.stop_sigkill.lock().unwrap())
         }
 
