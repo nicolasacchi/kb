@@ -50,7 +50,7 @@ use super::rebind;
 use super::say::{say, NotSaid};
 use super::wire::{FsTailData, Harness, RunnerRequest};
 use crate::dispatch_delivery::{START_READY_SECS, START_SETTLE_SECS};
-use crate::routes::terms::{launch_by_timer, name_terminal, parse_term_items_counted};
+use crate::routes::terms::{launch_for, name_terminal, parse_term_items_counted};
 use crate::state::KbHandles;
 use kb_core::sessions::live::LiveState;
 use kb_core::sessions::turn_open::turn_open;
@@ -448,14 +448,17 @@ async fn start(state: &Arc<KbHandles>, item: &TermLaunch) -> Came {
             return (Outcome::Skipped, Some(term), Some(why));
         }
     }
-    let term = match launch_by_timer(state, item).await {
+    let term = match launch_for(state, item, "timer").await {
         Ok(term) => term,
         Err(why) => return (Outcome::Refused, None, Some(why)),
     };
     // The operator did not start it: it says what it is. It runs all the same
     // when a runner cannot name it.
     name_terminal(state, &term, &item.name).await;
-    let sent = first_prompt(state, item, &term).await;
+    let sent = match item.prompt.as_deref() {
+        Some(text) => first_prompt(state, &item.harness, text, &term).await,
+        None => Err("The saved launch has no message."),
+    };
     let outcome = if sent.is_ok() {
         Outcome::Sent
     } else {
@@ -466,25 +469,15 @@ async fn start(state: &Arc<KbHandles>, item: &TermLaunch) -> Came {
 
 /// Give the agent in the new terminal `term` its prompt. `Err`: why it was not
 /// sent for sure.
-async fn first_prompt(
+pub(super) async fn first_prompt(
     state: &Arc<KbHandles>,
-    item: &TermLaunch,
+    harness: &str,
+    text: &str,
     term: &str,
 ) -> Result<(), &'static str> {
-    const NOT_READY: &str = "The agent was not ready in time. The message was not sent.";
-    let Some(text) = item.prompt.as_deref() else {
-        return Err("The saved launch has no message.");
-    };
-    ready(state, term, &item.harness).await.ok_or(NOT_READY)?;
-    say(state, term, text).await.map_err(|why| match why {
-        NotSaid::Unlinked => NOT_READY,
-        NotSaid::Asks => "The agent asks something first. The message was not sent.",
-        NotSaid::Taken => "Somebody was typing in the terminal. The message was not sent.",
-        NotSaid::NoAnswer => "The terminal did not answer. The message was not sent.",
-        NotSaid::Refused => "The terminal did not take the message.",
-        NotSaid::Written => "The message stands in the terminal and was not sent.",
-        NotSaid::Unsure => "The message may not have been sent. Look in the terminal.",
-    })
+    let ready = ready(state, term, harness).await;
+    ready.ok_or(NotSaid::Unlinked.words())?;
+    say(state, term, text).await.map_err(NotSaid::words)
 }
 
 /// Wait until the agent in `term` takes a prompt or asks something, for as long

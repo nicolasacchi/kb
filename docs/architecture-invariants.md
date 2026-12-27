@@ -913,6 +913,15 @@ reader search. On the way in, a guest drop whose parsed text carries raw HTML
   `term.looked` `{rev}`). Looks commute, so a write needs no `If-Match`. The daemon
   decides one thing with it: what the message at the end of the quiet hours leaves
   out. No ranking and no registry state reads it.
+  *Addendum (2026-12-27): the ideas for a project.* `<state>/ideas.json`
+  (`kb-ideas/1`: title, text, folder, who wrote it down, which terminal it was given
+  to) follows the same file and lock rules (`ideas_lock`, `ideas.changed` `{rev}`).
+  Its list is read and written by every caller the daemon lets in, as a slate is;
+  `POST /api/ideas/{id}/start` is a terminal-tier route with its gate in the handler,
+  so no token starts a session with it. What the agent gets is one line that kb
+  composes: the title, and the two commands that read and close the idea. It goes by
+  itself into a session this very press started, or once into the terminal the
+  operator named.
   *Addendum (2026-12-27): the rules for new sessions.* `<state>/term-rules.json`
   (`kb-term-rules/1`: one text for every session and one per project, a project by
   the name of its folder) follows the same file and lock rules (`rules_lock`,
@@ -3362,7 +3371,8 @@ editor draft lives in component state outside TanStack; `["term","prompts",
 project]` is invalidated by `term.prompts` (any `rev` change is a reload), and
 `["term","when-done"]` (the marked messages of all projects) by the same event,
 which also comes, with an unchanged `rev`, when one waits for another reason;
-`["term","launches"]` (the saved launches) by `term.launches`,
+`["term","launches"]` (the saved launches) by `term.launches`, `["ideas"]` (what
+was proposed for each project) by `ideas.changed`,
 `["term","push"]` (the push devices and their quiet hours) by `term.quiet`;
 `["term","files",termId,root,path]` is a no-SSE-tie exception with a finite
 `staleTime` (30 s) and a manual refresh, no polling, and uploads and downloads
@@ -3588,7 +3598,7 @@ left. Only `useOpenView` decides which of the two is mounted.
 *KBT2 amendment (2026-11): no new stream.* The switcher, the needs-you
 banner, the badge and the notifications add no stream and no SSE kind of their
 own; the kinds of the daemon's own terminal ledgers (`term.prompts`,
-`term.commands`, `term.launches`, `term.quiet`) and `session.status`
+`term.commands`, `term.launches`, `term.quiet`, `ideas.changed`) and `session.status`
 arrive through the one SharedWorker connection like every other. Key handling is
 capture-phase on mounted terminal chrome only (Alt chords, Alt+K) or a
 documentation-only keymap scope that never fires while the pane has focus, so a

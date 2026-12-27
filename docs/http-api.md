@@ -4086,8 +4086,10 @@ GET    /api/terms/{id}/ws                    SPA-only terminal byte
                                             saved launches changed),
                                             `term.looked` `{rev}` (a
                                             session was looked at on some
-                                            device) and
-                                            `term.quiet` `{rev}` (the
+                                            device),
+                                            `ideas.changed` `{rev}` (the
+                                            ideas for a project changed)
+                                            and `term.quiet` `{rev}` (the
                                             quiet hours of the push
                                             devices changed; read them
                                             with `GET /api/term-push`).
@@ -5972,6 +5974,43 @@ POST   /api/term-looked                     {looks?:[{session, at, turn}],
                                             schema is left untouched: 500
                                             `looked-corrupt` (`looked-io` when it
                                             cannot be read or written) [terminal]
+GET    /api/ideas[?project=NAME]            what was proposed for each project:
+                                            {rev, ideas:[{id, project, title,
+                                            body?, cwd?, by?:{harness?, session?},
+                                            created_unix, state, started?:{term,
+                                            unix, unsent?}, done_unix?}]}, in the
+                                            order they were written down. `state` is
+                                            `open`, `started` or `done`; `unsent`
+                                            says why the line did not reach the
+                                            agent. One 0600 file (`kb-ideas/1`),
+                                            packed by backup
+POST   /api/ideas                           {project, title, body?, cwd?, by?}: 201
+                                            and the idea; 200 and the one that is
+                                            there when the project has the same title
+                                            that is not done. A project is the name
+                                            of its folder; title one line of at most
+                                            160 characters, body at most 4000 bytes,
+                                            cwd absolute: 400 `bad-idea`. With 300
+                                            that are not done: 409 `ideas-full`
+PATCH  /api/ideas/{id}                      {state}: `done`, or `open` to start it
+                                            again. The newest 40 done ones are kept
+DELETE /api/ideas/{id}                      take it off the list (204)
+POST   /api/ideas/{id}/start                {harness, cwd?} starts a session of
+                                            Claude or omp in `cwd` or the idea's own
+                                            folder, with every check and the cap of
+                                            `POST /api/terms`; its line goes once the
+                                            agent is ready. {term} gives it to an
+                                            agent that runs. The agent gets the title
+                                            and how to read and close it. 409
+                                            `idea-not-started` with the reason when
+                                            it is not `open`, no terminal started or
+                                            the agent could not take it. The operator's alone: token
+                                            callers are refused [terminal].
+                                            Every change emits `ideas.changed`
+                                            `{rev}`; a file with an unknown schema is
+                                            left untouched: 500 `ideas-corrupt`
+                                            (`ideas-io` when it cannot be read or
+                                            written)
 GET    /api/term-rules                      the operator's rules for new sessions:
                                             {rev, everywhere, projects:[{project,
                                             text}], runner_takes?} + ETag "<rev>".

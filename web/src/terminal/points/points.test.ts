@@ -16,8 +16,8 @@ describe("pointsOf", () => {
   it("reads a table by its first cell, with what the second one says", () => {
     const table = "| | What | Why |\n|---|---|---|\n| **A** | Say the [rules](x.md) `once` | often |\n| **B** | Model | 40 |";
     expect(pointsOf(table)).toEqual([
-      { label: "A", text: "Say the rules once" },
-      { label: "B", text: "Model" },
+      { label: "A", text: "Say the rules once", full: "Say the rules once. often" },
+      { label: "B", text: "Model", full: "Model. 40" },
     ]);
   });
 

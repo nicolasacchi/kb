@@ -1443,6 +1443,10 @@ mod tests {
             b"{\"schema\":\"kb-term-rules/1\",\"rev\":1,\"everywhere\":\"x\"}",
         );
         write(
+            paths.ideas_file(),
+            b"{\"schema\":\"kb-ideas/1\",\"rev\":1,\"ideas\":[]}",
+        );
+        write(
             paths.ebooks_file(),
             b"{\"schema\":\"kb-ebooks/1\",\"books\":[]}",
         );
@@ -1501,6 +1505,7 @@ mod tests {
             "term-launches.json",
             "term-looked.json",
             "term-rules.json",
+            "ideas.json",
             "ebooks.json",
             "dispatch/ledger.jsonl",
             "term-pauses/ledger.jsonl",

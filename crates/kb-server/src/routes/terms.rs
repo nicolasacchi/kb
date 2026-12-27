@@ -979,12 +979,14 @@ pub async fn launch(
     resp
 }
 
-/// A launch no request asks for ([`crate::terminal::timers`]): the checks, the
-/// cap and the audit line of `POST /api/terms`. The id of the new terminal, or
-/// the sentence that route would have answered with.
-pub(crate) async fn launch_by_timer(
+/// A launch that is no `POST /api/terms` ([`crate::terminal::timers`],
+/// [`crate::terminal::ideas`]): the checks, the cap and the audit line of that
+/// route, with `by` as who asked. The id of the new terminal, or the sentence it
+/// would have answered with.
+pub(crate) async fn launch_for(
     state: &Arc<KbHandles>,
     launch: &crate::terminal::launches::TermLaunch,
+    by: &str,
 ) -> Result<String, String> {
     let body = serde_json::json!({
         "harness": launch.harness,
@@ -998,7 +1000,7 @@ pub(crate) async fn launch_by_timer(
         facts.harness,
         facts.cwd.as_deref(),
         None,
-        "timer",
+        by,
         outcome,
     ));
     let launched = resp.status().is_success();

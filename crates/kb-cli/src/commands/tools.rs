@@ -223,6 +223,12 @@ fn example_for(name: &str) -> Option<&'static str> {
         "whoami" => Some("kb whoami\nkb whoami --output json"),
         "users" => Some("kb users\nkb users --output json"),
         "history" => Some("kb history --kb canon --user alice --limit 20"),
+        "idea" => Some(
+            "kb idea add 'Search every terminal at once' --body 'Why, and what it takes'\n\
+             kb idea list                      # this project's; --all for every project\n\
+             kb idea show i_0123456789ab       # the whole text\n\
+             kb idea done i_0123456789ab       # built, or not needed any more",
+        ),
         "model" => Some("kb model list\nkb model set bge-small-en-v1.5 --kb canon --in-place"),
         "refs" => Some(
             "kb refs kitchen-sink.html --kb canon --json\n\

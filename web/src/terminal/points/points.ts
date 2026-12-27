@@ -10,6 +10,8 @@ export interface Point {
   label: string;
   /** What it says, without the marks of Markdown, cut short. */
   text: string;
+  /** All of its line. */
+  full: string;
 }
 
 const MAX_TEXT = 90;
@@ -18,17 +20,23 @@ const MAX_POINTS = 20;
 
 /** `- **A.** text`, `**A: title** text`, `### B) text`, `C — text`, `3. text`. */
 const LINE_RE = /^ {0,3}(?:#{1,6}\s+|[-*•+]\s+)?(?:\*\*|__)?\(?([A-Z]|\d{1,2})(?:\*\*|__)?(?:[.):]|\s*[—–:]|\s-(?=\s))(?:\*\*|__)?\s+(\S.*)$/;
-/** The first two cells of a table's row. */
-const ROW_RE = /^\s*\|\s*(?:\*\*|__|`)?([A-Z]|\d{1,2})(?:\*\*|__|`)?\s*\|\s*([^|]+)/;
+/** A table's row: its first cell, and the others. */
+const ROW_RE = /^\s*\|\s*(?:\*\*|__|`)?([A-Z]|\d{1,2})(?:\*\*|__|`)?\s*\|(.*\S.*)$/;
 const FENCE_RE = /^\s*(```|~~~)/;
 
-function plain(md: string): string {
-  const text = md
+const plain = (md: string): string =>
+  md
     .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
     .replace(/[*_`]+/g, "")
     .replace(/\s+/g, " ")
     .trim();
-  return text.length > MAX_TEXT ? `${text.slice(0, MAX_TEXT - 1).trimEnd()}…` : text;
+
+const short = (text: string): string => (text.length > MAX_TEXT ? `${text.slice(0, MAX_TEXT - 1).trimEnd()}…` : text);
+
+/** `cells`: what follows the label's cell in a table; else the rest of the line. */
+function pointOf(label: string, rest: string, cells: boolean): Point {
+  const parts = cells ? rest.split("|").map(plain).filter((c) => c !== "") : [plain(rest)];
+  return { label, text: short(parts[0] ?? ""), full: parts.join(". ") };
 }
 
 const isNumber = (label: string): boolean => /^\d/.test(label);
@@ -49,9 +57,10 @@ export function pointsOf(answer: string): Point[] {
       return;
     }
     if (fenced) return;
-    const m = ROW_RE.exec(line) ?? LINE_RE.exec(line);
+    const cells = ROW_RE.exec(line);
+    const m = cells ?? LINE_RE.exec(line);
     if (m === null) return;
-    const point = { label: m[1], text: plain(m[2]) };
+    const point = pointOf(m[1], m[2], cells !== null);
     const group = groups[groups.length - 1];
     if (group !== undefined && follows(point.label, group.points[group.points.length - 1].label)) group.points.push(point);
     else groups.push({ points: [point], at: i });

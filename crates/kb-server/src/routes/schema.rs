@@ -293,6 +293,9 @@ const V0_0_1_TYPES: &[&str] = &[
     // The quiet hours of the push devices changed (one event per durable
     // change, payload `{rev}` only). Emitter: `terminal::push`.
     "term.quiet",
+    // The ideas for a project changed (one event per durable mutation, payload
+    // `{rev}` only, never a title). Emitter: `terminal::ideas`.
+    "ideas.changed",
 ];
 
 #[derive(Debug, Serialize)]
@@ -523,6 +526,7 @@ pub async fn per_type(Path((kind, version)): Path<(String, String)>) -> Response
         "term.launches" => json!({"type": kind, "payload": TERM_LAUNCHES_KEYS}),
         "term.looked" => json!({"type": kind, "payload": TERM_LOOKED_KEYS}),
         "term.quiet" => json!({"type": kind, "payload": TERM_QUIET_KEYS}),
+        "ideas.changed" => json!({"type": kind, "payload": IDEAS_CHANGED_KEYS}),
         _ => unreachable!("contains-check above"),
     };
     Json(schema).into_response()
@@ -605,6 +609,11 @@ pub const TERM_LOOKED_KEYS: [&str; 1] = ["rev"];
 
 /// The declared payload keys of `term.quiet`: the new revision, nothing else.
 pub const TERM_QUIET_KEYS: [&str; 1] = ["rev"];
+
+/// The declared payload keys of `ideas.changed`: the new revision, nothing
+/// else. An idea is written by an agent or the operator and never rides an
+/// event; a client refetches.
+pub const IDEAS_CHANGED_KEYS: [&str; 1] = ["rev"];
 
 /// The declared payload keys of `maintenance.backup.written`.
 pub const BACKUP_WRITTEN_KEYS: [&str; 3] = ["kb", "path", "remote"];

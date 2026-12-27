@@ -185,7 +185,7 @@ fn save_doc(paths: &KbPaths, doc: &Doc) -> Result<(), StoreError> {
     })
 }
 
-fn is_folder_name(name: &str) -> bool {
+pub(super) fn is_folder_name(name: &str) -> bool {
     (1..=128).contains(&name.len())
         && !matches!(name, "." | "..")
         && !name.chars().any(|c| c == '/' || c.is_control())

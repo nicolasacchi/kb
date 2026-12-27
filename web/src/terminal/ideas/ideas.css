@@ -1,0 +1,136 @@
+/* The Ideas page (IdeasPage.tsx). Tokens only. */
+.kb-ideas {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-3);
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 56rem;
+  margin: 0 auto;
+  padding: var(--pad-3);
+}
+.kb-ideas__top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--pad-2) var(--pad-3);
+  font-size: var(--fs-sm);
+}
+.kb-ideas__top h1 {
+  margin: 0;
+  font-size: var(--fs-title);
+}
+.kb-ideas h2 {
+  margin: 0 0 var(--pad-2);
+  font-size: var(--fs-md);
+}
+.kb-ideas__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.kb-ideas__item {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-2);
+  padding: var(--pad-3);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sm);
+  background: var(--bg-card);
+  overflow-wrap: anywhere;
+}
+.kb-ideas__item[data-state="started"] {
+  background: none;
+}
+.kb-ideas__what {
+  display: flex;
+  align-items: baseline;
+  gap: var(--pad-2);
+}
+.kb-ideas__body summary {
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+  cursor: pointer;
+}
+.kb-ideas__body p {
+  margin: var(--pad-2) 0 0;
+  white-space: pre-wrap;
+}
+.kb-ideas__facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--pad-3);
+  margin: 0;
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+}
+.kb-ideas__bad {
+  margin: 0;
+  color: var(--err);
+  font-size: var(--fs-sm);
+}
+.kb-ideas__acts,
+.kb-ideas__add {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--pad-2);
+}
+.kb-ideas__add label {
+  display: flex;
+  flex: 1 1 12rem;
+  flex-direction: column;
+  gap: var(--pad-1);
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+}
+.kb-ideas__btn,
+.kb-ideas__pick,
+.kb-ideas__add input {
+  box-sizing: border-box;
+  min-height: 32px;
+  padding: 0 var(--pad-3);
+  border: 1px solid var(--rule-hi);
+  border-radius: var(--radius-sm);
+  background: var(--bg-card);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: var(--fs-sm);
+}
+.kb-ideas__btn,
+.kb-ideas__pick {
+  cursor: pointer;
+}
+.kb-ideas__pick {
+  max-width: 100%;
+}
+.kb-ideas__btn--go {
+  background: var(--accent-fill);
+  color: var(--accent-fill-fg);
+  border-color: var(--accent-fill);
+}
+.kb-ideas__btn:not(.kb-ideas__btn--go):disabled,
+.kb-ideas__pick:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+@media (pointer: coarse), (max-width: 860px) {
+  .kb-ideas__btn,
+  .kb-ideas__pick,
+  .kb-ideas__add input {
+    min-height: var(--touch-min);
+  }
+  /* Beside Start, with Done and Delete under them. */
+  .kb-ideas__acts .kb-ideas__pick {
+    flex: 1 1 12rem;
+    width: 12rem;
+  }
+  /* Under 16px iOS zooms into a focused field. */
+  .kb-ideas__pick,
+  .kb-ideas__add input {
+    font-size: max(var(--fs-sm), 16px);
+  }
+}

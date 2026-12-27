@@ -2,13 +2,15 @@
 // written where the reader writes, never sent: they can add to it, and they press Enter.
 
 import { useMemo, useState, type ReactElement } from "react";
-import { langOf, pointsOf, sentence } from "./points";
+import { langOf, pointsOf, sentence, type Point } from "./points";
 import "./points.css";
 
 export interface AnswerPointsProps {
   answer: string;
   /** Put this where the next message is written. */
   onWrite: (text: string) => void;
+  /** Write points down as ideas of the project, for later. Absent: the project is not known. */
+  onKeep?: (points: readonly Point[]) => void;
 }
 
 /** A press must not move the focus: with direct typing the soft keyboard would drop. */
@@ -17,7 +19,7 @@ const keepFocus = {
   onMouseDown: (e: { preventDefault(): void }) => e.preventDefault(),
 };
 
-export function AnswerPoints({ answer, onWrite }: AnswerPointsProps): ReactElement | null {
+export function AnswerPoints({ answer, onWrite, onKeep }: AnswerPointsProps): ReactElement | null {
   const points = useMemo(() => pointsOf(answer), [answer]);
   const lang = useMemo(() => langOf(answer), [answer]);
   const [chosen, setChosen] = useState<ReadonlySet<string>>(new Set());
@@ -62,6 +64,21 @@ export function AnswerPoints({ answer, onWrite }: AnswerPointsProps): ReactEleme
           in parallel
         </label>
       )}
+      {onKeep !== undefined ? (
+        <button
+          type="button"
+          className="kb-points__go"
+          data-testid="answer-points-keep"
+          title="Put them on the Ideas page, to start later"
+          {...keepFocus}
+          onClick={() => {
+            onKeep(labels.length === 0 ? points : points.filter((p) => chosen.has(p.label)));
+            setChosen(new Set());
+          }}
+        >
+          {labels.length === 0 ? "Keep all as ideas" : labels.length === 1 ? "Keep as an idea" : "Keep as ideas"}
+        </button>
+      ) : null}
     </div>
   );
 }

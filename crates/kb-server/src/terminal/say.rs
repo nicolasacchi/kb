@@ -32,6 +32,19 @@ impl NotSaid {
     pub(super) fn left_no_trace(self) -> bool {
         !matches!(self, NotSaid::Written | NotSaid::Unsure)
     }
+
+    /// The same for the operator, about a session that has just started.
+    pub(super) fn words(self) -> &'static str {
+        match self {
+            NotSaid::Unlinked => "The agent was not ready in time. The message was not sent.",
+            NotSaid::Asks => "The agent asks something first. The message was not sent.",
+            NotSaid::Taken => "Somebody was typing in the terminal. The message was not sent.",
+            NotSaid::NoAnswer => "The terminal did not answer. The message was not sent.",
+            NotSaid::Refused => "The terminal did not take the message.",
+            NotSaid::Written => "The message stands in the terminal and was not sent.",
+            NotSaid::Unsure => "The message may not have been sent. Look in the terminal.",
+        }
+    }
 }
 
 /// Whether a text can go into `term` now.

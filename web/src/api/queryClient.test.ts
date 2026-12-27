@@ -317,6 +317,11 @@ describe("SSE → TanStack invalidation bridge (invariant #23)", () => {
     expect(keys()).toEqual([["term", "commands"]]);
   });
 
+  it("ideas.changed invalidates exactly [\"ideas\"]", () => {
+    emit("ideas.changed", { rev: 3 });
+    expect(keys()).toEqual([["ideas"]]);
+  });
+
   it("term.launches invalidates exactly [\"term\", \"launches\"]", () => {
     emit("term.launches", { rev: 3 });
     expect(keys()).toEqual([["term", "launches"]]);

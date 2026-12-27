@@ -547,6 +547,19 @@ enum Cmd {
         #[command(subcommand)]
         action: SlateAction,
     },
+    /// `kb idea`: what was proposed for a project and nobody started yet. Write
+    /// a proposal down with `add` instead of leaving it in an answer: the
+    /// operator sees it on the Terminals page and starts it with one press. An
+    /// agent that is given one reads it with `show` and closes it with `done`.
+    Idea {
+        /// Force HTTP against this daemon URL (default 127.0.0.1:4000).
+        #[arg(long, global = true)]
+        daemon: Option<String>,
+        #[arg(long, global = true)]
+        json: bool,
+        #[command(subcommand)]
+        action: IdeaAction,
+    },
     // Provenance: DISP12
     /// `kb dispatch`: read the dispatch ledger — who told which session to
     /// do what, and what became of it — and start a new session (`new`).
@@ -5175,6 +5188,41 @@ enum DispatchAction {
 }
 
 #[derive(Subcommand, Debug)]
+enum IdeaAction {
+    /// Write one down. The same title twice is one idea.
+    Add {
+        /// One line that says what it is (at most 160 characters).
+        #[arg(required = true, num_args = 1..)]
+        title: Vec<String>,
+        /// Why, how, how much work: whoever starts it reads this.
+        #[arg(long)]
+        body: Option<String>,
+        /// The name of the project's folder. Default: the one you are in.
+        #[arg(long)]
+        project: Option<String>,
+    },
+    /// The ones that are not done, of the project you are in.
+    List {
+        #[arg(long, conflicts_with = "all")]
+        project: Option<String>,
+        /// Of every project.
+        #[arg(long)]
+        all: bool,
+        /// Also the newest done ones.
+        #[arg(long)]
+        done: bool,
+    },
+    /// One idea, whole.
+    Show { id: String },
+    /// It is built, or not needed any more.
+    Done { id: String },
+    /// It is to be started again.
+    Reopen { id: String },
+    /// Take it off the list.
+    Drop { id: String },
+}
+
+#[derive(Subcommand, Debug)]
 enum SlateAction {
     /// The digest — read this first, and again after /compact.
     Open {
@@ -8935,6 +8983,33 @@ async fn run(cli: Cli) -> Result<()> {
                 DispatchAction::Interrupt { to, text } => {
                     dp::interrupt(&to, &text.join(" "), json, d, b).await
                 }
+            }
+        }
+        Cmd::Idea {
+            daemon,
+            json,
+            action,
+        } => {
+            let bearer = read_bearer();
+            use commands::idea as ideas;
+            let ctx = ideas::Ctx {
+                daemon: daemon.as_deref(),
+                bearer: bearer.as_deref(),
+                json,
+            };
+            match action {
+                IdeaAction::Add {
+                    title,
+                    body,
+                    project,
+                } => ideas::add(&ctx, &title.join(" "), body.as_deref(), project.as_deref()).await,
+                IdeaAction::List { project, all, done } => {
+                    ideas::list(&ctx, project.as_deref(), all, done).await
+                }
+                IdeaAction::Show { id } => ideas::show(&ctx, &id).await,
+                IdeaAction::Done { id } => ideas::set_state(&ctx, &id, "done").await,
+                IdeaAction::Reopen { id } => ideas::set_state(&ctx, &id, "open").await,
+                IdeaAction::Drop { id } => ideas::drop(&ctx, &id).await,
             }
         }
         Cmd::Slate { common, action } => {

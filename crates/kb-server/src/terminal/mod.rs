@@ -27,6 +27,7 @@ pub mod files_read;
 pub mod gate;
 pub mod go_on;
 pub(crate) mod grid_browser;
+pub mod ideas;
 pub mod input_turn;
 pub mod keys_allow;
 pub mod launch_guard;
@@ -99,6 +100,9 @@ pub struct TerminalState {
     /// The ONE daemon-wide lock around every load-modify-write of what was
     /// looked at (`looked::write`), held like `prompts_lock`.
     pub(crate) looked_lock: tokio::sync::Mutex<()>,
+    /// The ONE daemon-wide lock around every load-modify-write of the ideas
+    /// (`ideas::change`), held like `prompts_lock`.
+    pub(crate) ideas_lock: tokio::sync::Mutex<()>,
     /// The ONE daemon-wide lock around every load-modify-write of the rules of
     /// new sessions (`rules::write`), held like `prompts_lock`.
     pub(crate) rules_lock: tokio::sync::Mutex<()>,

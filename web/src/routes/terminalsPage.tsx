@@ -74,6 +74,7 @@ import { DayDoor } from "../components/day/DayDoor";
 import { forgetQuestion } from "../terminal/compare/lastQuestion";
 import { PullsProvider } from "../terminal/pulls/Pulls";
 import { ReviewDoor } from "../terminal/review/ReviewDoor";
+import { IdeasDoor } from "../terminal/ideas/IdeasDoor";
 import { ManyBar, ManyDoor } from "../terminal/many/ManyBar";
 import { canChoose } from "../terminal/many/manyModel";
 import { useMany } from "../terminal/many/manyStore";
@@ -380,6 +381,7 @@ function HubList(): ReactElement {
       <header className={`kb-hub__head${phone ? " kb-hub__head--phone" : ""}`}>
         <h1 className="kb-hub__title">Terminals</h1>
         <ReviewDoor rows={all} />
+        {phone ? null : <IdeasDoor />}
         {phone ? null : <CompareDoor />}
         <DayDoor />
         {phone ? (

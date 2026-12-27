@@ -2241,7 +2241,7 @@ pub(crate) fn current_repo_slug_in(dir: &Path) -> String {
 /// back to `dir` itself, then the process cwd, then empty.
 ///
 /// `dir: None` means the process's own cwd.
-fn resolve_repo_root(dir: Option<&Path>) -> std::path::PathBuf {
+pub(crate) fn resolve_repo_root(dir: Option<&Path>) -> std::path::PathBuf {
     let rev_parse = |args: &[&str]| -> Option<String> {
         kb_core::vcs::git_command(dir.unwrap_or(Path::new(".")), "rev-parse")
             .args(args)

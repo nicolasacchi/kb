@@ -33,6 +33,7 @@ pub mod guest;
 pub mod guest_drops;
 pub mod guest_live;
 pub mod history;
+pub mod idea;
 pub mod import;
 pub mod import_memory;
 pub mod index_page;

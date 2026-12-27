@@ -787,6 +787,18 @@ kb users [--output json]            v0.34: configured ∪ observed roster.
 kb history [--user NAME] [--kb KB] [--kind open|search|comment|all]
    [--limit N] [--json]             v0.34: recent activity, optionally
                                     filtered to one user's rows.
+kb idea add "TITLE" [--body TEXT] [--project NAME]
+kb idea list [--project NAME|--all] [--done] [--json]
+kb idea show|done|reopen|drop ID
+                                    What was proposed for a project and nobody
+                                    started yet. `add` writes one down for the
+                                    project you are in (its main checkout, also
+                                    from a worktree); the same title twice is one
+                                    idea. The operator sees them on the Terminals
+                                    page under Ideas and starts one with a press;
+                                    the agent that gets it reads it with `show`
+                                    and closes it with `done`. There is no verb to
+                                    start one: the daemon refuses that to a token.
 kb push [--filter EVENTKIND] [--daemon URL]
                                     v0.4 C2: tail /api/events as Claude-
                                     prompt-formatted blocks. Reconnects
@@ -1143,7 +1155,7 @@ kb backup <kb> [--out PATH]         consistent tar.gz snapshot of a kb's state
                                     (`slates/`, `term-prompts/`,
                                     `term-commands.json`,
                                     `term-launches.json`, `term-looked.json`,
-                                    `term-rules.json`,
+                                    `term-rules.json`, `ideas.json`,
                                     `ebooks.json`, `dispatch/`,
                                     `saved-queries.json`, `memory-policy.json`,
                                     `tombstone-era.json`); `--all` packs it

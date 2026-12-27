@@ -80,6 +80,7 @@ import { SaveAnswerSheet, type AnswerToSave } from "./save/SaveAnswerSheet";
 import { ConvSaveContext } from "./save/saveContext";
 import { blockTurns } from "./convRows";
 import { DriveError, paste } from "../phone/driveApi";
+import { useKeepPoints } from "../ideas/useIdeas";
 import { AnswerPoints } from "../points/AnswerPoints";
 import { lastAnswerOf, pointsOf } from "../points/points";
 import { goToNewText, newSince, newText, reportReader, sinceText, useVisit } from "../looked";
@@ -588,6 +589,7 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
     },
     [termId, props.harness, onFocusTerm, alone],
   );
+  const keepPoints = useKeepPoints(live?.cwd, props.harness, sid);
   const reads = collapsed === null;
   useEffect(() => (reads ? () => reportReader(termId, null) : undefined), [reads, termId]);
   useEffect(() => {
@@ -937,7 +939,7 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
               writing ? (
                 <ConvWriting blocks={writing.blocks} cut={writing.cut} states={states} linkCtx={linkCtx} />
               ) : hasPoints && said !== null ? (
-                <AnswerPoints key={said} answer={said} onWrite={writeNext} />
+                <AnswerPoints key={said} answer={said} onWrite={writeNext} onKeep={keepPoints} />
               ) : null
             }
           />

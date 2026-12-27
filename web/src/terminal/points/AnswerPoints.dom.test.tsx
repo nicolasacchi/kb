@@ -30,6 +30,19 @@ describe("the points under an answer", () => {
     expect(write).toHaveBeenLastCalledWith("Procedi con tutti i punti.");
   });
 
+  it("keeps the chosen ones, whole, for later; there is no button where the project is not known", () => {
+    const keep = vi.fn();
+    render(<AnswerPoints answer={ANSWER} onWrite={() => {}} onKeep={keep} />);
+    press("answer-point-B");
+    press("answer-points-keep");
+    expect(keep).toHaveBeenLastCalledWith([{ label: "B", text: "Modello", full: "Modello" }]);
+    press("answer-points-keep");
+    expect((keep.mock.lastCall?.[0] as unknown[]).length).toBe(3);
+    cleanup();
+    render(<AnswerPoints answer={ANSWER} onWrite={() => {}} />);
+    expect(screen.queryByTestId("answer-points-keep")).toBeNull();
+  });
+
   it("is not there under an answer without points", () => {
     const { container } = render(<AnswerPoints answer="Done." onWrite={() => {}} />);
     expect(container.innerHTML).toBe("");

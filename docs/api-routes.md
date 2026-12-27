@@ -64,6 +64,11 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | GET | `/api/guest/log` | `routes::guest_api::log` |
 | POST | `/api/guest/pause` | `routes::guest_api::pause` |
 | POST | `/api/guest/resume` | `routes::guest_api::resume` |
+| GET | `/api/ideas` | `terminal::ideas::list` |
+| POST | `/api/ideas` | `terminal::ideas::add` |
+| DELETE | `/api/ideas/{id}` | `terminal::ideas::delete` |
+| PATCH | `/api/ideas/{id}` | `terminal::ideas::patch` |
+| POST | `/api/ideas/{id}/start` | `terminal::ideas::start` |
 | GET | `/api/identity` | `routes::identity::get` |
 | GET | `/api/inbox` | `routes::inbox::list` |
 | DELETE | `/api/kb/{kb}` | `routes::drop::delete` |

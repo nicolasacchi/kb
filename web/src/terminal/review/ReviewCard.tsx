@@ -18,6 +18,7 @@ import { chooseView } from "../openAs";
 import { Composer, type ComposerHandle } from "../phone/Composer";
 import type { Drive } from "../phone/driveApi";
 import { leaveInPrompt, openedWith } from "../phone/openWith";
+import { useKeepPoints } from "../ideas/useIdeas";
 import { useHoldUntilDone } from "../prompts/whenDone";
 import { WhenDoneBar } from "../prompts/WhenDoneBar";
 import { PullList } from "../pulls/Pulls";
@@ -49,6 +50,7 @@ export function ReviewCard({ item, look, now, phone, load, onNear, onRead, onFol
     composer.current?.insert(text);
     composer.current?.focus();
   }, []);
+  const keep = useKeepPoints(term.cwd, harness, sid);
   const age = relativeAge(finished, now);
   // A card with the keyboard in it stays while its agent goes on: nobody is typed away from.
   const again = row.run !== "idle";
@@ -108,6 +110,7 @@ export function ReviewCard({ item, look, now, phone, load, onNear, onRead, onFol
         onRead={onRead}
         onFold={onFold}
         onWrite={write}
+        onKeep={keep}
       />
       <div className="kb-drive kb-review__reply">
         <WhenDoneBar termId={id} count={term.when_done} place="foot" />

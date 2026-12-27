@@ -6,6 +6,7 @@
 import type { ReactElement, Ref } from "react";
 import { Icon } from "@kb/ui/icons";
 import { CompareItem } from "../compare/CompareDoor";
+import { IdeasItem } from "../ideas/IdeasDoor";
 import { canChoose } from "../many/manyModel";
 import { openMany } from "../many/manyStore";
 import { EndAllLive } from "./EndAllLive";
@@ -46,6 +47,7 @@ export function HubMenuSheet({
               <span>Send to several</span>
             </button>
           ) : null}
+          <IdeasItem leave={dismiss} />
           <CompareItem leave={dismiss} />
           <EndAllLive rows={rows} admitted filtered={filtered} onDone={onDone} variant="item" onActivate={() => dismiss()} />
         </div>

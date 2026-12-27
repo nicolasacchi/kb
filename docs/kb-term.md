@@ -1446,6 +1446,28 @@ moves it up the order and puts a pin beside its name.
   sheet has one close control (the X at the top), a two-column grid of harness tiles and one
   full-width **Review launch**. Close on a terminal's panel goes back to the hub.
 
+#### Ideas
+
+**Ideas** in the header of the Terminals page (on a phone, in its **More**), with how
+many nobody started, opens `/terminals/_ideas`: what was proposed for each project,
+the project with the newest one first.
+
+- **Where they come from.** An agent writes one down with `kb idea add "<one line>"
+  --body "<why and how>"`. An answer that ends with points has **Keep as ideas** under
+  it (see [the points of an answer](#the-conversation-view)). **Ask an agent for
+  ideas** sends one that is free the question, with the command to write them down.
+  And you can add your own at the foot of the page.
+- **Start** opens a new session of Claude or omp (chosen on top) in the project's
+  folder, named after the idea, and sends it one line once the agent is ready: the
+  title, how to read the rest and how to close it. **Give to an agent** sends the
+  same line to a terminal that runs, those of the project first; one that asks
+  something is not offered. Tick several and **Start N in parallel**: each gets a
+  session of its own, until there is no room for another terminal.
+- **What becomes of it.** A started one names its terminal, and says so when the line
+  did not reach the agent; **Not started** puts it back. The agent closes it with
+  `kb idea done`, or you do with **Done**. An idea is a text in a list: nothing starts
+  one by itself, and no agent can start one with its token.
+
 #### To review
 
 **To review** in the header of the Terminals page, with the number that waits
@@ -2493,7 +2515,8 @@ waits and on the cards of [To review](#to-review). Press the ones you want, or n
 for all of them: **Write** puts the sentence that asks for them where your next
 message is written ("Procedi con i punti B e C, in parallelo.", in Italian or English
 as the answer is). It is never sent by itself: add what you like and press Enter.
-Untick **in parallel** for one after the other.
+Untick **in parallel** for one after the other. **Keep as ideas** puts them on the
+[Ideas](#ideas) page instead, for another day.
 
 **Save to kb.** Every finished answer has a second icon beside Copy: it makes a
 note out of the answer, without asking the agent for one. It is not on your

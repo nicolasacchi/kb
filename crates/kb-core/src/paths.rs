@@ -320,6 +320,12 @@ impl KbPaths {
         self.state.join("term-rules.json")
     }
 
+    /// `<state>/ideas.json` — the ideas for each project, and which were started
+    /// (`kb-ideas/1`).
+    pub fn ideas_file(&self) -> PathBuf {
+        self.state.join("ideas.json")
+    }
+
     /// `<state>/ebooks.json` — the books sent to Folio, which of them are kept
     /// up to date, and which comment came from which note (`kb-ebooks/1`).
     pub fn ebooks_file(&self) -> PathBuf {
@@ -612,6 +618,7 @@ impl KbPaths {
                 Daemon,
                 Persistent(Copy),
             ),
+            member("ideas.json", self.ideas_file(), Daemon, Persistent(Copy)),
             member("ebooks.json", self.ebooks_file(), Daemon, Persistent(Copy)),
             // Not packed: whoever has it can send notifications to the
             // operator's devices. After a restore a device registers again.

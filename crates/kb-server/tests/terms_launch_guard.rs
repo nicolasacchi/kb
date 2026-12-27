@@ -970,3 +970,111 @@ async fn a_runner_from_before_the_model_refuses_it_with_the_typed_reason() {
     assert_eq!(status, 409, "{v}");
     assert_eq!(v["type"], "urn:kb:errors:terminal-model-unsupported", "{v}");
 }
+
+/// One request to `/api/ideas{path}` as the page sends it, or with the token.
+async fn ideas(
+    addr: std::net::SocketAddr,
+    method: reqwest::Method,
+    path: &str,
+    body: serde_json::Value,
+    token: bool,
+) -> (u16, serde_json::Value) {
+    let mut req = reqwest::Client::new()
+        .request(method, format!("http://{addr}/api/ideas{path}"))
+        .header("Origin", format!("http://{addr}"))
+        .header("x-kb-intent", "terminal")
+        .header("Content-Type", "application/json");
+    if token {
+        req = req.header("Authorization", format!("Bearer {FIXTURE_TOKEN}"));
+    }
+    if !body.is_null() {
+        req = req.body(body.to_string());
+    }
+    let resp = req.send().await.unwrap();
+    let status = resp.status().as_u16();
+    (status, resp.json().await.unwrap_or_default())
+}
+
+#[tokio::test]
+async fn an_idea_starts_a_session_in_its_folder_and_says_which() {
+    use reqwest::Method;
+    use serde_json::{json, Value};
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake_with(tmp.path(), vec![], ListMode::Rows, PingMode::New);
+    let (_t, addr) = boot(fake.socket.clone(), Some(1), false).await;
+    let add = json!({"project": "proj", "title": "One search", "cwd": "/work/proj"});
+    let (status, one) = ideas(addr, Method::POST, "", add.clone(), false).await;
+    assert_eq!((status, &one["state"]), (201, &json!("open")), "{one}");
+    let (status, same) = ideas(addr, Method::POST, "", add, false).await;
+    assert_eq!((status, &same["id"]), (200, &one["id"]));
+
+    let path = format!("/{}/start", one["id"].as_str().unwrap());
+    let (status, v) = ideas(addr, Method::POST, &path, json!({}), false).await;
+    assert_eq!(status, 400, "no harness: {v}");
+    let gone = json!({"term": "zzzz9999"});
+    let (status, v) = ideas(addr, Method::POST, &path, gone, false).await;
+    assert_eq!(status, 409, "{v}");
+    assert_eq!(v["type"], "urn:kb:errors:idea-not-started");
+    assert_eq!(fake.launches(), 0);
+
+    let (status, v) = ideas(addr, Method::POST, &path, json!({"harness": "omp"}), false).await;
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(
+        (&v["state"], &v["started"]["term"]),
+        (&json!("started"), &json!("new00000"))
+    );
+    let sent = fake.launch_reqs.lock().unwrap().last().unwrap().clone();
+    assert_eq!(
+        (&sent["harness"], &sent["cwd"]),
+        (&json!("omp"), &json!("/work/proj"))
+    );
+
+    let (status, v) = ideas(addr, Method::POST, &path, json!({"harness": "omp"}), false).await;
+    assert_eq!(status, 409, "a second press: {v}");
+    assert!(v["detail"].as_str().unwrap().contains("already"), "{v}");
+
+    // At the cap nothing starts, and the refusal is the launch route's own.
+    let two = json!({"project": "proj", "title": "Another", "cwd": "/work/proj"});
+    let (_, two) = ideas(addr, Method::POST, "", two, false).await;
+    let path = format!("/{}/start", two["id"].as_str().unwrap());
+    let (status, v) = ideas(addr, Method::POST, &path, json!({"harness": "omp"}), false).await;
+    assert_eq!(status, 409, "{v}");
+    assert_eq!(fake.launches(), 1);
+
+    let (status, v) = ideas(addr, Method::GET, "?project=proj", Value::Null, false).await;
+    assert_eq!(status, 200);
+    let states: Vec<&str> = v["ideas"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["state"].as_str().unwrap())
+        .collect();
+    assert_eq!(states, ["started", "open"]);
+    let (_, v) = ideas(addr, Method::GET, "?project=other", Value::Null, false).await;
+    assert_eq!(v["ideas"], json!([]));
+}
+
+/// An agent writes ideas down and closes them with its token; it starts none.
+#[tokio::test]
+async fn a_token_writes_and_closes_ideas_and_starts_none() {
+    use reqwest::Method;
+    use serde_json::{json, Value};
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake_with(tmp.path(), vec![], ListMode::Rows, PingMode::New);
+    let (_t, addr) = boot(fake.socket.clone(), Some(5), true).await;
+    let add = json!({"project": "proj", "title": "One search", "cwd": "/work/proj"});
+    let (status, one) = ideas(addr, Method::POST, "", add, true).await;
+    assert_eq!(status, 201, "{one}");
+    let id = one["id"].as_str().unwrap();
+    let start = json!({"harness": "omp"});
+    let (status, v) = ideas(addr, Method::POST, &format!("/{id}/start"), start, true).await;
+    assert_eq!(status, 403, "{v}");
+    assert_eq!(fake.conns.load(Ordering::SeqCst), 0);
+    let done = json!({"state": "done"});
+    let (status, v) = ideas(addr, Method::PATCH, &format!("/{id}"), done, true).await;
+    assert_eq!((status, &v["state"]), (200, &json!("done")));
+    let (status, _) = ideas(addr, Method::DELETE, &format!("/{id}"), Value::Null, true).await;
+    assert_eq!(status, 204);
+    let (status, _) = ideas(addr, Method::DELETE, &format!("/{id}"), Value::Null, true).await;
+    assert_eq!(status, 404);
+}

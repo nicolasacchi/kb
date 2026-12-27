@@ -890,6 +890,8 @@ export function startSseInvalidationBridge(): () => void {
   on("term.commands", () => invalidate(["term", "commands"]));
   // The operator's saved launches changed (payload is the rev only).
   on("term.launches", () => invalidate(["term", "launches"]));
+  // The ideas of a project changed: an agent wrote one down, or one was started or closed (payload is the rev only).
+  on("ideas.changed", () => invalidate(["ideas"]));
   // A session was looked at on some device (payload is the rev only). The page that said so has that list already.
   on("term.looked", (p) => {
     const known = queryClient.getQueryData<{ rev: number }>(["term", "looked"]);
