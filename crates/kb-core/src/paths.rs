@@ -321,7 +321,7 @@ impl KbPaths {
     }
 
     /// `<state>/ideas.json` — the ideas for each project, and which were started
-    /// (`kb-ideas/1`).
+    /// (`kb-ideas/2`).
     pub fn ideas_file(&self) -> PathBuf {
         self.state.join("ideas.json")
     }

@@ -1444,7 +1444,7 @@ mod tests {
         );
         write(
             paths.ideas_file(),
-            b"{\"schema\":\"kb-ideas/1\",\"rev\":1,\"ideas\":[]}",
+            b"{\"schema\":\"kb-ideas/2\",\"rev\":1,\"ideas\":[]}",
         );
         write(
             paths.ebooks_file(),

@@ -1,5 +1,5 @@
 //! Ideas for a project: what an agent proposed and nobody started yet
-//! (`kb-ideas/1`, one daemon-owned file).
+//! (`kb-ideas/2`, one daemon-owned file).
 //!
 //! An agent writes them (`kb idea add`), so does the page from the points of an
 //! answer, and the operator starts one with a press: in a new session, or by
@@ -9,7 +9,8 @@
 //!
 //! Reading and writing the list is for every caller the daemon lets in, as the
 //! slate is. Starting one is a terminal-tier route ([`gate`]): token callers are
-//! refused, so no agent starts another one here. The store follows
+//! refused, so no agent starts another one here. So is putting one in line, which
+//! lets kb start it by itself when its turn comes ([`super::idea_queue`]). The store follows
 //! [`super::prompts`]: one daemon-wide async lock held across the
 //! load-modify-write and the emit, the file IO on the blocking pool, the whole
 //! mutation in one detached task. Titles and texts are never logged and never in
@@ -32,13 +33,15 @@ use super::prompts::{
 use super::rules::is_folder_name;
 use super::say::{say, NotSaid};
 use super::timers::first_prompt;
+use super::wire::takes_model;
 use crate::middleware::Identity;
 use crate::routes::terms::{free_text, launch_for, name_terminal, parse_harness};
 use crate::state::KbHandles;
 use crate::terminal::gate::gate;
 
-/// The on-disk schema string.
-pub const SCHEMA: &str = "kb-ideas/1";
+/// The on-disk schema string. An older one had no line ([`IdeaQueue`]).
+pub const SCHEMA: &str = "kb-ideas/2";
+const SCHEMA_V1: &str = "kb-ideas/1";
 /// Longest title, in characters.
 pub const MAX_TITLE_CHARS: usize = 160;
 /// Longest text, in bytes.
@@ -49,6 +52,8 @@ pub const MAX_OPEN: usize = 300;
 const KEEP_DONE: usize = 40;
 /// Longest label of a terminal.
 const MAX_LABEL_CHARS: usize = 40;
+/// Most agents the line keeps at work at the same time.
+const MAX_AT_ONCE: u8 = 6;
 const ID_PREFIX: &str = "i_";
 
 /// `urn:kb:errors:bad-idea` — a field is not valid (400).
@@ -95,7 +100,8 @@ pub struct IdeaBy {
     pub session: Option<String>,
 }
 
-// The terminal it was given to. `unsent`: why its line did not go for sure.
+// The terminal it was given to; empty while kb starts one. `unsent`: why its line
+// did not go for sure. `by_line`: kb started it because its turn had come.
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IdeaStarted {
@@ -105,6 +111,35 @@ pub struct IdeaStarted {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub unsent: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "ts-export", ts(as = "Option<bool>", optional))]
+    pub by_line: bool,
+}
+
+// The ideas that kb starts by itself, one after the other: `ids`, the next one
+// first. `at_once`: how many agents it keeps at work.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IdeaQueue {
+    pub on: bool,
+    pub at_once: u8,
+    pub harness: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub model: Option<String>,
+    pub ids: Vec<String>,
+}
+
+impl Default for IdeaQueue {
+    fn default() -> Self {
+        Self {
+            on: false,
+            at_once: 1,
+            harness: "claude".to_string(),
+            model: None,
+            ids: Vec::new(),
+        }
+    }
 }
 
 // `project` is the name of its folder, `cwd` the folder itself.
@@ -143,13 +178,17 @@ impl std::fmt::Debug for ProjectIdea {
     }
 }
 
-// In the order they were written down.
+// In the order they were written down. `waits`: why nothing of the line starts now.
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, Serialize)]
 pub struct IdeaList {
     #[cfg_attr(feature = "ts-export", ts(type = "number"))]
     pub rev: u64,
     pub ideas: Vec<ProjectIdea>,
+    pub queue: IdeaQueue,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub waits: Option<String>,
 }
 
 // `POST` body.
@@ -178,6 +217,29 @@ pub struct IdeaPatch {
     pub state: IdeaState,
 }
 
+// `PUT /api/ideas/queue` body: how the line is worked through.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IdeaQueueSet {
+    pub on: bool,
+    pub at_once: u8,
+    pub harness: String,
+    #[serde(default)]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub model: Option<String>,
+}
+
+// `PUT …/line` body: at the end of the line, or before all others.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IdeaInLine {
+    #[serde(default)]
+    #[cfg_attr(feature = "ts-export", ts(as = "Option<bool>", optional))]
+    pub first: bool,
+}
+
 // `POST …/start` body: `term` gives it to an agent that runs, else a new session
 // of `harness` (Claude or omp) starts, in `cwd` or the idea's own folder.
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
@@ -192,6 +254,9 @@ pub struct IdeaStart {
     pub harness: Option<String>,
     #[serde(default)]
     #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub model: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
     pub cwd: Option<String>,
 }
 
@@ -200,10 +265,23 @@ pub struct IdeaStart {
 // ---------------------------------------------------------------------------
 
 #[derive(Serialize, Deserialize)]
-struct Doc {
+pub(super) struct Doc {
     schema: String,
-    rev: u64,
-    ideas: Vec<ProjectIdea>,
+    pub(super) rev: u64,
+    pub(super) ideas: Vec<ProjectIdea>,
+    #[serde(default)]
+    pub(super) queue: IdeaQueue,
+}
+
+impl Doc {
+    fn find(&self, id: &str) -> Option<&ProjectIdea> {
+        self.ideas.iter().find(|i| i.id == id)
+    }
+
+    /// The ones in line, the next one first.
+    pub(super) fn line(&self) -> impl Iterator<Item = &ProjectIdea> {
+        self.queue.ids.iter().filter_map(|id| self.find(id))
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -216,18 +294,29 @@ pub(crate) enum StoreError {
 }
 
 /// One mutation.
-enum Op {
+pub(super) enum Op {
     Add(IdeaAdd),
     State(String, IdeaState),
     Started(String, IdeaStarted),
     Delete(String),
+    /// Put it in line, before all others or behind them.
+    Line(String, bool),
+    OutOfLine(String),
+    /// Its turn has come: out of the line, and a terminal is being started for
+    /// it. No change when somebody was faster.
+    Take(String, i64),
+    /// No terminal started: to the end of the line.
+    Back(String),
+    Queue(IdeaQueueSet),
 }
 
-/// `idea`: the one it was about, as it is now. `changed` is false for a no-op.
-struct Applied {
+/// `idea`: the one it was about, as it is now; none for the line's settings.
+/// `changed` is false for a no-op.
+#[derive(Debug)]
+pub(super) struct Applied {
     rev: u64,
-    idea: ProjectIdea,
-    changed: bool,
+    idea: Option<ProjectIdea>,
+    pub(super) changed: bool,
 }
 
 fn load_doc(paths: &KbPaths) -> Result<Doc, StoreError> {
@@ -238,6 +327,7 @@ fn load_doc(paths: &KbPaths) -> Result<Doc, StoreError> {
                 schema: SCHEMA.to_string(),
                 rev: 0,
                 ideas: Vec::new(),
+                queue: IdeaQueue::default(),
             })
         }
         Err(_) => {
@@ -247,7 +337,7 @@ fn load_doc(paths: &KbPaths) -> Result<Doc, StoreError> {
     };
     // The serde error is dropped on purpose: it could quote a text.
     match serde_json::from_slice::<Doc>(&bytes) {
-        Ok(doc) if doc.schema == SCHEMA => Ok(doc),
+        Ok(doc) if [SCHEMA, SCHEMA_V1].contains(&doc.schema.as_str()) => Ok(doc),
         _ => {
             tracing::warn!("ideas: file refused (corrupt or unknown schema), left untouched");
             Err(StoreError::Corrupt)
@@ -337,14 +427,14 @@ fn apply(paths: &KbPaths, op: Op, now: i64) -> Result<Applied, StoreError> {
                     && i.title.to_lowercase() == new.title.to_lowercase()
             });
             match known {
-                Some(known) => (known.clone(), false),
+                Some(known) => (Some(known.clone()), false),
                 None => {
                     let waiting = |i: &&ProjectIdea| i.state != IdeaState::Done;
                     if doc.ideas.iter().filter(waiting).count() >= MAX_OPEN {
                         return Err(StoreError::Full);
                     }
                     doc.ideas.push(new.clone());
-                    (new, true)
+                    (Some(new), true)
                 }
             }
         }
@@ -357,7 +447,7 @@ fn apply(paths: &KbPaths, op: Op, now: i64) -> Result<Applied, StoreError> {
             if state == IdeaState::Open {
                 idea.started = None;
             }
-            (idea.clone(), *idea != was)
+            (Some(idea.clone()), *idea != was)
         }
         Op::Started(id, started) => {
             let at = position(&doc, &id)?;
@@ -367,11 +457,68 @@ fn apply(paths: &KbPaths, op: Op, now: i64) -> Result<Applied, StoreError> {
                 idea.state = IdeaState::Started;
             }
             idea.started = Some(started);
-            (idea.clone(), true)
+            (Some(idea.clone()), true)
         }
         Op::Delete(id) => {
             let at = position(&doc, &id)?;
-            (doc.ideas.remove(at), true)
+            (Some(doc.ideas.remove(at)), true)
+        }
+        Op::Line(id, first) => {
+            let idea = doc.ideas[position(&doc, &id)?].clone();
+            if idea.state != IdeaState::Open {
+                return Err(StoreError::Bad(
+                    "only an idea that is open can wait in line",
+                ));
+            }
+            if idea.cwd.is_none() {
+                return Err(StoreError::Bad("kb does not know the folder of this idea"));
+            }
+            let was = doc.queue.ids.clone();
+            doc.queue.ids.retain(|i| *i != id);
+            let at = if first { 0 } else { doc.queue.ids.len() };
+            doc.queue.ids.insert(at, id);
+            (Some(idea), doc.queue.ids != was)
+        }
+        Op::OutOfLine(id) => {
+            let idea = doc.ideas[position(&doc, &id)?].clone();
+            let before = doc.queue.ids.len();
+            doc.queue.ids.retain(|i| *i != id);
+            (Some(idea), doc.queue.ids.len() != before)
+        }
+        Op::Take(id, unix) => {
+            let at = position(&doc, &id)?;
+            let idea = &mut doc.ideas[at];
+            let waits = idea.state == IdeaState::Open && doc.queue.ids.contains(&id);
+            if waits {
+                idea.state = IdeaState::Started;
+                idea.started = Some(IdeaStarted {
+                    term: String::new(),
+                    unix,
+                    unsent: None,
+                    by_line: true,
+                });
+            }
+            (Some(idea.clone()), waits)
+        }
+        Op::Back(id) => {
+            let at = position(&doc, &id)?;
+            let idea = &mut doc.ideas[at];
+            // Somebody may have closed it meanwhile.
+            let starts = |s: &IdeaStarted| s.term.is_empty();
+            let waits =
+                idea.state == IdeaState::Started && idea.started.as_ref().is_some_and(starts);
+            if waits {
+                idea.state = IdeaState::Open;
+                idea.started = None;
+                doc.queue.ids.push(id);
+            }
+            (Some(doc.ideas[at].clone()), waits)
+        }
+        Op::Queue(set) => {
+            let queue = check_queue(set, doc.queue.ids.clone())?;
+            let differs = queue != doc.queue;
+            doc.queue = queue;
+            (None, differs)
         }
     };
     if changed {
@@ -382,7 +529,16 @@ fn apply(paths: &KbPaths, op: Op, now: i64) -> Result<Applied, StoreError> {
             doc.ideas
                 .retain(|i| i.done_unix.is_none_or(|at| at >= oldest));
         }
+        // What was started, closed or deleted waits no more.
+        let open: std::collections::HashSet<&str> = doc
+            .ideas
+            .iter()
+            .filter(|i| i.state == IdeaState::Open)
+            .map(|i| i.id.as_str())
+            .collect();
+        doc.queue.ids.retain(|id| open.contains(id.as_str()));
         doc.rev += 1;
+        doc.schema = SCHEMA.to_string();
         save_doc(paths, &doc)?;
     }
     Ok(Applied {
@@ -392,14 +548,97 @@ fn apply(paths: &KbPaths, op: Op, now: i64) -> Result<Applied, StoreError> {
     })
 }
 
-/// The one line an agent gets.
-fn line_for(idea: &ProjectIdea) -> String {
+fn check_queue(set: IdeaQueueSet, ids: Vec<String>) -> Result<IdeaQueue, StoreError> {
+    if !(1..=MAX_AT_ONCE).contains(&set.at_once) {
+        return Err(StoreError::Bad("at_once is a number from 1 to 6"));
+    }
+    if !answers_first(&set.harness) {
+        return Err(StoreError::Bad("harness is claude or omp"));
+    }
+    if !is_model(&set.harness, set.model.as_deref()) {
+        return Err(StoreError::Bad("the model is not a name"));
+    }
+    Ok(IdeaQueue {
+        on: set.on,
+        at_once: set.at_once,
+        harness: set.harness,
+        model: set.model,
+        ids,
+    })
+}
+
+/// The tools that say when they are ready for their first message.
+fn answers_first(harness: &str) -> bool {
+    matches!(harness, "claude" | "omp")
+}
+
+fn is_model(harness: &str, model: Option<&str>) -> bool {
+    let harness = parse_harness(harness);
+    model.is_none_or(|m| harness.is_some_and(|h| takes_model(h, m)))
+}
+
+/// The one line an agent gets. `alone`: kb started it, nobody may be there.
+pub(super) fn line_for(idea: &ProjectIdea, alone: bool) -> String {
+    let alone = if alone {
+        "Nobody may be at the screen: decide yourself what you can. "
+    } else {
+        ""
+    };
     format!(
         "Work on this idea from kb's list: {title} (kb idea show {id} has all of it). \
-         When it is done, close it: kb idea done {id}",
+         {alone}When it is done, close it: kb idea done {id}",
         title = idea.title,
         id = idea.id
     )
+}
+
+/// Start a session of `harness` for `idea` in `cwd`, named after it. The id of its
+/// terminal, or why none started.
+pub(super) async fn open_for(
+    state: &Arc<KbHandles>,
+    idea: &ProjectIdea,
+    harness: &str,
+    model: Option<String>,
+    cwd: String,
+    by: &str,
+) -> Result<String, String> {
+    let launch = TermLaunch {
+        id: String::new(),
+        name: idea.title.clone(),
+        harness: harness.to_string(),
+        cwd,
+        renderer: None,
+        prompt: None,
+        model,
+        timer: None,
+        timer_set_unix: None,
+        last: None,
+        next_unix: None,
+    };
+    let term = launch_for(state, &launch, by).await?;
+    let label: String = idea.title.chars().take(MAX_LABEL_CHARS).collect();
+    name_terminal(state, &term, label.trim_end()).await;
+    Ok(term)
+}
+
+/// Give `line` to the agent of the terminal that has just started, once it is
+/// ready. When it did not go, the idea says why, and so does the answer.
+pub(super) async fn tell_first(
+    state: &Arc<KbHandles>,
+    id: &str,
+    harness: &str,
+    line: &str,
+    started: IdeaStarted,
+) -> Result<(), &'static str> {
+    let told = first_prompt(state, harness, line, &started.term).await;
+    if let Err(why) = told {
+        let unsent = IdeaStarted {
+            unsent: Some(why.to_string()),
+            ..started
+        };
+        let _ = change(state, Op::Started(id.to_string(), unsent)).await;
+    }
+    told
 }
 
 // ---------------------------------------------------------------------------
@@ -441,8 +680,19 @@ fn refused(e: StoreError) -> Response<Body> {
     }
 }
 
+/// The answer to a mutation of one idea.
+fn answer(status: StatusCode, applied: Result<Applied, StoreError>) -> Response<Body> {
+    match applied {
+        Ok(Applied {
+            idea: Some(idea), ..
+        }) => json(status, &idea),
+        Ok(_) => no_store(StatusCode::NO_CONTENT.into_response()),
+        Err(e) => refused(e),
+    }
+}
+
 /// Run one mutation to completion in ONE detached task (see [`super::prompts`]).
-async fn change(state: &Arc<KbHandles>, op: Op) -> Result<Applied, StoreError> {
+pub(super) async fn change(state: &Arc<KbHandles>, op: Op) -> Result<Applied, StoreError> {
     let owner = Arc::clone(state);
     let task = tokio::spawn(async move {
         let guard = owner.terminals.ideas_lock.lock().await;
@@ -452,8 +702,8 @@ async fn change(state: &Arc<KbHandles>, op: Op) -> Result<Applied, StoreError> {
         let out = joined.unwrap_or(Err(StoreError::Io));
         if let Ok(applied) = &out {
             if applied.changed {
-                let rev = serde_json::json!({ "rev": applied.rev });
-                owner.bus.emit("ideas.changed", rev);
+                announce(&owner, applied.rev);
+                owner.terminals.idea_queue.wake();
             }
         }
         drop(guard);
@@ -462,7 +712,13 @@ async fn change(state: &Arc<KbHandles>, op: Op) -> Result<Applied, StoreError> {
     task.await.unwrap_or(Err(StoreError::Io))
 }
 
-async fn read(state: &Arc<KbHandles>) -> Result<Doc, StoreError> {
+/// The ideas read differently now.
+pub(super) fn announce(state: &KbHandles, rev: u64) {
+    let rev = serde_json::json!({ "rev": rev });
+    state.bus.emit("ideas.changed", rev);
+}
+
+pub(super) async fn read(state: &Arc<KbHandles>) -> Result<Doc, StoreError> {
     // A rename is atomic, so a reader never sees a torn file; no lock.
     let paths = Arc::clone(&state.paths);
     let read = tokio::task::spawn_blocking(move || load_doc(&paths));
@@ -489,11 +745,22 @@ pub async fn list(
     Query(query): Query<ListQuery>,
 ) -> Response<Body> {
     match read(&state).await {
-        Ok(Doc { rev, mut ideas, .. }) => {
+        Ok(Doc {
+            rev,
+            mut ideas,
+            queue,
+            ..
+        }) => {
             if let Some(project) = query.project {
                 ideas.retain(|i| i.project == project);
             }
-            json(StatusCode::OK, &IdeaList { rev, ideas })
+            let list = IdeaList {
+                rev,
+                ideas,
+                queue,
+                waits: state.terminals.idea_queue.waits(),
+            };
+            json(StatusCode::OK, &list)
         }
         Err(e) => refused(e),
     }
@@ -506,11 +773,14 @@ pub async fn add(State(state): State<Arc<KbHandles>>, body: Bytes) -> Response<B
         Ok(p) => p,
         Err(e) => return e,
     };
-    match change(&state, Op::Add(parsed)).await {
-        Ok(a) if a.changed => json(StatusCode::CREATED, &a.idea),
-        Ok(a) => json(StatusCode::OK, &a.idea),
-        Err(e) => refused(e),
-    }
+    let applied = change(&state, Op::Add(parsed)).await;
+    let new = applied.as_ref().is_ok_and(|a| a.changed);
+    let status = if new {
+        StatusCode::CREATED
+    } else {
+        StatusCode::OK
+    };
+    answer(status, applied)
 }
 
 /// `PATCH /api/ideas/{id}` — it is done, or to be started again.
@@ -529,10 +799,10 @@ pub async fn patch(
     if parsed.state == IdeaState::Started {
         return bad_request("an idea is started by POST /api/ideas/{id}/start");
     }
-    match change(&state, Op::State(id, parsed.state)).await {
-        Ok(a) => json(StatusCode::OK, &a.idea),
-        Err(e) => refused(e),
-    }
+    answer(
+        StatusCode::OK,
+        change(&state, Op::State(id, parsed.state)).await,
+    )
 }
 
 /// `DELETE /api/ideas/{id}` — it is not wanted.
@@ -547,6 +817,61 @@ pub async fn delete(
         Ok(_) => no_store(StatusCode::NO_CONTENT.into_response()),
         Err(e) => refused(e),
     }
+}
+
+/// `PUT /api/ideas/queue` — whether kb works through the line, and how (204).
+pub async fn set_queue(
+    State(state): State<Arc<KbHandles>>,
+    Extension(identity): Extension<Identity>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response<Body> {
+    if let Err(e) = gate(&state, &headers, &identity).await {
+        return e;
+    }
+    let set: IdeaQueueSet = match parse_body(&body) {
+        Ok(p) => p,
+        Err(e) => return e,
+    };
+    let applied = change(&state, Op::Queue(set)).await;
+    state.terminals.idea_queue.try_again();
+    answer(StatusCode::OK, applied)
+}
+
+/// `PUT /api/ideas/{id}/line` — kb may start it by itself when its turn comes.
+pub async fn into_line(
+    State(state): State<Arc<KbHandles>>,
+    Extension(identity): Extension<Identity>,
+    headers: HeaderMap,
+    AxPath(id): AxPath<String>,
+    body: Bytes,
+) -> Response<Body> {
+    if let Err(e) = gate(&state, &headers, &identity).await {
+        return e;
+    }
+    if let Err(e) = check_id(&id) {
+        return e;
+    }
+    match parse_body::<IdeaInLine>(&body) {
+        Ok(p) => answer(StatusCode::OK, change(&state, Op::Line(id, p.first)).await),
+        Err(e) => e,
+    }
+}
+
+/// `DELETE /api/ideas/{id}/line` — it waits for a press again.
+pub async fn out_of_line(
+    State(state): State<Arc<KbHandles>>,
+    Extension(identity): Extension<Identity>,
+    headers: HeaderMap,
+    AxPath(id): AxPath<String>,
+) -> Response<Body> {
+    if let Err(e) = gate(&state, &headers, &identity).await {
+        return e;
+    }
+    if let Err(e) = check_id(&id) {
+        return e;
+    }
+    answer(StatusCode::OK, change(&state, Op::OutOfLine(id)).await)
 }
 
 /// `POST /api/ideas/{id}/start` — give it to an agent. In a new session the line
@@ -582,7 +907,7 @@ pub async fn start(
     if idea.state != IdeaState::Open {
         return not_started("This idea was started or closed already. Nothing was started.");
     }
-    let line = line_for(&idea);
+    let line = line_for(&idea, false);
     let (term, harness) = match parsed.term {
         Some(term) => match say(&state, &term, &line).await {
             Ok(()) => (term, None),
@@ -592,59 +917,34 @@ pub async fn start(
             Err(why) => return not_started(why.words()),
         },
         None => {
-            let Some(harness) = parsed
-                .harness
-                .filter(|h| matches!(h.as_str(), "claude" | "omp"))
-            else {
+            let Some(harness) = parsed.harness.filter(|h| answers_first(h)) else {
                 return bad_request("a new session needs `harness`, claude or omp");
             };
+            if !is_model(&harness, parsed.model.as_deref()) {
+                return bad_request("the model is not a name");
+            }
             let Some(cwd) = parsed.cwd.or_else(|| idea.cwd.clone()) else {
                 return bad_request("the idea has no folder: `cwd` is needed");
             };
-            let launch = TermLaunch {
-                id: String::new(),
-                name: idea.title.clone(),
-                harness: harness.clone(),
-                cwd,
-                renderer: None,
-                prompt: None,
-                model: None,
-                timer: None,
-                timer_set_unix: None,
-                last: None,
-                next_unix: None,
-            };
-            let term = match launch_for(&state, &launch, &identity.user).await {
-                Ok(term) => term,
+            let by = &identity.user;
+            match open_for(&state, &idea, &harness, parsed.model, cwd, by).await {
+                Ok(term) => (term, Some(harness)),
                 Err(why) => return not_started(&why),
-            };
-            let label: String = idea.title.chars().take(MAX_LABEL_CHARS).collect();
-            name_terminal(&state, &term, label.trim_end()).await;
-            (term, Some(harness))
+            }
         }
     };
     let started = IdeaStarted {
-        term: term.clone(),
+        term,
         unix: chrono::Utc::now().timestamp(),
         unsent: None,
+        by_line: false,
     };
     let applied = change(&state, Op::Started(id.clone(), started.clone())).await;
     if let Some(harness) = harness {
         let owner = Arc::clone(&state);
-        tokio::spawn(async move {
-            if let Err(why) = first_prompt(&owner, &harness, &line, &term).await {
-                let unsent = IdeaStarted {
-                    unsent: Some(why.to_string()),
-                    ..started
-                };
-                let _ = change(&owner, Op::Started(id, unsent)).await;
-            }
-        });
+        tokio::spawn(async move { tell_first(&owner, &id, &harness, &line, started).await });
     }
-    match applied {
-        Ok(a) => json(StatusCode::OK, &a.idea),
-        Err(e) => refused(e),
-    }
+    answer(StatusCode::OK, applied)
 }
 
 #[cfg(test)]
@@ -667,6 +967,11 @@ mod tests {
         }
     }
 
+    fn added(paths: &KbPaths, add: IdeaAdd) -> String {
+        let applied = apply(paths, Op::Add(add), 1).unwrap();
+        applied.idea.unwrap().id
+    }
+
     #[test]
     fn an_idea_is_written_down_once_and_reads_as_one_line() {
         let (_tmp, paths) = fixture();
@@ -681,19 +986,20 @@ mod tests {
             ..idea("demo", "  A list\n of ideas ")
         };
         let first = apply(&paths, Op::Add(add), 10).unwrap();
-        assert_eq!(first.idea.title, "A list of ideas");
-        assert_eq!(first.idea.body.as_deref(), Some("Why:\nit saves time"));
-        let by = first.idea.by.as_ref().unwrap();
+        let first = first.idea.unwrap();
+        assert_eq!(first.title, "A list of ideas");
+        assert_eq!(first.body.as_deref(), Some("Why:\nit saves time"));
+        let by = first.by.as_ref().unwrap();
         assert_eq!(
             (by.harness.as_deref(), by.session.as_deref()),
             (Some("omp"), None)
         );
-        let line = line_for(&first.idea);
-        assert!(!line.contains('\n') && line.contains(&format!("kb idea done {}", first.idea.id)));
+        let line = line_for(&first, true);
+        assert!(!line.contains('\n') && line.contains(&format!("kb idea done {}", first.id)));
 
         let again = apply(&paths, Op::Add(idea("demo", "a LIST of ideas")), 11).unwrap();
         assert_eq!((again.changed, again.rev), (false, 1));
-        assert_eq!(again.idea.id, first.idea.id);
+        assert_eq!(again.idea.unwrap().id, first.id);
         assert!(
             apply(&paths, Op::Add(idea("other", "a list of ideas")), 12)
                 .unwrap()
@@ -730,29 +1036,28 @@ mod tests {
     #[test]
     fn one_that_was_started_is_done_once_and_can_be_opened_again() {
         let (_tmp, paths) = fixture();
-        let id = apply(&paths, Op::Add(idea("demo", "x")), 1)
-            .unwrap()
-            .idea
-            .id;
+        let id = added(&paths, idea("demo", "x"));
         let started = |unsent: Option<&str>| IdeaStarted {
             term: "abcd1234".into(),
             unix: 2,
             unsent: unsent.map(str::to_string),
+            by_line: false,
         };
-        let got = apply(&paths, Op::Started(id.clone(), started(None)), 2).unwrap();
-        assert_eq!(got.idea.state, IdeaState::Started);
-        let done = apply(&paths, Op::State(id.clone(), IdeaState::Done), 3).unwrap();
-        assert_eq!(
-            (done.idea.state, done.idea.done_unix),
-            (IdeaState::Done, Some(3))
-        );
-        let twice = apply(&paths, Op::State(id.clone(), IdeaState::Done), 9).unwrap();
-        assert_eq!((twice.changed, twice.idea.done_unix), (false, Some(3)));
+        let does = |op: Op, now: i64| {
+            let applied = apply(&paths, op, now).unwrap();
+            (applied.idea.unwrap(), applied.changed)
+        };
+        let (got, _) = does(Op::Started(id.clone(), started(None)), 2);
+        assert_eq!(got.state, IdeaState::Started);
+        let (done, _) = does(Op::State(id.clone(), IdeaState::Done), 3);
+        assert_eq!((done.state, done.done_unix), (IdeaState::Done, Some(3)));
+        let (twice, changed) = does(Op::State(id.clone(), IdeaState::Done), 9);
+        assert_eq!((changed, twice.done_unix), (false, Some(3)));
         // What is learned late about its line does not open it again.
-        let late = apply(&paths, Op::Started(id.clone(), started(Some("no"))), 9).unwrap();
-        assert_eq!(late.idea.state, IdeaState::Done);
-        let open = apply(&paths, Op::State(id.clone(), IdeaState::Open), 10).unwrap();
-        assert_eq!((open.idea.started, open.idea.done_unix), (None, None));
+        let (late, _) = does(Op::Started(id.clone(), started(Some("no"))), 9);
+        assert_eq!(late.state, IdeaState::Done);
+        let (open, _) = does(Op::State(id.clone(), IdeaState::Open), 10);
+        assert_eq!((open.started, open.done_unix), (None, None));
         apply(&paths, Op::Delete(id.clone()), 11).unwrap();
         assert_eq!(
             apply(&paths, Op::Delete(id), 12).err(),
@@ -765,12 +1070,120 @@ mod tests {
         let (_tmp, paths) = fixture();
         for n in 0..(KEEP_DONE as i64 + 5) {
             let add = Op::Add(idea("demo", &format!("idea {n}")));
-            let id = apply(&paths, add, n).unwrap().idea.id;
+            let id = apply(&paths, add, n).unwrap().idea.unwrap().id;
             apply(&paths, Op::State(id, IdeaState::Done), n).unwrap();
         }
         let left = load_doc(&paths).unwrap().ideas;
         assert_eq!(left.len(), KEEP_DONE);
         assert_eq!(left[0].title, "idea 5");
+    }
+
+    #[test]
+    fn the_line_keeps_its_order_and_only_what_is_open() {
+        let (_tmp, paths) = fixture();
+        let here = |title: &str| IdeaAdd {
+            cwd: Some("/srv/demo".into()),
+            ..idea("demo", title)
+        };
+        let ids: Vec<String> = ["a", "b", "c", "d"]
+            .map(|t| added(&paths, here(t)))
+            .to_vec();
+        let nowhere = added(&paths, idea("demo", "no folder"));
+        let does = |op: Op| apply(&paths, op, 5).map(|a| a.changed);
+        let line = || load_doc(&paths).unwrap().queue.ids;
+        for id in &ids[..3] {
+            assert_eq!(does(Op::Line(id.clone(), false)), Ok(true));
+        }
+        assert_eq!(
+            does(Op::Line(ids[2].clone(), false)),
+            Ok(false),
+            "it is the last"
+        );
+        assert!(matches!(
+            does(Op::Line(nowhere, false)),
+            Err(StoreError::Bad(_))
+        ));
+        assert_eq!(does(Op::Line(ids[2].clone(), true)), Ok(true));
+        assert_eq!(line(), [&ids[2], &ids[0], &ids[1]].map(Clone::clone));
+
+        // Its turn comes once; when no terminal started it waits behind the others.
+        assert_eq!(does(Op::Take(ids[2].clone(), 7)), Ok(true));
+        assert_eq!(does(Op::Take(ids[2].clone(), 7)), Ok(false));
+        let taken = load_doc(&paths).unwrap().ideas[2].clone();
+        assert_eq!(taken.state, IdeaState::Started);
+        assert!(taken
+            .started
+            .is_some_and(|s| s.by_line && s.term.is_empty()));
+        assert!(
+            does(Op::Line(ids[2].clone(), false)).is_err(),
+            "it is not open"
+        );
+        assert_eq!(does(Op::Back(ids[2].clone())), Ok(true));
+        assert_eq!(line(), [&ids[0], &ids[1], &ids[2]].map(Clone::clone));
+        assert_eq!(
+            does(Op::Back(ids[3].clone())),
+            Ok(false),
+            "it was not taken"
+        );
+
+        does(Op::State(ids[0].clone(), IdeaState::Done)).unwrap();
+        does(Op::Delete(ids[1].clone())).unwrap();
+        assert_eq!(line(), [ids[2].clone()]);
+        assert_eq!(does(Op::OutOfLine(ids[2].clone())), Ok(true));
+        assert!(line().is_empty());
+    }
+
+    #[test]
+    fn how_the_line_is_worked_through_is_checked_and_keeps_the_line() {
+        let (_tmp, paths) = fixture();
+        let set = |at_once: u8, harness: &str, model: Option<&str>| {
+            Op::Queue(IdeaQueueSet {
+                on: true,
+                at_once,
+                harness: harness.into(),
+                model: model.map(str::to_string),
+            })
+        };
+        for bad in [
+            set(0, "omp", None),
+            set(7, "omp", None),
+            set(1, "codex", None),
+            set(1, "omp", Some("--yolo")),
+        ] {
+            assert!(matches!(apply(&paths, bad, 1), Err(StoreError::Bad(_))));
+        }
+        let here = IdeaAdd {
+            cwd: Some("/srv/demo".into()),
+            ..idea("demo", "x")
+        };
+        let id = added(&paths, here);
+        apply(&paths, Op::Line(id.clone(), false), 1).unwrap();
+        assert!(
+            apply(&paths, set(2, "omp", Some("opus")), 1)
+                .unwrap()
+                .changed
+        );
+        assert!(
+            !apply(&paths, set(2, "omp", Some("opus")), 1)
+                .unwrap()
+                .changed
+        );
+        let queue = load_doc(&paths).unwrap().queue;
+        assert!(queue.on && queue.at_once == 2 && queue.ids == [id]);
+    }
+
+    #[test]
+    fn a_file_from_before_the_line_is_read_and_written_anew() {
+        let (_tmp, paths) = fixture();
+        std::fs::create_dir_all(paths.ideas_file().parent().unwrap()).unwrap();
+        let old = br#"{"schema":"kb-ideas/1","rev":4,"ideas":[]}"#;
+        std::fs::write(paths.ideas_file(), old).unwrap();
+        assert_eq!(load_doc(&paths).unwrap().queue, IdeaQueue::default());
+        added(&paths, idea("demo", "x"));
+        let raw = std::fs::read(paths.ideas_file()).unwrap();
+        let raw: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+        assert_eq!(raw["schema"], SCHEMA);
+        assert_eq!(raw["rev"], 5);
     }
 
     #[test]

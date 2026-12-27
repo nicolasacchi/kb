@@ -27,6 +27,7 @@ pub mod files_read;
 pub mod gate;
 pub mod go_on;
 pub(crate) mod grid_browser;
+pub(crate) mod idea_queue;
 pub mod ideas;
 pub mod input_turn;
 pub mod keys_allow;
@@ -104,6 +105,9 @@ pub struct TerminalState {
     /// The ONE daemon-wide lock around every load-modify-write of the ideas
     /// (`ideas::change`), held like `prompts_lock`.
     pub(crate) ideas_lock: tokio::sync::Mutex<()>,
+    /// Wakes the task that starts the ideas in line, and why it starts none. In
+    /// memory only; see [`idea_queue`].
+    pub(crate) idea_queue: idea_queue::IdeaQueueState,
     /// The ONE daemon-wide lock around every load-modify-write of the rules of
     /// new sessions (`rules::write`), held like `prompts_lock`.
     pub(crate) rules_lock: tokio::sync::Mutex<()>,

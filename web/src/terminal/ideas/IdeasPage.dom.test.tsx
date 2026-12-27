@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
+import type { IdeaQueue } from "../../api/generated/IdeaQueue";
 import type { ProjectIdea } from "../../api/generated/ProjectIdea";
 import { __resetToasts, peekToasts } from "../../lib/toast";
 
@@ -33,6 +34,8 @@ const idea = (n: number, o: Partial<ProjectIdea> = {}): ProjectIdea => ({
 });
 
 let store: ProjectIdea[];
+let queue: IdeaQueue;
+let waits: string | undefined;
 let sent: { method: string; url: string; body: unknown }[];
 /** What the next start answers; null: it starts. */
 let refusal: string | null;
@@ -40,6 +43,8 @@ let refusal: string | null;
 beforeEach(() => {
   rows.list = [row("aaaa1111", "/srv/other"), row("bbbb2222", "/srv/demo"), row("cccc3333", "/srv/demo", "needs"), row("dddd4444", "/srv/demo", "idle", "codex")];
   store = [idea(1), idea(2, { body: "Why: it saves time" }), idea(3, { project: "site", cwd: undefined }), idea(4, { state: "done" })];
+  queue = { on: false, at_once: 1, harness: "omp", ids: [] };
+  waits = undefined;
   sent = [];
   refusal = null;
   localStorage.clear();
@@ -52,7 +57,7 @@ beforeEach(() => {
       const body = typeof init?.body === "string" ? (JSON.parse(init.body) as Record<string, unknown>) : null;
       if (method !== "GET") sent.push({ method, url, body });
       if (url.endsWith("/paste")) return Response.json({ entered: true });
-      if (method === "GET") return Response.json({ rev: 1, ideas: store });
+      if (method === "GET") return Response.json({ rev: 1, ideas: store, queue, waits });
       if (url.endsWith("/start") && refusal !== null) {
         return Response.json({ type: "urn:kb:errors:idea-not-started", title: "Conflict", detail: refusal }, { status: 409 });
       }
@@ -84,9 +89,70 @@ describe("the Ideas page", () => {
     await open();
     expect(screen.getAllByTestId("ideas-project").map((e) => e.getAttribute("aria-label"))).toEqual(["site", "demo"]);
     expect(screen.queryByText("Idea 4")).toBeNull();
-    fireEvent.change(screen.getByTestId("ideas-harness"), { target: { value: "omp" } });
     fireEvent.click(item(2).getByTestId("idea-start"));
     await waitFor(() => expect(sent).toEqual([{ method: "POST", url: start(2), body: { harness: "omp" } }]));
+  });
+
+  it("keeps the tool and the model of new sessions on the daemon: another tool has other models", async () => {
+    queue = { ...queue, model: "opus" };
+    await open();
+    fireEvent.click(item(1).getByTestId("idea-start"));
+    await waitFor(() => expect(sent.map((s) => s.body)).toEqual([{ harness: "omp", model: "opus" }]));
+    sent = [];
+    const model = screen.getByTestId("ideas-model");
+    fireEvent.change(model, { target: { value: "not a name" } });
+    fireEvent.blur(model);
+    expect(model.getAttribute("aria-invalid")).toBe("true");
+    expect(sent).toEqual([]);
+    fireEvent.change(model, { target: { value: "sonnet" } });
+    fireEvent.keyDown(model, { key: "Enter" });
+    fireEvent.change(screen.getByTestId("ideas-harness"), { target: { value: "claude" } });
+    const how = { on: false, at_once: 1 };
+    await waitFor(() =>
+      expect(sent).toEqual([
+        { method: "PUT", url: "/api/ideas/queue", body: { ...how, harness: "omp", model: "sonnet" } },
+        { method: "PUT", url: "/api/ideas/queue", body: { ...how, harness: "claude" } },
+      ]),
+    );
+  });
+
+  it("puts ideas in line, one or the chosen ones, and says which place each has", async () => {
+    queue = { ...queue, ids: ["i_000000000001"] };
+    await open();
+    expect(item(1).getByTestId("idea-place").textContent).toBe("In line: 1");
+    expect(item(1).queryByTestId("idea-line")).toBeNull();
+    expect((item(3).getByTestId("idea-line") as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(item(2).getByTestId("idea-line"));
+    await waitFor(() => expect(sent).toEqual([{ method: "PUT", url: "/api/ideas/i_000000000002/line", body: {} }]));
+    sent = [];
+    fireEvent.click(item(2).getByTestId("idea-choose"));
+    fireEvent.click(screen.getByText("Put it in line"));
+    await waitFor(() => expect(sent.map((s) => s.url)).toEqual(["/api/ideas/i_000000000002/line"]));
+  });
+
+  it("shows the line in its order and why nothing starts; it is turned on, turned around and left", async () => {
+    queue = { ...queue, ids: ["i_000000000002", "i_000000000001"] };
+    await open();
+    const line = within(screen.getByTestId("ideas-line"));
+    expect(line.getAllByTestId("ideas-line-item").map((e) => e.querySelector("span")?.textContent)).toEqual(["1. Idea 2", "2. Idea 1"]);
+    expect(line.getByTestId("ideas-line-state").textContent).toContain("Turned off");
+    fireEvent.click(line.getByTestId("ideas-line-on"));
+    fireEvent.change(line.getByTestId("ideas-line-most"), { target: { value: "3" } });
+    fireEvent.click(line.getByTestId("ideas-line-first"));
+    fireEvent.click(line.getAllByTestId("ideas-line-out")[0]);
+    await waitFor(() =>
+      expect(sent).toEqual([
+        { method: "PUT", url: "/api/ideas/queue", body: { on: true, at_once: 1, harness: "omp" } },
+        { method: "PUT", url: "/api/ideas/queue", body: { on: false, at_once: 3, harness: "omp" } },
+        { method: "PUT", url: "/api/ideas/i_000000000001/line", body: { first: true } },
+        { method: "DELETE", url: "/api/ideas/i_000000000002/line", body: null },
+      ]),
+    );
+    cleanup();
+    queue = { ...queue, on: true };
+    waits = "Memory is short.";
+    await open();
+    expect(screen.getByTestId("ideas-line-state").textContent).toBe("The next one waits. Memory is short.");
   });
 
   it("starts the chosen ones each in its own session, and stops at the first refusal", async () => {
@@ -117,12 +183,14 @@ describe("the Ideas page", () => {
   });
 
   it("one without a folder can only be given to an agent; a started one names its terminal and what went wrong", async () => {
-    store = [idea(3, { cwd: undefined }), idea(5, { state: "started", started: { term: "bbbb2222", unix: 5, unsent: "It was not ready." } })];
+    store = [idea(3, { cwd: undefined }), idea(5, { state: "started", started: { term: "bbbb2222", unix: 5, unsent: "It was not ready." } }), idea(6, { state: "started", started: { term: "", unix: 6, by_line: true } })];
     await open();
     expect((item(3).getByTestId("idea-start") as HTMLButtonElement).disabled).toBe(true);
     expect(item(5).getByTestId("idea-term").textContent).toBe("Started in Agent bbbb2222");
     expect(item(5).getByRole("alert").textContent).toBe("It was not ready.");
     expect(item(5).queryByTestId("idea-start")).toBeNull();
+    expect(item(6).queryByTestId("idea-term")).toBeNull();
+    expect(item(6).getByText("Starting…")).toBeTruthy();
     fireEvent.click(item(5).getByTestId("idea-done"));
     await waitFor(() => expect(sent).toEqual([{ method: "PATCH", url: "/api/ideas/i_000000000005", body: { state: "done" } }]));
   });

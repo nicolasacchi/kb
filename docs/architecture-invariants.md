@@ -936,6 +936,16 @@ reader search. On the way in, a guest drop whose parsed text carries raw HTML
   composes: the title, and the two commands that read and close the idea. It goes by
   itself into a session this very press started, or once into the terminal the
   operator named.
+  *Addendum (2026-12-27): the ideas in line.* `kb-ideas/2` adds `queue`: which ideas
+  the operator lined up, whether kb works through them, how many agents at once, the
+  tool and the model. `PUT /api/ideas/queue` and `PUT|DELETE /api/ideas/{id}/line` are
+  terminal-tier routes with their gate in the handler: lining an idea up is a start in
+  advance, so no token does it. The task (`terminal/idea_queue.rs`) starts one as
+  `POST /api/terms` does, under the audit name `idea-queue`, one per project until it is
+  closed, and nothing while memory is short or an agent of that tool stands on a limit.
+  An idea is saved as taken before its terminal starts, so none starts twice. A token
+  can close an idea, and the next one then has its turn: it was the operator who lined
+  that one up.
   *Addendum (2026-12-27): the rules for new sessions.* `<state>/term-rules.json`
   (`kb-term-rules/1`: one text for every session and one per project, a project by
   the name of its folder) follows the same file and lock rules (`rules_lock`,

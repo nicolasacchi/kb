@@ -9,7 +9,7 @@ import { useIdeas } from "./useIdeas";
 import "../review/reviewDoor.css";
 
 /** How many nobody started. */
-const useWaiting = (): number => (useIdeas().data ?? []).filter((i) => i.state === "open").length;
+const useWaiting = (): number => (useIdeas().data?.ideas ?? []).filter((i) => i.state === "open").length;
 
 export function IdeasDoor(): ReactElement {
   const n = useWaiting();

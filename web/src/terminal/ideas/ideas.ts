@@ -16,6 +16,10 @@ const GOOD_TITLE_CHARS = 110;
 export const ASK_FOR_IDEAS =
   'Think about what else is worth building or improving in this project, from what you know of it. Build nothing yet: write each proposal down with kb idea add "<one line>" --body "<why, how, how much work>" (kb idea list shows what is there already), then tell me which ones you would start with.';
 
+/** The tools that say when they are ready for their first message. */
+export const HARNESSES = ["claude", "omp"] as const;
+export const isHarness = (h: string | null | undefined): boolean => HARNESSES.some((x) => x === h);
+
 export interface IdeaGroup {
   project: string;
   ideas: readonly ProjectIdea[];

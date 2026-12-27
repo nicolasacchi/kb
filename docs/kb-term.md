@@ -1464,16 +1464,28 @@ the project with the newest one first.
   it (see [the points of an answer](#the-conversation-view)). **Ask an agent for
   ideas** sends one that is free the question, with the command to write them down.
   And you can add your own at the foot of the page.
-- **Start** opens a new session of Claude or omp (chosen on top) in the project's
+- **Start** opens a new session of Claude or omp (chosen on top, with the model if you
+  want a certain one) in the project's
   folder, named after the idea, and sends it one line once the agent is ready: the
   title, how to read the rest and how to close it. **Give to an agent** sends the
   same line to a terminal that runs, those of the project first; one that asks
   something is not offered. Tick several and **Start N in parallel**: each gets a
   session of its own, until there is no room for another terminal.
+- **Put in line** lets kb start it by itself when its turn comes. The line stands on
+  top of the page, off until you tick **Start them by themselves**. In a project one
+  comes after the other: the next one starts when the agent has closed the one before
+  (`kb idea done`, or your **Done**) and finished that turn, in a session of its own. An
+  idea that is not closed holds its project, because the agent may have a question for
+  you; other projects go on. **At most** says how many agents kb keeps at work; one that
+  waits for you does not count. Nothing starts while memory is short, or while an agent
+  of that tool stands on a limit of its plan. The line says what the next one waits
+  for. A launch that is refused (no room for another terminal) goes to the end, and the
+  next one is tried five minutes later. These sessions have [Go on by
+  itself](#go-on-by-itself) turned on, and are told that nobody may be at the screen.
 - **What becomes of it.** A started one names its terminal, and says so when the line
   did not reach the agent; **Not started** puts it back. The agent closes it with
-  `kb idea done`, or you do with **Done**. An idea is a text in a list: nothing starts
-  one by itself, and no agent can start one with its token.
+  `kb idea done`, or you do with **Done**. An idea is a text in a list: it starts by
+  your press, or because you put it in line; no agent can do either with its token.
 
 #### To review
 

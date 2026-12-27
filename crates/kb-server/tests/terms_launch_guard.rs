@@ -1017,7 +1017,8 @@ async fn an_idea_starts_a_session_in_its_folder_and_says_which() {
     assert_eq!(v["type"], "urn:kb:errors:idea-not-started");
     assert_eq!(fake.launches(), 0);
 
-    let (status, v) = ideas(addr, Method::POST, &path, json!({"harness": "omp"}), false).await;
+    let how = json!({"harness": "omp", "model": "opus"});
+    let (status, v) = ideas(addr, Method::POST, &path, how, false).await;
     assert_eq!(status, 200, "{v}");
     assert_eq!(
         (&v["state"], &v["started"]["term"]),
@@ -1025,8 +1026,8 @@ async fn an_idea_starts_a_session_in_its_folder_and_says_which() {
     );
     let sent = fake.launch_reqs.lock().unwrap().last().unwrap().clone();
     assert_eq!(
-        (&sent["harness"], &sent["cwd"]),
-        (&json!("omp"), &json!("/work/proj"))
+        (&sent["harness"], &sent["model"], &sent["cwd"]),
+        (&json!("omp"), &json!("opus"), &json!("/work/proj"))
     );
 
     let (status, v) = ideas(addr, Method::POST, &path, json!({"harness": "omp"}), false).await;
@@ -1069,7 +1070,19 @@ async fn a_token_writes_and_closes_ideas_and_starts_none() {
     let start = json!({"harness": "omp"});
     let (status, v) = ideas(addr, Method::POST, &format!("/{id}/start"), start, true).await;
     assert_eq!(status, 403, "{v}");
+    // Nor does it make kb start one when its turn comes.
+    let (status, _) = ideas(addr, Method::PUT, &format!("/{id}/line"), json!({}), true).await;
+    assert_eq!(status, 403);
+    let on = json!({"on": true, "at_once": 1, "harness": "omp"});
+    let (status, _) = ideas(addr, Method::PUT, "/queue", on.clone(), true).await;
+    assert_eq!(status, 403);
     assert_eq!(fake.conns.load(Ordering::SeqCst), 0);
+    let (status, _) = ideas(addr, Method::PUT, "/queue", on, false).await;
+    assert_eq!(status, 204);
+    let (status, v) = ideas(addr, Method::PUT, &format!("/{id}/line"), json!({}), false).await;
+    assert_eq!((status, &v["id"]), (200, &one["id"]));
+    let (_, v) = ideas(addr, Method::GET, "", Value::Null, true).await;
+    assert_eq!(v["queue"]["ids"], json!([one["id"]]));
     let done = json!({"state": "done"});
     let (status, v) = ideas(addr, Method::PATCH, &format!("/{id}"), done, true).await;
     assert_eq!((status, &v["state"]), (200, &json!("done")));

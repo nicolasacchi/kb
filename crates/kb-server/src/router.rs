@@ -597,13 +597,17 @@ fn operator_router(state: Arc<KbHandles>) -> Router {
         // When each session was last looked at (same tier, same gate).
         .route("/term-looked", get(terminal::looked::list))
         .route("/term-looked", post(terminal::looked::write))
-        // The ideas for a project: read and written like a slate; `start` is of
-        // the terminal tier and has its gate in the handler.
+        // The ideas for a project: read and written like a slate; what starts one,
+        // now or when its turn comes, is of the terminal tier and has its gate in
+        // the handler.
         .route("/ideas", get(terminal::ideas::list))
         .route("/ideas", post(terminal::ideas::add))
         .route("/ideas/{id}", patch(terminal::ideas::patch))
         .route("/ideas/{id}", delete(terminal::ideas::delete))
         .route("/ideas/{id}/start", post(terminal::ideas::start))
+        .route("/ideas/{id}/line", put(terminal::ideas::into_line))
+        .route("/ideas/{id}/line", delete(terminal::ideas::out_of_line))
+        .route("/ideas/queue", put(terminal::ideas::set_queue))
         // The operator's rules for new sessions (same tier, same gate).
         .route("/term-rules", get(terminal::rules::list))
         .route("/term-rules", put(terminal::rules::write))

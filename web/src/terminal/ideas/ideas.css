@@ -45,6 +45,27 @@
 .kb-ideas__item[data-state="started"] {
   background: none;
 }
+.kb-ideas__line {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-2);
+  padding: var(--pad-3);
+  border: 1px solid var(--rule-hi);
+  border-radius: var(--radius-sm);
+}
+.kb-ideas__line .kb-ideas__acts {
+  align-items: center;
+}
+.kb-ideas__next {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--pad-1) var(--pad-3);
+  overflow-wrap: anywhere;
+}
+.kb-ideas__next .kb-ideas__acts {
+  margin-inline-start: auto;
+}
 .kb-ideas__what {
   display: flex;
   align-items: baseline;
@@ -89,6 +110,7 @@
 }
 .kb-ideas__btn,
 .kb-ideas__pick,
+.kb-ideas__model,
 .kb-ideas__add input {
   box-sizing: border-box;
   min-height: 32px;
@@ -107,6 +129,13 @@
 .kb-ideas__pick {
   max-width: 100%;
 }
+.kb-ideas__model {
+  width: 11rem;
+  max-width: 100%;
+}
+.kb-ideas__model[aria-invalid="true"] {
+  border-color: var(--err);
+}
 .kb-ideas__btn--go {
   background: var(--accent-fill);
   color: var(--accent-fill-fg);
@@ -120,16 +149,18 @@
 @media (pointer: coarse), (max-width: 860px) {
   .kb-ideas__btn,
   .kb-ideas__pick,
+  .kb-ideas__model,
   .kb-ideas__add input {
     min-height: var(--touch-min);
   }
   /* Beside Start, with Done and Delete under them. */
-  .kb-ideas__acts .kb-ideas__pick {
+  .kb-ideas__acts .kb-ideas__pick:not(.kb-ideas__pick--n) {
     flex: 1 1 12rem;
     width: 12rem;
   }
   /* Under 16px iOS zooms into a focused field. */
   .kb-ideas__pick,
+  .kb-ideas__model,
   .kb-ideas__add input {
     font-size: max(var(--fs-sm), 16px);
   }

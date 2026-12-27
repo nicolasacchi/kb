@@ -1,10 +1,10 @@
 // /terminals/_ideas: what was proposed for each project and nobody started yet. One press starts it, in a new session
-// or in an agent that runs; several chosen ones start side by side, each in a session of its own.
+// or in an agent that runs; several chosen ones start side by side, each in a session of its own. What stands in line
+// kb starts by itself, one after the other (IdeaLine.tsx).
 
 import { useId, useMemo, useState, type FormEvent, type ReactElement } from "react";
 import { Link } from "react-router-dom";
 import { StateCard } from "@kb/ui/StateCard";
-import { loadLastTermHarness } from "../../api/prefs";
 import { useDocumentTitle } from "../../hooks/useDocumentTitle";
 import { useNowTick } from "../../hooks/useNowTick";
 import { launchHarnessLabel } from "../../lib/termLaunch";
@@ -15,15 +15,11 @@ import { buildHubUrl, FROM_HUB_STATE, type HubRow } from "../hub/termHub";
 import { useSwitchRows } from "../hub/useSwitchRows";
 import { canChoose } from "../many/manyModel";
 import { sendText } from "../phone/driveApi";
-import { ASK_FOR_IDEAS, MAX_TITLE_CHARS, groupIdeas, type IdeaGroup } from "./ideas";
-import { addIdea, closeIdea, dropIdea, startIdea, type ProjectIdea } from "./ideasApi";
+import { ASK_FOR_IDEAS, MAX_TITLE_CHARS, groupIdeas, isHarness, type IdeaGroup } from "./ideas";
+import { IdeaLine, Sessions } from "./IdeaLine";
+import { addIdea, closeIdea, dropIdea, intoLine, startIdea, type IdeaQueue, type ProjectIdea } from "./ideasApi";
 import { useIdeas, why } from "./useIdeas";
 import "./ideas.css";
-
-/** The tools that say when they are ready for their first message. */
-const HARNESSES = ["claude", "omp"] as const;
-type Harness = (typeof HARNESSES)[number];
-const isHarness = (h: string | null | undefined): h is Harness => HARNESSES.some((x) => x === h);
 
 /** The agents an idea can be given to: those that take a message now, of the project first. */
 function agentsFor(rows: readonly HubRow[], project: string | null): HubRow[] {
@@ -56,16 +52,18 @@ function AgentPick({ rows, project, label, testId, disabled, onPick }: { rows: r
   );
 }
 
+const sessionOf = ({ harness, model }: IdeaQueue): { harness: string; model?: string } => (model === undefined ? { harness } : { harness, model });
+
 interface ItemProps {
   idea: ProjectIdea;
   rows: readonly HubRow[];
   now: number;
-  harness: Harness;
+  how: IdeaQueue;
   chosen: boolean;
   onChoose: (on: boolean) => void;
 }
 
-function Item({ idea, rows, now, harness, chosen, onChoose }: ItemProps): ReactElement {
+function Item({ idea, rows, now, how, chosen, onChoose }: ItemProps): ReactElement {
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
   const { id, title, started } = idea;
@@ -83,6 +81,7 @@ function Item({ idea, rows, now, harness, chosen, onChoose }: ItemProps): ReactE
   };
   const at = started === undefined ? undefined : rows.find((r) => r.term.id === started.term);
   const age = relativeAge(idea.created_unix, now);
+  const place = how.ids.indexOf(id) + 1;
   return (
     <li className="kb-ideas__item" data-testid="idea" data-idea={id} data-state={idea.state}>
       <label className="kb-ideas__what">
@@ -98,7 +97,9 @@ function Item({ idea, rows, now, harness, chosen, onChoose }: ItemProps): ReactE
       <p className="kb-ideas__facts">
         {idea.by?.harness !== undefined ? <span>{launchHarnessLabel(idea.by.harness)}</span> : null}
         <span>{age === "" || age === "now" ? "just now" : `${age} ago`}</span>
-        {started !== undefined ? (
+        {place > 0 ? <span data-testid="idea-place">{`In line: ${place}`}</span> : null}
+        {started?.term === "" ? <span>{started.unsent === undefined ? "Starting…" : "Not known in which terminal"}</span> : null}
+        {started !== undefined && started.term !== "" ? (
           <Link to={buildHubUrl({ id: started.term })} state={FROM_HUB_STATE} data-testid="idea-term">
             {at !== undefined ? `Started in ${at.title}` : "Started in a terminal that is over"}
           </Link>
@@ -117,9 +118,14 @@ function Item({ idea, rows, now, harness, chosen, onChoose }: ItemProps): ReactE
       <div className="kb-ideas__acts">
         {idea.state === "open" ? (
           <>
-            <button type="button" className="kb-ideas__btn" data-testid="idea-start" disabled={busy || idea.cwd === undefined} title={idea.cwd ?? "kb does not know its folder: give it to an agent"} onClick={() => run(startIdea(id, { harness }), "Started in a new session")}>
+            <button type="button" className="kb-ideas__btn" data-testid="idea-start" disabled={busy || idea.cwd === undefined} title={idea.cwd ?? "kb does not know its folder: give it to an agent"} onClick={() => run(startIdea(id, sessionOf(how)), "Started in a new session")}>
               Start
             </button>
+            {place === 0 ? (
+              <button type="button" className="kb-ideas__btn" data-testid="idea-line" disabled={busy || idea.cwd === undefined} title="kb starts it by itself when its turn comes" onClick={() => run(intoLine(id))}>
+                Put in line
+              </button>
+            ) : null}
             <AgentPick rows={rows} project={idea.project} label="Give to an agent" testId="idea-give" disabled={busy} onPick={(term) => run(startIdea(id, { term }), "Sent")} />
           </>
         ) : (
@@ -197,11 +203,8 @@ export function IdeasPage(): ReactElement {
   const now = useNowTick();
   const rows = useSwitchRows();
   const query = useIdeas();
-  const groups = useMemo(() => groupIdeas(query.data ?? []), [query.data]);
-  const [harness, setHarness] = useState<Harness>(() => {
-    const last = loadLastTermHarness();
-    return isHarness(last) ? last : "claude";
-  });
+  const groups = useMemo(() => groupIdeas(query.data?.ideas ?? []), [query.data]);
+  const queue = query.data?.queue;
   const [picked, setPicked] = useState<ReadonlySet<string>>(new Set());
   const [busy, setBusy] = useState(false);
   const all = groups.flatMap((g) => g.ideas);
@@ -214,13 +217,13 @@ export function IdeasPage(): ReactElement {
     else next.delete(id);
     setPicked(next);
   };
-  const startChosen = async (): Promise<void> => {
+  const forChosen = async (what: (id: string) => Promise<unknown>, done: string, all: (n: number) => string): Promise<void> => {
     setBusy(true);
     let n = 0;
     let stopped: string | null = null;
     for (const idea of chosen) {
       try {
-        await startIdea(idea.id, { harness });
+        await what(idea.id);
         n += 1;
       } catch (e) {
         // The next one would meet the same: no room for another terminal, a runner that does not answer.
@@ -230,9 +233,12 @@ export function IdeasPage(): ReactElement {
     }
     setBusy(false);
     setPicked(new Set());
-    if (stopped !== null) toast.err(`Started ${n} of ${chosen.length}. ${stopped}`);
-    else toast.ok(n === 1 ? "Started in a new session" : `Started ${n}, each in a session of its own`);
+    if (stopped !== null) toast.err(`${done} ${n} of ${chosen.length}. ${stopped}`);
+    else toast.ok(all(n));
   };
+  const startChosen = (how: IdeaQueue): Promise<void> =>
+    forChosen((id) => startIdea(id, sessionOf(how)), "Started", (n) => (n === 1 ? "Started in a new session" : `Started ${n}, each in a session of its own`));
+  const lineUpChosen = (): Promise<void> => forChosen((id) => intoLine(id), "In line:", (n) => (n === 1 ? "Put in line" : `Put ${n} in line`));
   const ask = (term: string): void => {
     const row = rows.find((r) => r.term.id === term);
     if (row === undefined) return;
@@ -247,21 +253,17 @@ export function IdeasPage(): ReactElement {
     <section className="kb-ideas" data-testid="ideas-page" aria-labelledby="kb-ideas-title">
       <header className="kb-ideas__top">
         <h1 id="kb-ideas-title">Ideas</h1>
-        <label>
-          New sessions in{" "}
-          <select className="kb-ideas__pick" data-testid="ideas-harness" value={harness} onChange={(e) => isHarness(e.target.value) && setHarness(e.target.value)}>
-            {HARNESSES.map((h) => (
-              <option key={h} value={h}>
-                {launchHarnessLabel(h)}
-              </option>
-            ))}
-          </select>
-        </label>
+        {queue !== undefined ? <Sessions queue={queue} /> : null}
         <AgentPick rows={rows} project={null} label="Ask an agent for ideas" testId="ideas-ask" disabled={busy} onPick={ask} />
-        {chosen.length > 0 ? (
-          <button type="button" className="kb-ideas__btn kb-ideas__btn--go" data-testid="ideas-start-chosen" disabled={busy} onClick={() => void startChosen()}>
-            {busy ? "Starting…" : chosen.length === 1 ? "Start the chosen one" : `Start ${chosen.length} in parallel`}
-          </button>
+        {chosen.length > 0 && queue !== undefined ? (
+          <>
+            <button type="button" className="kb-ideas__btn kb-ideas__btn--go" data-testid="ideas-start-chosen" disabled={busy} onClick={() => void startChosen(queue)}>
+              {busy ? "Working…" : chosen.length === 1 ? "Start the chosen one" : `Start ${chosen.length} in parallel`}
+            </button>
+            <button type="button" className="kb-ideas__btn" data-testid="ideas-line-chosen" disabled={busy} onClick={() => void lineUpChosen()}>
+              {chosen.length === 1 ? "Put it in line" : `Put ${chosen.length} in line`}
+            </button>
+          </>
         ) : null}
       </header>
       {query.isPending ? <StateCard kind="loading" title="Loading ideas" /> : null}
@@ -271,12 +273,13 @@ export function IdeasPage(): ReactElement {
           Nothing waits here. Agents write their proposals down with “kb idea add”, and an answer that ends with points has “Keep as ideas” under it.
         </p>
       ) : null}
-      {groups.map((g) => (
+      {queue !== undefined ? <IdeaLine queue={queue} waits={query.data?.waits} ideas={all} /> : null}
+      {groups.map((g) => queue !== undefined && (
         <section key={g.project} aria-label={g.project} data-testid="ideas-project">
           <h2 dir="auto">{g.project}</h2>
           <ul className="kb-ideas__list">
             {g.ideas.map((i) => (
-              <Item key={i.id} idea={i} rows={rows} now={now} harness={harness} chosen={picked.has(i.id) && i.state === "open"} onChoose={(on) => choose(i.id, on)} />
+              <Item key={i.id} idea={i} rows={rows} now={now} how={queue} chosen={picked.has(i.id) && i.state === "open"} onChoose={(on) => choose(i.id, on)} />
             ))}
           </ul>
         </section>

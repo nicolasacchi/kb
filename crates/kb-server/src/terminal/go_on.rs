@@ -336,6 +336,19 @@ impl GoOnBook {
         self.ended(term) != Ended::Well
     }
 
+    /// The terminals whose agent stands still on a limit of its plan. One whose end
+    /// is not known is believed in for `unknown` seconds.
+    pub(super) fn on_a_limit(&self, now: i64, unknown: i64) -> Vec<String> {
+        let stands = |s: &Stop| {
+            s.why == TermStopWhy::Limit
+                && s.said.is_none()
+                && s.until.unwrap_or(s.at + unknown) > now
+        };
+        let all = self.terms();
+        let limits = all.iter().filter(|e| e.stop.as_ref().is_some_and(stands));
+        limits.map(|e| e.term.clone()).collect()
+    }
+
     pub(super) fn ended(&self, term: &str) -> Ended {
         let all = self.terms();
         let entry = all.iter().find(|e| e.term == term);
@@ -552,6 +565,14 @@ async fn tell(state: &Arc<KbHandles>, term: &str, stop: Stop) -> Option<TermStop
         super::events::emit_row_changed(state, term);
     }
     last.filter(|_| back)
+}
+
+/// kb started the agent in `term` with nobody there: it goes on by itself.
+pub(super) async fn keep_on(state: &Arc<KbHandles>, term: &str) {
+    if state.terminals.go_on.set(term, true) {
+        super::events::emit_row_changed(state, term);
+        save(state).await;
+    }
 }
 
 async fn switch(

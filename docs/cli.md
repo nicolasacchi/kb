@@ -797,8 +797,10 @@ kb idea show|done|reopen|drop ID
                                     idea. The operator sees them on the Terminals
                                     page under Ideas and starts one with a press;
                                     the agent that gets it reads it with `show`
-                                    and closes it with `done`. There is no verb to
-                                    start one: the daemon refuses that to a token.
+                                    and closes it with `done`; the next one in line
+                                    then has its turn. There is no verb to start one
+                                    or to put it in line: the daemon refuses that to
+                                    a token.
 kb push [--filter EVENTKIND] [--daemon URL]
                                     v0.4 C2: tail /api/events as Claude-
                                     prompt-formatted blocks. Reconnects

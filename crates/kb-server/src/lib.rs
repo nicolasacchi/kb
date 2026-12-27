@@ -594,6 +594,10 @@ pub async fn serve_with_paths(
     // in `teardown_tasks` (#13); one cut off on its way out is told as such by the
     // next daemon.
     tasks.push(terminal::timers::spawn_task(handles.clone()));
+    // The ideas in line. Watches the shutdown signal and is joined in
+    // `teardown_tasks` (#13); one cut off on its way out is told as such by the next
+    // daemon.
+    tasks.push(terminal::idea_queue::spawn_task(handles.clone()));
     // The terminals that go on by themselves after a turn that failed. Watches
     // the shutdown signal and is joined in `teardown_tasks` (#13); one cut off on
     // its way out counts as told, and the next daemon looks whether it was heard.
@@ -2087,6 +2091,7 @@ async fn serve_fixture(
     drop(terminal::pause_tick::spawn_tasks(handles.clone()));
     drop(terminal::when_done::spawn_task(handles.clone()));
     drop(terminal::timers::spawn_task(handles.clone()));
+    drop(terminal::idea_queue::spawn_task(handles.clone()));
     let app = build_router(handles.clone());
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
