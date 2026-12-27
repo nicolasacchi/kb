@@ -32,14 +32,20 @@ interface Row extends HarnessCaps {
    * turn, setting `steeringTarget`). Null: nothing in this repo says it.
    */
   whileWorking: string | null;
+  /**
+   * It keeps the pictures of a conversation in files named by their hash, where the runner finds them
+   * (`/api/terms/media/{sha256}`). Claude keeps them inside the transcript: the live tail names their hash, and
+   * nothing can be read by it.
+   */
+  keepsPictures: boolean;
 }
 
 const TABLE: Record<string, Row> = {
-  claude: { conversation: true, backgroundGuard: true, expandKey: true, bangShell: true, name: "Claude", fullscreenPromptBelow: false, whileWorking: null },
-  omp: { conversation: true, backgroundGuard: false, expandKey: false, bangShell: true, name: "omp", fullscreenPromptBelow: true, whileWorking: "It takes the message into the running turn, unless you set that otherwise in omp." },
+  claude: { conversation: true, backgroundGuard: true, expandKey: true, bangShell: true, name: "Claude", fullscreenPromptBelow: false, whileWorking: null, keepsPictures: false },
+  omp: { conversation: true, backgroundGuard: false, expandKey: false, bangShell: true, name: "omp", fullscreenPromptBelow: true, whileWorking: "It takes the message into the running turn, unless you set that otherwise in omp.", keepsPictures: true },
 };
 
-const UNKNOWN: Row = { conversation: false, backgroundGuard: false, expandKey: false, bangShell: false, name: "The agent", fullscreenPromptBelow: false, whileWorking: null };
+const UNKNOWN: Row = { conversation: false, backgroundGuard: false, expandKey: false, bangShell: false, name: "The agent", fullscreenPromptBelow: false, whileWorking: null, keepsPictures: false };
 
 function row(harness: string): Row {
   return Object.prototype.hasOwnProperty.call(TABLE, harness) ? TABLE[harness] : UNKNOWN;
@@ -94,6 +100,11 @@ export function isPlainCommand(harness: string, text: string): boolean {
 /** The name the UI uses for the running agent. */
 export function agentName(harness: string): string {
   return row(harness).name;
+}
+
+/** The pictures of its conversations can be read by their hash. */
+export function keepsPictures(harness: string): boolean {
+  return row(harness).keepsPictures;
 }
 
 /** What the harness does with a message that arrives while it works, or null when that is not known. */

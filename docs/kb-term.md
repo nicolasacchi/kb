@@ -1508,6 +1508,42 @@ so the address is never a terminal's.
   prompt, with a link to the session page, which has all changes of the session. A
   subagent's files are not among them. An answer taller than about a screen is
   folded, with **Show all**.
+- **To see**, between the answer and the reply, is what the turn left to look at:
+  documents in kb with this session's id, pages (`.html`), pictures, documents
+  (`.pdf`, `.md`, `.svg`), and the pictures the agent only looked at, in this order, each
+  the newest first. Six are shown, **and N more** opens the rest in place. With nothing
+  to see there is no such row.
+  - *What belongs to the turn.* A file the agent wrote with its own tools since your
+    last prompt. A file a command made, when it changed while the agent worked and the
+    turn names it (or, for a picture, its folder). A picture that a tool other than one
+    that reads files gave back to the agent. A document in kb that was written while the
+    agent worked. A file from before the turn is not among these.
+  - *Looked at.* A picture the agent read from a file in this turn, wherever the file is:
+    a screenshot in `/tmp`, for example. It can be of any age, so its caption says
+    **looked at**. It is what the agent saw, read from the pictures omp keeps, so it stays
+    when the file is gone. When it is a picture the row has already as made, by its path or
+    by its bytes, it stands there only once. Of a path that was read several times only the
+    last version is shown.
+  - *What it cannot know.* Files outside the terminal's folder cannot be served and are
+    left out; only what omp's agent looked at is there. Also missing are a file made by a
+    command that nothing in the conversation names, one that a command made more than two
+    folders down, and every picture inside a Claude Code conversation, looked at or made by
+    a tool: a capture has only its length, the live tail only its hash, and kb has its
+    bytes nowhere. A document that kb has not indexed yet when the row is read is missing
+    until the page is opened again, five minutes later at the earliest. A runner that
+    cannot list the folder leaves what the agent wrote itself and what it looked at. A
+    read that fails shows nothing.
+  - *The reply field stays where it is.* When the turn itself tells of something to see,
+    the row's room is there with the answer, before the lists are read. What only the
+    lists know comes a moment later, and only while nothing in the card has the keyboard;
+    otherwise it is there the next time the page is opened.
+  - *What a press does.* A picture opens in the picture viewer, Markdown and SVG are
+    drawn in a layer over the page, and a document in kb opens in the reader, from which
+    Back leads to the card. A page is shown as its text: kb does not run a page an agent
+    left in a folder. A PDF is downloaded.
+  - *What it loads.* The two lists once for each end of a turn, when the card is near the
+    screen. Pictures up to 3 MiB, twelve for a card at most; a larger one shows its name
+    and is loaded when you open it. A text over 512 KiB is offered as a download.
 - **Where the text is from.** The newest capture. When that is older than the end
   of the turn, the terminal's live tail is read once and the card says so; when the
   tail has nothing either, the card says that newer text may be missing. A card
@@ -4994,7 +5030,7 @@ ratchet upward); a dash means the lane has no kb-term-specific floor.
 | Rust workspace | `workspace-test` | the gate matrix (`terms_gate.rs`), the WebSocket relay and ticket rules (`terms_ws.rs`), media (`terms_media.rs`), upload (`terminal_upload.rs`), the search in the past conversations (`terms_search_past.rs`), the runner wire goldens (`wire_golden.rs`), profiles, doctor decisions and the docs tests; tmux-dependent kb-term tests return early here and only run with `KB_REQUIRE_TMUX=1`, which `term-int` sets; after the sweep the same job builds the pinned tmux and the tap and runs the kb-server WebSocket round trip through the compiled tap (`terms_ws_int.rs`, `KB_REQUIRE_TERM_INT=1`) | `nextest` |
 | Generated bindings | `workspace-test` | the TypeScript wire bindings equal what the Rust types generate (its last step, `just types-check`) | - |
 | SPA unit | `web-unit` | the terminal panel, session machine, phone scroller, composer, key bar, choice bar (its keys per harness, the Enter that says the marked option, the prompt each key names, what the daemon refuses: `choiceKeys.test.ts`, `ChoiceBar.test.tsx`, `ChoiceBar.omp.test.tsx`), gfx renderer and media cache, Images strip (vitest, including `renderToString` and jsdom cases) | `web-vitest` |
-| Web terminal unit | `web-unit` | run state, names and the activity line (`termHub.test.ts`, `autoName.test.ts`, `activity.test.ts`, `termPrefs.test.ts`, `useSwitchRows.dom.test.tsx`, `useTermTitle.dom.test.tsx`, `RunBadge.dom.test.tsx`) and the state marks (`marks.test.ts`, `marks.contrast.test.ts` under `ui/src`); the hub page, its groups and the terminals column (`terminalsPage.dom.test.tsx`, `hubGroups.test.ts`, `HubFrame.dom.test.tsx`, `HubSwitcher.dom.test.tsx`, `switchModel.test.ts`, `useDisconnect.test.ts`, `railModel.test.ts`, `HubPhone.dom.test.tsx`); the saved launches (`savedLaunches.dom.test.tsx`);search over all terminals and the past conversations (`HubSearch.dom.test.tsx`, `termSearch.test.ts`, `findOffer.dom.test.ts`); how a terminal opens and what works without one (`convFirst.dom.test.tsx`, `openAs.dom.test.ts`);answers in a row and in the hover card (`answerModel.test.ts`, `TermAnswer.dom.test.tsx`, `HubItem.dom.test.tsx`); one message to several terminals (`many.dom.test.tsx`, `manyModel.test.ts`); the hover preview (`PeekHost.dom.test.tsx`, `peekControl.test.ts`, `peekStore.test.ts`, `peekPlace.test.ts`, `screenTail.test.ts`); when a session counts as looked at and what is new since (`visit.test.ts`, `looked.dom.test.tsx`, `ConvViewSince.dom.test.tsx`); the To review page, which terminals it lists, its cards, replies, Seen and Undo (`ReviewPage.dom.test.tsx`, `reviewModel.test.ts`); which answer a compared terminal shows, its polls, and asking all again (`ComparePage.dom.test.tsx`, `compareModel.test.ts`, `pace.test.ts`, `lastQuestion.dom.test.ts`); the room rule for the side panels (`paneRoom.test.ts`, `drafts.dom.test.tsx`, `usePaneRoom.dom.test.tsx`); the rail modes and the mini strip (`TermShell.dom.test.tsx`, `MiniRail.dom.test.tsx`, `miniModel.test.ts`); the pulse history, its view and the charts (`pulseStore.test.ts`, `PulseHost.dom.test.tsx`, `pulseView.test.ts`, `NowPulse.dom.test.tsx`, `geometry.test.ts`, `charts.dom.test.tsx`); the title bar, the header switcher and the tab title (`TermHeader.dom.test.tsx`, `TermSwitcher.dom.test.tsx`, `switcherModel.test.ts`, `termPage.dom.test.tsx`); write batching, the early ticket, the scroll keys and the chrome wheel, picture decorations and the contrast hold (`session.test.ts`, `ticketStash.test.ts`, `termWheel.test.ts`, `termWheel.dom.test.tsx`, `renderer.dom.test.ts`, `attach.dom.test.ts`); the `session.state` invalidation scope and the shared live rows (`queryClient.test.ts`, `useLiveSessions.dom.test.tsx`) | `web-vitest` |
+| Web terminal unit | `web-unit` | run state, names and the activity line (`termHub.test.ts`, `autoName.test.ts`, `activity.test.ts`, `termPrefs.test.ts`, `useSwitchRows.dom.test.tsx`, `useTermTitle.dom.test.tsx`, `RunBadge.dom.test.tsx`) and the state marks (`marks.test.ts`, `marks.contrast.test.ts` under `ui/src`); the hub page, its groups and the terminals column (`terminalsPage.dom.test.tsx`, `hubGroups.test.ts`, `HubFrame.dom.test.tsx`, `HubSwitcher.dom.test.tsx`, `switchModel.test.ts`, `useDisconnect.test.ts`, `railModel.test.ts`, `HubPhone.dom.test.tsx`); the saved launches (`savedLaunches.dom.test.tsx`);search over all terminals and the past conversations (`HubSearch.dom.test.tsx`, `termSearch.test.ts`, `findOffer.dom.test.ts`); how a terminal opens and what works without one (`convFirst.dom.test.tsx`, `openAs.dom.test.ts`);answers in a row and in the hover card (`answerModel.test.ts`, `TermAnswer.dom.test.tsx`, `HubItem.dom.test.tsx`); one message to several terminals (`many.dom.test.tsx`, `manyModel.test.ts`); the hover preview (`PeekHost.dom.test.tsx`, `peekControl.test.ts`, `peekStore.test.ts`, `peekPlace.test.ts`, `screenTail.test.ts`); when a session counts as looked at and what is new since (`visit.test.ts`, `looked.dom.test.tsx`, `ConvViewSince.dom.test.tsx`); the To review page, which terminals it lists, its cards, replies, Seen and Undo (`ReviewPage.dom.test.tsx`, `reviewModel.test.ts`), and what a turn left to see, its tiles and layers (`toSeeModel.test.ts`, `ToSee.dom.test.tsx`); which answer a compared terminal shows, its polls, and asking all again (`ComparePage.dom.test.tsx`, `compareModel.test.ts`, `pace.test.ts`, `lastQuestion.dom.test.ts`); the room rule for the side panels (`paneRoom.test.ts`, `drafts.dom.test.tsx`, `usePaneRoom.dom.test.tsx`); the rail modes and the mini strip (`TermShell.dom.test.tsx`, `MiniRail.dom.test.tsx`, `miniModel.test.ts`); the pulse history, its view and the charts (`pulseStore.test.ts`, `PulseHost.dom.test.tsx`, `pulseView.test.ts`, `NowPulse.dom.test.tsx`, `geometry.test.ts`, `charts.dom.test.tsx`); the title bar, the header switcher and the tab title (`TermHeader.dom.test.tsx`, `TermSwitcher.dom.test.tsx`, `switcherModel.test.ts`, `termPage.dom.test.tsx`); write batching, the early ticket, the scroll keys and the chrome wheel, picture decorations and the contrast hold (`session.test.ts`, `ticketStash.test.ts`, `termWheel.test.ts`, `termWheel.dom.test.tsx`, `renderer.dom.test.ts`, `attach.dom.test.ts`); the `session.state` invalidation scope and the shared live rows (`queryClient.test.ts`, `useLiveSessions.dom.test.tsx`) | `web-vitest` |
 | Hook | `hook-omp` | the omp extension's beat and subagent guards (bun) | - |
 | Docs | `supply-chain` | doc line anchors, "pinned by" citations and the KT amendment text; this page is scanned | - |
 | Route table | `workspace-test` | `docs/api-routes.md` equals the router | `nextest` |

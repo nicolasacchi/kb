@@ -40,6 +40,8 @@ export interface MediaCacheOptions {
   /** The 32 MiB budget instead of 96 MiB. */
   compact?: boolean;
   fetchImpl?: typeof fetch;
+  /** The address a key is read from, null for a key that names nothing. Absent: a key is a sha256 of the media route. */
+  source?: (key: string) => string | null;
   createObjectURL?: (blob: Blob) => string;
   revokeObjectURL?: (url: string) => void;
   /** Decode `url` as an image; rejects when the bytes are not a picture. */
@@ -65,6 +67,9 @@ type Attempt =
   /** Network error or 5xx: retried with backoff. */
   | { kind: "retry" };
 
+const mediaHref = (sha: string): string | null =>
+  SHA256_RE.test(sha) ? `${currentDaemonBase()}/api/terms/media/${sha}` : null;
+
 async function decodeImage(url: string): Promise<void> {
   const img = new Image();
   img.src = url;
@@ -74,6 +79,7 @@ async function decodeImage(url: string): Promise<void> {
 export class MediaCache {
   private readonly budget: number;
   private readonly doFetch: typeof fetch;
+  private readonly source: (key: string) => string | null;
   private readonly mkUrl: (blob: Blob) => string;
   private readonly rmUrl: (url: string) => void;
   private readonly decode: (url: string) => Promise<void>;
@@ -99,6 +105,7 @@ export class MediaCache {
     this.budget = opts.compact === true ? MEDIA_BUDGET_COMPACT_BYTES : MEDIA_BUDGET_BYTES;
     this.doFetch = opts.fetchImpl ??
       ((input: RequestInfo | URL, init?: RequestInit) => globalThis.fetch(input, init));
+    this.source = opts.source ?? mediaHref;
     this.mkUrl = opts.createObjectURL ?? ((b: Blob) => URL.createObjectURL(b));
     this.rmUrl = opts.revokeObjectURL ?? ((u: string) => URL.revokeObjectURL(u));
     this.decode = opts.decode ?? decodeImage;
@@ -155,7 +162,7 @@ export class MediaCache {
       this.touch(sha, hit);
       return Promise.resolve({ url: hit.url, blob: hit.blob });
     }
-    if (this.disposed || this.gone.has(sha) || !SHA256_RE.test(sha)) return Promise.resolve("missing");
+    if (this.disposed || this.gone.has(sha) || this.source(sha) === null) return Promise.resolve("missing");
     const failed = this.failedAt.get(sha);
     if (failed !== undefined && this.clock() - failed < FAILURE_COOLDOWN_MS) {
       return Promise.resolve("missing");
@@ -298,13 +305,15 @@ export class MediaCache {
   }
 
   private async attemptFetch(sha: string): Promise<Attempt> {
+    const href = this.source(sha);
+    if (href === null) return { kind: "gone" };
     await this.acquire();
     if (this.disposed) {
       this.release();
       return { kind: "retry" };
     }
     try {
-      const res = await this.doFetch(`${currentDaemonBase()}/api/terms/media/${sha}`, {
+      const res = await this.doFetch(href, {
         headers: { [TERMINAL_INTENT_HEADER]: TERMINAL_INTENT_VALUE },
         credentials: "same-origin",
         signal: this.abort.signal,

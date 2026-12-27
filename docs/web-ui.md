@@ -672,9 +672,10 @@ program shows only a part can be refused there, not approved (see
 **To review** (`/terminals/_review`, from the header of the Terminals page, which
 shows how many wait) puts the terminals whose agent finished a turn since you last
 looked under each other, the oldest first: your last prompt, the agent's whole last
-answer, the files it changed, and a field to reply. A reply that was taken, or
-**Seen**, takes the card off and counts as a look at the terminal; **Mark all as
-seen** has an Undo. See [kb-term.md](kb-term.md#to-review).
+answer, the files it changed, the pictures, pages and documents it left **To see**, and
+a field to reply. A reply that was taken, or **Seen**, takes the card off and counts as
+a look at the terminal; **Mark all as seen** has an Undo. See
+[kb-term.md](kb-term.md#to-review).
 
 **Send to several** on `/terminals` writes one message to the terminals you choose:
 a box on every running agent's row, one for a whole project, and a line at the

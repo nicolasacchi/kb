@@ -70,6 +70,8 @@ export interface LastAnswer {
   /** The agent's last text; null when it wrote none. */
   readonly text: string | null;
   readonly files: readonly string[];
+  /** The agent's turns since that prompt, as far as they are loaded. */
+  readonly answers: readonly Turn[];
   /** The start of the exchange is not loaded: there may be more files. */
   readonly partial: boolean;
   readonly source: Source;
@@ -159,6 +161,7 @@ export function useLastAnswer({ termId, sid, live, finished, load }: Wanted): La
     prompt: exchange.prompt ?? row?.prompt ?? null,
     text,
     files,
+    answers: exchange.answers,
     partial: exchange.prompt === null && further,
     source,
     captured,

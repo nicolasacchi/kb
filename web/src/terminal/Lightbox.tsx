@@ -86,10 +86,15 @@ export function Lightbox({ picture, media, onClose }: LightboxProps) {
       }}
     >
       {url !== null ? (
-        <img className="kbgfx-lightbox__img" src={url} alt="Terminal picture" />
+        <img className="kbgfx-lightbox__img" src={url} alt={picture.name ?? "Terminal picture"} />
       ) : (
         <span className="kbgfx-lightbox__wait">{failed ? "image unavailable" : "loading"}</span>
       )}
+      {picture.name !== undefined ? (
+        <span className="kbgfx-lightbox__name" dir="auto">
+          {picture.name}
+        </span>
+      ) : null}
       <button
         ref={closeRef}
         type="button"

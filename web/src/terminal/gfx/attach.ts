@@ -28,10 +28,13 @@ import { normalizeBg, PlaceholderRenderer, type GfxTerm, type Metrics, type Scan
 /** A tap on a picture: what the lightbox needs to show it. */
 export interface OpenPicture {
   id: number;
+  /** The picture's key in the `MediaCache` that shows it. */
   sha: string;
   mime: string;
   w: number;
   h: number;
+  /** Shown under the picture; a picture of the terminal has none. */
+  name?: string;
 }
 
 export interface AttachGfxOptions {

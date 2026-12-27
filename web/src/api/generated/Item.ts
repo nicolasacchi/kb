@@ -21,6 +21,7 @@ text: string | null, } | { "item": "ToolCall", name: string, kind: ToolClass, he
  * alongside `headline` (which may already show it, truncated) so
  * the presenter can resolve it against the corpus mount table and
  * render a click-to-open link, exactly as the pre-IR renderer did.
+ * A picture that omp read is named by its `path`.
  * `None` for every other tool (Bash args are deliberately never
  * linkified — false-positive risk).
  */

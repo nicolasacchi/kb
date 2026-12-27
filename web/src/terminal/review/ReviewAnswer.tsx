@@ -1,7 +1,7 @@
 // The reading part of a card: the operator's last prompt in one line, the agent's last answer in full, drawn by the
-// Conversation view's own Markdown component in that view's colours, and the files the exchange changed. A long
-// answer is folded; "Show all" opens it. Nothing is read before the card comes near the screen (`onNear`) and the
-// page gives it its turn (`load`).
+// Conversation view's own Markdown component in that view's colours, the files the exchange changed and what it left
+// to see (`ToSee.tsx`). A long answer is folded; "Show all" opens it. Nothing is read before the card comes near the
+// screen (`onNear`) and the page gives it its turn (`load`).
 
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactElement, type ReactNode, type RefObject } from "react";
 import { Link } from "react-router-dom";
@@ -14,6 +14,7 @@ import { AnswerPoints, type AnswerPointsProps } from "../points/AnswerPoints";
 import { sessionPageHref } from "../rail/changes/changesModel";
 import { scrollerOf } from "./keepPlace";
 import { useLastAnswer, type LastAnswer } from "./lastAnswer";
+import { ToSee } from "./ToSee";
 import "../convview/convview.css";
 import "../convview/convphone.css";
 
@@ -143,6 +144,9 @@ export interface ReviewAnswerProps {
   itemKey: string;
   termId: string;
   sid: string;
+  harness: string;
+  /** The terminal's folder. */
+  cwd: string;
   live: LiveStatusRow | null;
   finished: number;
   /** The terminal's name. */
@@ -220,6 +224,7 @@ export const ReviewAnswer = memo(function ReviewAnswer(p: ReviewAnswerProps): Re
         {body}
         {a.state === "ready" && a.text !== null ? <AnswerPoints answer={a.text} onWrite={p.onWrite} onKeep={p.onKeep} /> : null}
         {a.state === "ready" ? <Files sid={sid} files={a.files} partial={a.partial} /> : null}
+        <ToSee termId={p.termId} sid={sid} harness={p.harness} cwd={p.cwd} finished={p.finished} name={p.name} phone={p.phone} look={p.look} load={p.load} turns={a.state === "ready" ? a.answers : null} />
       </div>
     </ConvPhoneContext.Provider>
   );

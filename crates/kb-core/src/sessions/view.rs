@@ -598,6 +598,7 @@ pub enum Item {
         /// alongside `headline` (which may already show it, truncated) so
         /// the presenter can resolve it against the corpus mount table and
         /// render a click-to-open link, exactly as the pre-IR renderer did.
+        /// A picture that omp read is named by its `path`.
         /// `None` for every other tool (Bash args are deliberately never
         /// linkified — false-positive risk).
         path_for_link: Option<String>,
@@ -1442,6 +1443,7 @@ impl ViewCarry {
                 .get("file_path")
                 .or_else(|| input.get("notebook_path"))
                 .and_then(|x| x.as_str())
+                .or_else(|| picture_read(name, &input))
                 .map(str::to_string)
         } else {
             None
@@ -2346,6 +2348,22 @@ fn tool_use_headline(name: &str, input: &Value) -> String {
         }
     }
     String::new()
+}
+
+/// The picture a Read named by `path` alone, as omp's does. Pictures only:
+/// any other `path` may end in a line selector (`a.rs:50-60`), and that is no
+/// file name.
+fn picture_read<'a>(name: &str, input: &'a Value) -> Option<&'a str> {
+    const PICTURES: [&str; 6] = ["png", "jpg", "jpeg", "gif", "webp", "avif"];
+    if name != "Read" {
+        return None;
+    }
+    let path = input.get("path")?.as_str()?;
+    let (_, ext) = path.rsplit_once('.')?;
+    PICTURES
+        .iter()
+        .any(|p| ext.eq_ignore_ascii_case(p))
+        .then_some(path)
 }
 
 fn input_view(input: &Value, cap_chars: usize) -> InputView {
@@ -5930,6 +5948,22 @@ mod tests {
             matches!(&turn.items[1], Item::Image { mime, .. } if mime == "image/png"),
             "the image follows the call in the same turn"
         );
+    }
+
+    #[test]
+    fn a_picture_omp_read_keeps_its_path_and_a_line_selector_is_no_path() {
+        // omp's Read says `path`, and `i` (what it is for) comes first.
+        let jsonl = r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"r1","name":"Read","input":{"i":"checking the page","path":"/tmp/shots/Final.PNG"}},{"type":"tool_use","id":"r2","name":"Read","input":{"path":"src/a.rs:50-60"}},{"type":"tool_use","id":"r3","name":"Eval","input":{"path":"/tmp/b.png"}}]}}"#;
+        let v = session_view(jsonl, &TailBlocks::default(), &ViewOptions::default());
+        let paths: Vec<Option<&str>> = v.turns[0]
+            .items
+            .iter()
+            .map(|i| match i {
+                Item::ToolCall { path_for_link, .. } => path_for_link.as_deref(),
+                other => panic!("expected ToolCall, got {other:?}"),
+            })
+            .collect();
+        assert_eq!(paths, [Some("/tmp/shots/Final.PNG"), None, None]);
     }
 
     fn image_of_block(block: &str) -> Item {

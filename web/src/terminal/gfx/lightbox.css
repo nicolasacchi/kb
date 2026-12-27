@@ -84,6 +84,21 @@
   font-size: var(--fs-md);
 }
 
+.kbgfx-lightbox__name {
+  position: absolute;
+  bottom: calc(var(--pad-2) + env(safe-area-inset-bottom, 0px));
+  max-width: 92%;
+  max-height: 25%;
+  box-sizing: border-box;
+  padding: var(--pad-1) var(--pad-2);
+  overflow-y: auto;
+  border-radius: var(--radius-sm);
+  background: var(--bg-card);
+  color: var(--ink);
+  font-size: var(--fs-sm);
+  overflow-wrap: anywhere;
+}
+
 .kbgfx-lightbox__close {
   position: absolute;
   top: calc(var(--pad-3) + env(safe-area-inset-top, 0px));

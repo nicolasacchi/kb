@@ -82,6 +82,23 @@ describe("MediaCache", () => {
     expect(h.calls).toHaveLength(0);
   });
 
+  it("reads a key from where its owner says, and nothing for one that names nothing", async () => {
+    const urls: string[] = [];
+    const cache = new MediaCache({
+      source: (key) => (key === "" ? null : `/elsewhere/${key}`),
+      fetchImpl: ((input: RequestInfo | URL) => {
+        urls.push(String(input));
+        return Promise.resolve(png());
+      }) as typeof fetch,
+      createObjectURL: () => "blob:test/1",
+      revokeObjectURL: () => undefined,
+      decode: () => Promise.resolve(),
+    });
+    expect(await cache.load("a.png")).toMatchObject({ url: "blob:test/1" });
+    expect(await cache.load("")).toBe("missing");
+    expect(urls).toEqual(["/elsewhere/a.png"]);
+  });
+
   it("dedupes concurrent loads of one sha", async () => {
     const h = harness(() => png());
     const [a, b, c] = await Promise.all([

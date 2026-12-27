@@ -1,0 +1,192 @@
+/* "To see" on a card of the To review page (ToSee.tsx), and the layer a page or a document opens in
+ * (SeeFileLayer.tsx). A tile has its full size before its picture is there. Tokens only. */
+
+.kb-tosee {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-1);
+  width: 100%;
+  min-width: 0;
+}
+.kb-tosee--place {
+  visibility: hidden;
+}
+.kb-tosee__title {
+  margin: 0;
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+}
+.kb-tosee__row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--pad-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.kb-tosee__row > li {
+  flex: none;
+  max-width: 100%;
+}
+/* One line that is moved sideways: six tiles under each other would push the reply off the screen. */
+.kb-tosee[data-phone] .kb-tosee__row {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+}
+
+.kb-tosee__item {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-1);
+  box-sizing: border-box;
+  width: 128px;
+  max-width: 100%;
+  height: 100px;
+  padding: var(--pad-1);
+  border: 1px solid var(--rule-hi);
+  border-radius: var(--radius-sm);
+  background: var(--bg-card);
+  color: var(--ink);
+  font-size: var(--fs-xs);
+  line-height: 1.5;
+  text-align: start;
+  text-decoration: none;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.kb-tosee__item--wide {
+  width: 208px;
+  font-size: var(--fs-sm);
+}
+.kb-tosee__item:hover {
+  background: var(--bg-card-hi);
+  color: var(--ink);
+  text-decoration: none;
+}
+/* Inside: the line that scrolls sideways would cut an outline around the tile. */
+.kb-tosee__item:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.kb-tosee__face {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--pad-1);
+  min-height: 0;
+  overflow: hidden;
+  color: var(--ink-mute);
+  font-size: var(--fs-xs);
+}
+.kb-tosee__face svg {
+  flex: none;
+  width: 20px;
+  height: 20px;
+}
+.kb-tosee__img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+/* Close to the name: the two are one caption. */
+.kb-tosee__how {
+  flex: none;
+  margin-bottom: calc(-1 * var(--pad-1));
+  color: var(--ink-mute);
+}
+.kb-tosee__name {
+  display: flex;
+  flex: none;
+  min-width: 0;
+  white-space: pre;
+}
+.kb-tosee__start {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.kb-tosee__end {
+  flex: none;
+}
+.kb-tosee__more {
+  display: flex;
+  align-items: center;
+}
+
+.kb-seelayer {
+  box-sizing: border-box;
+  width: 60rem;
+  max-width: calc(100vw - 2 * var(--pad-4));
+  max-height: calc(100vh - 2 * var(--pad-4));
+  max-height: calc(100dvh - 2 * var(--pad-4));
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--rule-hi);
+  border-radius: var(--radius-md);
+  background: var(--bg-panel);
+  color: var(--ink);
+}
+.kb-seelayer[open] {
+  display: flex;
+  flex-direction: column;
+}
+.kb-seelayer::backdrop {
+  background: var(--backdrop);
+}
+.kb-seelayer[data-phone] {
+  width: 100vw;
+  max-width: 100vw;
+  height: 100vh;
+  height: 100dvh;
+  max-height: 100vh;
+  max-height: 100dvh;
+  padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px)
+    env(safe-area-inset-left, 0px);
+  border: 0;
+  border-radius: 0;
+}
+.kb-seelayer__head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--pad-2);
+  padding: var(--pad-2) var(--pad-3);
+  border-bottom: 1px solid var(--rule);
+}
+.kb-seelayer__name {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-height: 6em;
+  margin: 0;
+  overflow-y: auto;
+  font-size: var(--fs-md);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.kb-seelayer__note {
+  flex: none;
+  padding: var(--pad-2) var(--pad-3) 0;
+}
+.kb-seelayer__body {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: var(--pad-3);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.kb-seelayer__body:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.kb-seelayer__source {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

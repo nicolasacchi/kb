@@ -3532,10 +3532,18 @@ such message that two or more terminals took is browser-local too
 (`kb.term.compare`: its text, its time and the terminals' ids), so that its answers can
 be found after a reload; it goes when fewer than two of these terminals are listed. The
 reader still reads only the capture-scoped keys named above, mounted only
-while it is open. The To review page registers no key: each of its cards reads the
-same ones once it is near the screen, three cards at a time (the page that compares
-answers registers none either), and which cards there
+while it is open. The To review page registers one key of its own (below): each of its
+cards reads the conversation's keys once it is near the screen, three cards at a time
+(the page that compares answers registers none), and which cards there
 are comes from the terminals list, `live-status` and the marks of `kb-term-looked`.
+
+*To see addendum (2026-12-27).* `["term","to-see",termId,sid,finished]`
+(`web/src/terminal/review/ToSee.tsx`) holds what a card of the To review page shows as
+"To see": the answers of `GET /api/terms/{id}/ls?recent=1` and
+`GET /api/sessions/{sid}/memories`, each empty when it could not be read. It is a
+no-SSE-tie exception: read once for each end of a turn (`finished` is in the key), when
+the card may load its text, with a finite `staleTime` (5 min) and no poll. The pictures
+themselves are blob URLs in memory and never enter the cache.
 
 *GUEST (2026-12):* the Guests board (`/guests`) reads `GET /api/guest` under
 `["guest", "overview"]`. `guest.updated` (`{seq, kind, grant?, drop?}`) invalidates

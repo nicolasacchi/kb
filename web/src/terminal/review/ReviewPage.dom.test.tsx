@@ -341,6 +341,21 @@ describe("what a card says", () => {
     expect(field("a")).toBeTruthy();
   });
 
+  it("what the turn left to see stands between the answer and the reply; without it there is no such row", async () => {
+    finished("a", 300, 500);
+    finished("b", 100, 500);
+    // The terminal's folder is /work/a. Its runner cannot list, so the agent's own write is all that is known.
+    hold("a", [mkTurn(0, { items: [says("write it down")] }), mkTurn(1, { role: "assistant", items: [edit("/work/a/plan.md"), says("done")] })], NOW - 301);
+    open();
+    const row = await within(card("a")).findByRole("group", { name: "To see from A" });
+    expect(within(row).getByRole("button", { name: "Open document plan.md" })).toBeTruthy();
+    const after = Node.DOCUMENT_POSITION_FOLLOWING;
+    expect(within(card("a")).getByTestId("review-text").compareDocumentPosition(row) & after).toBe(after);
+    expect(row.compareDocumentPosition(field("a")) & after).toBe(after);
+    await waitFor(() => expect(text("b")).toBe("answer of b"));
+    expect(within(card("b")).queryByTestId("review-tosee")).toBeNull();
+  });
+
   it("a long answer is folded, and Show all opens it", async () => {
     vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(FOLD_FROM_PX + 1);
     finished("a", 100, 500);

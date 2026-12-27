@@ -2,7 +2,7 @@
 // OMP-CONV - the one capability table, and the strings that moved onto it.
 
 import { describe, expect, it } from "vitest";
-import { agentName, agentOnAltScreen, findScreenNote, harnessCaps, isPlainCommand, readScreenNote, takesWhileWorking } from "./harnessCaps";
+import { agentName, agentOnAltScreen, findScreenNote, harnessCaps, isPlainCommand, keepsPictures, readScreenNote, takesWhileWorking } from "./harnessCaps";
 import { BLOCKED_FOOTER, blockedFooter } from "./convview/convState";
 
 describe("harnessCaps", () => {
@@ -44,6 +44,10 @@ describe("harnessCaps renderer (FSR2)", () => {
     expect(readScreenNote("omp")).toBe("Read has no history here: omp scrolls its own. Open the Conversation to read it all.");
     expect(readScreenNote("claude")).toBe("Read has no history here: Claude scrolls its own.");
   });
+});
+
+it("only omp keeps the pictures of a conversation where they can be read by their hash", () => {
+  expect(["omp", "claude", "codex", "", "constructor"].filter(keepsPictures)).toEqual(["omp"]);
 });
 
 describe("harnessCaps bangShell (RUN)", () => {

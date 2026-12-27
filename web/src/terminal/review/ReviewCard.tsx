@@ -99,6 +99,8 @@ export function ReviewCard({ item, look, now, phone, load, onNear, onRead, onFol
         itemKey={item.key}
         termId={id}
         sid={sid}
+        harness={harness}
+        cwd={term.cwd}
         live={row.live}
         finished={finished}
         name={title}

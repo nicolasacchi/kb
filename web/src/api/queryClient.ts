@@ -282,6 +282,15 @@ export const queryClient = new QueryClient({
 //                                   carries the base and the file's stamp, so
 //                                   a file that was written again is another
 //                                   key.
+//   ["term", "to-see", id, sid, finished]  what a finished turn left to look at, for
+//                                   one card of the To review page
+//                                   (`GET /api/terms/{id}/ls?recent=1` and
+//                                   `GET /api/sessions/{sid}/memories`,
+//                                   `terminal/review/ToSee.tsx`). `finished` is
+//                                   the end of the turn, so the next end is
+//                                   another key: one read each, when the card
+//                                   comes near the screen. Finite staleTime
+//                                   (5 min), no poll, no event.
 //   ["term", "limits"]             how much of each plan signed in on the host
 //                                   is used (`GET /api/usage-limits`,
 //                                   `terminal/limits/useUsageLimits.ts`). No
