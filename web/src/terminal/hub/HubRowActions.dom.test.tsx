@@ -72,9 +72,9 @@ function Where() {
   );
 }
 
-function mount(r: HubRow, onPrefs: () => void = () => {}) {
+function mount(r: HubRow, onPrefs: () => void = () => {}, client = new QueryClient()) {
   return render(
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={["/terminals"]}>
         <Routes>
           <Route path="/terminals" element={<><HubRowActions row={r} onPrefs={onPrefs} /><Where /></>} />
@@ -822,6 +822,19 @@ describe("phone width: one More button and a bottom sheet", () => {
     const items = Array.from(sheet().children);
     expect(items[items.length - 1].getAttribute("data-testid")).toBe("kb-term-end");
     expect(items[items.length - 2].tagName).toBe("HR");
+  });
+
+  it("the sheet starts with what the terminal uses of the machine, when that is known", () => {
+    const client = new QueryClient();
+    const use = { id: "a1", cpu_cores: 2, read_bps: 0, write_bps: 3 * 1024 ** 2, io_full_avg10: 0 };
+    client.setQueryData(["term", "memory"], { load: { cpu_avg10: 1, io_avg10: 1, cpu_busy: false, io_busy: false, terms: [use], others: [] } });
+    mount(rowOf(term("a1")), undefined, client);
+    openMenu();
+    expect(within(sheet()).getByTestId("hub-row-load").textContent).toBe("2 cores · writes 3 MB/s");
+    cleanup();
+    mount(rowOf(term("a2")), undefined, client);
+    openMenu();
+    expect(within(sheet()).queryByTestId("hub-row-load")).toBeNull();
   });
 
   it("a live row has no Restart; its last verb is End", () => {

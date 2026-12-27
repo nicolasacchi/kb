@@ -131,7 +131,34 @@
   color: var(--ink-mute);
   font-size: var(--fs-sm);
 }
+/* Who loads the machine. Its figures keep their width when they change. */
+.kb-pause__load {
+  display: flex;
+  flex-basis: 100%;
+  align-items: center;
+  gap: var(--pad-2);
+  min-width: 0;
+  margin: 0;
+  color: var(--ink);
+  font-size: var(--fs-sm);
+  font-variant-numeric: tabular-nums;
+}
+.kb-pause__load > svg {
+  flex: none;
+  color: var(--warn);
+}
+.kb-pause__load > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.kb-pause__rowload {
+  font-variant-numeric: tabular-nums;
+}
+.kb-pause__load--sheet {
+  padding: var(--pad-3) var(--pad-3) 0;
+}
 /* A line each under the words with their arrow, and what that opens under them. */
+.kb-pause__strip > .kb-pause__load,
 .kb-pause__strip > .kb-pause__brake,
 .kb-pause__strip > .kb-pause__muted {
   order: 1;

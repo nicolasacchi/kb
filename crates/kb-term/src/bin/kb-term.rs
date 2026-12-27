@@ -1,6 +1,6 @@
 //! `kb-term` operator-local client binary: `attach|new|ls|label|kill|pause` (the
-//! local mirror — see [`kb_term::attach`]) and `doctor` (host-local
-//! diagnostics).
+//! local mirror — see [`kb_term::attach`]), `load` (who loads the host) and
+//! `doctor` (host-local diagnostics).
 
 // Every `print!`-family call in this binary: a closed pipe is a normal end.
 #[macro_use(eprintln)]
@@ -255,6 +255,29 @@ fn cli() -> Command {
                 )
                 .arg(runner_sock_arg()),
         )
+        .subcommand(
+            Command::new("load")
+                .about("say how loaded this host is and who loads it")
+                .long_about(
+                    "Say whether the processor or the disks of this host are busy, and \
+                    who keeps them busy: the five heaviest terminals, then containers, \
+                    services and your other programs. Takes about a second.\n\n\
+                    Busy means that programs waited for a disk in more than 40% of the \
+                    last 10 seconds, or for the processor in more than 50%; it ends below \
+                    half of that. While it is busy, start heavy work (a build, a test \
+                    run, an index) later. To wait for a calm host:\n\n    \
+                    while kb-term load >/dev/null; [ $? -eq 10 ]; do sleep 30; done\n\n\
+                    Exit codes: 0 calm; 10 busy; 1 it cannot be told (an older runner, \
+                    a kernel without pressure figures); 2 usage; 3 runner unreachable.",
+                )
+                .arg(
+                    Arg::new("json")
+                        .long("json")
+                        .action(ArgAction::SetTrue)
+                        .help("print one JSON object: busy, pressure, terms, others"),
+                )
+                .arg(runner_sock_arg()),
+        )
 }
 
 fn main() {
@@ -338,6 +361,13 @@ fn main() {
                 runner_sock: sub.get_one::<String>("runner-sock").cloned(),
             };
             block_on(kb_term::attach::run_ls(args))
+        }
+        Some(("load", sub)) => {
+            let args = kb_term::load_cli::LoadArgs {
+                json: sub.get_flag("json"),
+                runner_sock: sub.get_one::<String>("runner-sock").cloned(),
+            };
+            block_on(kb_term::load_cli::run_load(args))
         }
         Some(("record-exit", sub)) => {
             record_exit(

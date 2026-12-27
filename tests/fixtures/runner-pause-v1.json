@@ -82,6 +82,34 @@
    "expect": {"psi_full_avg10": null}
   },
   {
+   "name": "memory_reply_with_load",
+   "kind": "reply",
+   "op": "memory",
+   "json": {
+    "status": "ok",
+    "data": {
+     "at_unix": 1766500000,
+     "host": {
+      "system": {"some_avg10": 3.0, "some_avg60": 2.0, "full_avg10": 1.0, "full_avg60": 0.5},
+      "mem_available_bytes": 6442450944,
+      "cpu": {"some_avg10": 22.0, "some_avg60": 20.0, "full_avg10": 0.0, "full_avg60": 0.0},
+      "io": {"some_avg10": 55.0, "some_avg60": 41.5, "full_avg10": 30.0, "full_avg60": 21.0},
+      "io_busy": true
+     },
+     "terms": [
+      {"id": "abcd1234", "harness": "claude", "pause_auto": true, "facts": null, "viewers": 0, "pausing": false, "cpu_cores": 1.8, "read_bps": 47185920, "write_bps": 2097152, "io_full_avg10": 12.5},
+      {"id": "feed0002", "harness": "omp", "pause_auto": true, "facts": null, "viewers": 1, "pausing": false, "cpu_cores": 0.02, "read_bps": 8192, "write_bps": 0, "io_full_avg10": 61.5}
+     ],
+     "others": [
+      {"kind": "container", "name": "postgres", "cpu_cores": 0.4, "read_bps": 12582912, "write_bps": 0},
+      {"kind": "own", "name": "", "cpu_cores": 0.25, "read_bps": 0, "write_bps": 1048576},
+      {"kind": "service", "name": "backup"}
+     ]
+    }
+   },
+   "expect": {"psi_full_avg10": null}
+  },
+  {
    "name": "pause_request_policy",
    "kind": "request",
    "op": "pause",

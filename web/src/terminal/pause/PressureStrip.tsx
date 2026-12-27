@@ -11,8 +11,10 @@ import { unsavedNote } from "../../lib/unsaved";
 import type { HubRow } from "../hub/termHub";
 import { HubSheet } from "../hub/HubSheet";
 import { formatBytes, formatIdle, pauseCopy } from "./pauseCopy";
+import { loadSentence } from "./loadModel";
 import { isKeptCandidate, queueRows, statusWord, stripModel } from "./pauseModel";
-import { usePauseActions, useTermMemory } from "./usePause";
+import { clipName } from "./pauseNotify";
+import { useHostLoad, usePauseActions, useTermMemory } from "./usePause";
 import "./pause.css";
 
 function Queue({ rows, cands, phone }: { rows: readonly HubRow[]; cands: readonly TermPauseCandidate[]; phone: boolean }): ReactElement {
@@ -93,9 +95,14 @@ function AtRisk({ row, bytes }: { row: HubRow; bytes: number }): ReactElement {
   );
 }
 
+/** How much of a terminal's name the sentence about the load has room for; the phone's one line has less. */
+const NAME_CHARS = 40;
+const NAME_CHARS_PHONE = 18;
+
 /** Draws nothing until the daemon answers (and nothing at all on a daemon without the feature). */
 export function PressureStrip({ rows, phone }: { rows: readonly HubRow[]; phone: boolean }): ReactElement | null {
   const { mem } = useTermMemory({ poll: true });
+  const load = useHostLoad();
   const [open, setOpen] = useState(false);
   const regionId = useId();
   if (mem === null) return null;
@@ -104,11 +111,22 @@ export function PressureStrip({ rows, phone }: { rows: readonly HubRow[]; phone:
   const risk = mem.at_risk;
   const riskRow = risk === undefined ? undefined : rowOf(risk.id);
   const hasQueue = mem.candidates.length > 0 || mem.mode !== "off";
+  const loaded = (chars: number): string | null => loadSentence(load, (id) => clipName(rowOf(id)?.title ?? id, chars));
+  const busy = loaded(phone ? NAME_CHARS_PHONE : NAME_CHARS);
+  // The phone's line may be cut: its sheet has the whole of it.
+  const opens = hasQueue || (phone && (busy !== null || open));
+  const expandLabel = hasQueue ? pauseCopy.stripExpand : pauseCopy.load.expand;
   return (
     <section className="kb-pause__strip" data-testid="pause-strip" data-tone={m.tone} data-mode={mem.mode} aria-label="Memory">
       <p className="kb-pause__striptext" data-testid="pause-strip-text">
         {m.text}
       </p>
+      {busy !== null ? (
+        <p className="kb-pause__load" data-testid="pause-strip-load">
+          <Icon.Warn aria-hidden="true" width={14} height={14} />
+          <span>{busy}</span>
+        </p>
+      ) : null}
       {m.brake !== null ? (
         <p className="kb-pause__brake" data-testid="pause-strip-brake">
           {m.brake}
@@ -125,15 +143,15 @@ export function PressureStrip({ rows, phone }: { rows: readonly HubRow[]; phone:
           {pauseCopy.notifyNothingIdle}
         </p>
       ) : null}
-      {hasQueue ? (
+      {opens ? (
         <button
           type="button"
           className="kb-pause__stripbtn"
           data-testid="pause-strip-toggle"
           aria-expanded={open}
           aria-controls={open && !phone ? regionId : undefined}
-          aria-label={open ? pauseCopy.stripCollapse : pauseCopy.stripExpand}
-          title={open ? pauseCopy.stripCollapse : pauseCopy.stripExpand}
+          aria-label={open ? pauseCopy.stripCollapse : expandLabel}
+          title={open ? pauseCopy.stripCollapse : expandLabel}
           onClick={() => setOpen((v) => !v)}
         >
           <Icon.Chevron aria-hidden="true" width={14} height={14} className={open ? "kb-pause__chev is-open" : "kb-pause__chev"} />
@@ -145,8 +163,13 @@ export function PressureStrip({ rows, phone }: { rows: readonly HubRow[]; phone:
         </div>
       ) : null}
       {open && phone ? (
-        <HubSheet title={pauseCopy.stripSheetTitle} id="kb-pause-sheet" onClose={() => setOpen(false)}>
-          <Queue rows={rows} cands={mem.candidates} phone />
+        <HubSheet title={hasQueue ? pauseCopy.stripSheetTitle : pauseCopy.load.sheetTitle} id="kb-pause-sheet" onClose={() => setOpen(false)}>
+          {busy !== null || !hasQueue ? (
+            <p className="kb-pause__load kb-pause__load--sheet" data-testid="pause-sheet-load">
+              <span>{loaded(NAME_CHARS) ?? pauseCopy.load.calmAgain}</span>
+            </p>
+          ) : null}
+          {hasQueue ? <Queue rows={rows} cands={mem.candidates} phone /> : null}
         </HubSheet>
       ) : null}
     </section>

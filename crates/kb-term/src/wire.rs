@@ -2111,7 +2111,8 @@ pub struct Psi {
     pub full_avg60: f64,
 }
 
-/// Host memory as the `memory` op reports it (BPH-S1).
+/// Host memory as the `memory` op reports it (BPH-S1), and the pressure of its
+/// processor and disks. An older runner sends no `cpu` and no `io`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct HostMemory {
     /// `/sys/fs/cgroup/user.slice/memory.pressure`: the metric systemd-oomd
@@ -2136,6 +2137,52 @@ pub struct HostMemory {
     /// Swap in use, in percent (absent without swap).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub swap_used_pct: Option<f64>,
+    /// `/proc/pressure/cpu`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu: Option<Psi>,
+    /// `/proc/pressure/io`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub io: Option<Psi>,
+    /// The runner's verdict: programs wait for the processor. It has a memory,
+    /// so that a figure at the limit does not flip it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub cpu_busy: bool,
+    /// The same of the disks.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub io_busy: bool,
+}
+
+/// What an [`OtherLoad`] is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LoadKind {
+    /// A container; the name is the command of its first process.
+    Container,
+    /// A service of the system; the name is that of its unit.
+    Service,
+    /// Everything else that runs as this user, as one entry without a name.
+    Own,
+    /// A kind a newer runner knows.
+    #[serde(other)]
+    Unknown,
+}
+
+/// What a program that is not a terminal uses of the host.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OtherLoad {
+    /// What it is.
+    pub kind: LoadKind,
+    /// Its name; empty when there is none.
+    pub name: String,
+    /// Cores in use.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_cores: Option<f64>,
+    /// Bytes read from the disks per second.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_bps: Option<u64>,
+    /// Bytes written to the disks per second.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub write_bps: Option<u64>,
 }
 
 /// The facts of one terminal's cgroup (BPH-S1).
@@ -2194,6 +2241,20 @@ pub struct TermMemory {
     /// The tmux-derived facts, when asked for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tmux: Option<TermTmuxFacts>,
+    /// Cores in use since the reading before. Like the two rates below absent
+    /// in the first answer after a start: a rate needs two readings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_cores: Option<f64>,
+    /// Bytes read from the disks per second.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_bps: Option<u64>,
+    /// Bytes written to the disks per second.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub write_bps: Option<u64>,
+    /// `io.pressure` `full avg10` of the unit: how much of the last 10 s all
+    /// of it stood waiting for a disk, in percent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub io_full_avg10: Option<f64>,
 }
 
 /// The `memory` op's reply (BPH-S1).
@@ -2205,6 +2266,9 @@ pub struct MemoryReport {
     pub host: HostMemory,
     /// Live terminals.
     pub terms: Vec<TermMemory>,
+    /// What else loads the host, the heaviest first (at most 8).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub others: Vec<OtherLoad>,
 }
 
 /// The guards a `pause` re-verifies (BPH-S1). Every guard defaults to ON

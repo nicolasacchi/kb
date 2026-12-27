@@ -23,6 +23,7 @@ interface Fixture {
   schema: string;
   rows: { name: string; row: Record<string, unknown> }[];
   memory: { body: unknown };
+  memory_with_load: { load: unknown };
   replies: Reply[];
   dispatch_refusals: string[];
   problem_reason_words: Record<string, string[]>;
@@ -99,6 +100,16 @@ describe("terms-pause-v1 golden", () => {
     const unread = decodeTermMemory({ ...(fixture.memory.body as object), psi_full_avg10: null, swap_pct: null, mem_available_bytes: null, mem_total_bytes: null });
     expect(unread?.psi_full_avg10).toBeNull();
     expect(unread?.swap_pct).toBeNull();
+  });
+  it("the load of the machine decodes as the daemon sends it, and is absent from an older one", () => {
+    expect(decodeTermMemory(fixture.memory.body)?.load).toBeUndefined();
+    const { load } = fixture.memory_with_load;
+    expect(decodeTermMemory({ ...(fixture.memory.body as object), load })?.load).toEqual(load);
+    // One entry this build cannot name is dropped alone; a verdict that is no boolean is none.
+    const odd = decodeTermMemory({ state: "calm", load: { io_busy: "yes", terms: [{ cpu_cores: 1 }, { id: "a", cpu_cores: "x" }], others: [{ kind: "vm" }] } });
+    expect(odd?.load?.io_busy).toBe(false);
+    expect(odd?.load?.terms).toEqual([{ id: "a", cpu_cores: null, read_bps: null, write_bps: null, io_full_avg10: null }]);
+    expect(odd?.load?.others).toEqual([]);
   });
   it("every problem body maps to a typed error", () => {
     for (const rep of fixture.replies) {

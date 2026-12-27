@@ -28,6 +28,7 @@ pub mod ids;
 pub mod keys;
 pub mod kill;
 pub mod launch;
+pub mod load;
 pub mod media;
 pub mod memory;
 pub mod meta;
@@ -373,6 +374,8 @@ pub struct Runner<S: Supervisor> {
     pub(crate) exec_slots: exec::ExecSlots,
     /// The last reading of the plans' limits, shared by every asker.
     pub(crate) usage_limits: usage_limits::UsageLimits,
+    /// The last reading of who loads the host: the next one makes rates of it.
+    pub(crate) load: load::LoadState,
     /// Peer-uid accepted by the runner socket (this process's uid).
     pub server_uid: u32,
     /// Terminals whose pause is under way (BPH-S1). Input and attaches for
@@ -405,6 +408,7 @@ impl Runner<DirectSupervisor> {
             buffer_seqs: Mutex::new(HashMap::new()),
             exec_slots: exec::ExecSlots::default(),
             usage_limits: usage_limits::UsageLimits::default(),
+            load: load::LoadState::default(),
             server_uid: unsafe { libc::getuid() },
             pausing: std::sync::Mutex::new(std::collections::HashSet::new()),
         }
@@ -429,6 +433,7 @@ impl Runner<SystemdSupervisor> {
             buffer_seqs: Mutex::new(HashMap::new()),
             exec_slots: exec::ExecSlots::default(),
             usage_limits: usage_limits::UsageLimits::default(),
+            load: load::LoadState::default(),
             server_uid: unsafe { libc::getuid() },
             pausing: std::sync::Mutex::new(std::collections::HashSet::new()),
         }
@@ -455,6 +460,7 @@ impl<S: Supervisor> Runner<S> {
             buffer_seqs: Mutex::new(HashMap::new()),
             exec_slots: exec::ExecSlots::default(),
             usage_limits: usage_limits::UsageLimits::default(),
+            load: load::LoadState::default(),
             server_uid: unsafe { libc::getuid() },
             pausing: std::sync::Mutex::new(std::collections::HashSet::new()),
         }
@@ -465,6 +471,7 @@ impl<S: Supervisor> Runner<S> {
         memory::Roots {
             proc: self.cfg.proc_root.clone(),
             cgroup: self.cfg.cgroup_root.clone(),
+            block: self.cfg.block_root.clone(),
         }
     }
 

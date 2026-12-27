@@ -3802,6 +3802,16 @@ GET    /api/terms/memory                    The pause policy's view: `{mode,
                                             veto}], last_acts[], would_pause_7d}`.
                                             Answers when `mode` is `off` too
                                             (figures only, nothing decided).
+                                            `load` says who loads the machine:
+                                            `{cpu_avg10, io_avg10, cpu_busy,
+                                            io_busy, terms[{id, cpu_cores,
+                                            read_bps, write_bps, io_full_avg10}],
+                                            others[{kind
+                                            (container|service|own), name,
+                                            cpu_cores, read_bps, write_bps}]}`.
+                                            A rate is null until the runner has
+                                            read twice; `load` is absent when the
+                                            runner does not report it.
                                             [terminal]
 POST   /api/terms/{id}/take-size            Body `{cols,rows,viewer?}`. Takes
                                             (or reports) the grid.

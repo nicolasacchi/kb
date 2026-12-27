@@ -1952,6 +1952,12 @@ saying how old that text is.
   styles.
 - **Nothing is derived from it.** The state, the name and the headline on the
   card are the daemon's rows, as everywhere else.
+- **What it uses.** Under the facts line stands what the terminal uses of the
+  machine, when that is something: cores, what it reads and writes per second,
+  or "waits for the disk" (see [Who loads the machine](#who-loads-the-machine)).
+  The figures are those the Terminals page has read; the card asks for none, and
+  drops them once they are older than 75 s. On a phone the same line is at the
+  head of the row's sheet.
 
 ### The right rail
 
@@ -4373,6 +4379,7 @@ record (no socket) is listed as a stale row that carries its `ended` block.
   for that terminal, which readers show as unavailable and never as zero. With
   `detail_ids` the named terminals also get tmux facts: last client activity,
   foreground command, pane count and whether the input line is empty.
+  The same answer says [who loads the machine](#who-loads-the-machine).
 - `pause {id, reason, by, grace_secs?, guards?, idle_secs?, resume_sid?}` is
   the guarded graceful stop. Under the terminal's lock it checks the guards
   twice, one sample gap apart (default 5 s): no viewer or stream attached, no
@@ -4388,6 +4395,38 @@ record (no socket) is listed as a stale row that carries its `ended` block.
   durable half) and removes only the socket. A runner restart during a pause
   is adopted: a holder that still answers has its stop resumed, one that is
   gone has its record finalised, a silent one is left alone.
+
+#### Who loads the machine
+
+A `memory` answer also says how loaded the host is and by whom. All of it is
+optional; an older runner sends none of it, and every reader then shows what it
+showed before.
+
+- **The host**: `host.cpu` and `host.io` (`/proc/pressure/cpu` and `io`), and the
+  runner's verdict `cpu_busy` and `io_busy`. The disks are busy when programs
+  waited for them in more than 40% of the last 10 s (`some avg10`), the processor
+  above 50%; each is calm again below half of its limit, so a figure at the limit
+  does not flicker. Nobody else decides it from the figures.
+- **A terminal**: `cpu_cores`, `read_bps`, `write_bps` and `io_full_avg10` (how
+  much of the last 10 s all of it stood waiting for a disk). The user manager is
+  given no io controller, so the disk figures are the sum of `/proc/<pid>/io` over
+  the processes of its cgroup.
+- **`others`**: at most eight, the heaviest first, each `{kind, name, cpu_cores?,
+  read_bps?, write_bps?}`. `container` is named by the command of its first
+  process that is more than a wrapper (Docker is never asked), `service` by its
+  unit, and `own` is everything else of the user as one entry without a name. The
+  first two come from `io.stat`, which has a line for an array and for each of its
+  disks: a disk with something on top of it in the same file is left out, so
+  nothing counts twice. What a container does on a plain partition of such a disk
+  is then missing.
+
+A rate needs two readings. The runner keeps the last one, by cgroup, and has no
+timer: the reading of the request before is the older one. Rates are absent in the
+first answer after a start, for a terminal that is new, and when a counter fell.
+When the last reading is older than 60 s the answer takes two, half a second
+apart. Two requests within 250 ms get the same answer. The disk figures of a
+terminal count what its programs wrote, not when the kernel puts it on the disk.
+No pause is decided by any of this.
 
 The runner enforces viewer presence only. How long a viewer must have been
 away is the daemon's job, since the runner has no memory of a detach.
@@ -4419,6 +4458,7 @@ kb-term attach <ID> [--watch] [--runner-sock PATH] [--no-labels-dim]
 kb-term new <HARNESS> [--resume SID] [--cwd DIR] [--cols N] [--rows N]
                       [--attach | --no-attach] [--runner-sock PATH]
 kb-term ls [--json] [--memory] [--runner-sock PATH]
+kb-term load [--json] [--runner-sock PATH]
 kb-term label <ID> <LABEL> [--runner-sock PATH]
 kb-term record-exit [--run-dir DIR] --id ID     (run by systemd, not by hand)
 kb-term kill <ID> [--grace SECS] [--runner-sock PATH]
@@ -4436,6 +4476,22 @@ id, 1 any other failure including an unreachable runner. It skips the daemon's
 warn window and keep pins by design, so it is an operator tool that the daemon
 never scripts; the terminal-tier daemon routes refuse token callers and have no
 loopback bypass, so this verb is the only scriptable pause on a host.
+
+`load` says on one screen whether the disks or the processor of the host are busy,
+and [who loads them](#who-loads-the-machine): the five heaviest terminals, then
+containers, services and your other programs. It takes two readings half a second
+apart. Exit codes: 0 calm, 10 busy, 1 it cannot be told (an older runner, a kernel
+without pressure figures), 2 usage, 3 runner unreachable. An agent or a script can
+wait with it before a build or a test run:
+
+```
+while kb-term load >/dev/null; [ $? -eq 10 ]; do sleep 30; done
+```
+
+`--json` prints one object: `busy`, `cpu_busy`, `io_busy`, `pressure` (`cpu`, `io`,
+`memory`: the percent of the last 10 s in which a program waited), `terms` (`id`,
+`name`, `harness`, `cpu_cores`, `read_bps`, `write_bps`, `waits_for_disk`) and
+`others`. A figure that is not known is `null` or absent.
 
 `ls --memory` adds a host pressure line and a `mem=` column per terminal (the
 holder cgroup's current memory, or `mem=n/a` when it cannot be read). `doctor`

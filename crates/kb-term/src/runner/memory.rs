@@ -21,6 +21,8 @@
 //! `systemd-oomd` acts on `/user.slice/memory.pressure` (`full avg10`), so
 //! that is the host signal reported first; `/proc/pressure/memory` is shown
 //! for display only.
+//!
+//! The same op says who loads the processor and the disks: [`super::load`].
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -28,18 +30,20 @@ use std::time::Duration;
 
 use crate::runner::supervisor::Supervisor;
 use crate::runner::tmux::Tmux;
-use crate::runner::{records, Runner};
+use crate::runner::{load, records, Runner};
 use crate::wire::{
     HostMemory, MemoryFacts, MemoryReport, Psi, TermCgroup, TermMemory, TermTmuxFacts,
 };
 
-/// Where `/proc` and the cgroup-v2 mount are.
+/// Where `/proc`, the cgroup-v2 mount and the list of disks are.
 #[derive(Debug, Clone)]
 pub struct Roots {
     /// `/proc`.
     pub proc: PathBuf,
     /// `/sys/fs/cgroup`.
     pub cgroup: PathBuf,
+    /// `/sys/block`.
+    pub block: PathBuf,
 }
 
 impl Roots {
@@ -48,6 +52,7 @@ impl Roots {
         Roots {
             proc: PathBuf::from("/proc"),
             cgroup: PathBuf::from("/sys/fs/cgroup"),
+            block: PathBuf::from("/sys/block"),
         }
     }
 }
@@ -201,7 +206,7 @@ pub fn holder_dir_in(slice: &Path, id: &str) -> Option<PathBuf> {
         .find(|dir| dir.is_dir())
 }
 
-fn read(dir: &Path, name: &str) -> Option<String> {
+pub(crate) fn read(dir: &Path, name: &str) -> Option<String> {
     std::fs::read_to_string(dir.join(name)).ok()
 }
 
@@ -261,6 +266,7 @@ pub fn read_host(roots: &Roots) -> HostMemory {
             .swap_total
             .zip(info.swap_free)
             .and_then(|(t, f)| swap_used_pct(t, f)),
+        ..HostMemory::default()
     }
 }
 
@@ -392,6 +398,7 @@ pub async fn report<S: Supervisor>(
         .unwrap_or_default();
     ids.sort();
     let mut terms = Vec::with_capacity(ids.len());
+    let mut dirs = Vec::with_capacity(ids.len());
     for id in ids {
         let dir = records::session_dir(&sdir, &id);
         // A terminal with a final exit record has ended; its leftover socket
@@ -404,7 +411,11 @@ pub async fn report<S: Supervisor>(
         let harness = launch
             .as_ref()
             .and_then(|l| crate::wire::Harness::parse(&l.harness));
-        let facts = cgroup_dir_beside_runner(&roots, &id).and_then(|d| read_term_cgroup(&d));
+        let dir = cgroup_dir_beside_runner(&roots, &id);
+        let facts = dir.as_deref().and_then(read_term_cgroup);
+        if let Some(dir) = dir {
+            dirs.push((id.clone(), dir));
+        }
         let wants_detail = detail_ids.is_some_and(|d| d.contains(&id));
         let tmux = if wants_detail {
             tmux_facts(runner, &id).await
@@ -420,12 +431,31 @@ pub async fn report<S: Supervisor>(
             pausing: runner.is_pausing(&id),
             tmux,
             id,
+            cpu_cores: None,
+            read_bps: None,
+            write_bps: None,
+            io_full_avg10: None,
         });
     }
+    let mut host = read_host(&roots);
+    let load = load::sample(&runner.load, roots, dirs).await;
+    for t in &mut terms {
+        if let Some(l) = load.terms.get(&t.id) {
+            t.cpu_cores = l.rates.cpu_cores;
+            t.read_bps = l.rates.read_bps;
+            t.write_bps = l.rates.write_bps;
+            t.io_full_avg10 = l.io_full_avg10;
+        }
+    }
+    host.cpu = load.cpu;
+    host.io = load.io;
+    host.cpu_busy = load.cpu_busy;
+    host.io_busy = load.io_busy;
     MemoryReport {
         at_unix: i64::try_from(crate::runner::kill::now_unix()).unwrap_or(0),
-        host: read_host(&roots),
+        host,
         terms,
+        others: load.others,
     }
 }
 
@@ -528,7 +558,12 @@ mod tests {
         std::fs::write(unit.join("memory.pressure"), PSI).unwrap();
         std::fs::write(unit.join("cpu.stat"), "usage_usec 123456\nuser_usec 1\n").unwrap();
         std::fs::write(unit.join("pids.current"), "17\n").unwrap();
-        let roots = Roots { proc, cgroup: cg };
+        std::fs::write(proc.join("pressure/io"), PSI).unwrap();
+        let roots = Roots {
+            proc,
+            cgroup: cg,
+            block: root.path().join("block"),
+        };
         (root, roots, unit)
     }
 
@@ -633,6 +668,7 @@ mod tests {
         let h = read_host(&Roots {
             proc: bare.path().join("p"),
             cgroup: bare.path().join("c"),
+            block: bare.path().join("b"),
         });
         assert_eq!(h, HostMemory::default());
     }
@@ -710,6 +746,7 @@ mod tests {
         );
         cfg.proc_root = roots.proc.clone();
         cfg.cgroup_root = roots.cgroup.clone();
+        cfg.block_root = roots.block.clone();
         let runner = Runner::with_supervisor(cfg, FakeSupervisor::new());
         let sdir = runner.sessions_dir();
         for id in ["abcd1234", "wxyz9876"] {
@@ -751,5 +788,10 @@ mod tests {
         assert_eq!((t.viewers, t.pausing), (0, false));
         assert!(t.tmux.is_none(), "no detail asked, no process started");
         assert_eq!(rep.host.user_slice.unwrap().full_avg10, 31.5);
+        // The pressure is there at once; a rate needs a second reading.
+        assert_eq!(rep.host.io.unwrap().some_avg10, 1.5);
+        assert!(!rep.host.io_busy && !rep.host.cpu_busy);
+        assert_eq!((t.cpu_cores, t.read_bps, t.write_bps), (None, None, None));
+        assert!(rep.others.is_empty());
     }
 }

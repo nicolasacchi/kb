@@ -25,6 +25,12 @@
   :root:root .kb-pause__striptext {
     flex: 1 1 0;
   }
+  /* One line; the sheet behind the arrow has the whole sentence. */
+  :root:root .kb-pause__strip > .kb-pause__load > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
   :root:root .kb-pause__queue--phone {
     padding: var(--pad-3);
   }

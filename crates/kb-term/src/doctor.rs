@@ -1863,7 +1863,11 @@ mod memory_substrate_tests {
         std::fs::write(run.join("s/aaaa1111.sock"), "").unwrap();
         std::fs::write(run.join("s/cccc3333.sock"), "").unwrap();
         std::fs::write(run.join("s/dddd4444.sock"), "").unwrap();
-        let roots = crate::runner::memory::Roots { proc, cgroup: cg };
+        let roots = crate::runner::memory::Roots {
+            proc,
+            cgroup: cg,
+            block: root.path().join("block"),
+        };
         let probe = probe_memory_substrate(&roots, &run, Some(77), &root.path().join("nohooks"));
         assert!(probe.user_slice_psi);
         assert_eq!(probe.holders, 3);

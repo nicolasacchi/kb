@@ -9,12 +9,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { queryOptions, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
+import type { TermHostLoad } from "../../api/generated/TermHostLoad";
 import type { TermMemoryView } from "../../api/generated/TermMemoryView";
 import { fetchTermMemory, isConfirmUnsaved, isConfirmWorking, isRunnerTooOld, pauseTerm, ResumeError, resumeTerm, setKeepRunning } from "../../api/pause";
 import { TermsApiError, type TermRow } from "../../api/terms";
 import { useConfirmOptional } from "../../components/ConfirmProvider";
 import { toast } from "../../lib/toast";
 import { unsavedLoss } from "../../lib/unsaved";
+import { holdLoad, type HeldLoad } from "./loadModel";
 import { pauseCopy } from "./pauseCopy";
 import { pauseNeedsConfirm } from "./pauseModel";
 
@@ -44,6 +46,21 @@ export function useTermMemory(opts: { enabled?: boolean; poll?: boolean } = {}):
     ...(opts.poll === true ? { refetchInterval: MEMORY_POLL_MS } : {}),
   });
   return { mem: q.data ?? null, isLoading: q.isPending && (opts.enabled ?? true), isError: q.isError };
+}
+
+/** Older than this, a reading says nothing about now: one poll that did not come, and some room. */
+export const LOAD_FRESH_MS = 75_000;
+
+/**
+ * How loaded the machine is, from the memory read of whoever polls it: this asks nothing itself. Null while it is not
+ * known, after a read that failed, and (for a reader that gives its clock) once the reading is old.
+ */
+export function useHostLoad(now?: number): TermHostLoad | null {
+  const q = useQuery({ ...termMemoryOptions, enabled: false });
+  const held = useRef<HeldLoad | null>(null);
+  held.current = holdLoad(held.current, q.isError ? null : (q.data?.load ?? null), q.dataUpdatedAt);
+  const { load, at } = held.current;
+  return now !== undefined && now - at > LOAD_FRESH_MS ? null : load;
 }
 
 // One resume per id at a time, whatever surface asked.

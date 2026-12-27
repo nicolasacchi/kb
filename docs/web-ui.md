@@ -756,6 +756,13 @@ named as what it is ("Stopped by the out-of-memory killer").
   409 `confirm-unsaved`; a 409 `runner-too-old` says to
   update the terminal runner). The pressure strip shows memory use and what would pause next; in Show
   only mode it says nothing is paused.
+- **Who loads the machine.** While the runner calls the disks or the processor busy, the strip has one more
+  sentence: "The disks are busy: Import job reads 45 MB/s, a container (postgres) 12 MB/s." At most three are
+  named, none with less than a tenth of the heaviest; on a calm machine there is no sentence. On a phone it is one
+  line, and the sheet behind the arrow has the whole of it. `loadModel.ts` makes the words, of two figures each, and
+  they change at most every 5 s. A terminal's own figures are on its hover preview and, on a phone, at the head of
+  its row's sheet; "waits for the disk" is said only of one that does not keep the disks busy itself. All of it is
+  `load` of the memory view the strip polls already.
 - **Ended card.** `/terminals/<id>` shows the card instead of a dead pane: what it was doing, why it stopped,
   Resume (idempotent, same id and URL; "Resume anyway" while memory is tight), Remove, Read the conversation, and a
   typed failure line when Resume is refused. Without Resume, or when it was refused, the card leads on: "Open its

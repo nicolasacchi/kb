@@ -12,9 +12,11 @@
 //! Runner contract (kb-term implements it; the shared golden is
 //! `tests/fixtures/runner-pause-v1.json`, read by both crates' tests):
 //! `memory {}` -> `{at_unix, host:{user_slice:{some_avg10,full_avg10,..}?,
-//! mem_total_bytes?, mem_available_bytes?, swap_*?}, terms:[{id, harness?,
-//! pause_auto, started_unix?, facts:null|{memory:{current_bytes,..}}, viewers,
-//! pausing}]}` (live terminals only);
+//! mem_total_bytes?, mem_available_bytes?, swap_*?, cpu?, io?, cpu_busy?,
+//! io_busy?}, terms:[{id, harness?, pause_auto, started_unix?,
+//! facts:null|{memory:{current_bytes,..}}, viewers, pausing, cpu_cores?,
+//! read_bps?, write_bps?, io_full_avg10?}], others?}` (live terminals only;
+//! the load figures are for display, no pause is decided by them);
 //! `pause {id, reason, by, grace_secs?, guards?, idle_secs?, resume_sid?}` ->
 //! `{state:"done", exit_status, forced, freed_bytes_est, dirty_cwd}` or an
 //! error whose code is `aborted:input|viewer|cpu|foreground|composer|busy`,
@@ -28,8 +30,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use kb_core::terminal_pause::ledger::{Folded, Kind, Phase, Row, TermPauseLedger, TermRecord};
 use kb_core::terminal_pause::policy::{Monitor, Sample};
 use kb_core::terminal_pause::wire::{
-    TermAtRisk, TermEndReason, TermEndedBy, TermMemoryFacts, TermMemoryState, TermNearLimit,
-    TermResumeUnavailable,
+    TermAtRisk, TermEndReason, TermEndedBy, TermHostLoad, TermLoad, TermLoadKind, TermLoadOther,
+    TermMemoryFacts, TermMemoryState, TermNearLimit, TermResumeUnavailable,
 };
 use serde::Deserialize;
 
@@ -357,6 +359,31 @@ pub(crate) struct HostMemory {
     pub(crate) swap_total_bytes: Option<u64>,
     #[serde(default)]
     pub(crate) swap_free_bytes: Option<u64>,
+    /// How many programs wait for the processor, and for the disks. Absent
+    /// from an older runner.
+    #[serde(default)]
+    pub(crate) cpu: Option<Pressure>,
+    #[serde(default)]
+    pub(crate) io: Option<Pressure>,
+    #[serde(default)]
+    pub(crate) cpu_busy: bool,
+    #[serde(default)]
+    pub(crate) io_busy: bool,
+}
+
+/// What a program that is not a terminal uses, in the `memory` reply.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub(crate) struct OtherLoad {
+    #[serde(default)]
+    pub(crate) kind: String,
+    #[serde(default)]
+    pub(crate) name: String,
+    #[serde(default)]
+    pub(crate) cpu_cores: Option<f64>,
+    #[serde(default)]
+    pub(crate) read_bps: Option<u64>,
+    #[serde(default)]
+    pub(crate) write_bps: Option<u64>,
 }
 
 /// The `facts` block of one terminal in the `memory` reply.
@@ -384,6 +411,14 @@ pub(crate) struct MemoryTerm {
     /// there is one. Absent (an older runner) reads as none.
     #[serde(default)]
     pub(crate) viewers: Option<u32>,
+    #[serde(default)]
+    pub(crate) cpu_cores: Option<f64>,
+    #[serde(default)]
+    pub(crate) read_bps: Option<u64>,
+    #[serde(default)]
+    pub(crate) write_bps: Option<u64>,
+    #[serde(default)]
+    pub(crate) io_full_avg10: Option<f64>,
 }
 
 impl MemoryTerm {
@@ -415,6 +450,8 @@ pub(crate) struct MemoryReply {
     pub(crate) host: HostMemory,
     #[serde(default)]
     pub(crate) terms: Vec<MemoryTerm>,
+    #[serde(default)]
+    pub(crate) others: Vec<OtherLoad>,
 }
 
 impl MemoryReply {
@@ -466,6 +503,39 @@ impl MemoryReply {
             .collect();
         out.sort_by_key(|t| std::cmp::Reverse(t.bytes));
         out
+    }
+
+    /// How loaded the host is and by whom, as the runner says it. `None` when
+    /// it says nothing about the processor and the disks.
+    pub(crate) fn load(&self) -> Option<TermHostLoad> {
+        let h = &self.host;
+        if h.cpu.is_none() && h.io.is_none() {
+            return None;
+        }
+        let terms = self.terms.iter().map(|t| TermLoad {
+            id: t.id.clone(),
+            cpu_cores: t.cpu_cores,
+            read_bps: t.read_bps,
+            write_bps: t.write_bps,
+            io_full_avg10: t.io_full_avg10,
+        });
+        let others = self.others.iter().filter_map(|o| {
+            Some(TermLoadOther {
+                kind: TermLoadKind::from_wire(&o.kind)?,
+                name: o.name.clone(),
+                cpu_cores: o.cpu_cores,
+                read_bps: o.read_bps,
+                write_bps: o.write_bps,
+            })
+        });
+        Some(TermHostLoad {
+            cpu_avg10: h.cpu.as_ref().and_then(|p| p.some_avg10),
+            io_avg10: h.io.as_ref().and_then(|p| p.some_avg10),
+            cpu_busy: h.cpu_busy,
+            io_busy: h.io_busy,
+            terms: terms.collect(),
+            others: others.collect(),
+        })
     }
 
     #[cfg(test)]
@@ -1237,6 +1307,30 @@ mod tests {
         assert_eq!(r.sample().psi_full_avg10, None);
         assert_eq!(c["expect"]["psi_full_avg10"], serde_json::Value::Null);
         assert_eq!(r.sample().mem_available_bytes, Some(6_442_450_944));
+    }
+
+    #[test]
+    fn the_load_of_the_host_goes_through_and_is_absent_from_an_older_runner() {
+        let reply = |name: &str| -> MemoryReply {
+            serde_json::from_value(case(name)["json"]["data"].clone()).unwrap()
+        };
+        let golden: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/terms-pause-v1.json"
+        ))
+        .unwrap();
+        let want = &golden["memory_with_load"];
+        let load = reply(want["from_runner"].as_str().unwrap()).load();
+        assert_eq!(serde_json::to_value(load).unwrap(), want["load"]);
+        assert_eq!(reply("memory_reply").load(), None);
+        // A kind only a newer runner knows is left out, not the whole answer.
+        let newer: MemoryReply = serde_json::from_value(serde_json::json!({
+            "host": {"io": {"some_avg10": 50.0}},
+            "others": [{"kind": "vm", "name": "x"}, {"kind": "own"}],
+        }))
+        .unwrap();
+        let others = newer.load().unwrap().others;
+        assert_eq!(others.len(), 1);
+        assert_eq!(others[0].kind, TermLoadKind::Own);
     }
 
     #[test]

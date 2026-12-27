@@ -70,6 +70,10 @@
   font-size: var(--fs-xs);
 }
 
+.kb-termpeek__load {
+  font-variant-numeric: tabular-nums;
+}
+
 /* Context use is its own row: the meter, then the same words as its label. */
 .kb-termpeek__ctx {
   display: flex;

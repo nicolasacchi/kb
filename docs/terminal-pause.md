@@ -206,7 +206,9 @@ From the dispatch board, a card whose target is paused offers `Resume and send`.
 Everything is surfaced, never scored: no ranking module reads pause data.
 
 - The hub strip: `Memory 71% used`, and when tight `Memory is tight, pausing
-  idle sessions`; expand it for `Next to pause if memory gets tight`.
+  idle sessions`; expand it for `Next to pause if memory gets tight`. While the
+  disks or the processor are busy it also says who keeps them so; no pause
+  depends on that (see [kb-term.md](kb-term.md#who-loads-the-machine)).
 - `GET /api/terms/memory` (the SPA's only read: pause mode, armed state, last
   act, pressure) and `kb-term doctor` (the host side only: `memory_psi`,
   `holder_cgroup`, `exit_records`, `oomd_prekill_hook`, and a `host_reap_guard`

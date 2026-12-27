@@ -606,6 +606,27 @@
   },
   "note": "psi_full_avg10 / swap_pct / mem_available_bytes / mem_total_bytes are null when the runner could not read them (never 0). `veto` words: the TermPauseVeto set in kb_core::terminal_pause::wire."
  },
+ "memory_with_load": {
+  "name": "terms_memory_view_with_load",
+  "path": "GET /api/terms/memory",
+  "from_runner": "memory_reply_with_load",
+  "load": {
+   "cpu_avg10": 22.0,
+   "io_avg10": 55.0,
+   "cpu_busy": false,
+   "io_busy": true,
+   "terms": [
+    {"id": "abcd1234", "cpu_cores": 1.8, "read_bps": 47185920, "write_bps": 2097152, "io_full_avg10": 12.5},
+    {"id": "feed0002", "cpu_cores": 0.02, "read_bps": 8192, "write_bps": 0, "io_full_avg10": 61.5}
+   ],
+   "others": [
+    {"kind": "container", "name": "postgres", "cpu_cores": 0.4, "read_bps": 12582912, "write_bps": 0},
+    {"kind": "own", "name": "", "cpu_cores": 0.25, "read_bps": 0, "write_bps": 1048576},
+    {"kind": "service", "name": "backup", "cpu_cores": null, "read_bps": null, "write_bps": null}
+   ]
+  },
+  "note": "The view's `load` for that runner reply. The key is ABSENT when the runner reports no pressure of the processor and the disks (an older runner, a kernel without the figures), as in `memory`. Rates are null until the runner has read twice."
+ },
  "events": [
   {
    "type": "term.pause",

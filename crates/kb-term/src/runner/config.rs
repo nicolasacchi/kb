@@ -84,6 +84,8 @@ pub struct RunnerConfig {
     pub proc_root: PathBuf,
     /// The cgroup-v2 mount (BPH-S1; tests point it at a fixture tree).
     pub cgroup_root: PathBuf,
+    /// `/sys/block`: which disk stands on which.
+    pub block_root: PathBuf,
     /// Whether `usage_limits` may run omp to read how much of each plan is
     /// used.
     pub usage_limits: bool,
@@ -224,6 +226,7 @@ impl RunnerConfig {
             allow_verbatim_probe: false,
             proc_root: PathBuf::from("/proc"),
             cgroup_root: PathBuf::from("/sys/fs/cgroup"),
+            block_root: PathBuf::from("/sys/block"),
             usage_limits: cli.usage_limits,
             omp_bin: cli.omp_bin,
         }
@@ -256,6 +259,7 @@ impl RunnerConfig {
             allow_verbatim_probe: false,
             proc_root: PathBuf::from("/proc"),
             cgroup_root: PathBuf::from("/sys/fs/cgroup"),
+            block_root: PathBuf::from("/sys/block"),
             usage_limits: true,
             omp_bin: None,
         }

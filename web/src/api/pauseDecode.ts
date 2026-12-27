@@ -12,6 +12,10 @@ import type { TermEndedBy } from "./generated/TermEndedBy";
 import type { TermMemoryFacts } from "./generated/TermMemoryFacts";
 import type { TermMemoryState } from "./generated/TermMemoryState";
 import type { TermAtRisk } from "./generated/TermAtRisk";
+import type { TermHostLoad } from "./generated/TermHostLoad";
+import type { TermLoad } from "./generated/TermLoad";
+import type { TermLoadKind } from "./generated/TermLoadKind";
+import type { TermLoadOther } from "./generated/TermLoadOther";
 import type { TermMemoryView } from "./generated/TermMemoryView";
 import type { TermNearLimit } from "./generated/TermNearLimit";
 import type { TermPauseAct } from "./generated/TermPauseAct";
@@ -35,6 +39,7 @@ const UNAVAILABLE: readonly TermResumeUnavailable[] = [
 ];
 const PHASES: readonly TermPausePhase[] = ["planned", "pausing", "unknown"];
 const STATES: readonly TermMemoryState[] = ["calm", "rising", "tight"];
+const LOAD_KINDS: readonly TermLoadKind[] = ["container", "service", "own"];
 const VETOES: readonly TermPauseVeto[] = [
   "shell",
   "keep_running",
@@ -165,6 +170,37 @@ function decodeNearLimit(raw: unknown): TermNearLimit | null {
   return risk === null || limit === null ? null : { ...risk, limit_bytes: limit };
 }
 
+const rates = (raw: Record<string, unknown>): Pick<TermLoad, "cpu_cores" | "read_bps" | "write_bps"> => ({
+  cpu_cores: nonNeg(raw.cpu_cores),
+  read_bps: nonNeg(raw.read_bps),
+  write_bps: nonNeg(raw.write_bps),
+});
+
+function decodeTermLoad(raw: unknown): TermLoad | null {
+  if (!isRecord(raw)) return null;
+  const term = id(raw);
+  return term === null ? null : { id: term, ...rates(raw), io_full_avg10: nonNeg(raw.io_full_avg10) };
+}
+
+function decodeOther(raw: unknown): TermLoadOther | null {
+  if (!isRecord(raw)) return null;
+  const kind = oneOf(raw.kind, LOAD_KINDS);
+  return kind === null ? null : { kind, name: str(raw.name) ?? "", ...rates(raw) };
+}
+
+/** How loaded the machine is; null when the daemon does not say (an older one, or an older runner). */
+function decodeHostLoad(raw: unknown): TermHostLoad | null {
+  if (!isRecord(raw)) return null;
+  return {
+    cpu_avg10: nonNeg(raw.cpu_avg10),
+    io_avg10: nonNeg(raw.io_avg10),
+    cpu_busy: raw.cpu_busy === true,
+    io_busy: raw.io_busy === true,
+    terms: decodeList(raw.terms, decodeTermLoad),
+    others: decodeList(raw.others, decodeOther),
+  };
+}
+
 function decodeAct(raw: unknown): TermPauseAct | null {
   if (!isRecord(raw)) return null;
   const term = str(raw.term);
@@ -198,6 +234,7 @@ export function decodeTermMemory(raw: unknown): TermMemoryView | null {
   const total = nonNeg(raw.mem_total_bytes);
   const risk = decodeAtRisk(raw.at_risk);
   const near = decodeList(raw.near_limit, decodeNearLimit);
+  const load = decodeHostLoad(raw.load);
   return {
     mode: decodeMode(raw.mode),
     // An older daemon does not send it: the setting's default is on.
@@ -215,5 +252,6 @@ export function decodeTermMemory(raw: unknown): TermMemoryView | null {
     would_pause_7d: nonNeg(raw.would_pause_7d) ?? 0,
     ...(risk === null ? {} : { at_risk: risk }),
     ...(near.length === 0 ? {} : { near_limit: near }),
+    ...(load === null ? {} : { load }),
   };
 }

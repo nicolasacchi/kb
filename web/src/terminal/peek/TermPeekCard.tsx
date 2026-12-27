@@ -27,6 +27,8 @@ import { TermAnswer } from "../answer/TermAnswer";
 import { Meter, toneForContext } from "../charts";
 import { RunBadge } from "../hub/RunBadge";
 import type { HubRow } from "../hub/termHub";
+import { loadFacts } from "../pause/loadModel";
+import { useHostLoad } from "../pause/usePause";
 import { holdPeek, releasePeek, type PeekRect, type PeekSide } from "./peekControl";
 import { placePeek, type PeekBox } from "./peekPlace";
 import { loadPeek, peekCached, type PeekEntry } from "./peekStore";
@@ -145,6 +147,8 @@ export function TermPeekCard({ row, rect, side, onOpen }: TermPeekCardProps): Re
     a.model ?? "",
     a.branch ?? "",
   ].filter((f) => f !== "");
+  const load = useHostLoad(now);
+  const uses = stale || ended ? null : loadFacts(load, id);
   return (
     <div
       ref={ref}
@@ -180,6 +184,11 @@ export function TermPeekCard({ row, rect, side, onOpen }: TermPeekCardProps): Re
               <bdi>{fact}</bdi>
             </Fragment>
           ))}
+        </p>
+      )}
+      {uses !== null && (
+        <p className="kb-termpeek__facts kb-termpeek__load" data-testid="term-peek-load">
+          {uses}
         </p>
       )}
       {pct !== null && (

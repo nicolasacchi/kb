@@ -52,13 +52,16 @@ function Where() {
   const l = useLocation();
   return <output data-testid="where">{l.pathname + l.search}</output>;
 }
-/** The host lives inside the app's router (a click on the card navigates). */
+let client: QueryClient;
+/** The host lives inside the app's router (a click on the card navigates) and its query client. */
 function Shell({ children }: { children: ReactNode }) {
   return (
-    <MemoryRouter initialEntries={["/terminals"]}>
-      {children}
-      <Where />
-    </MemoryRouter>
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={["/terminals"]}>
+        {children}
+        <Where />
+      </MemoryRouter>
+    </QueryClientProvider>
   );
 }
 const render = (ui: ReactElement) => rtlRender(ui, { wrapper: Shell });
@@ -121,6 +124,7 @@ const readIds = (): string[] => m.read.mock.calls.map((c) => c[0]);
 beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
+  client = new QueryClient();
   __resetPeek();
   __resetPeekControl();
   m.phone = false;
@@ -134,6 +138,52 @@ afterEach(() => {
   __resetPeekControl();
   __resetPeek();
   vi.useRealTimers();
+});
+
+describe("what the terminal uses of the machine", () => {
+  const MB = 1024 ** 2;
+  const memory = {
+    load: {
+      cpu_avg10: 1,
+      io_avg10: 50,
+      cpu_busy: false,
+      io_busy: true,
+      terms: [
+        { id: "a", cpu_cores: 1.84, read_bps: 45 * MB, write_bps: 0, io_full_avg10: 60 },
+        { id: "b", cpu_cores: 0, read_bps: 0, write_bps: 0, io_full_avg10: 60 },
+      ],
+      others: [],
+    },
+  };
+
+  it("is on the card from what the strip has read, and gone when that is old", async () => {
+    const fetched = vi.fn();
+    vi.stubGlobal("fetch", fetched);
+    try {
+      client.setQueryData(["term", "memory"], memory);
+      render(<PeekHost />);
+      await show("a");
+      expect(screen.getByTestId("term-peek-load").textContent).toBe("1.8 cores · reads 45 MB/s");
+      act(() => requestPeek("b", RECT));
+      await wait(PEEK_SWAP_MS);
+      expect(screen.getByTestId("term-peek-load").textContent).toBe("waits for the disk");
+      await wait(90_000);
+      expect(card()).not.toBeNull();
+      expect(screen.queryByTestId("term-peek-load")).toBeNull();
+      expect(fetched).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("is not on the card of a terminal that has ended", async () => {
+    client.setQueryData(["term", "memory"], memory);
+    m.rows = [mkRow("a", { run: "ended" })];
+    render(<PeekHost />);
+    await show("a");
+    expect(card()).not.toBeNull();
+    expect(screen.queryByTestId("term-peek-load")).toBeNull();
+  });
 });
 
 describe("PeekHost", () => {

@@ -28,6 +28,7 @@ import { besideAnchor, openBeside } from "../split/splitPage";
 import { formatBytes, pauseCopy } from "../pause/pauseCopy";
 import { canPauseNow, canResume, endedKind } from "../pause/pauseModel";
 import { GO_ON_LABEL, GO_ON_OFF_LABEL, GO_ON_TITLE, saysThatItFailed, useGoOnSwitch } from "../goOn/goOn";
+import { RowLoad } from "../pause/RowLoad";
 import { resumeAndReport, usePauseActions } from "../pause/usePause";
 import { HubSheet } from "./HubSheet";
 import { MAX_LABEL_CHARS } from "./termPrefs";
@@ -269,6 +270,7 @@ export function HubRowActions({
         <HubSheet title={`${row.title} actions`} id="kb-hub-row-sheet" onClose={() => close(false)}>
           {({ dismiss }) => (
             <div className="kb-hubsheet" role="group" aria-label="Terminal actions" data-testid="hub-row-sheet">
+              {!ended ? <RowLoad id={term.id} /> : null}
               {resumable ? (
                 <button
                   type="button"

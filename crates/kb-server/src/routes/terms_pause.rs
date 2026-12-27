@@ -442,6 +442,7 @@ pub async fn memory(
             .then(|| mem.at_risk(sample.swap_armed(&params)))
             .flatten(),
         near_limit: mem.near_limit(),
+        load: mem.load(),
     };
     no_store(Json(view).into_response())
 }

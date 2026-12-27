@@ -359,6 +359,66 @@ pub struct TermNearLimit {
     pub limit_bytes: u64,
 }
 
+// What one terminal uses of the processor and the disks. Each figure is null
+// while it is not known: a rate needs two readings of the runner.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TermLoad {
+    pub id: String,
+    pub cpu_cores: Option<f64>,
+    pub read_bps: Option<u64>,
+    pub write_bps: Option<u64>,
+    // How much of the last 10 s all of it stood waiting for a disk, in percent.
+    pub io_full_avg10: Option<f64>,
+}
+
+// What a program that is not a terminal is. `Own` is everything else that runs
+// as the runner's user, as one entry.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TermLoadKind {
+    Container,
+    Service,
+    Own,
+}
+
+impl TermLoadKind {
+    // `None` for a word of a newer runner: there is no way to name it.
+    pub fn from_wire(s: &str) -> Option<Self> {
+        match s {
+            "container" => Some(Self::Container),
+            "service" => Some(Self::Service),
+            "own" => Some(Self::Own),
+            _ => None,
+        }
+    }
+}
+
+// What a program that is not a terminal uses. The name is empty when it has none.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TermLoadOther {
+    pub kind: TermLoadKind,
+    pub name: String,
+    pub cpu_cores: Option<f64>,
+    pub read_bps: Option<u64>,
+    pub write_bps: Option<u64>,
+}
+
+// How loaded the host is and who loads it. The two verdicts are the runner's:
+// they have a memory, so nobody else decides them from the figures.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TermHostLoad {
+    pub cpu_avg10: Option<f64>,
+    pub io_avg10: Option<f64>,
+    pub cpu_busy: bool,
+    pub io_busy: bool,
+    pub terms: Vec<TermLoad>,
+    pub others: Vec<TermLoadOther>,
+}
+
 // `GET /api/terms/memory`.
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -383,6 +443,10 @@ pub struct TermMemoryView {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(feature = "ts-export", ts(as = "Option<Vec<TermNearLimit>>", optional))]
     pub near_limit: Vec<TermNearLimit>,
+    // Absent when the runner does not report it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub load: Option<TermHostLoad>,
 }
 
 #[cfg(test)]

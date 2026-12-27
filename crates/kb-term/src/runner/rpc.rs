@@ -1431,6 +1431,7 @@ mod bph_s1_tests {
         // No real /proc or cgroup tree is read by these tests.
         cfg.proc_root = dir.join("proc");
         cfg.cgroup_root = dir.join("cg");
+        cfg.block_root = dir.join("block");
         crate::runner::Runner::with_supervisor(
             cfg,
             crate::runner::supervisor::fake::FakeSupervisor::new(),

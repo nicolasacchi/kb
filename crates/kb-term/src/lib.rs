@@ -17,7 +17,8 @@
 //! queries on every hidden client (anchor + viewers), and `viewer` owns the
 //! one `spawn_tmux_client` both of those share.
 //! `profiles` plans per-harness launches (argv, allowlist pane env, omp
-//! overlay, exit steps) and `doctor` is the host-local diagnostic.
+//! overlay, exit steps), `doctor` is the host-local diagnostic and `load_cli`
+//! says who loads the host.
 
 // First: its macros shadow the std `print!` family in every module below.
 #[macro_use]
@@ -25,6 +26,7 @@ pub mod stdio;
 
 pub mod attach;
 pub mod doctor;
+pub mod load_cli;
 pub mod profiles;
 pub mod pty;
 pub mod responder;

@@ -13,9 +13,9 @@ import { actOutcome, type EndedKind } from "./pauseModel";
 
 /** TITLE_MAX of the terminal notifier: one clipped name, never a long label. */
 const NAME_MAX = 60;
-export function clipName(s: string): string {
+export function clipName(s: string, max: number = NAME_MAX): string {
   const a = Array.from(s);
-  return a.length <= NAME_MAX ? s : a.slice(0, NAME_MAX - 1).join("") + "…";
+  return a.length <= max ? s : a.slice(0, max - 1).join("") + "…";
 }
 
 export interface PauseSnap {

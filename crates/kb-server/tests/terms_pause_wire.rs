@@ -372,6 +372,7 @@ async fn the_memory_page_carries_the_notify_setting() {
         assert_eq!(resp.status().as_u16(), 200);
         let body: serde_json::Value = resp.json().await.unwrap();
         assert_eq!(body["notify"], want, "{set:?}: {body}");
+        assert!(body.get("load").is_none(), "this runner reports none");
     }
 }
 
