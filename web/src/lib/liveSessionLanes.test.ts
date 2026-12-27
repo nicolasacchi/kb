@@ -455,6 +455,14 @@ describe("groupLiveByFolder (GLANCE3)", () => {
     expect(labels).toEqual(["a/kb", "b/kb", "solo"]);
   });
 
+  it("names a group by its folder, though working copies share the project", () => {
+    const { groups } = groupLiveByFolder([
+      row({ session_id: "x", project: "kb", cwd: "/w/kb" }),
+      row({ session_id: "y", project: "kb", cwd: "/t/tell" }),
+    ]);
+    expect(groups.map(folderDisplayLabel).sort()).toEqual(["kb", "tell"]);
+  });
+
   it("merges same-named folders off loopback (no full cwd) and says so", () => {
     const merged = groupLiveByFolder([
       row({ session_id: "x", project: "kb", cwd: "kb" }),

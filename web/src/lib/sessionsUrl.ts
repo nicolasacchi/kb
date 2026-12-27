@@ -6,7 +6,8 @@
 // Grammar (designs/projects.md P6, synthesis-memo R12):
 //
 //   /sessions?view=projects|list|threads|work
-//            &project=<registry-id|project_key>   (folder= accepted INBOUND
+//            &project=<id of a project card|project_key>
+//                                                   (folder= accepted INBOUND
 //                                                    as legacy — C-17 — but
 //                                                    never EMITTED by this
 //                                                    builder)
@@ -29,8 +30,9 @@ export type SessionsView = "projects" | "list" | "threads" | "work";
 
 export type SessionsFilters = {
   view?: SessionsView;
-  /// The P1-derived-key axis: a registered `[projects.*]` id, or a raw
-  /// `project_key`. This builder ONLY ever emits `project=` — `folder=` is
+  /// The id of a project card (a registered `[projects.*]` id, a repository's
+  /// slug, or the key of a folder that has none), or a raw `project_key`,
+  /// which keeps to that one folder. This builder ONLY ever emits `project=` — `folder=` is
   /// legacy-inbound-only (read by the route, never written here).
   project?: string | null;
   q?: string | null;

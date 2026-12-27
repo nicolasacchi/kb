@@ -492,6 +492,8 @@ only one; the others show their sums until you unfold them. In it:
   page), its state and terminal while it is open, when it ran, how long it was at
   work, its checks, its closing line and its commits (up to 60 a project). A
   session that was saved in parts, or that ran subagents, is one conversation.
+  One that ran in a working copy of the repository (a git worktree) stands under
+  the repository, with the name of its folder beside the title.
 - **Written down**: how many memories and documents its sessions wrote, with the
   newest five as links.
 - What the project used of the plan, in tokens and as a share of the day, for

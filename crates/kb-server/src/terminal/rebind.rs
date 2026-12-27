@@ -365,7 +365,7 @@ fn bind_entries(state: &KbHandles, entries: &[TermSessionEntry], now: i64) -> us
             confidence,
             row,
         };
-        if let Some(payload) = crate::routes::sessions::session_state_payload(&outcome) {
+        if let Some(payload) = crate::routes::sessions::session_state_event(state, &outcome) {
             state.bus.emit("session.state", payload);
         }
     }

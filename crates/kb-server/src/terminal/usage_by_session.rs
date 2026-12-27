@@ -23,7 +23,7 @@
 //! NEVER SCORED (invariant #11): the order of the rows is the answer's own, and
 //! nothing else sorts, filters or ranks sessions by them.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -37,13 +37,13 @@ use kb_core::sessions::live::{status_provider, LiveState};
 use kb_core::sessions::usage_time::{
     usage_of_capture, usage_slot, SessionUsage, UsageSlot, USAGE_KEEP_SECS,
 };
-use kb_core::sessions::ResolvedProject;
+use kb_core::sessions::ProjectRule;
 use kb_core::storage::sqlite::SessionUsageRow;
 use kb_core::storage::StorageHandle;
 use serde::{Deserialize, Serialize};
 
 use crate::middleware::{error_to_problem_json, Identity};
-use crate::routes::sessions::{live_name_rungs, project_identity};
+use crate::routes::sessions::{live_name_rungs, project_rule};
 use crate::routes::terms::{bad_request, no_store};
 use crate::routes::{buffered_join, CorpusFut};
 use crate::state::KbHandles;
@@ -280,16 +280,14 @@ impl Group {
     }
 }
 
-type Resolver<'a> = &'a dyn Fn(Option<&str>, Option<&str>) -> Option<ResolvedProject>;
-
 /// Put the rows of every corpus together. Pure: the clock and the project
-/// registry are the caller's.
+/// rule are the caller's.
 fn compose(
     rows: Vec<SessionUsageRow>,
     window: Window,
     provider: Option<String>,
     now: i64,
-    resolver: Resolver<'_>,
+    rule: &ProjectRule,
 ) -> UsageBySessionReply {
     let from = window.start(now);
     let end = window.end();
@@ -375,28 +373,15 @@ fn compose(
     groups.values().for_each(|g| all.add(&g.sum()));
     let whole = all.total();
 
-    let mut names: HashMap<String, (String, String)> = HashMap::new();
     let mut projects: BTreeMap<String, (String, u32, UsageSlot)> = BTreeMap::new();
     let mut sessions: Vec<UsageSessionRow> = Vec::with_capacity(groups.len());
     for (root_id, group) in groups {
         let sum = group.sum();
         let head = group.head;
-        let key = head
-            .project_key
-            .or_else(|| head.cwd.clone())
-            .unwrap_or_default();
-        let (project, label) = names
-            .entry(key)
-            .or_insert_with_key(|key| {
-                if key.is_empty() {
-                    return (String::new(), NO_PROJECT.to_string());
-                }
-                let (root, cwd) = (head.repo_root.as_deref(), head.cwd.as_deref());
-                let known = resolver(root, cwd);
-                let p = project_identity(key, root, cwd, known.as_ref());
-                (p.id, p.label)
-            })
-            .clone();
+        let (project, label) = match rule.project_of(head.project_facts()) {
+            Some(p) => (p.id, p.label),
+            None => (String::new(), NO_PROJECT.to_string()),
+        };
         let row = projects
             .entry(project)
             .or_insert_with(|| (label.clone(), 0, UsageSlot::default()));
@@ -548,12 +533,10 @@ pub async fn get(
     } else {
         0
     };
+    let rule = project_rule(&state).await;
     // A busy week is thousands of small texts to parse.
-    let composed = tokio::task::spawn_blocking(move || {
-        let resolver = kb_core::sessions::resolve_registry_project;
-        compose(rows, window, provider, now, &resolver)
-    })
-    .await;
+    let composed =
+        tokio::task::spawn_blocking(move || compose(rows, window, provider, now, &rule)).await;
     match composed {
         Ok(mut reply) => {
             reply.not_covered.running = running;
@@ -671,16 +654,13 @@ mod tests {
         }
     }
 
-    fn no_registry(_: Option<&str>, _: Option<&str>) -> Option<ResolvedProject> {
-        None
-    }
-
     fn reply(
         rows: Vec<SessionUsageRow>,
         window: Window,
         plan: Option<&str>,
     ) -> UsageBySessionReply {
-        compose(rows, window, plan.map(str::to_string), NOW, &no_registry)
+        let rule = ProjectRule::default();
+        compose(rows, window, plan.map(str::to_string), NOW, &rule)
     }
 
     fn sessions(r: &UsageBySessionReply) -> Vec<(&str, u64, f64)> {
@@ -870,6 +850,31 @@ mod tests {
                 [("s", 9, 100.0)]
             );
         }
+    }
+
+    #[test]
+    fn working_copies_of_one_repository_are_one_project() {
+        let used = usage(None, vec![slot(NOW, 10)]);
+        let copy = |sid: &str, slug: Option<&str>| {
+            let mut r = row(sid, "claude", &used);
+            r.project_key = Some(format!("-t-{sid}"));
+            r.cwd = Some(format!("/t/{sid}"));
+            r.project_slug = slug.map(str::to_string);
+            r
+        };
+        let rows = vec![
+            copy("one", Some("kb")),
+            copy("two", Some("kb")),
+            copy("old", None),
+        ];
+        let got = reply(rows, Window::FiveHours, None);
+        let projects: Vec<_> = got
+            .projects
+            .iter()
+            .map(|p| (p.project.as_str(), p.label.as_str(), p.sessions))
+            .collect();
+        assert_eq!(projects, [("kb", "kb", 2), ("-t-old", "old", 1)]);
+        assert!(got.sessions.iter().any(|s| s.project == "old"));
     }
 
     #[test]

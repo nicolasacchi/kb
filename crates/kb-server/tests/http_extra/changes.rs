@@ -4,6 +4,7 @@
 //! `routes/changes.rs`; what these pin is the PLUMBING: the auth posture,
 //! the 400s, the slate lane reading the real ledger on disk, and the
 //! scrub floor on the wire.
+use crate::session_card::{boot_two_kbs, get_json};
 use crate::slates::{body, boot, post, url, FIXTURE_TOKEN};
 
 use kb_core::paths::KbPaths;
@@ -382,4 +383,124 @@ async fn changes_refuses_an_unknown_detail_and_an_end_before_the_start() {
         assert_eq!(status, 400, "{query}: {v}");
         assert!(v["detail"].as_str().unwrap().contains(word), "{v}");
     }
+}
+
+/// One repository in three folders and two corpora. Every list that names
+/// projects says the same of it, and a session that runs does too.
+#[tokio::test]
+async fn working_copies_count_to_their_repository_wherever_projects_are_named() {
+    let (_tmp, addr, paths) = boot_two_kbs().await;
+    let client = reqwest::Client::new();
+    let now = now();
+    for (kb, sid, folder, slug) in [
+        ("smoke", "main", "/w/kb", Some("kb")),
+        ("smoke", "tell", "/t/tell", Some("kb")),
+        ("other", "see", "/t/see", Some("kb")),
+        // Captured before there were slugs, in the other corpus.
+        ("other", "old", "/t/tell", None),
+        ("other", "notes", "/w/notes", Some("notes")),
+        ("smoke", "loose", "/t/loose", None),
+    ] {
+        let mut db = Db::open(&paths.kb_sqlite(&KbName::new(kb).unwrap())).unwrap();
+        db.sessions_upsert(&SessionRow {
+            artifact_id: format!("art-{sid}"),
+            session_id: sid.into(),
+            title: Some(format!("work in {sid}")),
+            started_at: now - 600,
+            ended_at: now - 60,
+            harness: "claude".into(),
+            project_key: Some(folder.replace('/', "-")),
+            cwd: Some(folder.into()),
+            project_slug: slug.map(str::to_string),
+            ..Default::default()
+        })
+        .unwrap();
+    }
+
+    let (_, v, _) = get_json(&client, addr, "/api/sessions/projects").await;
+    let mut cards: Vec<(String, u64)> = v["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| {
+            let id = p["project"].as_str().unwrap();
+            (id.to_string(), p["count"].as_u64().unwrap())
+        })
+        .collect();
+    cards.sort();
+    let want = [("-t-loose", 1_u64), ("kb", 4), ("notes", 1)];
+    let want = want.map(|(id, n)| (id.to_string(), n));
+    assert_eq!(cards, want, "{v}");
+
+    let listed = |v: &Value| -> Vec<String> {
+        let rows = v["sessions"].as_array().unwrap().iter();
+        let mut ids: Vec<String> = rows
+            .map(|r| r["session_id"].as_str().unwrap().to_string())
+            .collect();
+        ids.sort();
+        ids
+    };
+    for (id, count) in &cards {
+        let path = format!("/api/sessions?project={id}");
+        let (_, v, _) = get_json(&client, addr, &path).await;
+        assert_eq!(listed(&v).len() as u64, *count, "{id}: {v}");
+        for row in v["sessions"].as_array().unwrap() {
+            assert_eq!(row["project"], id.as_str(), "{row}");
+        }
+        let path = format!("/api/sessions/ledger?project={id}");
+        let (_, v, _) = get_json(&client, addr, &path).await;
+        assert_eq!(v["totals"]["sessions"], *count, "{id}: {v}");
+    }
+    // An address from before: the one folder.
+    let (_, v, _) = get_json(&client, addr, "/api/sessions?project=-t-tell").await;
+    assert_eq!(listed(&v), ["old", "tell"], "{v}");
+
+    let day = format!("?since={}&until={}&detail=day", now - 3_000, now + 3_600);
+    let (_, v) = changes(&client, addr, &day).await;
+    let mut groups: Vec<(String, u64)> = v["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| {
+            let id = p["project"].as_str().unwrap();
+            (id.to_string(), p["sessions_total"].as_u64().unwrap())
+        })
+        .collect();
+    groups.sort();
+    assert_eq!(groups, cards, "{v}");
+    assert!(!v.to_string().contains("/t/"), "a name, never a path: {v}");
+    let (_, v) = changes(&client, addr, &format!("{day}&project=kb")).await;
+    let talks = v["projects"][0]["sessions"].as_array().unwrap();
+    let copy = |sid: &str| {
+        let talk = talks.iter().find(|s| s["session_id"] == sid);
+        talk.unwrap().get("worktree").cloned()
+    };
+    assert_eq!((copy("main"), copy("tell")), (None, Some(json!("tell"))));
+
+    // It runs in the second copy and was never captured.
+    let resp = client
+        .post(url(addr, "/api/sessions/beat"))
+        .json(&json!({
+            "v": 1,
+            "session_id": "fresh",
+            "harness": "claude",
+            "event": "start",
+            "at": now.to_string(),
+            "cwd": "/t/see",
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 200);
+    // By its project, and by its folder as a saved filter has it.
+    for (asked, there) in [("kb", true), ("see", true), ("notes", false)] {
+        let path = format!("/api/sessions/live-status?project={asked}");
+        let (_, v, _) = get_json(&client, addr, &path).await;
+        let rows = v["sessions"].as_array().unwrap();
+        let fresh = rows.iter().find(|r| r["session_id"] == "fresh");
+        let project = fresh.map(|r| r["project"].as_str().unwrap());
+        assert_eq!(project, there.then_some("kb"), "{asked}: {v}");
+    }
+    let (_, card, _) = get_json(&client, addr, "/api/sessions/fresh/card").await;
+    assert_eq!(card["summary"]["project_slug"], "kb", "{card}");
 }

@@ -3,4 +3,4 @@ import type { ChangesChecks } from "./ChangesChecks";
 import type { ChangesCommit } from "./ChangesCommit";
 import type { LiveState } from "./LiveState";
 
-export type ChangesSession = { kb: string, session_id: string, display_name: string, harness: string, substance?: string, started_at: number, ended_at: number, started_before_since: boolean, closing?: string, commits: Array<ChangesCommit>, commits_total: number, active_secs?: number, active_is_most?: boolean, went_on?: boolean, checks?: ChangesChecks, live?: LiveState, blocked?: boolean, term?: string, };
+export type ChangesSession = { kb: string, session_id: string, display_name: string, harness: string, substance?: string, started_at: number, ended_at: number, started_before_since: boolean, closing?: string, commits: Array<ChangesCommit>, commits_total: number, active_secs?: number, active_is_most?: boolean, went_on?: boolean, checks?: ChangesChecks, live?: LiveState, blocked?: boolean, term?: string, worktree?: string, };

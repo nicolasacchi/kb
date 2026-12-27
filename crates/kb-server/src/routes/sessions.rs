@@ -25,7 +25,8 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use kb_core::sessions::resume_command;
+use kb_core::sessions::{resume_command, CorpusProjects, ProjectFacts, ProjectFilter, ProjectRule};
+use kb_core::storage::sqlite::ProjectStatsRow;
 // LSC-2 — the two-axis live-session vocabulary (LSC-1, reused verbatim: the
 // beat route/registry never re-derive state logic).
 use kb_core::sessions::live::{
@@ -34,6 +35,7 @@ use kb_core::sessions::live::{
     StateSource, ToldLine, BACKGROUND_COUNT_MAX,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::btree_map::Entry;
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -169,6 +171,12 @@ pub struct SessionOut {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub project_key: Option<String>,
+    // The id of the project the session counts to (`ProjectRule`): the group
+    // of `/api/sessions/projects` it is in, and what `?project=` takes. Filled
+    // by the list and the detail route; absent when nothing is known of it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub project: Option<String>,
     /// V0029/S1 — the deterministic triage enum
     /// (`"trivial"|"routine"|"substantive"`). `None` means un-backfilled;
     /// every filter-layer reader MUST treat `None` as `"substantive"`.
@@ -250,6 +258,10 @@ pub struct SessionOut {
     #[serde(skip)]
     #[cfg_attr(feature = "ts-export", ts(skip))]
     pub evidence_full: Option<kb_core::sessions::checks::SessionEvidence>,
+    /// Read by the project rule. Never serialised.
+    #[serde(skip)]
+    #[cfg_attr(feature = "ts-export", ts(skip))]
+    pub repo_root: Option<String>,
 }
 
 /// OL IDEA3 -- one check run, as the wire and every presenter show it. The
@@ -691,6 +703,8 @@ impl SessionOut {
             harness: row.harness,
             resume,
             project_key: row.project_key,
+            project: None,
+            repo_root: row.repo_root,
             substance: row.substance,
             active_secs: row.active_secs,
             user_turns: row.user_turns,
@@ -720,6 +734,51 @@ impl SessionOut {
     pub fn logical_key(&self) -> &str {
         self.segment_of.as_deref().unwrap_or(&self.session_id)
     }
+
+    fn project_facts(&self) -> ProjectFacts<'_> {
+        ProjectFacts {
+            key: self.project_key.as_deref(),
+            repo_root: self.repo_root.as_deref(),
+            cwd: self.cwd.as_deref(),
+            slug: self.project_slug.as_deref(),
+        }
+    }
+
+    fn name_project(&mut self, rule: &ProjectRule) {
+        self.project = rule.project_of(self.project_facts()).map(|p| p.id);
+    }
+}
+
+/// The rule that says which project a session is, over the corpora that hold
+/// sessions. One read of a corpus after a session was written there, else
+/// none. A corpus that fails leaves its slugs out: captures without one of
+/// their own then count to their folder.
+pub(crate) async fn project_rule(state: &KbHandles) -> ProjectRule {
+    let mut futs: Vec<super::CorpusFut<'_, Option<Arc<CorpusProjects>>>> = Vec::new();
+    for (kb_name, ctx) in state.session_kbs() {
+        futs.push(Box::pin(async move {
+            ctx.storage
+                .session_projects()
+                .await
+                .inspect_err(|e| {
+                    tracing::warn!(kb = %kb_name, error = %e, "session_projects failed");
+                })
+                .ok()
+        }));
+    }
+    let corpora = super::buffered_join(futs, state.fanout_cap).await;
+    ProjectRule::installed(corpora.into_iter().flatten().collect())
+}
+
+/// The project of a session that runs, by its directory alone: the slug a
+/// capture made there has, else the name of the folder. For callers that
+/// cannot wait: it knows what the corpora said when they were last asked.
+pub(crate) fn live_project(state: &KbHandles, cwd: Option<&str>) -> Option<String> {
+    let seen = state.session_kbs().into_iter();
+    let seen = seen.filter_map(|(_, ctx)| ctx.storage.session_projects_seen());
+    let rule = ProjectRule::new(Vec::new(), seen.collect());
+    let slug = cwd.and_then(|cwd| rule.slug_of_cwd(cwd));
+    slug.map(str::to_string).or_else(|| derive_project(cwd))
 }
 
 /// V0045/seg1 — fill the DERIVED `segment_count` (and part 1's derived
@@ -866,10 +925,10 @@ pub struct ListParams {
     pub folder: Option<String>,
     /// P6 — keyword filter (title / first prompt / cwd), case-insensitive.
     pub q: Option<String>,
-    /// W3.A — restrict to one project: a registered `[projects.*]` id, OR
-    /// (when it doesn't match one) a raw `project_key`. `folder=` keeps
-    /// working unchanged (a cwd filter) — this is the P1-derived-key axis,
-    /// legacy `folder=` inbound per R12/C-17.
+    /// Restrict to one project (`ProjectRule::filter`): an id of
+    /// `/api/sessions/projects`, or a raw `project_key` for one folder.
+    /// `folder=` keeps working unchanged (a cwd filter), legacy inbound per
+    /// R12/C-17.
     pub project: Option<String>,
     /// W3.A/S1 — csv over the triage enum (`trivial|routine|substantive`).
     /// Absent/empty = no filter (every session shown; `NULL` substance rows
@@ -1178,14 +1237,11 @@ pub async fn list(
     Query(params): Query<ListParams>,
 ) -> Response {
     let limit = params.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
-    // W3.A — resolve `?project=` once (registry lookup or raw-key literal)
+    // W3.A — resolve `?project=` once
     // and parse `?substance=` once; both are threaded per-kb into SQL WHERE
     // (`sessions_list`) so the keyset cursor stays coherent (S-S1(b)).
-    let project_filter = params
-        .project
-        .as_deref()
-        .map(kb_core::sessions::resolve_project_filter)
-        .unwrap_or_default();
+    let rule = project_rule(&state).await;
+    let project_filter = rule.filter(params.project.as_deref().unwrap_or_default());
     let mut substance: Vec<String> = params
         .substance
         .as_deref()
@@ -1228,6 +1284,7 @@ pub async fn list(
         let (out, had_more) = list_page(
             &state,
             &params,
+            &rule,
             &project_filter,
             &substance,
             &harness,
@@ -1261,6 +1318,7 @@ pub async fn list(
         let (page, had_more) = list_page(
             &state,
             &params,
+            &rule,
             &project_filter,
             &substance,
             &harness,
@@ -1358,7 +1416,8 @@ fn note_memory_count_probe(ids: &[String]) {
 async fn list_page(
     state: &Arc<KbHandles>,
     params: &ListParams,
-    project_filter: &kb_core::sessions::ProjectFilter,
+    rule: &ProjectRule,
+    project_filter: &ProjectFilter,
     substance: &[String],
     harness: &[String],
     cursor: Option<i64>,
@@ -1436,6 +1495,7 @@ async fn list_page(
     // `next_cursor: None`.
     let had_more = out.len() > limit as usize;
     out.truncate(limit as usize);
+    out.iter_mut().for_each(|r| r.name_project(rule));
     annotate_segments(state, &mut out).await;
     annotate_child_counts(state, &mut out).await;
     // Second pass — the page is now fixed, so fill `memory_count` for the
@@ -1843,7 +1903,8 @@ pub async fn folders(State(state): State<Arc<KbHandles>>) -> impl IntoResponse {
 #[derive(Debug, Serialize)]
 pub struct ProjectOut {
     /// The value `?project=` accepts back: the registry id, or (for an
-    /// auto-project) the raw `COALESCE(project_key, cwd)` key.
+    /// auto-project) the slug of the repository, or the raw
+    /// `COALESCE(project_key, cwd)` key of a folder that has none.
     pub project: String,
     pub label: String,
     /// `"registry" | "derived"`.
@@ -1875,193 +1936,69 @@ pub struct SessionsProjectsResponse {
     pub projects: Vec<ProjectOut>,
 }
 
-#[derive(Default)]
-struct ProjectAcc {
-    label: String,
-    source: &'static str,
-    kb: Option<String>,
-    code_url: Option<String>,
-    roots: Option<Vec<String>>,
-    count: i64,
-    latest: i64,
-    earliest: i64,
-    edited: i64,
-    tokens: i64,
-    commits: i64,
-    error_sessions: i64,
-    active_secs: i64,
-    harness_mix: std::collections::BTreeMap<String, i64>,
-}
-
-/// The identity a `COALESCE(project_key, cwd)` key resolves to: the id
-/// `?project=` accepts back, a display label and where the identity came
-/// from. ONE definition shared by the projects facet below and by
-/// `GET /api/changes`, so a changes group id always equals a facet card id.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ProjectIdentity {
-    pub id: String,
-    pub label: String,
-    /// `"registry" | "derived"`.
-    pub source: &'static str,
-}
-
-/// Resolve a key to its identity. `resolved` is the registry lookup the
-/// caller already made from the key's `repo_root`/`cwd` (injected so tests
-/// never touch the process-global registry); `None` builds the auto-project:
-/// `id = key`, `label = basename(repo_root, else cwd, else key)`.
-pub(crate) fn project_identity(
-    key: &str,
-    repo_root: Option<&str>,
-    cwd: Option<&str>,
-    resolved: Option<&kb_core::sessions::ResolvedProject>,
-) -> ProjectIdentity {
-    match resolved {
-        Some(rp) => ProjectIdentity {
-            id: rp.id.clone(),
-            label: rp.label.clone(),
-            source: rp.source,
-        },
-        None => {
-            let basis = repo_root.or(cwd).unwrap_or(key);
-            let label = basis
-                .trim_end_matches('/')
-                .rsplit('/')
-                .next()
-                .unwrap_or(basis)
-                .to_string();
-            ProjectIdentity {
-                id: key.to_string(),
-                label,
-                source: "derived",
-            }
-        }
-    }
-}
-
-/// `GET /api/sessions/projects` (P4/P6) — one card per project: a declared
-/// `[projects.*]` registry entry (merging every raw `COALESCE(project_key,
-/// cwd)` key whose `repo_root`/`cwd` falls under one of its roots) or, for
-/// anything unmatched, an auto-project (`id = key`, `label = basename`).
-/// Federated (#28), newest-capture scoped at the sqlite layer (#11).
+/// `GET /api/sessions/projects` (P4/P6) — one card per project as
+/// [`ProjectRule`] names them: a declared `[projects.*]` entry, a repository
+/// with all its working copies, or a folder that is neither. Federated (#28),
+/// newest-capture scoped at the sqlite layer (#11).
 pub async fn projects(State(state): State<Arc<KbHandles>>) -> impl IntoResponse {
-    let mut stat_futs: Vec<super::CorpusFut<'_, Vec<kb_core::storage::sqlite::ProjectStatsRow>>> =
-        Vec::new();
-    let mut harness_futs: Vec<
-        super::CorpusFut<'_, Vec<kb_core::storage::sqlite::ProjectHarnessRow>>,
-    > = Vec::new();
+    let rule = project_rule(&state).await;
+    let mut futs: Vec<super::CorpusFut<'_, Vec<ProjectStatsRow>>> = Vec::new();
     for (kb_name, ctx) in state.session_kbs() {
-        stat_futs.push(Box::pin(async move {
+        let rule = rule.clone();
+        futs.push(Box::pin(async move {
             ctx.storage
-                .sessions_projects_stats()
+                .sessions_projects_stats(rule)
                 .await
                 .unwrap_or_else(|e| {
                     tracing::warn!(kb = %kb_name, error = %e, "sessions_projects_stats failed");
                     Vec::new()
                 })
         }));
-        harness_futs.push(Box::pin(async move {
-            ctx.storage
-                .sessions_projects_harness_mix()
-                .await
-                .unwrap_or_else(|e| {
-                    tracing::warn!(kb = %kb_name, error = %e, "sessions_projects_harness_mix failed");
-                    Vec::new()
-                })
-        }));
     }
     // PF-R1 — the operator-configurable `[server] fanout_cap` (default 8,
     // byte-identical to the old hardcoded `super::FANOUT_CAP`).
-    let stats = super::buffered_join(stat_futs, state.fanout_cap)
-        .await
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>();
-    let harness_rows = super::buffered_join(harness_futs, state.fanout_cap)
-        .await
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>();
-
-    // Pass 1: merge cross-kb by the raw key, keeping a resolved-id lookup so
-    // pass 2 can fold the (also raw-keyed) harness rows under the SAME id.
-    let mut key_to_id: std::collections::HashMap<String, String> = std::collections::HashMap::new();
-    let mut by_id: std::collections::BTreeMap<String, ProjectAcc> =
+    let mut by_id: std::collections::BTreeMap<String, ProjectStatsRow> =
         std::collections::BTreeMap::new();
-    for row in stats {
-        let resolved = kb_core::sessions::resolve_registry_project(
-            row.repo_root.as_deref(),
-            row.cwd_sample.as_deref(),
-        );
-        let ident = project_identity(
-            &row.key,
-            row.repo_root.as_deref(),
-            row.cwd_sample.as_deref(),
-            resolved.as_ref(),
-        );
-        let (kb, code_url, roots) = match &resolved {
-            Some(rp) => (
-                rp.kb.clone(),
-                rp.code_url.clone(),
-                kb_core::sessions::registry_entry(&rp.id).map(|d| d.roots),
-            ),
-            None => (None, None, None),
-        };
-        let ProjectIdentity { id, label, source } = ident;
-        key_to_id.insert(row.key.clone(), id.clone());
-        let acc = by_id.entry(id).or_insert_with(|| ProjectAcc {
-            label: label.clone(),
-            source,
-            kb: kb.clone(),
-            code_url: code_url.clone(),
-            roots: roots.clone(),
-            earliest: i64::MAX,
-            ..Default::default()
-        });
-        acc.count += row.count;
-        acc.latest = acc.latest.max(row.latest);
-        acc.earliest = acc.earliest.min(row.earliest);
-        acc.edited += row.edited_total;
-        acc.tokens += row.token_total;
-        acc.commits += row.commit_total;
-        acc.error_sessions += row.error_sessions;
-        acc.active_secs += row.active_secs_total;
-    }
-    // Pass 2: fold the harness breakdown under the same resolved id.
-    for row in harness_rows {
-        let Some(id) = key_to_id.get(&row.key) else {
-            continue;
-        };
-        if let Some(acc) = by_id.get_mut(id) {
-            *acc.harness_mix.entry(row.harness).or_insert(0) += row.count;
+    for row in super::buffered_join(futs, state.fanout_cap)
+        .await
+        .into_iter()
+        .flatten()
+    {
+        match by_id.entry(row.project.id.clone()) {
+            Entry::Vacant(slot) => {
+                slot.insert(row);
+            }
+            Entry::Occupied(mut held) => held.get_mut().add(row),
         }
     }
 
+    let count = |n: i64| n.max(0) as u64;
     let mut projects: Vec<ProjectOut> = by_id
-        .into_iter()
-        .map(|(id, acc)| ProjectOut {
-            project: id,
-            label: acc.label,
-            source: acc.source,
-            kb: acc.kb,
-            code_url: acc.code_url,
-            roots: acc.roots,
-            count: acc.count.max(0) as u64,
-            latest: acc.latest,
-            earliest: if acc.earliest == i64::MAX {
-                0
-            } else {
-                acc.earliest
-            },
-            edited_total: acc.edited.max(0) as u64,
-            token_total: acc.tokens.max(0) as u64,
-            commit_total: acc.commits.max(0) as u64,
-            error_sessions: acc.error_sessions.max(0) as u64,
-            active_secs_total: acc.active_secs,
-            harness_mix: acc
-                .harness_mix
-                .into_iter()
-                .map(|(h, n)| (h, n.max(0) as u64))
-                .collect(),
+        .into_values()
+        .map(|sum| {
+            let def = rule.declared(&sum.project.id);
+            let def = def.filter(|_| sum.project.source == "registry");
+            ProjectOut {
+                kb: def.and_then(|d| d.kb.clone()),
+                code_url: def.and_then(|d| d.code_url.clone()),
+                roots: def.map(|d| d.roots.clone()),
+                project: sum.project.id,
+                label: sum.project.label,
+                source: sum.project.source,
+                count: count(sum.count),
+                latest: sum.latest,
+                earliest: sum.earliest,
+                edited_total: count(sum.edited_total),
+                token_total: count(sum.token_total),
+                commit_total: count(sum.commit_total),
+                error_sessions: count(sum.error_sessions),
+                active_secs_total: sum.active_secs_total,
+                harness_mix: sum
+                    .harness_mix
+                    .into_iter()
+                    .map(|(h, n)| (h, count(n)))
+                    .collect(),
+            }
         })
         .collect();
     // Newest-active first; label tiebreak for determinism.
@@ -2109,10 +2046,7 @@ pub struct ResearchRollupResponse {
 #[derive(Debug, Deserialize, Default)]
 pub struct RollupParams {
     pub folder: Option<String>,
-    /// W3.A — restrict to one project (registered id or raw `project_key`).
-    /// Applied Rust-side after the cross-kb merge (not cursor-paginated —
-    /// unlike `sessions_list`, a post-fetch filter here can't desync
-    /// anything).
+    /// Restrict to one project, as in the sessions list.
     pub project: Option<String>,
     /// L1/F1 — csv over the triage enum (trivial|routine|substantive).
     pub substance: Option<String>,
@@ -2126,9 +2060,8 @@ const ROLLUP_MAX_TOP_N: u32 = 50;
 /// research queries per project folder ("what has this project been
 /// researching"), merged cross-corpus. Deterministic + LLM-free (#10): GROUP
 /// BY over `session_research` joined to `sessions.cwd`. `?folder=` accepts
-/// the full cwd or its basename; `?project=` (W3.A) is the P1-derived-key
-/// axis (registry id or raw `project_key`) — the two compose (AND) when both
-/// are given. Federated (#28).
+/// the full cwd or its basename; `?project=` is one project, as in the
+/// sessions list — the two compose (AND) when both are given. Federated (#28).
 pub async fn research_rollup(
     State(state): State<Arc<KbHandles>>,
     Query(p): Query<RollupParams>,
@@ -2138,11 +2071,8 @@ pub async fn research_rollup(
         .unwrap_or(ROLLUP_DEFAULT_TOP_N)
         .clamp(1, ROLLUP_MAX_TOP_N) as usize;
     let want_folder = p.folder.as_deref().map(str::trim).filter(|s| !s.is_empty());
-    let project_filter = p
-        .project
-        .as_deref()
-        .map(kb_core::sessions::resolve_project_filter)
-        .unwrap_or_default();
+    let rule = project_rule(&state).await;
+    let project_filter = rule.filter(p.project.as_deref().unwrap_or_default());
     let substance: Vec<String> = p
         .substance
         .as_deref()
@@ -2153,9 +2083,10 @@ pub async fn research_rollup(
         Vec::new();
     for (kb_name, ctx) in state.session_kbs() {
         let substance_vec = substance.clone();
+        let project = project_filter.clone();
         futs.push(Box::pin(async move {
             ctx.storage
-                .sessions_research_rollup(substance_vec)
+                .sessions_research_rollup(project, substance_vec)
                 .await
                 .unwrap_or_else(|e| {
                     tracing::warn!(kb = %kb_name, error = %e, "sessions_research_rollup failed");
@@ -2164,12 +2095,8 @@ pub async fn research_rollup(
         }));
     }
     // Merge cross-corpus: (cwd, kind, query) → (count, sessions, latest).
-    // `project_key` is tracked per-cwd (first-wins; it's an MIN-picked
-    // representative already at the SQL layer) for the `?project=` filter.
     type Key = (String, String, String);
     let mut merged: std::collections::BTreeMap<Key, (u64, u64, i64)> =
-        std::collections::BTreeMap::new();
-    let mut cwd_project_key: std::collections::BTreeMap<String, Option<String>> =
         std::collections::BTreeMap::new();
     // PF-R1 — the operator-configurable `[server] fanout_cap` (default 8,
     // byte-identical to the old hardcoded `super::FANOUT_CAP`).
@@ -2178,26 +2105,17 @@ pub async fn research_rollup(
         .into_iter()
         .flatten()
     {
-        cwd_project_key
-            .entry(r.cwd.clone())
-            .or_insert_with(|| r.project_key.clone());
         let e = merged.entry((r.cwd, r.kind, r.query)).or_insert((0, 0, 0));
         e.0 += r.count as u64;
         e.1 += r.sessions as u64;
         e.2 = e.2.max(r.latest);
     }
-    // Group by folder; optional filters (full cwd/basename AND project).
+    // Group by folder; optional filter (full cwd/basename).
     let mut by_folder: std::collections::BTreeMap<String, (i64, Vec<ResearchRollupOut>)> =
         std::collections::BTreeMap::new();
     for ((cwd, kind, query), (count, sessions, latest)) in merged {
         if let Some(f) = want_folder {
             if cwd != f && folder_basename(&cwd) != f {
-                continue;
-            }
-        }
-        if !project_filter.is_empty() {
-            let pk = cwd_project_key.get(&cwd).cloned().flatten();
-            if !project_filter.matches(pk.as_deref(), Some(&cwd)) {
                 continue;
             }
         }
@@ -2251,7 +2169,7 @@ pub struct FunnelResponse {
 #[derive(Debug, Deserialize, Default)]
 pub struct FunnelParams {
     pub folder: Option<String>,
-    /// W3.A — restrict to one project (registry id or raw `project_key`),
+    /// Restrict to one project, as in the sessions list,
     /// threaded into the SQL WHERE the same as `folder`. NOTE: the
     /// `commented` stage (below) is folder-scoped only — it loads review
     /// files per touched artifact via `session_files_in_folder`, which
@@ -2274,11 +2192,8 @@ pub async fn funnel(
 ) -> impl IntoResponse {
     let folder = p.folder.as_deref().map(str::trim).filter(|s| !s.is_empty());
     let folder_owned = folder.map(|s| s.to_string());
-    let project_filter = p
-        .project
-        .as_deref()
-        .map(kb_core::sessions::resolve_project_filter)
-        .unwrap_or_default();
+    let rule = project_rule(&state).await;
+    let project_filter = rule.filter(p.project.as_deref().unwrap_or_default());
     let substance: Vec<String> = p
         .substance
         .as_deref()
@@ -2451,7 +2366,7 @@ const LEDGER_TOPICS_PER_DAY: usize = 3;
 
 #[derive(Debug, Deserialize, Default)]
 pub struct LedgerParams {
-    /// W3.A axis — a registered `[projects.*]` id, or a raw `project_key`.
+    /// One project, as in the sessions list.
     /// Absent = no project filter (every session in the window, across every
     /// project) — same "compose, don't require" posture as `funnel`/
     /// `research_rollup`.
@@ -2564,11 +2479,8 @@ pub async fn ledger(
         .days
         .unwrap_or(LEDGER_DEFAULT_DAYS)
         .clamp(1, LEDGER_MAX_DAYS);
-    let project_filter = p
-        .project
-        .as_deref()
-        .map(kb_core::sessions::resolve_project_filter)
-        .unwrap_or_default();
+    let rule = project_rule(&state).await;
+    let project_filter = rule.filter(p.project.as_deref().unwrap_or_default());
 
     let today = chrono::Utc::now().date_naive();
     let start_date = today - chrono::Duration::days((days - 1) as i64);
@@ -3033,11 +2945,8 @@ pub async fn work(
 ) -> impl IntoResponse {
     let now = chrono::Utc::now().timestamp();
     let (since, limit) = work_params_clamp(&p, now);
-    let project_filter = p
-        .project
-        .as_deref()
-        .map(kb_core::sessions::resolve_project_filter)
-        .unwrap_or_default();
+    let rule = project_rule(&state).await;
+    let project_filter = rule.filter(p.project.as_deref().unwrap_or_default());
 
     // One scanned row per kb: (row fields, job ulids, project slug).
     // `sessions_list` is `started_at DESC` — break at the first row older
@@ -5224,6 +5133,10 @@ pub struct WhySessionOut {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub project_key: Option<String>,
+    // As `project` of the sessions list.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub project: Option<String>,
     pub decisions: Vec<DecisionOut>,
     pub commits: Vec<CommitOut>,
 }
@@ -5492,10 +5405,14 @@ pub async fn why(
 
     // 5. Decisions + commits of the capped sessions, one batched read each.
     let ids: Vec<String> = candidates.iter().map(|(sid, _, _)| sid.clone()).collect();
-    let (mut all_decisions, mut all_commits) =
-        tokio::join!(fetch_decisions(&state, &ids), fetch_commits(&state, &ids));
+    let (mut all_decisions, mut all_commits, rule) = tokio::join!(
+        fetch_decisions(&state, &ids),
+        fetch_commits(&state, &ids),
+        project_rule(&state)
+    );
     let mut sessions = Vec::with_capacity(candidates.len());
-    for (sid, agg, so) in candidates {
+    for (sid, agg, mut so) in candidates {
+        so.name_project(&rule);
         let decisions = all_decisions.remove(&sid).unwrap_or_default();
         let commits = all_commits.remove(&sid).unwrap_or_default();
         sessions.push(WhySessionOut {
@@ -5509,6 +5426,7 @@ pub async fn why(
             outcome: so.outcome,
             harness: so.harness,
             project_key: so.project_key,
+            project: so.project,
             decisions,
             commits,
         });
@@ -5540,7 +5458,7 @@ pub struct RecollectParams {
     pub similar_to: Option<String>,
     /// Restrict to one project (the `folder` basename or full cwd).
     pub folder: Option<String>,
-    /// W3.A — restrict to one project (registry id or raw `project_key`).
+    /// Restrict to one project, as in the sessions list.
     /// Composes (AND) with `folder=` when both are given; applied Rust-side
     /// alongside the existing `folder`/`since` post-fetch filters (step 4
     /// below — recollect already does a full metadata fetch before
@@ -5598,6 +5516,10 @@ pub struct RecollectSessionOut {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub project_key: Option<String>,
+    // As `project` of the sessions list.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub project: Option<String>,
 }
 
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
@@ -6265,11 +6187,8 @@ pub(crate) async fn recollect_compose(
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    let project_filter = params
-        .project
-        .as_deref()
-        .map(kb_core::sessions::resolve_project_filter)
-        .unwrap_or_default();
+    let rule = project_rule(&state).await;
+    let project_filter = rule.filter(params.project.as_deref().unwrap_or_default());
     let mut cands: Vec<kb_core::sessions::RecollectCandidate> = Vec::new();
     let mut joined: std::collections::BTreeMap<String, (Hit, SessionOut)> =
         std::collections::BTreeMap::new();
@@ -6287,9 +6206,7 @@ pub(crate) async fn recollect_compose(
                 continue;
             }
         }
-        if !project_filter.is_empty()
-            && !project_filter.matches(so.project_key.as_deref(), so.cwd.as_deref())
-        {
+        if !project_filter.matches(so.project_facts()) {
             continue;
         }
         cands.push(kb_core::sessions::RecollectCandidate {
@@ -6318,7 +6235,8 @@ pub(crate) async fn recollect_compose(
         .collect();
     let commits_by_session = fetch_commits(&state, &ids).await;
     let mut sessions = Vec::with_capacity(retained.len());
-    for (c, hit, so) in retained {
+    for (c, hit, mut so) in retained {
+        so.name_project(&rule);
         let commit_count = commits_by_session.get(&c.session_id).map_or(0, Vec::len);
         let age_days = kb_core::sessions::session_age_days(so.started_at, now_unix);
         sessions.push(RecollectSessionOut {
@@ -6338,6 +6256,7 @@ pub(crate) async fn recollect_compose(
             outcome: so.outcome,
             harness: so.harness,
             project_key: so.project_key,
+            project: so.project,
         });
     }
 
@@ -6357,6 +6276,7 @@ pub async fn get(
     let Some(mut session) = find_session(&state, &session_id).await else {
         return error_to_problem_json(&kb_core::Error::NotFound(format!("session {session_id}")));
     };
+    session.name_project(&project_rule(&state).await);
     annotate_segments(&state, std::slice::from_mut(&mut session)).await;
     annotate_child_counts(&state, std::slice::from_mut(&mut session)).await;
     // memory_ids: scan every kb and concatenate. Bounded by
@@ -9809,7 +9729,7 @@ fn blocked_detail(event: &str, detail: Option<&BeatDetail>) -> (Option<String>, 
 /// only the `request_kind` enum). Never carries free text
 /// (`detail_reason`, `title`, `last_line`, `cwd`); `blocked_tool` is a
 /// validated token and appears only on a blocked row.
-pub(crate) fn session_state_payload(
+fn session_state_payload(
     outcome: &crate::live_registry::RecordOutcome,
 ) -> Option<serde_json::Value> {
     let request_fp = outcome
@@ -9858,8 +9778,20 @@ pub(crate) fn emit_session_told(
     row: &crate::live_registry::LiveRow,
     live: LiveState,
 ) {
-    let payload = session_state_body(row, live);
+    let mut payload = session_state_body(row, live);
+    payload["project"] = live_project(state, row.cwd.as_deref()).into();
     state.bus.emit("session.state", payload);
+}
+
+/// [`session_state_payload`] with the project a list shows for the session: the
+/// payload itself knows only the folder it runs in.
+pub(crate) fn session_state_event(
+    state: &KbHandles,
+    outcome: &crate::live_registry::RecordOutcome,
+) -> Option<serde_json::Value> {
+    let mut payload = session_state_payload(outcome)?;
+    payload["project"] = live_project(state, outcome.row.cwd.as_deref()).into();
+    Some(payload)
 }
 
 /// Parse the beat's `at` field: RFC 3339 (`kb-beat.sh` emits `date -u
@@ -9873,10 +9805,9 @@ fn parse_beat_at(at: &str) -> Option<i64> {
     at.trim().parse::<i64>().ok()
 }
 
-/// Basename-of-cwd project label — mirrors `SessionOut::from_row`'s
-/// `folder` derivation (the same "readable project name" convention used
-/// throughout `/api/sessions/*`), so a beat-derived row's `project` field
-/// reads identically to a captured session's.
+/// The name of the folder a session runs in, as `SessionOut::from_row`'s
+/// `folder`: what a live row is called where no capture says which repository
+/// the folder is a working copy of ([`live_project`]).
 pub(crate) fn derive_project(cwd: Option<&str>) -> Option<String> {
     cwd.map(|c| {
         c.trim_end_matches('/')
@@ -10143,7 +10074,7 @@ pub async fn beat(State(state): State<Arc<KbHandles>>, Json(body): Json<BeatBody
         );
     }
 
-    if let Some(payload) = session_state_payload(&outcome) {
+    if let Some(payload) = session_state_event(&state, &outcome) {
         state.bus.emit("session.state", payload);
     }
 
@@ -10405,7 +10336,8 @@ pub struct LiveStatusQuery {
     pub state: Option<String>,
     /// csv over `kb_core::sessions::HARNESSES`.
     pub harness: Option<String>,
-    /// Exact match (case-insensitive) against the derived `project` field.
+    /// Exact match (case-insensitive): the row's `project`, the project's id
+    /// in `/api/sessions/projects`, or the name of the folder it runs in.
     pub project: Option<String>,
     /// Caps EACH lane independently — see [`order_and_cap_live_status_rows`].
     pub limit: Option<usize>,
@@ -10816,7 +10748,7 @@ pub(crate) struct LiveRowsOpts {
     pub states: Vec<LiveState>,
     /// Keep only these harnesses (empty = every harness).
     pub harnesses: Vec<String>,
-    /// Keep only rows whose derived `project` equals this, case-insensitive.
+    /// Keep only rows of this project, see [`LiveStatusQuery::project`].
     pub project: Option<String>,
     /// Only rows blocked on the operator, claim still live. A capture-derived
     /// row can never be blocked.
@@ -10890,9 +10822,34 @@ pub(crate) async fn live_rows(state: &Arc<KbHandles>, opts: &LiveRowsOpts) -> Ve
         .iter()
         .filter_map(|(r, _, _)| r.first_prompt.clone().map(|p| (r.session_id.clone(), p)))
         .collect();
+    let rule = &project_rule(state).await;
+    // `was` is what the row was called before working copies counted to their
+    // repository: a filter that was saved then goes on working.
+    let wanted = |facts: ProjectFacts<'_>, shown: Option<&str>, was: Option<&str>| {
+        let Some(asked) = opts.project.as_deref() else {
+            return true;
+        };
+        let of = rule.project_of(facts);
+        let names = [shown, was, of.as_ref().map(|p| p.id.as_str())];
+        let mut names = names.into_iter().flatten();
+        names.any(|name| name.eq_ignore_ascii_case(asked))
+    };
+    let wanted = &wanted;
     let mut rows: Vec<LiveStatusRow> = snap
         .into_iter()
-        .map(|(mut r, live_state, confidence)| {
+        .filter_map(|(mut r, live_state, confidence)| {
+            // A row that runs knows its directory only.
+            let folder = derive_project(r.cwd.as_deref());
+            let slug = r.cwd.as_deref().and_then(|cwd| rule.slug_of_cwd(cwd));
+            let project = slug.map(str::to_string).or_else(|| folder.clone());
+            let facts = ProjectFacts {
+                cwd: r.cwd.as_deref(),
+                slug,
+                ..Default::default()
+            };
+            if !wanted(facts, project.as_deref(), folder.as_deref()) {
+                return None;
+            }
             let since_secs = (now_unix - r.last_activity_unix).max(0);
             let evidence = r
                 .last_tool
@@ -10907,7 +10864,7 @@ pub(crate) async fn live_rows(state: &Arc<KbHandles>, opts: &LiveRowsOpts) -> Ve
                 .take()
                 .filter(|t| term_winners.get(t) == Some(&r.session_id))
                 .filter(|_| terminal_enabled);
-            LiveStatusRow {
+            Some(LiveStatusRow {
                 resume: resume_command(&r.harness, &r.session_id, r.cwd.as_deref()),
                 // A3 — resolved to the tree root (or left `None`) by the
                 // batched `sessions_root_of` step before this returns.
@@ -10920,7 +10877,7 @@ pub(crate) async fn live_rows(state: &Arc<KbHandles>, opts: &LiveRowsOpts) -> Ve
                 confidence,
                 since_unix: r.last_activity_unix,
                 since_secs,
-                project: derive_project(r.cwd.as_deref()),
+                project,
                 cwd: r.cwd,
                 model: r.model,
                 title: r.title,
@@ -10943,7 +10900,7 @@ pub(crate) async fn live_rows(state: &Arc<KbHandles>, opts: &LiveRowsOpts) -> Ve
                 name: None,
                 name_source: None,
                 name_rungs: Vec::new(),
-            }
+            })
         })
         .collect();
 
@@ -10970,7 +10927,15 @@ pub(crate) async fn live_rows(state: &Arc<KbHandles>, opts: &LiveRowsOpts) -> Ve
             tier0_rows(list)
                 .into_iter()
                 .filter(|row| !known_ids.contains(&row.session_id))
-                .map(|row| {
+                .filter_map(|row| {
+                    let was = row.project_key.clone();
+                    let was = was.or_else(|| derive_project(row.cwd.as_deref()));
+                    let facts = row.project_facts();
+                    let slug = rule.slug_of(facts).map(str::to_string);
+                    let project = slug.or_else(|| was.clone());
+                    if !wanted(facts, project.as_deref(), was.as_deref()) {
+                        return None;
+                    }
                     let policy = LivePolicy::default();
                     let last_activity = row.ended_at.max(row.started_at);
                     // A landed capture is, by default, a Stop-triggered
@@ -11003,20 +10968,16 @@ pub(crate) async fn live_rows(state: &Arc<KbHandles>, opts: &LiveRowsOpts) -> Ve
                         resume_id.as_deref().unwrap_or(&row.session_id),
                         row.cwd.as_deref(),
                     );
-                    let capture_project = row
-                        .project_key
-                        .clone()
-                        .or_else(|| derive_project(row.cwd.as_deref()));
                     // GLANCE1 — a capture row names itself from its own kb
                     // title and first prompt (both `derived`), else the
                     // fallback; it has no native title.
                     let name_rungs = tier0_name_rungs(
                         row.title.as_deref(),
                         row.first_user_prompt.as_deref(),
-                        capture_project.as_deref(),
+                        project.as_deref(),
                         &row.session_id,
                     );
-                    LiveStatusRow {
+                    Some(LiveStatusRow {
                         resume,
                         resume_id,
                         session_id: row.session_id,
@@ -11027,10 +10988,7 @@ pub(crate) async fn live_rows(state: &Arc<KbHandles>, opts: &LiveRowsOpts) -> Ve
                         confidence,
                         since_unix: last_activity,
                         since_secs: (now_unix - last_activity).max(0),
-                        project: row
-                            .project_key
-                            .clone()
-                            .or_else(|| derive_project(row.cwd.as_deref())),
+                        project,
                         cwd: row.cwd,
                         model: row.model,
                         title: row.title,
@@ -11052,7 +11010,7 @@ pub(crate) async fn live_rows(state: &Arc<KbHandles>, opts: &LiveRowsOpts) -> Ve
                         name: name_rungs.first().map(|(_, n)| n.clone()),
                         name_source: name_rungs.first().map(|(s, _)| *s),
                         name_rungs,
-                    }
+                    })
                 })
                 .collect()
         }));
@@ -11145,14 +11103,6 @@ pub(crate) async fn live_rows(state: &Arc<KbHandles>, opts: &LiveRowsOpts) -> Ve
     }
     if !opts.harnesses.is_empty() {
         rows.retain(|r| opts.harnesses.contains(&r.harness));
-    }
-    if let Some(p) = opts.project.as_deref() {
-        rows.retain(|r| {
-            r.project
-                .as_deref()
-                .map(|x| x.eq_ignore_ascii_case(p))
-                .unwrap_or(false)
-        });
     }
     rows
 }

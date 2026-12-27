@@ -30,4 +30,4 @@ summary?: string,
  * V0029/R3 — the closure (`SessionOut::outcome` verbatim), for the
  * P10 `closed:` line `kb recollect` prints per hit.
  */
-outcome?: string, harness: string, project_key?: string, };
+outcome?: string, harness: string, project_key?: string, project?: string, };

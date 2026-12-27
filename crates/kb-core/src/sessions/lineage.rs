@@ -362,6 +362,11 @@ mod tests {
                 "project_slug",
                 "child_count",
             ] {
+                // Which project a session is may be asked of the slug: a
+                // session belongs to one or it does not, nothing is ranked.
+                if name == &"sessions/projects.rs" && needle == "project_slug" {
+                    continue;
+                }
                 assert!(
                     !contains_word(src, needle),
                     "{name} names `{needle}` -- session lineage is SURFACED, NEVER SCORED \

@@ -586,7 +586,7 @@ export default function ProvenanceThread({
                 </Link>
                 <Link
                   className="kb-prov__link"
-                  to={sessionsWorklogUrl(detail.session_id, detail.project_key)}
+                  to={sessionsWorklogUrl(detail.session_id, detail.project ?? detail.project_key)}
                 >
                   worklog →
                 </Link>

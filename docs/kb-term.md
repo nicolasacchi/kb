@@ -1042,7 +1042,7 @@ moves it up the order and puts a pin beside its name.
   5. the name this browser last saw the terminal carry, so a row keeps its
      name after its session ended or its live row went away;
   6. a fallback: "starting…" for a live terminal no session is bound to yet,
-     otherwise the project (the working directory's folder name) with the
+     otherwise the working directory's folder name with the
      harness and the start time ("kb, codex, 14:32"), so that two nameless
      terminals of one project can be told apart (not two started in the same
      minute), or the terminal's id for a stale row of which nothing is known.
@@ -1103,8 +1103,10 @@ moves it up the order and puts a pin beside its name.
   loads or fails the list still renders from the terminal rows). The page leads
   with a **state tally**: one segmented bar and a legend that count every
   terminal per run state (all of them, whatever the filter; a completed terminal
-  counts as ended). Below it the terminals are always **grouped by project**
-  (the working directory's folder name). A group's header names the project, its
+  counts as ended). Below it the terminals are always **grouped by project**:
+  the repository of the working directory when a saved conversation from there
+  says it, so all its worktrees are one group and each row in another folder
+  names that folder; else the folder's name. A group's header names the project, its
   most urgent state (mark and word) and a count per state ("2 working · 1 idle ·
   3 completed"). Its running terminals follow, and its completed terminals are
   folded inside the group under **Completed (n)**, open by default only when the

@@ -174,7 +174,7 @@ export async function fetchSessionsPage(
     limit?: number;
     folder?: string;
     q?: string;
-    /// W3.A — the registry id or raw `project_key` (`?project=`).
+    /// W3.A — the id of a project card or a raw `project_key` (`?project=`).
     project?: string;
     /// W3.A/S1 — csv over `trivial|routine|substantive`.
     substance?: string;

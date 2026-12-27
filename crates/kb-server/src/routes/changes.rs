@@ -50,7 +50,7 @@
 
 use crate::middleware::error_to_problem_json;
 use crate::routes::context::{classify_query_error, degraded_of, DegradedLane, QueryErrorClass};
-use crate::routes::sessions::{display_name_of, project_identity, ProjectIdentity};
+use crate::routes::sessions::{display_name_of, project_rule};
 use crate::routes::slates::{
     asks_for_you, facts_opts, list_slugs, load_for_read, presence_slice, Loaded,
 };
@@ -64,7 +64,7 @@ use axum::{
 };
 use kb_core::paths::KbPaths;
 use kb_core::sessions::live::{LivePolicy, LiveState};
-use kb_core::sessions::ResolvedProject;
+use kb_core::sessions::{ProjectFacts, ProjectIdentity, ProjectRule};
 use kb_core::slate::{self, HideReason, Kind, Post, Presence, SlateSlug};
 use kb_core::storage::sqlite::{SessionCommitRow, SessionRow};
 use serde::{Deserialize, Serialize};
@@ -155,6 +155,11 @@ pub struct ChangesSession {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub term: Option<String>,
+    // The folder it ran in, when that is not called like the project: the
+    // name of a working copy. A name, never a path.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub worktree: Option<String>,
 }
 
 // Checks of the window. One that ran several times in a conversation counts
@@ -338,7 +343,8 @@ pub struct ChangesParams {
     pub until: Option<String>,
     /// `day` turns on the lanes of one day; there is no other value.
     pub detail: Option<String>,
-    /// Keep groups whose `project` or `label` equals this exactly.
+    /// Keep groups whose `project` or `label` equals this exactly. A derived
+    /// key (`project_key`) keeps the sessions of that one folder.
     pub project: Option<String>,
     /// The caller's own session id (it and its segments are excluded).
     pub session: Option<String>,
@@ -459,50 +465,25 @@ pub(crate) struct SessionsFold {
     pub degraded: Vec<DegradedLane>,
 }
 
-type Resolver<'a> = &'a dyn Fn(Option<&str>, Option<&str>) -> Option<ResolvedProject>;
-
-fn min_opt(a: Option<String>, b: Option<&str>) -> Option<String> {
-    match (a, b) {
-        (Some(x), Some(y)) => Some(if y < x.as_str() { y.to_string() } else { x }),
-        (Some(x), None) => Some(x),
-        (None, Some(y)) => Some(y.to_string()),
-        (None, None) => None,
-    }
-}
-
-/// `(min repo_root, min cwd)` by project key.
-type KeyRoots = BTreeMap<String, (Option<String>, Option<String>)>;
-
-/// The project key of a row, its roots added to `roots`.
-fn note_project_key(row: &SessionRow, roots: &mut KeyRoots) -> String {
-    let key = row
-        .project_key
-        .clone()
-        .or_else(|| row.cwd.clone().filter(|c| !c.is_empty()))
-        .unwrap_or_default();
-    let known = roots.entry(key.clone()).or_default();
-    known.0 = min_opt(known.0.take(), row.repo_root.as_deref());
-    known.1 = min_opt(known.1.take(), row.cwd.as_deref());
-    key
-}
-
-/// Resolve each KEY once, from the min repo_root / min cwd the facet sees.
-fn resolve_keys(roots: &KeyRoots, resolver: Resolver<'_>) -> HashMap<String, ProjectIdentity> {
-    let mut out = HashMap::new();
-    for (key, (repo_root, cwd)) in roots {
-        let ident = if key.is_empty() {
-            ProjectIdentity {
-                id: String::new(),
-                label: UNATTRIBUTED_LABEL.to_string(),
-                source: "derived",
-            }
-        } else {
-            let resolved = resolver(repo_root.as_deref(), cwd.as_deref());
-            project_identity(key, repo_root.as_deref(), cwd.as_deref(), resolved.as_ref())
-        };
-        out.insert(key.clone(), ident);
-    }
-    out
+/// The project a session is grouped under. A caller that asks for a derived
+/// key asks for that one folder, as an address did before working copies
+/// counted to their repository, so the sessions of the folder stay by
+/// themselves and the group keeps the name it had.
+fn group_project(
+    rule: &ProjectRule,
+    facts: ProjectFacts<'_>,
+    asked: Option<&str>,
+) -> ProjectIdentity {
+    let found = if asked.is_some() && facts.raw_key() == asked {
+        facts.by_key()
+    } else {
+        rule.project_of(facts)
+    };
+    found.unwrap_or_else(|| ProjectIdentity {
+        id: String::new(),
+        label: UNATTRIBUTED_LABEL.to_string(),
+        source: "derived",
+    })
 }
 
 fn wire_commit(c: &SessionCommitRow) -> ChangesCommit {
@@ -525,26 +506,18 @@ fn wire_closing(row: &SessionRow) -> Option<String> {
 }
 
 /// Fold per-corpus session reads into project groups. Pure: no I/O, no
-/// clock, an injected registry resolver.
+/// clock, the project rule is the caller's.
 pub(crate) fn fold_sessions(
     inputs: Vec<CorpusSessions>,
     since: i64,
     caller: Option<&str>,
-    resolver: Resolver<'_>,
+    rule: &ProjectRule,
+    asked: Option<&str>,
 ) -> SessionsFold {
-    struct Item {
-        key: String,
-        activity: i64,
-        logical: (String, String),
-        commit_rows: u64,
-        session: ChangesSession,
-    }
     let mut degraded: Vec<DegradedLane> = Vec::new();
     let mut scan_capped = false;
-    let mut items: Vec<Item> = Vec::new();
-    // Over EVERY in-window row, trivial included — the inputs the projects
-    // facet's SQL MIN() sees.
-    let mut key_roots = KeyRoots::new();
+    let mut groups: BTreeMap<String, Group> = BTreeMap::new();
+    let mut eligible: HashSet<(String, String)> = HashSet::new();
     let mut trivial_logical: HashSet<(String, String)> = HashSet::new();
 
     for input in inputs {
@@ -573,7 +546,6 @@ pub(crate) fn fold_sessions(
                     continue;
                 }
             }
-            let key = note_project_key(&row, &mut key_roots);
             let logical = (
                 kb.clone(),
                 row.segment_of
@@ -595,6 +567,7 @@ pub(crate) fn fold_sessions(
                 .map(wire_commit)
                 .collect();
             let activity = row.ended_at.max(row.started_at);
+            let project = group_project(rule, row.project_facts(), asked);
             let session = ChangesSession {
                 kb: kb.clone(),
                 display_name: one_line(
@@ -621,32 +594,15 @@ pub(crate) fn fold_sessions(
                 live: None,
                 blocked: None,
                 term: None,
+                worktree: None,
             };
-            items.push(Item {
-                key,
-                activity,
-                logical,
-                commit_rows: commit_n,
-                session,
-            });
+            let g = group_of(&mut groups, &project);
+            g.latest_unix = g.latest_unix.max(activity);
+            g.commit_count += commit_n;
+            g.logical.insert(logical.clone());
+            eligible.insert(logical);
+            g.sessions.push((activity, session));
         }
-    }
-
-    let key_ident = resolve_keys(&key_roots, resolver);
-
-    // Groups merge by RESOLVED id (two keys under one registry entry merge).
-    let mut groups: BTreeMap<String, Group> = BTreeMap::new();
-    let mut eligible: HashSet<(String, String)> = HashSet::new();
-    for it in items {
-        let ident = &key_ident[&it.key];
-        let g = groups
-            .entry(ident.id.clone())
-            .or_insert_with(|| Group::new(ident.id.clone(), ident.label.clone(), ident.source));
-        g.latest_unix = g.latest_unix.max(it.activity);
-        g.commit_count += it.commit_rows;
-        g.logical.insert(it.logical.clone());
-        eligible.insert(it.logical);
-        g.sessions.push((it.activity, it.session));
     }
     let trivial_hidden = trivial_logical.difference(&eligible).count() as u64;
     SessionsFold {
@@ -655,6 +611,16 @@ pub(crate) fn fold_sessions(
         scan_capped,
         degraded,
     }
+}
+
+/// The group of a project: two folders of one project share it.
+fn group_of<'g>(
+    groups: &'g mut BTreeMap<String, Group>,
+    project: &ProjectIdentity,
+) -> &'g mut Group {
+    groups
+        .entry(project.id.clone())
+        .or_insert_with(|| Group::new(project.id.clone(), project.label.clone(), project.source))
 }
 
 // ---------------------------------------------------------------------------
@@ -963,6 +929,8 @@ pub(crate) fn compose(
     slates: Vec<SlateLane>,
     slates_skipped: Vec<String>,
 ) -> ChangesResponse {
+    // First the filter: a slate then joins the group that stays.
+    fold.groups.retain(|_, g| g.is_named(project_filter));
     join_slates(&mut fold.groups, slates);
     let groups = std::mem::take(&mut fold.groups);
     let listed = finalize_groups(groups, project_filter, MAX_PROJECTS);
@@ -1080,21 +1048,21 @@ pub async fn get(
         slate_lane(&paths, since, until, now, &presence, waiting)
     });
 
-    let resolver = &kb_core::sessions::resolve_registry_project;
+    let rule = &project_rule(&state).await;
     let body = if whole_day {
         let terminals = state.config.read().await.terminal.enabled();
         let live = day::live_now(&state, terminals, now);
         let span = day::Span::of(window, now);
-        let mut fold = day::fold(inputs, span, caller, resolver, &live);
+        let mut fold = day::fold(inputs, span, caller, rule, project_filter, &live);
         let written = day::read_written(&state, &fold.known, span).await;
         day::join_written(&mut fold, written);
         if waiting {
-            day::join_blocked(&mut fold, &live, caller, resolver);
+            day::join_blocked(&mut fold, &live, caller, rule, project_filter);
         }
         let walk = slates.await.unwrap_or_default();
         day::compose(window, now, project_filter, fold, walk)
     } else {
-        let fold = fold_sessions(inputs, since, caller, resolver);
+        let fold = fold_sessions(inputs, since, caller, rule, project_filter);
         let walk = slates.await.unwrap_or_default();
         compose(window, now, project_filter, fold, walk.lanes, walk.skipped)
     };
@@ -1107,11 +1075,8 @@ pub async fn get(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kb_core::sessions::ProjectDef;
     use serde_json::json;
-
-    fn no_registry(_: Option<&str>, _: Option<&str>) -> Option<ResolvedProject> {
-        None
-    }
 
     fn row(sid: &str, started: i64, ended: i64) -> SessionRow {
         SessionRow {
@@ -1148,7 +1113,7 @@ mod tests {
     }
 
     fn fold(inputs: Vec<CorpusSessions>, since: i64, caller: Option<&str>) -> SessionsFold {
-        fold_sessions(inputs, since, caller, &no_registry)
+        fold_sessions(inputs, since, caller, &ProjectRule::default(), None)
     }
 
     fn only_group(f: SessionsFold) -> ChangesProject {
@@ -1221,54 +1186,60 @@ mod tests {
     }
 
     #[test]
-    fn project_identity_derived_basename_ladder() {
-        let id = project_identity("-k", Some("/a/b/repo/"), Some("/c/d"), None);
-        assert_eq!(
-            (id.id.as_str(), id.label.as_str(), id.source),
-            ("-k", "repo", "derived")
-        );
-        let id = project_identity("-k", None, Some("/c/d"), None);
-        assert_eq!(id.label, "d");
-        let id = project_identity("plain", None, None, None);
-        assert_eq!(id.label, "plain");
-    }
-
-    fn registry_hit(_: Option<&str>, cwd: Option<&str>) -> Option<ResolvedProject> {
-        cwd.filter(|c| c.starts_with("/srv/abs"))?;
-        Some(ResolvedProject {
-            id: "kb".into(),
-            label: "Knowledge Base".into(),
-            source: "registry",
-            kb: None,
-            code_url: None,
-            code_repo: None,
-        })
-    }
-
-    #[test]
-    fn project_identity_registry_wins() {
-        let rp = registry_hit(None, Some("/srv/abs/kb")).unwrap();
-        let id = project_identity("-srv-abs-kb", Some("/srv/abs/kb"), None, Some(&rp));
-        assert_eq!(
-            (id.id.as_str(), id.label.as_str(), id.source),
-            ("kb", "Knowledge Base", "registry")
-        );
-    }
-
-    #[test]
     fn two_keys_resolving_to_one_registry_id_merge() {
         let mut a = row("s1", 100, 200);
         a.project_key = Some("-key-a".into());
-        a.cwd = Some("/srv/abs/a".into());
+        a.repo_root = Some("/srv/abs/a".into());
         let mut b = row("s2", 100, 300);
         b.project_key = Some("-key-b".into());
-        b.cwd = Some("/srv/abs/b".into());
-        let f = fold_sessions(vec![corpus("k", vec![a, b])], 50, None, &registry_hit);
+        b.repo_root = Some("/srv/abs/b".into());
+        let def = ProjectDef {
+            id: "kb".into(),
+            label: "Knowledge Base".into(),
+            roots: vec!["/srv/abs".into()],
+            kb: None,
+            code_url: None,
+            code_repo: None,
+        };
+        let rule = ProjectRule::new(vec![def], vec![]);
+        let f = fold_sessions(vec![corpus("k", vec![a, b])], 50, None, &rule, None);
         let g = only_group(f);
         assert_eq!(g.project, "kb");
         assert_eq!(g.label, "Knowledge Base");
         assert_eq!(g.source, "registry");
         assert_eq!(g.sessions_total, 2);
+    }
+
+    /// A folder of a repository, its slug and one session in it.
+    fn copy_of(slug: &str, folder: &str) -> SessionRow {
+        let mut r = row(folder, 100, 200);
+        r.project_key = Some(format!("-t-{folder}"));
+        r.repo_root = None;
+        r.cwd = Some(format!("/t/{folder}"));
+        r.project_slug = Some(slug.into());
+        r
+    }
+
+    #[test]
+    fn working_copies_are_one_group_and_an_old_key_is_still_one_folder() {
+        let rows = || {
+            let rows = vec![copy_of("kb", "tell"), copy_of("kb", "see")];
+            vec![corpus("k", rows), corpus("l", vec![copy_of("notes", "n")])]
+        };
+        let ask = |asked: Option<&str>| -> Vec<(String, String, u64)> {
+            let f = fold_sessions(rows(), 50, None, &ProjectRule::default(), asked);
+            let (groups, _, _) = finalize_groups(f.groups, asked, MAX_PROJECTS);
+            groups
+                .into_iter()
+                .map(|p| (p.project, p.label, p.sessions_total))
+                .collect()
+        };
+        let group = |id: &str, label: &str, n: u64| (id.to_string(), label.to_string(), n);
+        let both = [group("kb", "kb", 2), group("notes", "notes", 1)];
+        assert_eq!(ask(None), both);
+        assert_eq!(ask(Some("kb")), [group("kb", "kb", 2)]);
+        assert_eq!(ask(Some("-t-tell")), [group("-t-tell", "tell", 1)]);
+        assert!(ask(Some("-t-gone")).is_empty());
     }
 
     #[test]

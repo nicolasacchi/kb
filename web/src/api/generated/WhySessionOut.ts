@@ -21,4 +21,4 @@ confidence: string, first_user_prompt?: string,
  * V0029/R3 — the closure (`SessionOut::outcome` verbatim), for the
  * P10 `project:`/`closed:` header lines `kb why` prints per session.
  */
-outcome?: string, harness: string, project_key?: string, decisions: Array<DecisionOut>, commits: Array<CommitOut>, };
+outcome?: string, harness: string, project_key?: string, project?: string, decisions: Array<DecisionOut>, commits: Array<CommitOut>, };

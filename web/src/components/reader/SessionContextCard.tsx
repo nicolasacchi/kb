@@ -155,7 +155,7 @@ export default function SessionContextCard({
       </Link>
       <Link
         className="kb-sesctx__act"
-        to={sessionsWorklogUrl(session.session_id, session.project_key)}
+        to={sessionsWorklogUrl(session.session_id, session.project ?? session.project_key)}
         data-testid="session-context-worklog"
       >
         worklog →

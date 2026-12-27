@@ -1194,7 +1194,7 @@ function ProjectsHomeView({
                 {/* LF-1/S2 — project card presence strip: reuse the same presenceSummary
                     logic for live/active counts from project-scoped sessions. */}
                 {(() => {
-                  const projectRows = rows.filter((r) => r.project_key === p.project);
+                  const projectRows = rows.filter((r) => r.project === p.project);
                   const summary = presenceSummary(projectRows, now, presenceSet);
                   return summary.live > 0 || summary.active > 0
                     ? ` · ${formatPresenceSummary(summary)}`

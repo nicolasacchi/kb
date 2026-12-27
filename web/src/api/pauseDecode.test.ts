@@ -139,6 +139,10 @@ describe("decodeTermRow carries the new facts", () => {
     expect(r?.pausing?.phase).toBe("planned");
     expect(r?.unresponsive).toBe(true);
   });
+  it("keeps the project of its folder, and only when it is a name", () => {
+    expect(decodeTermRow({ ...base, project: "kb" })?.project).toBe("kb");
+    for (const project of [undefined, null, "", 7]) expect(decodeTermRow({ ...base, project })?.project).toBeUndefined();
+  });
   it("an older daemon's row has none of them", () => {
     const r = decodeTermRow(base);
     expect(r?.ended).toBeUndefined();

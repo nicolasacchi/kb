@@ -34,10 +34,13 @@ import { RunBadge } from "./RunBadge";
 import { finishedSince } from "./activity";
 import { focusOpenedTerminal } from "./focusOpened";
 import { opensHere } from "./railModel";
-import { buildHubUrl, FROM_HUB_STATE, type HubRow } from "./termHub";
+import { buildHubUrl, folderOf, FROM_HUB_STATE, type HubRow } from "./termHub";
 
 /** The prefs store announces its own changes (useTermPrefs): the row has nothing to tell the page. */
 const prefsAnnounced = (): void => undefined;
+
+/** A repository's slug is its folder in lower case with "-" for other characters: the same name to a reader. */
+const plain = (name: string): string => name.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
 
 interface HubItemProps {
   row: HubRow;
@@ -76,6 +79,9 @@ export const HubItem = memo(function HubItem({ row, now, phone, onBusy, offHint 
   const started = age === "" ? null : age === "now" ? "started just now" : `started ${age} ago`;
   const ctxLabel = activity.contextPct === null ? null : `Context ${Math.round(activity.contextPct)}%`;
   const live = run !== "ended";
+  // A working copy stands in the group of its repository: its own folder is said here.
+  const folder = folderOf(row);
+  const isCopy = plain(folder) !== plain(row.project);
   const unsaved = live ? unsavedNote(row.live?.status?.save, now) : null;
   const stopped = live ? stopNote(term.go_on, now) : null;
   const finished = finishedSince(run, row.live, useLookedAt(term.session_id));
@@ -180,6 +186,13 @@ export const HubItem = memo(function HubItem({ row, now, phone, onBusy, offHint 
                 {news}
               </span>
             )}
+            {isCopy ? (
+              <span className="kb-hub__fact" data-fact="folder">
+                <span className="kb-hub__fact-clip" dir="auto">
+                  {folder}
+                </span>
+              </span>
+            ) : null}
             {live && activity.model !== null ? (
               <span className="kb-hub__fact" data-fact="model">
                 <span className="kb-hub__fact-clip">{activity.model}</span>

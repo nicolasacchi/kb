@@ -224,6 +224,20 @@ describe("the Day page", () => {
     expect(screen.getByRole("link", { name: "Terminal of work on alpha" }).getAttribute("href")).toBe("/terminals/def456");
   });
 
+  it("says the working copy beside the title, and not in the name of the link", async () => {
+    const copies = project("alpha");
+    copies.sessions = [
+      { ...copies.sessions[0], worktree: "tell" },
+      { ...copies.sessions[0], session_id: "s-2", display_name: "plain work" },
+    ];
+    reply = () => json(answer([copies]));
+    mount();
+    const link = await screen.findByRole("link", { name: "work on alpha" });
+    expect(link.parentElement?.querySelector(".kb-day__copy")?.textContent).toBe("tell");
+    const plain = screen.getByRole("link", { name: "plain work" });
+    expect(plain.parentElement?.querySelector(".kb-day__copy")).toBeNull();
+  });
+
   it("asks what the projects used of the plan only for a caller who may know", async () => {
     const tokens = { input: 0, output: 0, cache_read: 0, cache_write: 0, total: 1_200_000 };
     const used = {

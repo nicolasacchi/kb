@@ -323,11 +323,33 @@ const SESSIONS_CHILDREN_COUNT_SQL: &str = "SELECT COUNT(*) FROM sessions
 const SESSIONS_USAGE_SQL: &str = "SELECT session_id,
             COALESCE(root_session_id, segment_of, session_id),
             title, first_user_prompt, harness, project_key, repo_root, cwd,
-            MAX(ended_at, started_at), usage_json
+            MAX(ended_at, started_at), usage_json, project_slug
      FROM sessions
      WHERE is_newest = 1 AND MAX(ended_at, started_at) >= ?1
      ORDER BY MAX(ended_at, started_at) DESC, session_id ASC, artifact_id ASC
      LIMIT ?2";
+
+/// [`Db::sessions_project_rows`]. No index holds these columns, so this reads
+/// every capture; the older ones too, because the newest of a session may be
+/// the one that was made after its directory was gone.
+const SESSIONS_PROJECT_ROWS_SQL: &str = "SELECT project_key, cwd, project_slug,
+            MAX(MAX(ended_at, started_at)) AS latest
+     FROM sessions
+     GROUP BY project_key, cwd, project_slug
+     ORDER BY latest DESC, project_slug ASC, project_key ASC, cwd ASC
+     LIMIT ?1";
+
+/// Most combinations of key, directory and slug one corpus answers with, the
+/// latest first: a bound on what the daemon keeps in memory.
+const PROJECT_ROWS_MAX: u32 = 20_000;
+
+/// [`Db::sessions_projects_stats`], over `idx_sessions_newest_started` (V0049).
+const SESSIONS_PROJECTS_STATS_SQL: &str = "SELECT project_key, repo_root, cwd, project_slug,
+            COALESCE(segment_of, session_id), harness, started_at, error_count,
+            files_edited_count, token_total, commit_count, active_secs
+     FROM sessions
+     WHERE is_newest = 1
+     ORDER BY started_at DESC, artifact_id ASC";
 
 /// [`Db::sessions_usage_missing`], over the same index.
 const SESSIONS_USAGE_MISSING_SQL: &str = "SELECT artifact_id, source_relative
@@ -6524,44 +6546,12 @@ impl Db {
                   OR cwd LIKE ?{p} ESCAPE '\\')"
             ));
         }
-        // W3.A/P4 — `project=`: `project_key IN (keys)` OR, for un-derived
-        // rows only (`project_key IS NULL`), a `cwd` prefix match against the
-        // registry's declared roots. Mirrors `ProjectFilter::matches` (the
-        // Rust-side twin used by the non-paginated aggregate routes).
-        if !project.is_empty() {
-            let mut sub: Vec<String> = Vec::new();
-            if !project.keys.is_empty() {
-                let placeholders: Vec<String> = project
-                    .keys
-                    .iter()
-                    .map(|k| {
-                        binds.push(Box::new(k.clone()));
-                        format!("?{}", binds.len())
-                    })
-                    .collect();
-                sub.push(format!("project_key IN ({})", placeholders.join(",")));
-            }
-            if !project.root_prefixes.is_empty() {
-                let mut prefix_conds: Vec<String> = Vec::new();
-                for prefix in &project.root_prefixes {
-                    let esc = prefix.replace('%', "\\%").replace('_', "\\_");
-                    binds.push(Box::new(esc.clone()));
-                    let p1 = binds.len();
-                    binds.push(Box::new(format!("{esc}/%")));
-                    let p2 = binds.len();
-                    prefix_conds.push(format!(
-                        "(cwd LIKE ?{p1} ESCAPE '\\' OR cwd LIKE ?{p2} ESCAPE '\\')"
-                    ));
-                }
-                sub.push(format!(
-                    "(project_key IS NULL AND ({}))",
-                    prefix_conds.join(" OR ")
-                ));
-            }
-            if !sub.is_empty() {
-                conds.push(format!("({})", sub.join(" OR ")));
-            }
-        }
+        // `project=`: the SQL form of the one rule (`ProjectFilter::matches`).
+        let mut bind = |v: &str| {
+            binds.push(Box::new(v.to_string()));
+            binds.len()
+        };
+        conds.extend(project.sql("", &mut bind));
         // W3.A/S1 — `substance=`: csv set over the triage enum. `NULL`
         // (un-backfilled) rows pass whenever `"substantive"` is in the
         // requested set (R4: never hide un-backfilled history behind a husk
@@ -6711,6 +6701,7 @@ impl Db {
                     cwd: r.get(7)?,
                     active_at: r.get(8)?,
                     usage_json: r.get(9)?,
+                    project_slug: r.get(10)?,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -6829,75 +6820,86 @@ impl Db {
         Ok(rows)
     }
 
-    /// W3.A/P4 — the `/api/sessions/projects` facet: per-project rollups
-    /// PRE-registry-merge, grouped by `COALESCE(project_key, cwd)` (the
-    /// P1-derived key, or a raw cwd for a session whose ladder never
-    /// resolved anything). The route folds these across kbs, then applies
-    /// the `[projects.*]` registry (multiple raw keys can collapse into one
-    /// declared project — e.g. several subdir cwds under one repo). Newest-
-    /// capture scoped (#11) so a multi-Stop session isn't counted once per
-    /// capture.
-    pub fn sessions_projects_stats(&self) -> Result<Vec<ProjectStatsRow>> {
-        // PF-R1 (V0040) — self-referential, reads the materialized flag
-        // directly (see `sessions_list`'s identical note).
-        let sql = "SELECT COALESCE(project_key, cwd) AS key,
-                    MIN(repo_root), MIN(cwd),
-                    COUNT(DISTINCT COALESCE(segment_of, session_id)), MAX(started_at), MIN(started_at),
-                    COALESCE(SUM(files_edited_count), 0), COALESCE(SUM(token_total), 0),
-                    COALESCE(SUM(commit_count), 0),
-                    COUNT(DISTINCT CASE WHEN error_count > 0
-                                        THEN COALESCE(segment_of, session_id) END),
-                    COALESCE(SUM(active_secs), 0)
-             FROM sessions
-             WHERE (project_key IS NOT NULL OR (cwd IS NOT NULL AND cwd <> ''))
-               AND is_newest = 1
-             GROUP BY COALESCE(project_key, cwd)
-             ORDER BY MAX(started_at) DESC";
-        let mut stmt = self.conn.prepare_cached(sql)?;
+    /// Every combination of derived key, directory and slug the captures of
+    /// this corpus have, the latest active first
+    /// ([`crate::sessions::CorpusProjects`]).
+    pub fn sessions_project_rows(&self) -> Result<Vec<crate::sessions::ProjectRow>> {
+        let mut stmt = self.conn.prepare_cached(SESSIONS_PROJECT_ROWS_SQL)?;
         let rows = stmt
-            .query_map([], |r| {
-                Ok(ProjectStatsRow {
+            .query_map(params![PROJECT_ROWS_MAX], |r| {
+                Ok(crate::sessions::ProjectRow {
                     key: r.get(0)?,
-                    repo_root: r.get(1)?,
-                    cwd_sample: r.get(2)?,
-                    count: r.get(3)?,
-                    latest: r.get(4)?,
-                    earliest: r.get(5)?,
-                    edited_total: r.get(6)?,
-                    token_total: r.get(7)?,
-                    commit_total: r.get(8)?,
-                    error_sessions: r.get(9)?,
-                    active_secs_total: r.get(10)?,
+                    cwd: r.get(1)?,
+                    slug: r.get(2)?,
+                    latest: r.get(3)?,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
     }
 
-    /// W3.A/P4 — the harness breakdown behind the `harness_mix` field of the
-    /// SAME `/api/sessions/projects` facet, same grouping key + newest-
-    /// capture scope as [`sessions_projects_stats`] (a second query rather
-    /// than a JSON aggregate — rusqlite's bundled sqlite3 doesn't guarantee
-    /// `json_group_object`, and this keeps the SQL portable).
-    pub fn sessions_projects_harness_mix(&self) -> Result<Vec<ProjectHarnessRow>> {
-        // PF-R1 (V0040) — self-referential, reads the materialized flag
-        // directly (see `sessions_list`'s identical note).
-        let sql = "SELECT COALESCE(project_key, cwd) AS key, harness, COUNT(DISTINCT COALESCE(segment_of, session_id))
-             FROM sessions
-             WHERE (project_key IS NOT NULL OR (cwd IS NOT NULL AND cwd <> ''))
-               AND is_newest = 1
-             GROUP BY COALESCE(project_key, cwd), harness";
-        let mut stmt = self.conn.prepare_cached(sql)?;
-        let rows = stmt
-            .query_map([], |r| {
-                Ok(ProjectHarnessRow {
-                    key: r.get(0)?,
-                    harness: r.get(1)?,
-                    count: r.get(2)?,
-                })
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(rows)
+    /// The `/api/sessions/projects` facet of this corpus: the newest captures
+    /// (#11) summed per project of `rule`, the latest started first. The rows
+    /// are folded here and not in SQL because the rule groups them, and a
+    /// session captured in parts counts once in its project although its parts
+    /// can have run in two working copies.
+    pub fn sessions_projects_stats(
+        &self,
+        rule: &crate::sessions::ProjectRule,
+    ) -> Result<Vec<ProjectStatsRow>> {
+        use std::collections::{BTreeMap, HashMap, HashSet};
+        /// The logical sessions behind the counts of one project.
+        #[derive(Default)]
+        struct Counted {
+            all: HashSet<String>,
+            failed: HashSet<String>,
+            by_harness: BTreeMap<String, HashSet<String>>,
+        }
+        let mut stmt = self.conn.prepare_cached(SESSIONS_PROJECTS_STATS_SQL)?;
+        let mut rows = stmt.query([])?;
+        let mut at: HashMap<String, usize> = HashMap::new();
+        let mut out: Vec<(ProjectStatsRow, Counted)> = Vec::new();
+        while let Some(r) = rows.next()? {
+            let texts: [Option<String>; 4] = [r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?];
+            let [key, repo_root, cwd, slug] = &texts;
+            let project = rule.project_of(crate::sessions::ProjectFacts {
+                key: key.as_deref(),
+                repo_root: repo_root.as_deref(),
+                cwd: cwd.as_deref(),
+                slug: slug.as_deref(),
+            });
+            let Some(project) = project else {
+                continue;
+            };
+            let logical: String = r.get(4)?;
+            let harness: String = r.get(5)?;
+            let started: i64 = r.get(6)?;
+            let i = *at.entry(project.id.clone()).or_insert_with(|| {
+                out.push((ProjectStatsRow::empty(project, started), Counted::default()));
+                out.len() - 1
+            });
+            let (sum, counted) = &mut out[i];
+            sum.latest = sum.latest.max(started);
+            sum.earliest = sum.earliest.min(started);
+            sum.edited_total += r.get::<_, i64>(8)?;
+            sum.token_total += r.get::<_, i64>(9)?;
+            sum.commit_total += r.get::<_, i64>(10)?;
+            sum.active_secs_total += r.get::<_, i64>(11)?;
+            if r.get::<_, i64>(7)? > 0 {
+                counted.failed.insert(logical.clone());
+            }
+            let of_harness = counted.by_harness.entry(harness).or_default();
+            of_harness.insert(logical.clone());
+            counted.all.insert(logical);
+        }
+        let done = out.into_iter().map(|(mut sum, counted)| {
+            sum.count = counted.all.len() as i64;
+            sum.error_sessions = counted.failed.len() as i64;
+            let by_harness = counted.by_harness.into_iter();
+            sum.harness_mix = by_harness.map(|(h, s)| (h, s.len() as i64)).collect();
+            sum
+        });
+        Ok(done.collect())
     }
 
     /// R9 — research queries aggregated by `(cwd, kind, query)`: count, distinct
@@ -6907,10 +6909,19 @@ impl Db {
     /// `COUNT(*)` would inflate the per-query count N×. Folder-less rows are
     /// excluded (same rule as `sessions_folders`). Deterministic order; the
     /// route does cross-kb merge + per-folder top-N.
-    pub fn sessions_research_rollup(&self, substance: &[String]) -> Result<Vec<ResearchRollupRow>> {
+    pub fn sessions_research_rollup(
+        &self,
+        project: &crate::sessions::ProjectFilter,
+        substance: &[String],
+    ) -> Result<Vec<ResearchRollupRow>> {
         let mut conds: Vec<String> = Vec::new();
         let mut binds: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
         conds.push(newest_capture_pred("r.artifact_id_session", "r.session_id"));
+        let mut bind = |v: &str| {
+            binds.push(Box::new(v.to_string()));
+            binds.len()
+        };
+        conds.extend(project.sql("s.", &mut bind));
         // L1/F1 — substance filter: mirrors sessions_list (NULL treated as substantive).
         if !substance.is_empty() {
             let wants_substantive = substance.iter().any(|s| s == "substantive");
@@ -6936,8 +6947,7 @@ impl Db {
         );
         let sql = format!(
             "SELECT s.cwd, r.kind, r.query,
-                    COUNT(*), COUNT(DISTINCT COALESCE(s.segment_of, r.session_id)), MAX(s.started_at),
-                    MIN(s.project_key)
+                    COUNT(*), COUNT(DISTINCT COALESCE(s.segment_of, r.session_id)), MAX(s.started_at)
              FROM session_research r
              JOIN sessions s ON s.artifact_id = r.artifact_id_session
              WHERE {where_clause}
@@ -6956,7 +6966,6 @@ impl Db {
                         count: r.get(3)?,
                         sessions: r.get(4)?,
                         latest: r.get(5)?,
-                        project_key: r.get(6)?,
                     })
                 },
             )?
@@ -6985,45 +6994,15 @@ impl Db {
         substance: &[String],
     ) -> Result<FunnelCounts> {
         // The project predicate is built ONCE (placeholders start at `?2`,
-        // since `?1` is always `folder`) and reused by every `count()` call
-        // below — mirrors `sessions_list`'s WHERE fragment + `ProjectFilter::
-        // matches`'s semantics (`project_key IN (keys)` OR, for un-derived
-        // rows only, a `cwd` prefix match against the registry roots).
+        // since `?1` is always `folder`) and reused by every CTE below.
         let mut project_binds: Vec<String> = Vec::new();
-        let project_pred = if project.is_empty() {
-            "1=1".to_string()
-        } else {
-            let mut sub: Vec<String> = Vec::new();
-            if !project.keys.is_empty() {
-                let placeholders: Vec<String> = project
-                    .keys
-                    .iter()
-                    .map(|k| {
-                        project_binds.push(k.clone());
-                        format!("?{}", 1 + project_binds.len())
-                    })
-                    .collect();
-                sub.push(format!("s.project_key IN ({})", placeholders.join(",")));
-            }
-            if !project.root_prefixes.is_empty() {
-                let mut prefix_conds: Vec<String> = Vec::new();
-                for prefix in &project.root_prefixes {
-                    let esc = prefix.replace('%', "\\%").replace('_', "\\_");
-                    project_binds.push(esc.clone());
-                    let p1 = 1 + project_binds.len();
-                    project_binds.push(format!("{esc}/%"));
-                    let p2 = 1 + project_binds.len();
-                    prefix_conds.push(format!(
-                        "(s.cwd LIKE ?{p1} ESCAPE '\\' OR s.cwd LIKE ?{p2} ESCAPE '\\')"
-                    ));
-                }
-                sub.push(format!(
-                    "(s.project_key IS NULL AND ({}))",
-                    prefix_conds.join(" OR ")
-                ));
-            }
-            format!("({})", sub.join(" OR "))
+        let mut bind = |v: &str| {
+            project_binds.push(v.to_string());
+            1 + project_binds.len()
         };
+        let project_pred = project
+            .sql("s.", &mut bind)
+            .unwrap_or_else(|| "1=1".to_string());
         let project_binds = &project_binds;
         // Build substance filter (same pattern as sessions_list).
         let mut substance_binds: Vec<String> = Vec::new();
@@ -9126,6 +9105,17 @@ pub struct SessionRow {
     pub continued_from_session_id: Option<String>,
 }
 
+impl SessionRow {
+    pub fn project_facts(&self) -> crate::sessions::ProjectFacts<'_> {
+        crate::sessions::ProjectFacts {
+            key: self.project_key.as_deref(),
+            repo_root: self.repo_root.as_deref(),
+            cwd: self.cwd.as_deref(),
+            slug: self.project_slug.as_deref(),
+        }
+    }
+}
+
 /// V0047 — one `(session_id, parent, root, slug)` backfill item.
 pub type BackfillTreeItem = (String, Option<String>, Option<String>, Option<String>);
 
@@ -9185,16 +9175,24 @@ pub struct SessionUsageRow {
     pub active_at: i64,
     /// `None` = not counted yet.
     pub usage_json: Option<String>,
+    pub project_slug: Option<String>,
 }
 
-/// W3.A/P4 — one `COALESCE(project_key, cwd)` group's rollup, PRE-registry-
-/// merge. `key` is what `?project=` echoes/accepts for an auto-project (the
-/// raw `project_key`, or a raw cwd for the rare pre-derivation row).
+impl SessionUsageRow {
+    pub fn project_facts(&self) -> crate::sessions::ProjectFacts<'_> {
+        crate::sessions::ProjectFacts {
+            key: self.project_key.as_deref(),
+            repo_root: self.repo_root.as_deref(),
+            cwd: self.cwd.as_deref(),
+            slug: self.project_slug.as_deref(),
+        }
+    }
+}
+
+/// One project's rollup over the newest captures of one corpus.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectStatsRow {
-    pub key: String,
-    pub repo_root: Option<String>,
-    pub cwd_sample: Option<String>,
+    pub project: crate::sessions::ProjectIdentity,
     pub count: i64,
     pub latest: i64,
     pub earliest: i64,
@@ -9203,14 +9201,40 @@ pub struct ProjectStatsRow {
     pub commit_total: i64,
     pub error_sessions: i64,
     pub active_secs_total: i64,
+    /// Sessions per harness.
+    pub harness_mix: std::collections::BTreeMap<String, i64>,
 }
 
-/// W3.A/P4 — one `(key, harness)` count, folded into `ProjectOut.harness_mix`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProjectHarnessRow {
-    pub key: String,
-    pub harness: String,
-    pub count: i64,
+impl ProjectStatsRow {
+    /// The same project in another corpus.
+    pub fn add(&mut self, other: Self) {
+        self.count += other.count;
+        self.latest = self.latest.max(other.latest);
+        self.earliest = self.earliest.min(other.earliest);
+        self.edited_total += other.edited_total;
+        self.token_total += other.token_total;
+        self.commit_total += other.commit_total;
+        self.error_sessions += other.error_sessions;
+        self.active_secs_total += other.active_secs_total;
+        for (harness, n) in other.harness_mix {
+            *self.harness_mix.entry(harness).or_insert(0) += n;
+        }
+    }
+
+    fn empty(project: crate::sessions::ProjectIdentity, started: i64) -> Self {
+        ProjectStatsRow {
+            project,
+            count: 0,
+            latest: started,
+            earliest: started,
+            edited_total: 0,
+            token_total: 0,
+            commit_total: 0,
+            error_sessions: 0,
+            active_secs_total: 0,
+            harness_mix: Default::default(),
+        }
+    }
 }
 
 /// R9 — one `(cwd, kind, query)` research aggregate: how often a query was run
@@ -9223,13 +9247,6 @@ pub struct ResearchRollupRow {
     pub count: i64,
     pub sessions: i64,
     pub latest: i64,
-    /// W3.A — a representative `project_key` for this `(cwd, kind, query)`
-    /// group (`MIN` over the group — project_key is stable per cwd in
-    /// practice, so this is a single-value pick, not a real aggregate).
-    /// Used by the route's `?project=` post-filter (research-rollup isn't
-    /// cursor-paginated, so a Rust-side filter after the cross-kb merge is
-    /// fine — unlike `sessions_list`'s SQL-WHERE requirement).
-    pub project_key: Option<String>,
 }
 
 /// R9 — per-stage event + distinct-session counts for the activity funnel,
@@ -12560,7 +12577,9 @@ mod tests {
             .unwrap();
         db.session_research_replace("n1", &research("n1", "s-n1", &[("kb_search", "ignored")]))
             .unwrap();
-        let roll = db.sessions_research_rollup(&[]).unwrap();
+        let roll = db
+            .sessions_research_rollup(&Default::default(), &[])
+            .unwrap();
         let reranker = roll
             .iter()
             .find(|r| r.cwd == "/p/a" && r.query == "reranker")
@@ -12716,7 +12735,9 @@ mod tests {
             .unwrap();
         }
         // Rollup: the query is counted ONCE (newest capture), not twice.
-        let roll = db.sessions_research_rollup(&[]).unwrap();
+        let roll = db
+            .sessions_research_rollup(&Default::default(), &[])
+            .unwrap();
         let r = roll
             .iter()
             .find(|r| r.cwd == "/p/a" && r.query == "reranker")
@@ -14129,8 +14150,8 @@ mod tests {
             "kimi"
         );
         // The harness-mix rollup groups by the stored string, no closed-set join.
-        let mix = db.sessions_projects_harness_mix().unwrap();
-        assert!(mix.iter().any(|m| m.harness == "kimi"), "{mix:?}");
+        let stats = db.sessions_projects_stats(&Default::default()).unwrap();
+        assert_eq!(stats[0].harness_mix.get("kimi"), Some(&1), "{stats:?}");
         // The shared resume table gives it an honest not-resumable sentence.
         assert!(crate::sessions::resume_command("kimi", "sid-kimi", None).contains("not resumable"));
     }
@@ -20252,6 +20273,177 @@ mod tests {
         );
     }
 
+    /// Every session each `?project=` value keeps, read three ways: the SQL of
+    /// the list, the same rule in Rust, and the count its own card shows.
+    #[test]
+    fn what_the_project_list_counts_is_what_its_filter_lists() {
+        use crate::sessions::{CorpusProjects, ProjectDef, ProjectRule};
+        let mut db = db();
+        let mut put = |sid: &str, key: Option<&str>, root: &str, cwd: &str, slug: Option<&str>| {
+            let mut r = session_row(sid, sid, 1_000);
+            r.project_key = key.map(str::to_string);
+            r.repo_root = (!root.is_empty()).then(|| root.to_string());
+            r.cwd = (!cwd.is_empty()).then(|| cwd.to_string());
+            r.project_slug = slug.map(str::to_string);
+            r.title = Some(format!("asked in {sid}"));
+            db.sessions_upsert(&r).unwrap();
+        };
+        // One repository: its main checkout and two working copies.
+        put("main", Some("-w-kb"), "/w/kb", "/w/kb/web", Some("kb"));
+        put("tell", Some("-t-tell"), "", "/t/tell", Some("kb"));
+        put("see", Some("-t-see"), "/t/see", "/t/see", Some("kb"));
+        // Captured before there were slugs: by its key, and by its directory.
+        put("old-key", Some("-t-tell"), "/t/tell", "/t/tell/x", None);
+        put("old-dir", Some("-other"), "/other", "/t/see", None);
+        // Slugs that name nothing.
+        put("odd", Some("-t-tell"), "", "/t/tell", Some("--"));
+        put("odd-alone", Some("-t-odd"), "", "/t/odd", Some(""));
+        // Another repository, a folder of none, one without a key, no facts.
+        put(
+            "notes",
+            Some("-w-notes"),
+            "/w/notes",
+            "/w/notes",
+            Some("notes"),
+        );
+        put("plain", Some("-t-plain"), "", "/t/plain", None);
+        put("no-key", None, "", "/t/nokey", None);
+        put("nothing", None, "", "", None);
+        // Declared: by its root, by a root that another one holds first, and a
+        // copy outside the roots that has the declared name as its slug.
+        put(
+            "acme",
+            Some("-d-acme-x"),
+            "/d/acme/x",
+            "/d/acme",
+            Some("kb"),
+        );
+        put("inner", Some("-d-acme-in"), "/d/acme/in", "", None);
+        put("acme-copy", Some("-t-a_c"), "", "/t/a_c", Some("acme"));
+        put("near", Some("-d-acmes"), "", "/d/acmes", None);
+        // A later capture of a session replaces it in every count.
+        let mut again = session_row("tell-2", "tell", 2_000);
+        again.project_key = Some("-t-tell".into());
+        again.repo_root = None;
+        again.cwd = Some("/t/tell".into());
+        db.sessions_upsert(&again).unwrap();
+
+        let def = |id: &str, root: &str| ProjectDef {
+            id: id.into(),
+            label: format!("The {id}"),
+            roots: vec![root.into()],
+            kb: None,
+            code_url: None,
+            code_repo: None,
+        };
+        let known = CorpusProjects::from_rows(db.sessions_project_rows().unwrap());
+        let known = vec![std::sync::Arc::new(known)];
+        let rules = [
+            ProjectRule::default(),
+            ProjectRule::new(vec![], known.clone()),
+            ProjectRule::new(
+                vec![def("a-in", "/d/acme/in"), def("acme", "/d/acme/*")],
+                known,
+            ),
+        ];
+        let list = |filter: &crate::sessions::ProjectFilter| -> Vec<SessionRow> {
+            db.sessions_list(100, None, None, None, None, filter, &[], &[])
+                .unwrap()
+        };
+        let ids = |rows: &[SessionRow]| {
+            let mut ids: Vec<String> = rows.iter().map(|r| r.session_id.clone()).collect();
+            ids.sort();
+            ids
+        };
+        let every = list(&Default::default());
+        assert_eq!(every.len(), 15);
+        for (n, rule) in rules.iter().enumerate() {
+            let cards = db.sessions_projects_stats(rule).unwrap();
+            let shown: i64 = cards.iter().map(|c| c.count).sum();
+            assert_eq!(shown, 14, "rule {n}: all but the one without facts");
+            for card in &cards {
+                let id = &card.project.id;
+                let rows = list(&rule.filter(id));
+                assert_eq!(rows.len() as i64, card.count, "rule {n}: {id}");
+                for r in &rows {
+                    let project = rule.project_of(r.project_facts());
+                    assert_eq!(project.as_ref(), Some(&card.project), "rule {n}: {id}");
+                }
+            }
+            // The two forms of the filter, for old links and unknown names too.
+            let keys = every.iter().filter_map(|r| r.project_facts().raw_key());
+            let more = ["kb", "acme", "a-in", "--", "%", "_", "gone"];
+            for asked in keys.chain(more) {
+                let filter = rule.filter(asked);
+                let kept: Vec<SessionRow> = every
+                    .iter()
+                    .filter(|r| filter.matches(r.project_facts()))
+                    .cloned()
+                    .collect();
+                assert_eq!(ids(&list(&filter)), ids(&kept), "rule {n}: {asked}");
+            }
+        }
+
+        let kb = |rule: &ProjectRule| ids(&list(&rule.filter("kb")));
+        assert_eq!(
+            kb(&rules[1]),
+            ["acme", "main", "odd", "old-dir", "old-key", "see", "tell"]
+        );
+        assert_eq!(
+            kb(&rules[2]),
+            ["main", "odd", "old-dir", "old-key", "see", "tell"]
+        );
+        assert_eq!(ids(&list(&rules[2].filter("acme"))), ["acme", "acme-copy"]);
+        // An address from before the rule: this folder and no other.
+        let old_link = ids(&list(&rules[1].filter("-t-tell")));
+        assert_eq!(old_link, ["odd", "old-key", "tell"]);
+
+        // The figures of a project come from the same sessions.
+        let research = |sid: &str, aid: &str| SessionResearchRow {
+            artifact_id_session: aid.into(),
+            session_id: sid.into(),
+            seq: 0,
+            kind: "kb_search".into(),
+            query: "same question".into(),
+        };
+        for (sid, aid) in [("main", "main"), ("tell", "tell-2"), ("notes", "notes")] {
+            db.session_research_replace(aid, &[research(sid, aid)])
+                .unwrap();
+        }
+        let filter = rules[2].filter("kb");
+        let asked = db.sessions_research_rollup(&filter, &[]).unwrap();
+        let folders: Vec<&str> = asked.iter().map(|r| r.cwd.as_str()).collect();
+        assert_eq!(folders, ["/t/tell", "/w/kb/web"]);
+        let funnel = db.sessions_funnel_counts(None, &filter, &[]).unwrap();
+        assert_eq!((funnel.searched_events, funnel.searched_sessions), (2, 2));
+    }
+
+    /// The parts of one session can have run in two working copies, and it is
+    /// still one session of the project.
+    #[test]
+    fn a_session_whose_parts_ran_in_two_working_copies_counts_once() {
+        let mut db = db();
+        for (aid, sid, cwd, errors) in [
+            ("p1", "chain", "/w/kb", 1),
+            ("p2", "chain-p02", "/t/tell", 2),
+        ] {
+            let mut r = session_row(aid, sid, 1_000);
+            r.project_key = Some(cwd.replace('/', "-"));
+            r.repo_root = None;
+            r.cwd = Some(cwd.into());
+            r.project_slug = Some("kb".into());
+            r.error_count = errors;
+            r.segment_of = (sid != "chain").then(|| "chain".to_string());
+            db.sessions_upsert(&r).unwrap();
+        }
+        let cards = db.sessions_projects_stats(&Default::default()).unwrap();
+        assert_eq!(cards.len(), 1);
+        let kb = &cards[0];
+        assert_eq!((kb.project.id.as_str(), kb.count), ("kb", 1));
+        assert_eq!((kb.error_sessions, kb.commit_total), (1, 2));
+        assert_eq!(kb.harness_mix.get("claude"), Some(&1));
+    }
+
     // invariant:11 segmented chain: logical counts once, events sum
     #[test]
     fn every_session_counting_reader_counts_a_chain_once_and_sums_events() {
@@ -20264,7 +20456,7 @@ mod tests {
         assert_eq!(folders[0].edited_total, 4 * 2);
         assert_eq!(folders[0].token_total, 4 * 12_345);
         // Projects home.
-        let proj = db.sessions_projects_stats().unwrap();
+        let proj = db.sessions_projects_stats(&Default::default()).unwrap();
         assert_eq!(proj.len(), 1);
         assert_eq!(proj[0].count, 2);
         assert_eq!(
@@ -20274,12 +20466,13 @@ mod tests {
         assert_eq!(proj[0].commit_total, 4);
         assert_eq!(proj[0].token_total, 4 * 12_345);
         assert_eq!(proj[0].active_secs_total, 4 * 300);
-        let mix = db.sessions_projects_harness_mix().unwrap();
-        assert_eq!(mix.len(), 1);
-        assert_eq!(mix[0].count, 2);
+        assert_eq!(proj[0].harness_mix.len(), 1);
+        assert_eq!(proj[0].harness_mix.values().sum::<i64>(), 2);
         // Research rollup: 4 events, 2 logical sessions; the stale capture's
         // query never appears.
-        let roll = db.sessions_research_rollup(&[]).unwrap();
+        let roll = db
+            .sessions_research_rollup(&Default::default(), &[])
+            .unwrap();
         assert_eq!(roll.len(), 1, "{roll:?}");
         assert_eq!(
             (roll[0].query.as_str(), roll[0].count, roll[0].sessions),

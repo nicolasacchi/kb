@@ -94,9 +94,8 @@ pub use constants::{
 /// [`live`]; nothing here talks to the daemon either.
 pub mod live_adapters;
 
-/// W3.A — the `[projects.*]` config registry: read-time relabel/merge layer
-/// over `derive_project`'s pure ladder. See the module doc for the full
-/// derivation-vs-registry split.
+/// Which project a session is: the one read-time rule (a declared project,
+/// the repository's slug, the derived key) every list and filter asks.
 pub mod projects;
 
 /// CT-E5 — the PURE half of "save a session thread as a narrative reading
@@ -134,8 +133,8 @@ pub mod handoff;
 pub(crate) mod chain;
 
 pub use projects::{
-    project_registry, registry_entry, resolve_project_filter, resolve_registry_project,
-    set_project_registry, ProjectDef, ProjectFilter, ResolvedProject,
+    project_registry, set_project_registry, CorpusProjects, ProjectDef, ProjectFacts,
+    ProjectFilter, ProjectIdentity, ProjectRow, ProjectRule,
 };
 
 use crate::sidecar_spool::SidecarSpool;

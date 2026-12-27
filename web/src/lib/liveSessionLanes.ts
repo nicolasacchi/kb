@@ -308,9 +308,8 @@ function hasFullCwd(row: Pick<LiveStatusRow, "cwd">): boolean {
 }
 
 function folderLabelOf(row: Pick<LiveStatusRow, "project" | "cwd">): string {
-  if (row.project) return row.project;
-  if (row.cwd) return basenameOf(row.cwd) || row.cwd;
-  return "";
+  // Not the project: that is one word for every working copy of a repository.
+  return basenameOf(row.cwd ?? "") || row.project || row.cwd || "";
 }
 
 /// The order slot of a row inside its folder: lower sorts first. A presumed row keeps its own state's slot.

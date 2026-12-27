@@ -442,8 +442,9 @@ enum Cmd {
         /// Restrict to one project folder (basename or full cwd).
         #[arg(long)]
         folder: Option<String>,
-        /// Restrict to one project (a registered `[projects.*]` id,
-        /// or a raw project_key). Composes (AND) with --folder.
+        /// Restrict to one project: a registered `[projects.*]` id, the
+        /// name of a repository (all its working copies), or a raw
+        /// project_key (that one folder). Composes (AND) with --folder.
         // Provenance: W4/W3.A
         #[arg(long)]
         project: Option<String>,
@@ -2902,8 +2903,9 @@ enum SessionsAction {
         // Provenance: A1
         #[arg(long)]
         folder: Option<String>,
-        /// Restrict to one project (a registered `[projects.*]` id,
-        /// or a raw project_key). Composes (AND) with --folder.
+        /// Restrict to one project: a registered `[projects.*]` id, the
+        /// name of a repository (all its working copies), or a raw
+        /// project_key (that one folder). Composes (AND) with --folder.
         // Provenance: W4/W3.A
         #[arg(long)]
         project: Option<String>,
@@ -2979,7 +2981,8 @@ enum SessionsAction {
     Rollup {
         #[arg(long)]
         folder: Option<String>,
-        /// Restrict to one project (registered id or raw project_key).
+        /// Restrict to one project: a registered id, the name of a
+        /// repository, or a raw project_key.
         // Provenance: W4/W3.A
         #[arg(long)]
         project: Option<String>,
@@ -2999,7 +3002,8 @@ enum SessionsAction {
     Funnel {
         #[arg(long)]
         folder: Option<String>,
-        /// Restrict to one project (registered id or raw project_key).
+        /// Restrict to one project: a registered id, the name of a
+        /// repository, or a raw project_key.
         // Provenance: W4/W3.A
         #[arg(long)]
         project: Option<String>,
@@ -3016,7 +3020,8 @@ enum SessionsAction {
     /// research for a project, grouped by UTC day over a trailing window.
     // Provenance: W6 (moonshots M4)
     Ledger {
-        /// Restrict to one project (registered id or raw project_key).
+        /// Restrict to one project: a registered id, the name of a
+        /// repository, or a raw project_key.
         /// Absent = every project in the window.
         #[arg(long)]
         project: Option<String>,
@@ -3033,7 +3038,8 @@ enum SessionsAction {
         query: String,
         #[arg(long)]
         folder: Option<String>,
-        /// Restrict to one project (registered id or raw project_key).
+        /// Restrict to one project: a registered id, the name of a
+        /// repository, or a raw project_key.
         // Provenance: W4/W3.A
         #[arg(long)]
         project: Option<String>,

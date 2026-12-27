@@ -1584,8 +1584,8 @@ const LIVE_ONLY_TITLE_MAX_CHARS: usize = kb_core::sessions::OUTCOME_WIRE_MAX_CHA
 ///
 /// Posture: derived per request from in-memory state, persisted nowhere
 /// (invariant #11, LSC amendment). It exposes no more than `live-status`
-/// does and under the same forced scrub floor: the cwd is reduced to its
-/// basename (`project_slug`; the full path never appears), `resume` is the
+/// does and under the same forced scrub floor: the cwd is reduced to the
+/// name of its project (`project_slug`; the full path never appears), `resume` is the
 /// cwd-less form, and `last_line`, `model`, `host`, `pid`, `last_tool` are
 /// not carried at all. The `terminal` lane is the ONE [`terminal_lane`]
 /// path. Every capture-backed lane is `available: false` with
@@ -1611,7 +1611,7 @@ pub(super) fn live_only_card(
         .into_iter()
         .find(|(r, _, _)| r.session_id == session_id)?;
     let project =
-        crate::routes::sessions::derive_project(row.cwd.as_deref()).filter(|p| !p.is_empty());
+        crate::routes::sessions::live_project(state, row.cwd.as_deref()).filter(|p| !p.is_empty());
     let title = row
         .title
         .as_deref()

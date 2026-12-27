@@ -35,7 +35,7 @@ use kb_core::invisible::is_format_char;
 use kb_core::session_scrub::{scrub_transcript, ScrubOptions};
 use kb_core::sessions::live::scrub_line_opt;
 use kb_core::sessions::view::{view_append, view_finish, Item, Role, Turn, ViewCarry, ViewEvent};
-use kb_core::sessions::MEMORY_SESSION_CATEGORY;
+use kb_core::sessions::{ProjectRule, MEMORY_SESSION_CATEGORY};
 use kb_core::storage::lance::RowFilter;
 use kb_core::storage::sqlite::SessionRow;
 use regex::{Regex, RegexBuilder};
@@ -44,7 +44,7 @@ use serde_json::Value;
 
 use crate::middleware::{error_to_problem_json, Identity};
 use crate::routes::context::within_deadline;
-use crate::routes::sessions::display_name_of;
+use crate::routes::sessions::{display_name_of, project_rule};
 use crate::routes::sessions_chain_view::{place, read_joined};
 use crate::routes::terms::{bad_request, no_store};
 use crate::routes::{buffered_join, CorpusFut};
@@ -223,9 +223,10 @@ async fn candidates(state: &Arc<KbHandles>, text: &str) -> Option<Found> {
     hits.truncate(LOOKED_AT);
 
     let now = chrono::Utc::now().timestamp();
+    let rule = project_rule(state).await;
     let mut futs: Vec<CorpusFut<'_, Option<Candidate>>> = Vec::new();
     for hit in hits {
-        futs.push(Box::pin(candidate(state, hit, now)));
+        futs.push(Box::pin(candidate(state, hit, &rule, now)));
     }
     let list = buffered_join(futs, state.fanout_cap).await;
     Some(Found {
@@ -307,7 +308,12 @@ fn best_first(hits: impl Iterator<Item = Hit>) -> Vec<Hit> {
 
 /// Where the conversation of `hit` is, and what its row says. `None` when it
 /// went away meanwhile.
-async fn candidate(state: &Arc<KbHandles>, hit: Hit, now: i64) -> Option<Candidate> {
+async fn candidate(
+    state: &Arc<KbHandles>,
+    hit: Hit,
+    rule: &ProjectRule,
+    now: i64,
+) -> Option<Candidate> {
     let Hit {
         key, member, row, ..
     } = hit;
@@ -331,11 +337,8 @@ async fn candidate(state: &Arc<KbHandles>, hit: Hit, now: i64) -> Option<Candida
     );
     let title = scrub_line_opt(&named, MAX_TITLE_CHARS)
         .unwrap_or_else(|| display_name_of(None, None, &session_id));
-    let folder = |cwd: &str| Some(cwd.trim_end_matches('/').rsplit('/').next()?.to_string());
-    let project = row
-        .project_slug
-        .or_else(|| row.cwd.as_deref().and_then(folder))
-        .filter(|p| !p.is_empty());
+    let project = rule.project_of(row.project_facts());
+    let project = project.map(|p| p.label).filter(|p| !p.is_empty());
     // A subagent has no terminal of its own; it runs where its root does.
     let open_term = runs_in(state, &session_id, now)
         .or_else(|| runs_in(state, row.root_session_id.as_deref()?, now));

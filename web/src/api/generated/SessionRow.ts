@@ -103,7 +103,7 @@ resume: string,
  * `None` when the derivation ladder found neither a resolved commit's
  * repo root nor a cwd.
  */
-project_key?: string, 
+project_key?: string, project?: string, 
 /**
  * V0029/S1 — the deterministic triage enum
  * (`"trivial"|"routine"|"substantive"`). `None` means un-backfilled;

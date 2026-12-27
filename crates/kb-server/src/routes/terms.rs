@@ -237,6 +237,16 @@ pub(crate) struct TermItem {
     )]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub(crate) go_on: Option<TermGoOn>,
+    // The project of its folder, when a capture made there says it: a working
+    // copy counts to its repository. Absent: the folder is all that is known.
+    // Never taken from the runner's reply.
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub(crate) project: Option<String>,
     // A newer runner's fields stay additive-readable on the wire but are
     // not part of the generated type.
     #[serde(flatten)]
@@ -728,6 +738,15 @@ fn enrich_terms(state: &KbHandles, items: &mut [TermItem], now_unix: i64) {
     }
 }
 
+/// The project of each terminal, by its folder alone. The ended rows too: they
+/// stand in the group they stood in while they ran.
+fn name_projects(items: &mut [TermItem], rule: &kb_core::sessions::ProjectRule) {
+    for item in items {
+        let slug = item.cwd.as_deref().and_then(|cwd| rule.slug_of_cwd(cwd));
+        item.project = slug.map(str::to_string);
+    }
+}
+
 /// CONVBIND — the unbound rows that may get a hint: `(index, id, harness,
 /// cwd, started_unix)`. A verified binding, a dead pane, a stale row or a row
 /// without a harness/cwd never qualifies.
@@ -908,9 +927,10 @@ pub async fn list(
                     // The ledger opens lazily (the tick usually has); a list
                     // read must not depend on that for the reload requirement.
                     let _ = crate::terminal::pause::ledger(&state).await;
-                    let items = crate::terminal::pause_rows::merge_for_list(
+                    let mut items = crate::terminal::pause_rows::merge_for_list(
                         &state, items, &row_facts, now_unix,
                     );
+                    name_projects(&mut items, &super::sessions::project_rule(&state).await);
                     serialize_items(&items, &data)
                 }
                 None => data,

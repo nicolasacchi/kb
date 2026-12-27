@@ -39,6 +39,11 @@ function Conversation({ s, apart }: { s: ChangesSession; apart: string | null })
           {s.display_name}
           {apart !== null && <span className="kb-day__apart"> ({apart})</span>}
         </Link>
+        {s.worktree !== undefined && (
+          <span className="kb-day__copy" title={`In the folder ${s.worktree}`} dir="auto">
+            {s.worktree}
+          </span>
+        )}
         {s.live !== undefined && <RunBadge run={runOfLive({ state: s.live, blocked: s.blocked === true })} />}
         {s.term !== undefined && (
           <Link to={buildHubUrl({ id: s.term })} className="kb-day__door" aria-label={`Terminal of ${s.display_name}`}>

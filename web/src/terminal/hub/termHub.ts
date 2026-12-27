@@ -36,8 +36,9 @@ export interface HubRow {
   /** Which rung of the ladder produced `title`. */
   titleSource: TitleSource;
   /**
-   * Basename of the term's cwd ("/" for the root); `UNPLACED_PROJECT` for a
-   * terminal that does not answer and whose folder this browser never learned.
+   * The project the daemon knows for the term's folder, else the basename of its cwd ("/" for the
+   * root); `UNPLACED_PROJECT` for a terminal that does not answer and whose folder this browser never
+   * learned.
    */
   project: string;
   /** Unix seconds the block began (blocked rows only), else null. */
@@ -208,7 +209,8 @@ export function joinHub(
     // A local copy is forgotten once the server has it, so one that is left speaks where the server has none.
     const label = term.label || own(prefs.labels, term.id) || null;
     const pinned = term.pinned === true || prefs.pins.has(term.id);
-    const project = isUnplaced(term) ? UNPLACED_PROJECT : cwdProject(term.cwd);
+    const folder = isUnplaced(term) ? UNPLACED_PROJECT : cwdProject(term.cwd);
+    const project = folder === UNPLACED_PROJECT ? folder : (term.project ?? folder);
     // Ended, for every surface and every reading of the row = the pane died, its holder does
     // not answer, or it carries an `ended` fact (BPH-S3: a paused one has no pane).
     // `tier === "ended"` holds exactly when `run === "ended"`.
@@ -227,7 +229,8 @@ export function joinHub(
       bound: sid !== null,
       sid,
       paneDead: ended,
-      project,
+      // A name tells terminals apart, so it says the folder: working copies share the project.
+      project: folder,
       harness: term.harness,
       cwd: term.cwd,
       started: term.started_unix,
@@ -272,10 +275,16 @@ export function orderHub(rows: readonly HubRow[]): { rows: HubRow[]; endedStart:
   return { rows: out, endedStart: i === -1 ? out.length : i };
 }
 
+/** The name of the row's own folder: a working copy stands under the project of its repository. */
+export const folderOf = (r: Pick<HubRow, "term" | "project">): string =>
+  r.term.project === undefined ? r.project : cwdProject(r.term.cwd);
+
+/** `f.project` names a project. In an address kept from before it can name the folder of a working copy. */
 export function filterHub(rows: readonly HubRow[], f: HubFilter): HubRow[] {
+  const known = rows.some((r) => r.project === f.project);
   return rows.filter(
     (r) =>
-      (f.project === null || r.project === f.project) &&
+      (f.project === null || (known ? r.project : folderOf(r)) === f.project) &&
       (f.harness === null || r.term.harness === f.harness) &&
       (!f.needs || r.tier === "needs"),
   );
@@ -306,7 +315,7 @@ export function needsYouIds(rows: readonly HubRow[]): string[] {
 }
 
 function validProject(v: unknown): string | null {
-  // A project is a cwd basename: it never contains "/" (except the root's own "/").
+  // A project is the basename of a folder: it never contains "/" (except the root's own "/").
   return typeof v === "string" &&
     v !== "" &&
     v.length <= PROJECT_MAX &&

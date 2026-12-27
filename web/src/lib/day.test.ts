@@ -206,6 +206,13 @@ describe("the words", () => {
     );
   });
 
+  it("keeps the name of a working copy beside the title", () => {
+    const resp = answer({ projects: [project({ sessions: [talk({ worktree: "tell" }), talk({ display_name: "tidy up" })] })] });
+    const copied = dayMarkdown(resp, "2026-05-01", undefined, "en-US");
+    expect(copied).toContain("- **wire the route** (tell, Claude Code, ");
+    expect(copied).toContain("- **tidy up** (Claude Code, ");
+  });
+
   it("copies an empty day as one", () => {
     const none = answer({ projects: [], projects_total: 0, totals: undefined });
     expect(dayMarkdown(none, "2026-05-01", undefined, "en-US")).toBe("# Friday, May 1, 2026\n\nNothing recorded.\n");

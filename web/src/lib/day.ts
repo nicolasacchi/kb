@@ -231,7 +231,7 @@ export function dayMarkdown(
       const open = s.blocked === true ? ", waits for you" : s.live !== undefined ? ", still open" : "";
       const more = s.commits_total - s.commits.length;
       return [
-        `- **${s.display_name}** (${sessionFacts(s).join(", ")}${open})${closing === "" ? "" : `: ${closing}`}`,
+        `- **${s.display_name}** (${[...(s.worktree ? [s.worktree] : []), ...sessionFacts(s)].join(", ")}${open})${closing === "" ? "" : `: ${closing}`}`,
         ...s.commits.map((c) => `  - ${c.sha ? `\`${c.sha.slice(0, 7)}\` ` : ""}${c.subject ?? ""}`.trimEnd()),
         ...(more > 0 ? [`  - ${plural(more, "more commit")}`] : []),
       ];

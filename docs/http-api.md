@@ -1351,10 +1351,15 @@ GET  /api/sessions[?cursor=<unix>&limit=N   Cross-kb list of captured Claude
                                             LEGACY — the SPA no longer emits
                                             it (`web/src/lib/sessionsUrl.ts`
                                             is the sole builder). W3.A —
-                                            `project=` is a `[projects.*]`
-                                            registry id OR a raw derived
-                                            `project_key`; filtered in SQL
-                                            WHERE (keyset-cursor-safe).
+                                            `project=` is the `project` of a row:
+                                            a `[projects.*]` registry id, a
+                                            repository's slug, or the key of a
+                                            folder without one. It finds exactly
+                                            the sessions that
+                                            `/api/sessions/projects` counts under
+                                            that id. A raw `project_key` keeps
+                                            finding its one folder. Filtered in
+                                            SQL WHERE (keyset-cursor-safe).
                                             `substance=` (W3.C/S1) is a csv
                                             over `trivial|routine|
                                             substantive`; absent/empty =
@@ -1484,6 +1489,16 @@ GET  /api/sessions[?cursor=<unix>&limit=N   Cross-kb list of captured Claude
                                             a top-level session or a
                                             pre-V0047 capture). SURFACED,
                                             NEVER SCORED (invariant #11).
+                                            `project` is the project the session
+                                            counts to, worked out as the row is
+                                            read (absent when nothing is known):
+                                            a declared `[projects.*]` id, else
+                                            `project_slug`, else the slug of the
+                                            newest capture with the same
+                                            `project_key` or the same `cwd`,
+                                            else `project_key`. `/api/why`, the
+                                            session detail and `recollect` carry
+                                            it too.
                                             V0048 — optional
                                             `continued_from: {harness,
                                             session_id}` when the session's
@@ -1531,14 +1546,18 @@ GET  /api/sessions/projects                 W3.A/P4 — one card per
                                             `token_total`, `commit_total`,
                                             `error_sessions`,
                                             `active_secs_total`, and a
-                                            `harness_mix` breakdown. Registry
-                                            entries collapse every raw
-                                            `project_key`/cwd whose
-                                            `repo_root`/cwd falls under a
-                                            declared root; everything else
-                                            becomes its own auto-project
-                                            (`id = project_key`, `label =
-                                            basename`). Powers the SPA
+                                            `harness_mix` breakdown. A registry
+                                            entry holds every session whose
+                                            `repo_root`, else cwd, falls under a
+                                            declared root. Every other session
+                                            counts to its repository (`id =
+                                            label =` the slug of the main
+                                            checkout, so all working copies are
+                                            one card); two repositories with the
+                                            same folder name are one card. A
+                                            folder without a slug is its own
+                                            auto-project (`id = project_key`,
+                                            `label = basename`). Powers the SPA
                                             projects home
                                             (`/sessions?view=projects`).
 GET  /api/sessions/{session_id}             Single session + memory_ids list.
@@ -2399,7 +2418,13 @@ GET  /api/sessions/live-status              LSC-2 — the merged cockpit read:
                                             out over `state.kbs` via
                                             `buffered_join` (#28) — so a
                                             freshly-restarted daemon is honest
-                                            rather than empty. Ordered/capped
+                                            rather than empty. A row's `project`
+                                            is the slug its capture has, or a
+                                            capture made in its cwd (a session
+                                            that was never captured), else the
+                                            folder's name; `project=` takes that
+                                            name, the folder's name or a project
+                                            id. Ordered/capped
                                             server-side per lane
                                             (working+stalled
                                             most-recently-active-first,
@@ -2616,7 +2641,13 @@ GET    /api/terms                           Relay the runner's session
                                             itself, and the turn that
                                             failed last while none
                                             began since; absent for
-                                            neither.
+                                            neither. `project` is the
+                                            slug a capture made in its
+                                            folder has (`project_slug`),
+                                            so a terminal in a working
+                                            copy stands under its
+                                            repository; absent, only the
+                                            folder is known.
                                             Each row is the generated
                                             `TermItem` (the runner's
                                             facts, plus `session_id`,
@@ -4234,7 +4265,8 @@ GET  /api/sessions/recollect?q=…            R3 — episodic "has this been don
                                             relevance × recency; each hit
                                             surfaces staleness/errors/commits
                                             + (V0029) `outcome`/`harness`/
-                                            `project_key`. Pull-only. Cross-kb.
+                                            `project_key` and `project`.
+                                            Pull-only. Cross-kb.
                                             `project=` (W3.A/C, P5's "deep
                                             search" lane) composes (AND) with
                                             `folder=`. CLI: `kb recollect <q>
@@ -4910,8 +4942,8 @@ GET  /api/changes?since=<unix>[&until=<unix>&detail=day
                                             Groups: one per project, using the
                                             SAME identity as
                                             /api/sessions/projects (registry
-                                            id, else the derived
-                                            `project_key`/cwd key), so a group
+                                            id, else the repository's slug, else
+                                            the derived `project_key`), so a group
                                             id is accepted by
                                             /sessions?project=; a slate joins
                                             the group whose id, else label,
@@ -4924,7 +4956,9 @@ GET  /api/changes?since=<unix>[&until=<unix>&detail=day
                                             (`projects_total`/`projects_
                                             truncated`). `project=` keeps
                                             groups whose id or label equals
-                                            the value, and filters ONLY `projects[]`: `trivial_sessions_hidden`,
+                                            the value; a raw `project_key` keeps
+                                            the sessions of that one folder, under
+                                            that id. It filters ONLY `projects[]`: `trivial_sessions_hidden`,
                                             `sessions_scan_capped` and
                                             `degraded[]` stay fleet-wide.
                                             A failing corpus is
@@ -4984,6 +5018,11 @@ GET  /api/changes?since=<unix>[&until=<unix>&detail=day
                                             as of now and absent when it is not
                                             open: `live` (the state of
                                             `live-status`), `blocked`, `term`.
+                                            `worktree` is the name of the folder
+                                            it ran in, a name and never a path,
+                                            where that is not called like the
+                                            project: a working copy. Absent
+                                            otherwise.
                                             Per project: `active_secs`,
                                             `checks`, `written` {memories,
                                             documents, items[5]} (what its
@@ -6211,7 +6250,8 @@ GET    /api/usage-by-session                whose tokens the last hours were:
                                             cache_write, total}, cost_usd,
                                             providers:[{provider, tokens}],
                                             projects:[{project, label, sessions,
-                                            tokens, share_pct, cost_usd}],
+                                            tokens, share_pct, cost_usd}] (as
+                                            /api/sessions/projects groups them),
                                             projects_total, sessions:[{session_id,
                                             name, project, harness, models:[{model,
                                             provider, tokens}], tokens, share_pct,

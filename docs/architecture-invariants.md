@@ -1778,8 +1778,9 @@ never a persistence, never a new reader. Every lane degrades on its own
 with `available: false` + a `reason` and a `tracing::warn!`, never a 500
 (drop-on-error, #28); the card is SURFACED, NEVER SCORED — no ranking
 module reads it and the V0047 lineage columns it carries
-(`parent_session_id`/`root_session_id`/`project_slug`) are display-only,
-never a rank, sort or filter term of any ranking module (pinned by
+(`parent_session_id`/`root_session_id`/`project_slug`) are shown, and
+`project_slug` also says which project a session counts to (the amendment
+below), but none is a rank, sort or filter term of any ranking module (pinned by
 `checks::no_ranking_module_reads_session_evidence`'s `card::` /
 `SessionCard` needles, `lineage::no_ranking_module_reads_session_lineage`'s
 `child_count` needle, and the FXA3 checks.rs `child_count` needle). No
@@ -2100,6 +2101,21 @@ affordance (`session_render_runtime.js`, wired onto a per-turn permalink
 but nothing linked until now) posts the SAME `cm:compose` message the
 annotator's own click-to-compose path sends — no new anchor kind, no new
 wire.
+
+**ONE PROJECT — a working copy counts to its repository.** Which project a
+session is has one answer, `kb_core::sessions::ProjectRule`, and every list
+that shows, groups, counts or filters by project asks it: a declared
+`[projects.*]` whose roots cover the session, else the stored `project_slug`
+(the main checkout's name), else the derived `project_key`. A capture without
+a slug takes the one of the newest capture with the same `project_key` or the
+same `cwd`. It is read-time only: no column, no rewritten row, and the daemon
+runs no git. A group and its `?project=` filter must hold the same sessions, so
+a new list takes its predicate from `ProjectRule::filter` and never compares
+`project_key` by itself; a raw `project_key` in the filter keeps meaning its one
+folder. The slugs of a corpus are one read (`StorageHandle::session_projects`),
+kept until a session of it is written. The slug is display and grouping, never
+a rank. Two repositories with one folder name are one project, as they are one
+`memory-<slug>` corpus.
 
 **W2 amendment (sessions-rethink, 2026-07-29) — V0029, the frozen
 sessions-columns manifest, the digest closure, and the one-reindex
@@ -2427,7 +2443,7 @@ live_adapters/{codex,grok,opencode}.rs` — the three sibling adapters +
   the ordinary 401.
 - **`session.state` fires ONLY on a CHANGE of the derived view `(state,
   blocked)` or of the pending request's fingerprint (GLANCE1), or when the session told the operator something (TELL, at most twenty an hour), per invariant #24.** `routes::sessions::beat` builds the frame
-  with `session_state_payload`, which compares `RecordOutcome::previous_state`
+  with `session_state_event`, which compares `RecordOutcome::previous_state`
   and `previous_blocked` (what `derive_state` and the row would have reported
   immediately before this beat, against the SAME `now_unix`) to the
   freshly-derived pair and emits iff they differ — never once per beat, or a

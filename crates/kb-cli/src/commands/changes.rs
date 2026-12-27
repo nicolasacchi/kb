@@ -409,6 +409,10 @@ fn render_conversation(sess: &Value, s: &mut String) {
         short_id(sess),
         text(sess, "display_name")
     ));
+    // The working copy it ran in, where the project does not say it.
+    if let Some(w) = sess["worktree"].as_str() {
+        s.push_str(&format!(" ({w})"));
+    }
     if let Some(c) = sess["closing"].as_str() {
         s.push_str(&format!(": {c}"));
     }
@@ -807,6 +811,17 @@ mod tests {
         }
         let at = |needle: &str| out.find(needle).unwrap();
         assert!(at("WAITING") < at("wire the route"), "{out}");
+    }
+
+    #[test]
+    fn a_conversation_names_the_working_copy_it_ran_in() {
+        let mut said = String::new();
+        let talk = json!({
+            "session_id": "0123456789abcdef", "harness": "claude",
+            "display_name": "wire the route", "worktree": "tell", "closing": "landed"
+        });
+        render_conversation(&talk, &mut said);
+        assert_eq!(said, "  claude 01234567 wire the route (tell): landed\n");
     }
 
     #[test]

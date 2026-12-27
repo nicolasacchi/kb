@@ -8,7 +8,8 @@
 export type ProjectOut = { 
 /**
  * The value `?project=` accepts back: the registry id, or (for an
- * auto-project) the raw `COALESCE(project_key, cwd)` key.
+ * auto-project) the slug of the repository, or the raw
+ * `COALESCE(project_key, cwd)` key of a folder that has none.
  */
 project: string, label: string, 
 /**

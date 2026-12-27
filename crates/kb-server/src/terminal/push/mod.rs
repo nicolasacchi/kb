@@ -786,8 +786,8 @@ pub(super) async fn say_number(
 async fn say_with(state: &Arc<KbHandles>, kind: Kind, term: &str, count: Option<usize>, now: i64) {
     let row = state.live_registry.session_for_term(term, now);
     let row = row.map(|(row, _, _)| row);
-    let project =
-        crate::routes::sessions::derive_project(row.as_ref().and_then(|r| r.cwd.as_deref()));
+    let cwd = row.as_ref().and_then(|r| r.cwd.as_deref());
+    let project = crate::routes::sessions::live_project(state, cwd);
     let note = Note {
         kind,
         term: Some(term.to_string()),
@@ -810,7 +810,7 @@ pub(super) async fn say_told(
     text: &str,
     now: i64,
 ) -> Reached {
-    let project = crate::routes::sessions::derive_project(row.cwd.as_deref());
+    let project = crate::routes::sessions::live_project(state, row.cwd.as_deref());
     let note = Note {
         kind: Kind::Told,
         term: Some(term.to_string()),

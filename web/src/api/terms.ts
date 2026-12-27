@@ -314,6 +314,9 @@ export function decodeTermRow(raw: unknown): TermRow | null {
   // Whether it goes on by itself after a turn that failed, and how the last one did.
   const goOn = decodeGoOn(raw.go_on);
   if (goOn !== null) row.go_on = goOn;
+  // The repository of its folder, when a saved conversation says it: absent, the folder is all there is.
+  const project = str(raw.project);
+  if (project !== null && project !== "") row.project = project;
   return row;
 }
 

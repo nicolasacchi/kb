@@ -186,7 +186,7 @@ function SimilarLane({ sid }: { sid: string | undefined }): ReactElement {
   const d = useKnowledgeDetail(sid);
   const detail = d.data?.kind === "ok" ? d.data.data : undefined;
   const prompt = detail?.first_user_prompt?.trim() || undefined;
-  const q = useKnowledgeSimilar(sid, prompt, detail?.project_key ?? undefined);
+  const q = useKnowledgeSimilar(sid, prompt, detail?.project ?? detail?.project_key ?? undefined);
   const retry = () => {
     void qc.invalidateQueries({ queryKey: knowledgeKey("detail", sid) });
     void qc.invalidateQueries({ queryKey: knowledgeKey("similar", sid) });

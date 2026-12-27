@@ -14,8 +14,9 @@ daemon never generates language, the skill never invents facts.
 
 ## Arguments
 
-- `[--project <key>]` — a registered `[projects.*]` id, or a raw
-  `project_key`. Absent = every project in the window (rare; usually you
+- `[--project <key>]` — a registered `[projects.*]` id, the name of a
+  repository (it covers every working copy of it), or a raw `project_key`
+  (that one folder). Absent = every project in the window (rare; usually you
   want one project — ask if it isn't obvious from context).
 - `[--days N]` — trailing UTC window, default 7 (a week), max 31 (the
   ledger route's own ceiling). No arguments beyond `--project` → the

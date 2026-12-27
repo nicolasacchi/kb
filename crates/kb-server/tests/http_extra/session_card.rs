@@ -1078,7 +1078,7 @@ async fn card_terminal_lane_for_a_child_resolves_to_the_root_terminal() {
 /// A two-kb boot (the `boot` shape, one extra empty corpus) — the
 /// cross-kb fan-out proofs need a second kb whose storage can be broken
 /// independently of `smoke`.
-async fn boot_two_kbs() -> (tempfile::TempDir, std::net::SocketAddr, KbPaths) {
+pub(crate) async fn boot_two_kbs() -> (tempfile::TempDir, std::net::SocketAddr, KbPaths) {
     let tmp = tempfile::tempdir().unwrap();
     let source = tmp.path().join("corpus");
     std::fs::create_dir_all(&source).unwrap();

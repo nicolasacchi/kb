@@ -40,6 +40,7 @@ use crate::ids::{ArtifactId, ErrorId, RunId, SourceSlug};
 use crate::lists::{ImportMode, NewListEntry, Patch, PositionSpec, ResolutionUpdate};
 use crate::metrics::{PipelineMetrics, StorageKind};
 use crate::reading::{ReadMark, ReadingPlace, ReadingTurn};
+use crate::sessions::CorpusProjects;
 use crate::storage::lance::{
     CompactStats, DatasetStats, DocSummary, EmbeddingPair, RowFilter, RowKinds, Storage,
 };
@@ -49,11 +50,11 @@ use crate::storage::sqlite::{
     CodeRefRow, CommitMapRow, CorkboardRow, DayKindCount, Db, EdgeRow, ErrorRow, ExclusionRow,
     FolderStats, FollowUpRow, FollowUpsTaken, FunnelCounts, HistoryRow, ListEntryRow, ListRow,
     MemoryCommitRow, MemoryRecallCount, MemoryRecallRow, MemoryRecallWeeklyRow,
-    MemoryRecalledByRow, MoveRow, NewAtlasFrame, OpenResult, ProjectHarnessRow, ProjectStatsRow,
-    ReadingResume, RecallCoverageRow, ResearchRollupRow, RunRow, SectionDwell, SegmentPart,
-    ServedRecallRow, SessionCommitMatch, SessionCommitRow, SessionDecisionRow, SessionFileRow,
-    SessionIdPrefixRow, SessionResearchRow, SessionRow, SessionUsageRow, ShareRow, SloSnapshotRow,
-    SnapshotMeta, SourceRow, SweepOutcome,
+    MemoryRecalledByRow, MoveRow, NewAtlasFrame, OpenResult, ProjectStatsRow, ReadingResume,
+    RecallCoverageRow, ResearchRollupRow, RunRow, SectionDwell, SegmentPart, ServedRecallRow,
+    SessionCommitMatch, SessionCommitRow, SessionDecisionRow, SessionFileRow, SessionIdPrefixRow,
+    SessionResearchRow, SessionRow, SessionUsageRow, ShareRow, SloSnapshotRow, SnapshotMeta,
+    SourceRow, SweepOutcome,
 };
 use crate::{Error, Result};
 use futures::FutureExt;
@@ -1415,17 +1416,19 @@ pub enum StorageMsg {
         since_unix: i64,
         reply: oneshot::Sender<Result<Vec<RecallCoverageRow>>>,
     },
-    /// W3.A/P4 — the `/api/sessions/projects` facet's per-project rollup,
-    /// PRE-registry-merge.
+    /// W3.A/P4 — the `/api/sessions/projects` facet's per-project rollup.
     SessionsProjectsStats {
+        rule: crate::sessions::ProjectRule,
         reply: oneshot::Sender<Result<Vec<ProjectStatsRow>>>,
     },
-    /// W3.A/P4 — the harness breakdown behind `harness_mix`, same grouping.
-    SessionsProjectsHarnessMix {
-        reply: oneshot::Sender<Result<Vec<ProjectHarnessRow>>>,
+    /// What the captures say about slugs (`Db::sessions_project_rows`).
+    SessionsProjectRows {
+        reply: oneshot::Sender<Result<Vec<crate::sessions::ProjectRow>>>,
     },
     /// R9 — research queries aggregated by (cwd, kind, query).
     SessionsResearchRollup {
+        /// Optional `?project=` filter (SQL WHERE).
+        project: crate::sessions::ProjectFilter,
         substance: Vec<String>,
         reply: oneshot::Sender<Result<Vec<ResearchRollupRow>>>,
     },
@@ -1951,7 +1954,7 @@ fn is_read_lane(msg: &StorageMsg) -> bool {
             | StorageMsg::SessionsFolders { .. }
             | StorageMsg::SessionsRecallCoverage { .. }
             | StorageMsg::SessionsProjectsStats { .. }
-            | StorageMsg::SessionsProjectsHarnessMix { .. }
+            | StorageMsg::SessionsProjectRows { .. }
             | StorageMsg::SessionsResearchRollup { .. }
             | StorageMsg::SessionsFunnelCounts { .. }
             | StorageMsg::SessionFilesInFolder { .. }
@@ -2456,7 +2459,7 @@ impl MessageClass {
             | StorageMsg::SessionsFolders { .. }
             | StorageMsg::SessionsRecallCoverage { .. }
             | StorageMsg::SessionsProjectsStats { .. }
-            | StorageMsg::SessionsProjectsHarnessMix { .. }
+            | StorageMsg::SessionsProjectRows { .. }
             | StorageMsg::SessionsResearchRollup { .. }
             | StorageMsg::SessionsFunnelCounts { .. }
             | StorageMsg::SessionFilesInFolder { .. }
@@ -2557,6 +2560,9 @@ struct CorpusFacts {
     has_session_rows: AtomicBool,
     /// See [`StorageHandle::session_epoch`].
     session_epoch: AtomicU64,
+    /// The last [`StorageHandle::session_projects`] read and a session epoch
+    /// it holds for.
+    session_projects: Mutex<Option<(u64, Arc<CorpusProjects>)>>,
     tap: Option<Arc<MessageTap>>,
 }
 
@@ -2731,6 +2737,46 @@ impl StorageHandle {
     /// holds.
     pub fn session_epoch(&self) -> u64 {
         self.facts.session_epoch.load(Ordering::Acquire)
+    }
+
+    /// What the captures of this corpus say about slugs, for
+    /// [`crate::sessions::ProjectRule`]. Kept until a session is written, so
+    /// a list asks for it once and not once for each row, and a corpus at rest
+    /// is not asked at all.
+    pub async fn session_projects(&self) -> Result<Arc<CorpusProjects>> {
+        let now = self.session_epoch();
+        let kept = self
+            .facts
+            .session_projects
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some((epoch, known)) = kept {
+            if epoch == now {
+                return Ok(known);
+            }
+        }
+        let rows = self
+            .send_and_await(|reply| StorageMsg::SessionsProjectRows { reply })
+            .await?;
+        let known = Arc::new(CorpusProjects::from_rows(rows));
+        *self
+            .facts
+            .session_projects
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some((now, Arc::clone(&known)));
+        Ok(known)
+    }
+
+    /// The last [`Self::session_projects`] read, however old, for a caller that
+    /// cannot wait. `None` until there was one.
+    pub fn session_projects_seen(&self) -> Option<Arc<CorpusProjects>> {
+        let kept = self
+            .facts
+            .session_projects
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        kept.as_ref().map(|(_, known)| Arc::clone(known))
     }
 
     /// Peak maintenance passes inside the off-loop spawn at once. `1` after
@@ -4789,14 +4835,18 @@ impl StorageActor {
             StorageMsg::SessionsRecallCoverage { since_unix, reply } => {
                 let _ = reply.send(self.db.sessions_recall_coverage(since_unix));
             }
-            StorageMsg::SessionsProjectsStats { reply } => {
-                let _ = reply.send(self.db.sessions_projects_stats());
+            StorageMsg::SessionsProjectsStats { rule, reply } => {
+                let _ = reply.send(self.db.sessions_projects_stats(&rule));
             }
-            StorageMsg::SessionsProjectsHarnessMix { reply } => {
-                let _ = reply.send(self.db.sessions_projects_harness_mix());
+            StorageMsg::SessionsProjectRows { reply } => {
+                let _ = reply.send(self.db.sessions_project_rows());
             }
-            StorageMsg::SessionsResearchRollup { substance, reply } => {
-                let _ = reply.send(self.db.sessions_research_rollup(&substance));
+            StorageMsg::SessionsResearchRollup {
+                project,
+                substance,
+                reply,
+            } => {
+                let _ = reply.send(self.db.sessions_research_rollup(&project, &substance));
             }
             StorageMsg::SessionsFunnelCounts {
                 folder,
@@ -7300,24 +7350,26 @@ impl StorageHandle {
     }
 
     /// W3.A/P4 — the `/api/sessions/projects` facet's per-project rollup.
-    pub async fn sessions_projects_stats(&self) -> Result<Vec<ProjectStatsRow>> {
-        self.send_and_await(|reply| StorageMsg::SessionsProjectsStats { reply })
-            .await
-    }
-
-    /// W3.A/P4 — the harness breakdown behind `harness_mix`.
-    pub async fn sessions_projects_harness_mix(&self) -> Result<Vec<ProjectHarnessRow>> {
-        self.send_and_await(|reply| StorageMsg::SessionsProjectsHarnessMix { reply })
+    pub async fn sessions_projects_stats(
+        &self,
+        rule: crate::sessions::ProjectRule,
+    ) -> Result<Vec<ProjectStatsRow>> {
+        self.send_and_await(|reply| StorageMsg::SessionsProjectsStats { rule, reply })
             .await
     }
 
     /// R9 — research queries aggregated by (cwd, kind, query).
     pub async fn sessions_research_rollup(
         &self,
+        project: crate::sessions::ProjectFilter,
         substance: Vec<String>,
     ) -> Result<Vec<ResearchRollupRow>> {
-        self.send_and_await(|reply| StorageMsg::SessionsResearchRollup { substance, reply })
-            .await
+        self.send_and_await(|reply| StorageMsg::SessionsResearchRollup {
+            project,
+            substance,
+            reply,
+        })
+        .await
     }
 
     /// R9 — the activity-funnel stage counts (optionally folder-scoped).
@@ -8712,6 +8764,47 @@ mod tests {
         assert!(again.has_session_rows(), "the fact is read back at open");
     }
 
+    /// What the captures say about slugs is read once per change of the
+    /// sessions, and a reader that cannot wait gets the last answer.
+    #[tokio::test]
+    async fn session_projects_are_kept_until_a_session_is_written() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sqlite = tmp.path().join("index.db");
+        let tap = MessageTap::attach(&sqlite);
+        let h = StorageActor::spawn(tmp.path().join("lance"), sqlite, None)
+            .await
+            .unwrap();
+        assert!(h.session_projects_seen().is_none());
+        let capture = |slug: &str, at: i64| SessionRow {
+            artifact_id: format!("a-{slug}"),
+            session_id: format!("s-{slug}"),
+            started_at: at,
+            ended_at: at,
+            cwd: Some("/t/tell".into()),
+            project_slug: Some(slug.into()),
+            ..Default::default()
+        };
+        let named = |known: Arc<CorpusProjects>| {
+            let rule = crate::sessions::ProjectRule::new(Vec::new(), vec![known]);
+            rule.slug_of_cwd("/t/tell").map(str::to_string)
+        };
+        h.sessions_upsert(capture("first", 1)).await.unwrap();
+        tap.take();
+        for _ in 0..3 {
+            let known = h.session_projects().await.unwrap();
+            assert_eq!(named(known).as_deref(), Some("first"));
+        }
+        assert_eq!(tap.take(), vec![MessageClass::SessionTables], "read once");
+
+        h.sessions_upsert(capture("second", 2)).await.unwrap();
+        let seen = h.session_projects_seen().unwrap();
+        assert_eq!(named(seen).as_deref(), Some("first"));
+        let known = h.session_projects().await.unwrap();
+        assert_eq!(named(known).as_deref(), Some("second"));
+        let seen = h.session_projects_seen().unwrap();
+        assert_eq!(named(seen).as_deref(), Some("second"));
+    }
+
     /// The batch returns what one `code_refs_of` per id returns, in one message.
     #[tokio::test]
     async fn code_refs_of_many_matches_the_single_read() {
@@ -9549,6 +9642,7 @@ mod tests {
             artifact_ids: vec!["a".into()],
             reply
         }));
+        assert!(lane(|reply| StorageMsg::SessionsProjectRows { reply }));
         assert!(lane(|reply| StorageMsg::ListsAll { reply }));
         assert!(lane(|reply| StorageMsg::GetAtlasLabels { reply }));
         // W3 T-a — the atlas time-lapse READS (V0028 frame list + points).

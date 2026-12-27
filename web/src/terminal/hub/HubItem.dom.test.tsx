@@ -93,6 +93,15 @@ describe("HubItem", () => {
     expect(row.querySelector('[data-fact="started"]')).toBeNull();
   });
 
+  it("says the folder of a working copy, and nothing where the project says it", () => {
+    const folder = (row: HTMLElement): string | undefined => row.querySelector('[data-fact="folder"]')?.textContent ?? undefined;
+    expect(folder(mount(mkTerm("a", { cwd: "/t/tell", project: "kb" })))).toBe("tell");
+    cleanup();
+    expect(folder(mount(mkTerm("a", { cwd: "/w/My_App", project: "my-app" })))).toBeUndefined();
+    cleanup();
+    expect(folder(mount(mkTerm("a", { cwd: "/t/tell" })))).toBeUndefined();
+  });
+
   it("the phone card leaves the chip out the same way", () => {
     const row = mount(staleWire("nv1"), true);
     expect(within(row).queryByTestId("hub-harness")).toBeNull();

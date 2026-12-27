@@ -1676,8 +1676,12 @@ kb new --template idea --title "Ring buffer sizing" --kb notes --out notes/ring.
 W3.A — a declarative registry that relabels/merges the sessions "projects
 home" grouping. `<id>` is a stable, operator-chosen key (e.g.
 `[projects.kb]`); zero config still gives a useful projects home via
-auto-projects (basenames of the derived project key), so this whole table
-is optional.
+auto-projects, so this whole table is optional: a session counts to its
+repository by the name of the main checkout, whichever worktree it ran in, and
+a folder that no saved conversation knows as a repository is a project of its
+own. A declared project comes before both. Two repositories whose folders have
+the same name count as one project; give one of them an entry here to keep them
+apart.
 
 | key | type | default | meaning |
 |---|---|---|---|

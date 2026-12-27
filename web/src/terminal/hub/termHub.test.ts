@@ -667,6 +667,19 @@ describe("filters", () => {
     expect(f({ project: "one", harness: "claude", needs: true })).toEqual(["a"]);
     expect(f({ project: "one", harness: "codex" })).toEqual([]);
   });
+  it("puts working copies under their repository, keeps their names, and still finds one by its folder", () => {
+    const copies = joinHub(
+      [term("a", { cwd: "/w/kb", project: "kb" }), term("b", { cwd: "/t/tell", project: "kb" }), term("c", { cwd: "/w/two" })],
+      [],
+      NOPREFS,
+    );
+    const ids = (project: string): string[] => filterHub(copies, { project, harness: null, needs: false }).map((r) => r.term.id);
+    expect(hubFilterOptions(copies).projects).toEqual(["kb", "two"]);
+    expect(copies[1].title).toBe("tell, claude, 00:16");
+    expect(ids("kb")).toEqual(["a", "b"]);
+    expect(ids("tell")).toEqual(["b"]);
+    expect(ids("gone")).toEqual([]);
+  });
   it("options are sorted, unique, non-empty", () => {
     expect(hubFilterOptions(rows)).toEqual({
       projects: ["one", "two"],

@@ -1144,8 +1144,8 @@ pub async fn show(
         Some(h) if h != "claude" && !h.is_empty() => println!("harness   {h}"),
         _ => {}
     }
-    if let Some(pk) = detail["project_key"].as_str().filter(|s| !s.is_empty()) {
-        println!("project   {pk}");
+    if let Some(project) = project_of(&detail) {
+        println!("project   {project}");
     }
     println!(
         "messages  {}",
@@ -1733,6 +1733,13 @@ pub async fn resume(
     Ok(())
 }
 
+/// The project a session counts to. A daemon from before the field knows only
+/// the key of its folder.
+fn project_of(session: &serde_json::Value) -> Option<&str> {
+    let named = |field: &str| session[field].as_str().filter(|p| !p.is_empty());
+    named("project").or_else(|| named("project_key"))
+}
+
 /// AH3 — the resume command for a daemon session detail. A segment part
 /// resumes under the chain's raw id (`segment_of`), the only id its harness
 /// knows; the same rule `SessionOut.resume` and live-status use.
@@ -1795,11 +1802,7 @@ pub async fn why(path: &str, daemon: Option<&str>, bearer: Option<&str>, json: b
         } else {
             String::new()
         };
-        let project_bit = s["project_key"]
-            .as_str()
-            .filter(|p| !p.is_empty())
-            .map(|p| format!(" · {p}"))
-            .unwrap_or_default();
+        let project_bit = project_of(s).map(|p| format!(" · {p}")).unwrap_or_default();
         println!();
         println!(
             "◆ {ts}  [{kb}]{project_bit}{harness_bit}  {action:<5}  {name}{badge}",
@@ -1895,7 +1898,7 @@ pub async fn recollect(
     if let Some(f) = folder {
         params.push(("folder", f));
     }
-    // W4/W3.A — the P1-derived-key axis (registry id or raw project_key),
+    // W4/W3.A — the project axis (registry id, repository or raw project_key),
     // composes (AND) with --folder exactly as the server's `?project=` does.
     if let Some(p) = project {
         params.push(("project", p));

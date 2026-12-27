@@ -166,7 +166,6 @@ pub(super) struct DayFold {
 /// One capture of the day.
 struct Member {
     kb: String,
-    key: String,
     row: SessionRow,
     commits: Vec<SessionCommitRow>,
 }
@@ -276,17 +275,18 @@ fn name_of(head: &Member, own: &[&Member]) -> String {
 }
 
 /// Fold the reads of every corpus into the conversations of the day. Pure: the
-/// clock, the registry and what is live are the caller's.
+/// clock, the project rule and what is live are the caller's. `asked` is the
+/// `?project=` of the request ([`group_project`]).
 pub(super) fn fold(
     inputs: Vec<CorpusSessions>,
     span: Span,
     caller: Option<&str>,
-    resolver: Resolver<'_>,
+    rule: &ProjectRule,
+    asked: Option<&str>,
     live: &LiveMap,
 ) -> DayFold {
     let mut degraded: Vec<DegradedLane> = Vec::new();
     let mut scan_capped = false;
-    let mut key_roots = KeyRoots::new();
     // A session two corpora hold is one session: the later capture knows more.
     let mut all: BTreeMap<String, Member> = BTreeMap::new();
     for input in inputs {
@@ -313,7 +313,6 @@ pub(super) fn fold(
             if caller.is_some_and(|c| is_of(&row, c)) {
                 continue;
             }
-            let key = note_project_key(&row, &mut key_roots);
             let held = all.get(&row.session_id);
             if held.is_some_and(|m| last_activity(&m.row) >= last_activity(&row)) {
                 continue;
@@ -321,14 +320,12 @@ pub(super) fn fold(
             let id = row.session_id.clone();
             let member = Member {
                 kb: kb.clone(),
-                key,
                 commits: commits.remove(&id).unwrap_or_default(),
                 row,
             };
             all.insert(id, member);
         }
     }
-    let projects = resolve_keys(&key_roots, resolver);
 
     let owners: Vec<String> = all
         .values()
@@ -376,7 +373,8 @@ pub(super) fn fold(
                     .then_with(|| a.row.session_id.cmp(&b.row.session_id))
             })
             .expect("a conversation has a capture");
-        let project = &projects[&head.key];
+        let facts = head.row.project_facts();
+        let project = group_project(rule, facts, asked);
         let name = name_of(head, &own);
         let mut ids: HashSet<&String> = HashSet::from([&owner]);
         for m in &members {
@@ -416,7 +414,7 @@ pub(super) fn fold(
             .filter_map(|id| live.get(id))
             .max_by_key(|l| (l.blocked, l.term.is_some()));
 
-        let group = group_of(&mut groups, project);
+        let group = group_of(&mut groups, &project);
         // One that went on is in this day until its end, not later.
         let at = last.min(span.until - 1);
         group.latest_unix = group.latest_unix.max(at);
@@ -443,6 +441,7 @@ pub(super) fn fold(
             live: open.map(|l| l.state),
             blocked: open.filter(|l| l.blocked).map(|_| true),
             term: open.and_then(|l| l.term.clone()),
+            worktree: worktree_of(rule, facts, &project),
         };
         group.sessions.push((at, session));
     }
@@ -458,13 +457,15 @@ pub(super) fn fold(
     }
 }
 
-fn group_of<'g>(
-    groups: &'g mut BTreeMap<String, Group>,
+/// The name of the folder a conversation ran in, where the project it stands
+/// under does not say it already.
+fn worktree_of(
+    rule: &ProjectRule,
+    facts: ProjectFacts<'_>,
     project: &ProjectIdentity,
-) -> &'g mut Group {
-    groups
-        .entry(project.id.clone())
-        .or_insert_with(|| Group::new(project.id.clone(), project.label.clone(), project.source))
+) -> Option<String> {
+    let folder = rule.other_folder(facts)?;
+    (folder != project.label).then(|| folder.to_string())
 }
 
 // ---------------------------------------------------------------------------
@@ -588,7 +589,8 @@ pub(super) fn join_blocked(
     day: &mut DayFold,
     live: &LiveMap,
     caller: Option<&str>,
-    resolver: Resolver<'_>,
+    rule: &ProjectRule,
+    asked: Option<&str>,
 ) {
     for (sid, l) in live {
         if !l.blocked || caller == Some(sid.as_str()) {
@@ -597,7 +599,7 @@ pub(super) fn join_blocked(
         let (project, name) = match day.known.get(sid) {
             Some(k) => (k.project.clone(), k.name.clone()),
             None => {
-                let project = project_of_cwd(l.cwd.as_deref(), resolver);
+                let project = project_of_cwd(l.cwd.as_deref(), rule, asked);
                 let rungs = live_name_rungs(
                     l.title.as_deref(),
                     None,
@@ -623,13 +625,15 @@ pub(super) fn join_blocked(
     }
 }
 
-fn project_of_cwd(cwd: Option<&str>, resolver: Resolver<'_>) -> ProjectIdentity {
+/// As a capture made there would be grouped.
+fn project_of_cwd(cwd: Option<&str>, rule: &ProjectRule, asked: Option<&str>) -> ProjectIdentity {
     let (key, _) = kb_core::sessions::derive_project(cwd, &[]);
-    let key = key.unwrap_or_default();
-    let roots = KeyRoots::from([(key.clone(), (None, cwd.map(str::to_string)))]);
-    resolve_keys(&roots, resolver)
-        .remove(&key)
-        .expect("every key resolves")
+    let facts = ProjectFacts {
+        key: key.as_deref(),
+        cwd,
+        ..Default::default()
+    };
+    group_project(rule, facts, asked)
 }
 
 // ---------------------------------------------------------------------------
@@ -701,6 +705,8 @@ pub(super) fn compose(
     walk: SlateWalk,
 ) -> ChangesResponse {
     let mut fold = day.fold;
+    // First the filter: a slate then joins the group that stays.
+    fold.groups.retain(|_, g| g.is_named(project_filter));
     join_slates(&mut fold.groups, walk.lanes);
     for asks in walk.asks {
         let Some(slug) = asks.first().map(|a| a.slug.clone()) else {
@@ -740,16 +746,13 @@ pub(super) fn compose(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kb_core::sessions::{CorpusProjects, ProjectDef, ProjectRow};
     use serde_json::json;
 
     /// A day of 24 hours, and an hour of the evening in it.
     const DAY: i64 = 1_000_000;
     const END: i64 = DAY + 86_400;
     const NOW: i64 = DAY + 70_000;
-
-    fn no_registry(_: Option<&str>, _: Option<&str>) -> Option<ResolvedProject> {
-        None
-    }
 
     fn window() -> Window {
         Window {
@@ -804,7 +807,7 @@ mod tests {
     }
 
     fn folded(inputs: Vec<CorpusSessions>, live: &LiveMap) -> DayFold {
-        fold(inputs, span(), None, &no_registry, live)
+        fold(inputs, span(), None, &ProjectRule::default(), None, live)
     }
 
     fn answer(day: DayFold) -> ChangesResponse {
@@ -1061,7 +1064,7 @@ mod tests {
         ]);
         let inputs = vec![corpus("k", vec![row("s1", DAY, DAY + 900)], vec![])];
         let mut day = folded(inputs, &live);
-        join_blocked(&mut day, &live, None, &no_registry);
+        join_blocked(&mut day, &live, None, &ProjectRule::default(), None);
         let ask = |seq: u64, at: i64| ChangesAsk {
             slug: "gamma".into(),
             seq,
@@ -1092,6 +1095,87 @@ mod tests {
         assert_eq!(resp.totals.unwrap().conversations, 1);
     }
 
+    /// A session in a folder, with the slug its capture stored.
+    fn ran_in(cwd: &str, slug: Option<&str>) -> SessionRow {
+        let mut r = row(cwd.rsplit('/').next().unwrap(), DAY + 1, DAY + 50);
+        r.project_key = Some(cwd.replace('/', "-"));
+        r.repo_root = None;
+        r.cwd = Some(cwd.into());
+        r.project_slug = slug.map(str::to_string);
+        r
+    }
+
+    #[test]
+    fn a_day_in_three_working_copies_is_one_project() {
+        let memory = |cwd: &str, slug: Option<&str>| ProjectRow {
+            key: Some(cwd.replace('/', "-")),
+            cwd: Some(cwd.into()),
+            slug: slug.map(str::to_string),
+            latest: DAY - 9,
+        };
+        let known = vec![memory("/t/see", Some("kb")), memory("/t/see", None)];
+        let known = vec![std::sync::Arc::new(CorpusProjects::from_rows(known))];
+        let acme = ProjectDef {
+            id: "acme".into(),
+            label: "Acme shop".into(),
+            roots: vec!["/w/acme".into()],
+            kb: None,
+            code_url: None,
+            code_repo: None,
+        };
+        let rule = ProjectRule::new(vec![acme], known);
+        // The third copy has no slug of its own, and one session is in the
+        // second corpus.
+        let inputs = || {
+            let one = vec![
+                ran_in("/w/kb", Some("kb")),
+                ran_in("/t/tell", Some("kb")),
+                ran_in("/w/acme", Some("acme")),
+            ];
+            let two = vec![ran_in("/t/see", None), ran_in("/t/loose", None)];
+            vec![corpus("k", one, vec![]), corpus("l", two, vec![])]
+        };
+        // One asks in the first copy, before its session was ever captured.
+        let mut asks = open(true, None);
+        asks.cwd = Some("/t/see".into());
+        let live = LiveMap::from([("new".to_string(), asks)]);
+        let ask = |asked: Option<&str>| {
+            let mut day = fold(inputs(), span(), None, &rule, asked, &live);
+            join_blocked(&mut day, &live, None, &rule, asked);
+            compose(window(), NOW, asked, day, SlateWalk::default())
+        };
+
+        let resp = ask(None);
+        let mut groups: Vec<_> = resp
+            .projects
+            .iter()
+            .map(|p| (p.project.as_str(), p.label.as_str(), p.sessions_total))
+            .collect();
+        groups.sort();
+        let want = [
+            ("-t-loose", "loose", 1),
+            ("acme", "Acme shop", 1),
+            ("kb", "kb", 3),
+        ];
+        assert_eq!(groups, want);
+        assert_eq!(resp.totals.unwrap().projects, 3);
+
+        let kb = ask(Some("kb"));
+        assert_eq!(kb.projects.len(), 1);
+        let copies = kb.projects[0].sessions.iter();
+        let copies: Vec<_> = copies.map(|s| s.worktree.as_deref()).collect();
+        assert_eq!(copies, [None, Some("see"), Some("tell")]);
+        assert_eq!(kb.projects[0].waiting.as_ref().unwrap().sessions.len(), 1);
+
+        // An address from before: the one folder, called as it was.
+        let old = ask(Some("-t-tell"));
+        assert_eq!(old.projects.len(), 1);
+        let p = &old.projects[0];
+        assert_eq!((p.label.as_str(), p.sessions_total), ("tell", 1));
+        assert_eq!(p.sessions[0].worktree, None);
+        assert_eq!(p.waiting, None);
+    }
+
     #[test]
     fn the_caller_and_a_trivial_session_are_not_listed() {
         let mut child = row("child", DAY + 1, DAY + 2);
@@ -1102,7 +1186,8 @@ mod tests {
         let rows = vec![me, child, husk, row("s", DAY, DAY + 3)];
         let inputs = vec![corpus("k", rows, vec![])];
         let live = LiveMap::new();
-        let day = fold(inputs, span(), Some("me"), &no_registry, &live);
+        let rule = ProjectRule::default();
+        let day = fold(inputs, span(), Some("me"), &rule, None, &live);
         let resp = answer(day);
         assert_eq!(resp.trivial_sessions_hidden, 1);
         assert_eq!(resp.totals.unwrap().conversations, 1);

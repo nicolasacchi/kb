@@ -239,7 +239,7 @@ Flags that actually exist (`kb sessions status --help`):
 | `--local` | Direct-disk snapshot, zero daemon, fans out across every harness (`kb_core::sessions::live_adapters::scan_all`). Omit for the daemon-backed default. |
 | `--root DIR` | Overrides **only** the Claude Code transcripts root (`[sessions] live_transcripts_dir` from `kb.toml`, else `~/.claude/projects`). The other harnesses always use their real default locations — there are no per-harness root flags yet. |
 | `--state S,…` | csv over `working,stalled,waiting,cold,finished,presumed_ended`. |
-| `--project P` | Restrict to one project (derived `project` field). |
+| `--project P` | Restrict to one project: the `project` of a row (the repository, for a worktree too), or the name of a folder. |
 | `--harness H` | One value from `claude,codex,opencode,grok,omp` (rejected otherwise). Kimi support was removed: a stored legacy `kimi` row still lists, but it is no longer a filter value. |
 | `--limit N` | Caps rows **per lane**, so a small limit still shows a balanced snapshot rather than letting a busy IN PROGRESS lane crowd WAITING out. |
 | `--json` | Machine surface — the human table and `--json` are built from the exact same filtered/sorted rows. |
