@@ -13,6 +13,9 @@
 //! and mirrored in TypeScript by later units, so later changes there are
 //! additive only (with the goldens updated in the same change).
 //!
+//! `turns` is the queue of heavy jobs (`kb-term turn`): files in the run
+//! folder, no server.
+//!
 //! `pty` is the unix pty helper, `responder` answers tmux's outer-client
 //! queries on every hidden client (anchor + viewers), and `viewer` owns the
 //! one `spawn_tmux_client` both of those share.
@@ -32,6 +35,7 @@ pub mod pty;
 pub mod responder;
 pub mod runner;
 pub mod runner_client;
+pub mod turns;
 pub mod version;
 pub mod viewer;
 pub mod wire;

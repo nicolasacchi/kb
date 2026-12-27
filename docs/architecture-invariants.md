@@ -599,6 +599,20 @@ one, and the captures are then read through the one interpreter, scrubbed first 
 secrets floor. The reading has one deadline of 2 s; what was not read by then is named
 and the answer is `partial`. Nothing of it is cached or persisted.
 
+*TURNS addendum (2026-12-26): the queue of heavy jobs.* `GET /api/terms/turns` (runner
+op `turns`) shows who runs and who waits in the host's queue of `kb-term turn`, and
+`POST /api/terms/turns/{id}` (op `turn_act`, body `{"act": "first" | "stop"}`) lets a
+waiting job go first or ends one. Same tier, same first statements (`gate_read` for
+the list, `gate` for the act), no loopback bypass, token callers and guests refused,
+`Cache-Control: no-store`, and a refused or malformed request never dials the runner.
+`{id}` is the id of a job, never of a terminal, and the act is one of two words. The
+runner kills nothing: it writes the wish into the job's ticket, and the process that
+owns the job ends its own command. A row carries a name, the last part of a folder and
+a terminal's id, never a command line. The daemon keeps nothing of it, logs no name
+and emits no event. A runner that predates the ops is a 409 `terminal-runner-too-old`.
+The host verb is `kb-term turn`; the `kb` CLI has none (the tier's recorded parity
+exemption).
+
 *READER amendment (2026-12): a second, narrow trust boundary.* With `[reader]
 enabled` the daemon also answers `GET /r/{token}/...` on ONE extra Host
 (`[reader] hostname`) for a bearer capability that names corpora. This is not
@@ -3425,6 +3439,14 @@ there, so it also has a finite `staleTime` (1 min) and, on a day that is not
 over, one read on window focus when it is stale; no poll.
 `["term","who-used","day",since,until]` is read beside it, finite-stale, for
 admitted callers only.
+
+*Heavy jobs addendum (2026-12-26).* `["term","turns"]` (`GET /api/terms/turns`,
+`web/src/terminal/turns/Turns.tsx`) is a no-SSE-tie exception: the jobs keep the queue
+in files on the host, so nobody could send an event. Finite `staleTime` and a poll of
+30 s, as for the memory figures beside it, only while the Terminals page is mounted,
+none while it is hidden, one read when it is shown again if the answer is stale, every
+2 s while a job is being ended, and none after the first answer of a host without the
+queue. The answer of "Go first" and "Stop" is put into the cache.
 
 *TAILCORE addendum (2026-12-11): the tail poll.* `["term","conversation","tail",
 termId, sid, after]` (the Conversation view's live tail, `GET

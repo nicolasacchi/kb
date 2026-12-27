@@ -310,7 +310,18 @@ if command -v kb >/dev/null 2>&1; then
   chores_block="$(printf '%s\n' "$chores_block" | head -n 1)"
 fi
 
+# The queue of heavy jobs (`kb-term turn`, docs/kb-term.md). Only for an agent in
+# a kb terminal, and only when the kb-term it would call knows the verb: an older
+# one would answer the advice with a usage error. Last, so that it can take no
+# time from the lanes above.
+turn_block=""
+if [ -n "${KB_TERM_ID:-}" ] && command -v kb-term >/dev/null 2>&1 \
+  && run_to 1 kb-term turn --help </dev/null >/dev/null 2>&1; then
+  turn_block='Heavy work (builds, big copies, benchmarks): run it as `kb-term turn -- <command>`; it waits until the machine is free.'
+fi
+
 ctx="$protocol"
+[ -n "$turn_block" ] && ctx="$ctx"$'\n\n'"$turn_block"
 [ -n "${index:-}" ] && ctx="$ctx"$'\n\n'"$index"
 [ -n "${pending_block:-}" ] && ctx="$ctx"$'\n\n'"$pending_block"
 [ -n "${slate_text:-}" ] && ctx="$ctx"$'\n\n'"$slate_text"

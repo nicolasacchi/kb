@@ -3726,6 +3726,35 @@ POST   /api/terms/search/past               Look for one text in the
                                             others matched and were not
                                             read. 500 when no corpus
                                             answered.
+GET    /api/terms/turns                     The host's queue of heavy jobs
+                                            (`kb-term turn`). Runner op
+                                            `turns`; 200 `{"turns": [{"id",
+                                            "name", "folder", "term_id":
+                                            string|null, "state":
+                                            "running"|"waiting",
+                                            "since_unix", "stopping"}]}`:
+                                            those that run, then those that
+                                            wait, the next one first. `id`
+                                            is the job's; `folder` is the
+                                            last part of its folder;
+                                            `since_unix` is when it got into
+                                            its state; `stopping` when
+                                            somebody asked to end it. Never
+                                            the command line. 409
+                                            `urn:kb:errors:terminal-runner-too-old`
+                                            from a runner without the queue.
+                                            [terminal]
+POST   /api/terms/turns/{id}                Body `{"act": "first"|"stop"}`
+                                            (1 KiB at most, 413). `first`:
+                                            before all others that wait,
+                                            nothing for a job that runs.
+                                            `stop`: the job's own process
+                                            sends TERM to the whole command
+                                            and KILL after 10 seconds; one
+                                            that waits leaves the queue. 200
+                                            with the queue as it is then;
+                                            404 when the job is over; 409 as
+                                            above. [terminal]
 POST   /api/terms/{id}/pause                Pause the terminal now (BPH-S2, operator intent):
                                             the plan is recorded, then the harness
                                             is stopped through its own exit steps
@@ -5775,6 +5804,8 @@ GET    /api/terms/memory                    pause policy view [terminal]
 PATCH  /api/terms/{id}                      write the label and the pin [terminal]
 POST   /api/terms/search                    one text in every terminal, in the body [terminal]
 POST   /api/terms/search/past               the same text in the captured conversations [terminal]
+GET    /api/terms/turns                     the host's queue of heavy jobs [terminal]
+POST   /api/terms/turns/{id}                let a waiting job go first, or end a job [terminal]
 POST   /api/terms/{id}/take-size            take grid [terminal]
 GET    /api/terms/{id}/read                 relay read [terminal]
 GET    /api/terms/{id}/history              relay history [terminal]

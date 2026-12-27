@@ -217,6 +217,13 @@ fn wake_hook_appends_the_chores_line() {
     run("test-wake-chores.sh");
 }
 
+/// The sentence on `kb-term turn` is for agents in a kb terminal whose kb-term
+/// knows the verb, and for nobody else.
+#[test]
+fn wake_hook_tells_agents_in_a_terminal_about_the_queue_of_heavy_jobs() {
+    run("test-wake-turn.sh");
+}
+
 /// The three distill nudges (which since SLATE2 post nothing to the slate);
 /// these run each end to end.
 #[test]

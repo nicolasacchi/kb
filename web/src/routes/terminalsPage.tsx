@@ -62,6 +62,7 @@ import { RunTally } from "../terminal/charts";
 import { prefetchTerminalPanel } from "../terminal/prefetchPanel";
 import { splitChips } from "../terminal/hub/splitChips";
 import { PressureStrip } from "../terminal/pause/PressureStrip";
+import { TurnsProvider, TurnsStrip } from "../terminal/turns/Turns";
 import { PlanLimitsStrip } from "../terminal/limits/PlanLimits";
 import { pauseCopy } from "../terminal/pause/pauseCopy";
 import { groupHub as groupByPause, pausedGroupOpen, resumeAllOffered, resumeAllTargets } from "../terminal/pause/pauseModel";
@@ -443,6 +444,7 @@ function HubList(): ReactElement {
         <RunTally counts={tally} label="Terminals by state" />
       </div>
       <PressureStrip rows={all} phone={phone} />
+      <TurnsStrip now={now} rows={all} />
       <PlanLimitsStrip now={now} rows={all} />
       <nav className="kb-hub__filters" aria-label="Filter terminals">
         {needsPill}
@@ -614,7 +616,9 @@ export default function TerminalsPageRoute(): ReactElement {
   }
   return (
     <PullsProvider>
-      <HubList />
+      <TurnsProvider>
+        <HubList />
+      </TurnsProvider>
     </PullsProvider>
   );
 }

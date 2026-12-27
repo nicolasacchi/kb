@@ -459,6 +459,10 @@ export async function installFakeTerminal(page, opts = {}) {
       }),
     });
   });
+  // The hub reads the queue of heavy jobs: nobody in it, so nothing is drawn.
+  await page.route("**/api/terms/turns", (route) =>
+    route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ turns: [] }) }),
+  );
   // The header of a terminal reads the limits of its plan: faked as switched off, so nothing is drawn.
   await page.route("**/api/usage-limits", (route) =>
     route.fulfill({

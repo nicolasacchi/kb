@@ -257,6 +257,16 @@ export const queryClient = new QueryClient({
 //                                   rows ride `["terms"]`, which `term.pause`
 //                                   and `term.ended` (now carrying reason and by)
 //                                   already re-list. No new stream (#24).
+//   ["term", "turns"]              the queue of heavy jobs on the host
+//                                   (`GET /api/terms/turns`,
+//                                   `terminal/turns/Turns.tsx`). The jobs keep it
+//                                   themselves, so no event says that it changed:
+//                                   finite staleTime and a poll of 30 s like the
+//                                   memory figures, ONLY while the Terminals page
+//                                   is mounted (TanStack stops it while the page
+//                                   is hidden), every 2 s while a job is being
+//                                   ended, none at all on a host without the queue.
+//                                   Go first and Stop put their answer in.
 //   ["term", "changes", id, base]  the changed files of a terminal's folder
 //                                   (`GET /api/terms/{id}/changes`,
 //                                   `terminal/changesview/useChanges.ts`). No

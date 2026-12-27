@@ -26,6 +26,7 @@ import { pauseCopy } from "../pause/pauseCopy";
 import { canResume, endedKind, endedLine } from "../pause/pauseModel";
 import { KeepMark, PausingNote, ResumeButton } from "../pause/RowPause";
 import { PullList } from "../pulls/Pulls";
+import { TurnMark } from "../turns/Turns";
 import { AttentionMarks } from "./AttentionMarks";
 import { HubRowActions } from "./HubRowActions";
 import { RunBadge } from "./RunBadge";
@@ -156,6 +157,7 @@ export const HubItem = memo(function HubItem({ row, now, phone, onBusy, offHint 
               {term.when_done === 1 ? "1 message to send" : `${term.when_done} messages to send`}
             </span>
           ) : null}
+          {live ? <TurnMark termId={term.id} /> : null}
           {/* How it ended is said already, and one that ended cannot answer. */}
           {pauseLine !== null && !live ? null : (
             <span className="kb-hub__headline" data-testid="hub-headline" dir="auto">

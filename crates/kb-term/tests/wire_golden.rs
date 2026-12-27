@@ -10,7 +10,7 @@ use kb_term::wire::{
     ExecData, ExecShell, ExecState, ExistsData, FileData, FsChangesData, FsDiffData, FsGetData,
     FsLsData, FsRecentData, FsTailData, Harness, MetaData, Profile, Request, Response, ResumeInfo,
     SearchData, SearchHit, SearchTerm, ServerFrame, SessionInfo, TermMeta, TermSessionEntry,
-    TextFrame, UploadData, UsageLimitsData, WireError, MAX_ENVELOPE_LEN,
+    TextFrame, TurnsData, UploadData, UsageLimitsData, WireError, MAX_ENVELOPE_LEN,
 };
 
 fn golden_dir() -> PathBuf {
@@ -99,6 +99,8 @@ fn request_goldens() -> Vec<&'static str> {
         "req_fs_recent.json",
         "req_term_sessions.json",
         "req_usage_limits.json",
+        "req_turns.json",
+        "req_turn_act.json",
         "req_fs_tail.json",
         "req_fs_tail_window.json",
         "req_exec.json",
@@ -463,6 +465,7 @@ fn golden_files_are_complete() {
             "fs_recent_data.json",
             "term_sessions_data.json",
             "usage_limits_data.json",
+            "turns_data.json",
             "fs_tail_data.json",
             "exec_data.json",
             "exec_data_timed_out.json",
@@ -717,6 +720,23 @@ fn usage_limits_data_matches_golden() {
         serde_json::from_slice(&bytes).expect("deserialize usage_limits_data.json");
     let out = serde_json::to_vec(&data).expect("serialize usage_limits_data.json");
     assert_eq!(out, bytes, "usage_limits_data golden");
+}
+
+#[test]
+fn turns_data_matches_golden_and_an_act_is_one_of_two_words() {
+    let bytes = read_golden("turns_data.json");
+    let data: TurnsData = serde_json::from_slice(&bytes).expect("deserialize turns_data.json");
+    let out = serde_json::to_vec(&data).expect("serialize turns_data.json");
+    assert_eq!(out, bytes, "turns_data golden");
+    for bad in [
+        r#"{"op":"turn_act","id":"abcd1234","act":"last"}"#,
+        r#"{"op":"turn_act","id":"abcd1234"}"#,
+        r#"{"op":"turn_act","act":"stop"}"#,
+        r#"{"op":"turns","all":true}"#,
+    ] {
+        let r: Result<Request, _> = serde_json::from_str(bad);
+        assert!(r.is_err(), "must be rejected: {bad}");
+    }
 }
 
 #[test]

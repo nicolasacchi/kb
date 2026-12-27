@@ -534,6 +534,17 @@ pub enum RunnerRequest {
     /// omp at most once in five minutes. An older runner answers
     /// `bad-request` (unknown variant `usage_limits`).
     UsageLimits {},
+    /// The queue of heavy jobs on the host; the runner answers [`TermTurns`]. An
+    /// older runner answers `bad-request` (unknown variant `turns`).
+    Turns {},
+    /// Let one waiting job go first, or end a job; the runner answers
+    /// [`TermTurns`] as it is then.
+    TurnAct {
+        /// The job's id (never a terminal's).
+        id: String,
+        /// What to do.
+        act: TermTurnAct,
+    },
     /// Read the in-progress transcript of a harness session on the host
     /// (TAILCORE); the runner answers [`FsTailData`]. Claude and omp
     /// (OMPTAIL): the lines are the harness's own, so an omp session's are
@@ -904,6 +915,42 @@ impl std::fmt::Debug for TermExecReply {
     }
 }
 
+// The answer of `GET /api/terms/turns` and `POST /api/terms/turns/{id}`, exactly
+// the runner's `turns` data (`kb-term`'s `TurnsData`): the heavy jobs that run,
+// then those that wait, the next one first. (Plain comments: ts-rs would copy
+// doc comments into the generated TS file.)
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TermTurns {
+    pub turns: Vec<TermTurn>,
+}
+
+// One heavy job. `id` is the job's; `term_id` is the terminal it was started in.
+// `state` is kept as the runner's own word. `since_unix` is when it got into
+// that state.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TermTurn {
+    pub id: String,
+    pub name: String,
+    pub folder: String,
+    pub term_id: Option<String>,
+    #[cfg_attr(feature = "ts-export", ts(type = "\"waiting\" | \"running\""))]
+    pub state: String,
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
+    pub since_unix: i64,
+    pub stopping: bool,
+}
+
+// The `act` of `POST /api/terms/turns/{id}`.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TermTurnAct {
+    First,
+    Stop,
+}
+
 // The answer of `POST /api/terms/search`, exactly the runner's `search` data
 // (`kb-term`'s `SearchData`): the terminals with a hit, and how many
 // terminals were searched and how many were not. (Plain comments: ts-rs
@@ -1248,6 +1295,14 @@ mod tests {
                 include_str!("../../../kb-term/tests/golden/req_usage_limits.json"),
             ),
             (
+                "req_turns",
+                include_str!("../../../kb-term/tests/golden/req_turns.json"),
+            ),
+            (
+                "req_turn_act",
+                include_str!("../../../kb-term/tests/golden/req_turn_act.json"),
+            ),
+            (
                 "req_fs_tail",
                 include_str!("../../../kb-term/tests/golden/req_fs_tail.json"),
             ),
@@ -1405,6 +1460,21 @@ mod tests {
             .replacen("\"listed\"", "\"later\"", 1);
         let data: TermChangesAnswer = serde_json::from_str(&more).unwrap();
         assert_eq!(data.state, "later");
+    }
+
+    #[test]
+    fn turns_data_matches_the_runner_golden() {
+        let golden = include_str!("../../../kb-term/tests/golden/turns_data.json").trim_end();
+        let data: TermTurns = serde_json::from_str(golden).expect("turns_data golden");
+        assert_eq!(serde_json::to_string(&data).unwrap(), golden);
+        assert_eq!(data.turns.len(), 2);
+        // Additive-reader rule: a newer runner may add a field or a state.
+        let more =
+            golden
+                .replacen('{', "{\"future\":1,", 2)
+                .replacen("\"waiting\"", "\"later\"", 1);
+        let data: TermTurns = serde_json::from_str(&more).unwrap();
+        assert_eq!(data.turns[1].state, "later");
     }
 
     #[test]

@@ -57,7 +57,7 @@ pub fn generate_viewer_id() -> Result<String, RunnerError> {
 /// `ws-…`.
 pub const STREAM_VIEWER_PREFIX: &str = "ws-";
 
-fn random_id() -> Result<String, RunnerError> {
+pub(crate) fn random_id() -> Result<String, RunnerError> {
     const CHARS: &[u8; 36] = b"abcdefghijklmnopqrstuvwxyz0123456789";
     let mut buf = [0u8; 10];
     // No pid-derived fallback: /dev/urandom is always present on the

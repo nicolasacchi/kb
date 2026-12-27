@@ -1,0 +1,108 @@
+/* The queue of heavy jobs on the Terminals page: its line, its list, and the mark on a terminal's row.
+   Tokens only. The words carry the state, the icon's shape repeats it. */
+.kb-turns {
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-md);
+  background: var(--bg-panel);
+  font-size: var(--fs-sm);
+}
+.kb-turns__row {
+  display: flex;
+  align-items: center;
+  gap: var(--pad-2);
+  min-height: 40px;
+  padding: 0 var(--pad-1) 0 var(--pad-3);
+}
+/* A long name is read to its end: the line wraps. */
+.kb-turns__line {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.kb-turns__head,
+.kb-turns__name {
+  font-weight: 600;
+}
+.kb-turns__btn {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: var(--pad-1);
+  min-height: 32px;
+  padding: 0 var(--pad-2);
+  border: 1px solid var(--rule-hi);
+  border-radius: var(--radius-sm);
+  background: var(--bg-card);
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+}
+.kb-turns__btn:disabled {
+  color: var(--ink-mute);
+  cursor: default;
+}
+.kb-turns__toggle {
+  border-color: transparent;
+  background: transparent;
+}
+.kb-turns__chev.is-open {
+  transform: rotate(90deg);
+}
+.kb-turns__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-2);
+  margin: 0;
+  padding: var(--pad-2) var(--pad-3);
+  border-top: 1px solid var(--rule);
+  list-style: none;
+}
+.kb-turns__job {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--pad-1) var(--pad-2);
+}
+.kb-turns__what {
+  display: flex;
+  flex: 1 1 16rem;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--pad-2);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.kb-turns__icon {
+  flex: none;
+  color: var(--ink-mute);
+}
+.kb-turns__more {
+  color: var(--ink-mute);
+}
+.kb-turns__acts {
+  display: inline-flex;
+  flex: none;
+  gap: var(--pad-2);
+  margin-inline-start: auto;
+}
+.kb-turns__mark {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--pad-1);
+}
+
+@media (pointer: coarse), (max-width: 860px) {
+  .kb-turns__btn {
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+  }
+  .kb-turns__term {
+    display: inline-flex;
+    align-items: center;
+    min-height: var(--touch-min);
+  }
+}

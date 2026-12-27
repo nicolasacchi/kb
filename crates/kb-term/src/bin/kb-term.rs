@@ -6,7 +6,9 @@
 #[macro_use(eprintln)]
 extern crate kb_term;
 
+use std::ffi::OsString;
 use std::future::Future;
+use std::time::Duration;
 
 use clap::{Arg, ArgAction, ArgGroup, Command};
 
@@ -221,6 +223,80 @@ fn cli() -> Command {
                 )
                 .arg(runner_sock_arg()),
         )
+        // The queue of heavy jobs, see [`kb_term::turns`].
+        .subcommand(
+            Command::new("turn")
+                .about("run a heavy command when it is its turn")
+                .long_about(
+                    "Run a build, a big copy or a measurement when no other one runs. \
+                    Every `kb-term turn` of this user waits in one queue; then the \
+                    command runs here, with the same input, output, folder and \
+                    environment, at low priority. Works without the runner and the \
+                    daemon.\n\nWhile it waits it says on stderr where it stands, at \
+                    least once a minute. A signal goes to the command and all it \
+                    started. When whoever started this is gone the command is ended, \
+                    unless it was started with nohup. A `kb-term turn` inside a job \
+                    runs at once.\n\nOne job runs at a time. $KB_TERM_TURNS, or a \
+                    number in ~/.local/share/kb-term/turns, allows more.\n\nExit \
+                    codes: the command's own (128 + the signal that ended it, 126 or \
+                    127 when it cannot start); 75 --max-wait is over and nothing ran; \
+                    143 somebody ended it from the list; 1 the queue cannot be used; \
+                    2 usage; 4 no job by that id.",
+                )
+                .arg(
+                    Arg::new("name")
+                        .long("name")
+                        .value_name("TEXT")
+                        .requires("command")
+                        .help("what the list calls it (default: the program and its first word)"),
+                )
+                .arg(
+                    Arg::new("max-wait")
+                        .long("max-wait")
+                        .value_name("TIME")
+                        .requires("command")
+                        .value_parser(kb_term::turns::cli::parse_duration)
+                        .help("give up with exit code 75 after this long (90s, 10m, 2h)"),
+                )
+                .arg(
+                    Arg::new("list")
+                        .long("list")
+                        .action(ArgAction::SetTrue)
+                        .help("show what runs and what waits"),
+                )
+                .arg(
+                    Arg::new("json")
+                        .long("json")
+                        .action(ArgAction::SetTrue)
+                        .requires("list")
+                        .help("print the list as JSON"),
+                )
+                .arg(
+                    Arg::new("first")
+                        .long("first")
+                        .value_name("ID")
+                        .help("let this waiting job go before the others"),
+                )
+                .arg(
+                    Arg::new("stop")
+                        .long("stop")
+                        .value_name("ID")
+                        .help("end this job: TERM, and KILL after 10 seconds"),
+                )
+                .arg(
+                    Arg::new("command")
+                        .value_name("COMMAND")
+                        .num_args(1..)
+                        .last(true)
+                        .value_parser(clap::value_parser!(OsString))
+                        .help("the command and its arguments"),
+                )
+                .group(
+                    ArgGroup::new("turn_what")
+                        .args(["list", "first", "stop", "command"])
+                        .required(true),
+                ),
+        )
         .subcommand(
             Command::new("record-exit")
                 .about("write the exit record of a holder that failed (run by systemd)")
@@ -292,6 +368,7 @@ fn main() {
         Some(("doctor", sub)) => {
             kb_term::doctor::run(sub.get_flag("json"), sub.get_flag("strict")) as u8
         }
+        Some(("turn", sub)) => kb_term::turns::cli::run(turn_args(sub)),
         Some(("attach", sub)) => {
             let args = kb_term::attach::AttachArgs {
                 id: sub.get_one::<String>("id").cloned().unwrap_or_default(),
@@ -383,6 +460,33 @@ fn main() {
         }
     };
     std::process::exit(i32::from(code));
+}
+
+/// What `kb-term turn` was asked to do. clap made sure that it is one thing.
+fn turn_args(sub: &clap::ArgMatches) -> kb_term::turns::cli::TurnArgs {
+    use kb_term::turns::cli::TurnArgs;
+    use kb_term::wire::TurnAct;
+    let act = |name: &str, act: TurnAct| {
+        let id = sub.get_one::<String>(name).cloned()?;
+        Some(TurnArgs::Act { id, act })
+    };
+    if sub.get_flag("list") {
+        return TurnArgs::List {
+            json: sub.get_flag("json"),
+        };
+    }
+    act("first", TurnAct::First)
+        .or_else(|| act("stop", TurnAct::Stop))
+        .unwrap_or_else(|| TurnArgs::Run {
+            name: sub.get_one::<String>("name").cloned(),
+            max_wait: sub.get_one::<Duration>("max-wait").copied(),
+            command: sub
+                .get_many::<OsString>("command")
+                .into_iter()
+                .flatten()
+                .cloned()
+                .collect(),
+        })
 }
 
 /// The failure handler body. Best effort and silent on failure: it must never

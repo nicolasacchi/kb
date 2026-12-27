@@ -26,7 +26,7 @@ and not stated as fact.
 - **SPA-only.** The browser is the only caller of `/api/terms`. The `kb` CLI and
   agents never attach to, type into or launch terminals over kb's HTTP surface;
   there is no `kb` verb for it and `kb tools` does not list one.
-- **`kb-term attach|new|ls|kill|doctor` is a host-local tool, not a kb verb.** It
+- **`kb-term attach|new|ls|kill|turn|doctor` is a host-local tool, not a kb verb.** It
   talks to the runner socket and the per-session tap socket on the same machine
   and never goes through the kb daemon. It is not in the verb list of
   [cli.md](cli.md).
@@ -1124,6 +1124,13 @@ moves it up the order and puts a pin beside its name.
   stand for the plan. The launcher shows the line of the chosen agent's plan
   (Claude and Codex; omp's depends on the model). See [Plan
   limits](#plan-limits) for where the figures come from.
+- **Heavy jobs.** While somebody runs or waits with `kb-term turn` on the host, one
+  line under the memory line says what runs, for how long and how many wait. **All
+  jobs** opens the list in its order: each job with its folder, its time, its
+  terminal as a link, **Go first** (for one that waits behind another) and **Stop**
+  (asks first). The row of a terminal with a job says "heavy job" or "waits for its
+  turn". Without a queue there is no line. See [Heavy jobs one after the
+  other](#heavy-jobs-one-after-the-other).
 - **A row** has up to three lines. The first is the terminal's name (see [Run
   state and names](#run-state-and-names)), a pin when it is pinned, and the
   harness. The second is the run badge (mark, word, time in state), the
@@ -4463,7 +4470,12 @@ kb-term label <ID> <LABEL> [--runner-sock PATH]
 kb-term record-exit [--run-dir DIR] --id ID     (run by systemd, not by hand)
 kb-term kill <ID> [--grace SECS] [--runner-sock PATH]
 kb-term pause <ID> [--manual | --policy] [--grace SECS] [--runner-sock PATH]
+kb-term turn [--name TEXT] [--max-wait TIME] -- <COMMAND> [ARGS...]
+kb-term turn --list [--json] | --first <ID> | --stop <ID>
 ```
+
+`turn` runs a build, a big copy or a measurement when no other one runs; see
+[Heavy jobs one after the other](#heavy-jobs-one-after-the-other).
 
 `pause` is a thin client over the runner's `pause` op, host-local with the same
 trust as `kill` (whoever can open `runner.sock`). The default is a manual pause
@@ -5069,6 +5081,71 @@ shares are a guide, and neither figure is turned into the other.
 - **After the upgrade** the captures of the last eight days are counted once in
   the background, one file at a time with a pause. Until then they are "not
   counted yet".
+
+## Heavy jobs one after the other
+
+A dozen agents on one machine with slow disks each start their build when they are
+ready, and together they take far longer than one after the other. `kb-term turn`
+is a queue for that:
+
+```
+kb-term turn -- cargo test
+kb-term turn --name "copy of the index" --max-wait 30m -- rsync -a src/ dst/
+kb-term turn --list
+```
+
+It waits until it is its turn, then runs the command in the foreground: same input,
+output, folder and environment, the exit code of the command. It needs neither the
+runner nor the daemon.
+
+- **While it waits** it writes one line to stderr when its place changes and at
+  least once a minute ("waiting: 2 before me, now runs: cargo test in demo, since 4
+  min"), so a tool that gives up on silent commands sees that it lives. stdout
+  belongs to the command.
+- **How many at once.** One. `KB_TERM_TURNS=<n>` allows more, and so does a file
+  `~/.local/share/kb-term/turns` with the number in it. Use the file for every
+  agent: the environment of a terminal is built from a fixed list that does not
+  carry the variable.
+- **Priority.** The command runs at niceness 10 and in the lowest best-effort class
+  for the disk. Not in the idle class: on a disk that is never idle such a job would
+  keep its turn and get nowhere.
+- **A job inside a job** (`KB_TERM_TURN_ID` names one that runs) runs at once, so a
+  script that is itself under `turn` does not wait for itself.
+- **Signals** to `kb-term turn` go to the command's whole process group. The group
+  is its own, so a signal for the job never reaches the agent that called it. On a
+  terminal the command gets the keyboard and Ctrl-C, as from a shell. Where stdin is
+  no terminal, a command that asks for the keyboard all the same is ended: nobody
+  could answer it, and the queue would stand still.
+- **When whoever started it is gone**, the command is ended (TERM, KILL after 10
+  seconds), and so it is when `kb-term` itself is killed: a second process that
+  leads the command's group sees to it. This also means that `kb-term turn -- x &` as
+  the last word of a shell that exits at once ends with that shell. `nohup kb-term
+  turn -- x &` keeps it. What a command leaves in the background when it ends by
+  itself goes on, as without `turn`.
+- **Exit codes** of its own: 75 `--max-wait` is over and nothing ran (try again
+  later), 143 somebody ended the job from the list, 126 and 127 the command could not
+  be started, 1 the queue cannot be used (nothing ran), 2 usage, 4 no job by that id.
+
+**The queue** is the folder `turns` (0700) in kb-term's run folder
+(`/run/kb-term`), or in `$XDG_RUNTIME_DIR/kb-term` on a host without one. There is no
+server: one JSON file per job, written beside its place and renamed, and every change
+under a lock, the step "I am next, so now I run" above all. Every waiter looks for
+itself, at least once a second. A ticket names its process by pid and start time;
+one whose process is gone does not count and is removed. It carries the name, the
+last part of the folder and the terminal's id. The name is `--name`, or the program
+and the word right after it: never more of the command line, which can hold a
+password. All jobs must see the same processes: a sandbox with a process list of its
+own cannot take part.
+
+`--first <id>` puts a waiting job before the others, `--stop <id>` ends one that runs
+or takes one that waits out of the queue. The Terminals page has both (runner ops
+`turns` and `turn_act`, `GET /api/terms/turns` and `POST /api/terms/turns/{id}`).
+"Stop" is written into the ticket and carried out by the job's own process, so
+neither the runner nor the daemon ever signals a job. An older runner has no such
+ops, and the page then shows no queue; `kb-term turn` works all the same.
+
+Agents hear of it at the start of a session: in a kb terminal whose `kb-term` knows
+the verb, the wake hook adds one sentence (`plugins/kb-memory/hooks/kb-wake.sh`).
 
 ## Pause to free memory: the runner ops (BPH-S2 / BPH-S1)
 

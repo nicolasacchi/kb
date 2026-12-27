@@ -628,6 +628,10 @@ fn operator_router(state: Arc<KbHandles>) -> Router {
         // The same text in the captured conversations (terminal tier; the gate
         // runs in the handler).
         .route("/terms/search/past", post(terminal::search_past::search))
+        // The queue of heavy jobs on the host (terminal tier; the gate runs in
+        // each handler). A static path like `search`; `{id}` is a job's.
+        .route("/terms/turns", get(terminal::turns::list))
+        .route("/terms/turns/{id}", post(terminal::turns::act))
         // How much of each plan on the host is used (terminal tier; the gate
         // runs in the handler).
         .route("/usage-limits", get(terminal::usage_limits::get))

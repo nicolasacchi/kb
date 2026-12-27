@@ -39,6 +39,7 @@ use crate::runner::tail;
 use crate::runner::term_sessions;
 use crate::runner::upload;
 use crate::runner::{Runner, RunnerError};
+use crate::turns;
 use crate::wire::{
     EmptyData, ExistsData, FileData, GridData, PasteData, Request, Response, UploadBeginData,
     ViewerData,
@@ -693,6 +694,25 @@ async fn dispatch_inner<S: Supervisor>(
             let data = runner.usage_limits.answer(&runner.cfg).await;
             Ok(serde_json::to_value(&data).map_err(|e| RunnerError::Internal(e.to_string()))?)
         }
+        // The queue of heavy jobs: files that the jobs keep themselves.
+        Request::Turns {} => {
+            let queue = turn_queue(runner);
+            let all = blocking(move || queue.look().map_err(turns_failed)).await?;
+            let data = turns::data(&all);
+            serde_json::to_value(data).map_err(|e| RunnerError::Internal(e.to_string()))
+        }
+        Request::TurnAct { id, act } => {
+            if !valid_id(id) {
+                return Err(RunnerError::InvalidId);
+            }
+            let (queue, job, act) = (turn_queue(runner), id.clone(), *act);
+            let all = blocking(move || queue.act(&job, act).map_err(turns_failed))
+                .await?
+                .ok_or_else(|| RunnerError::NotFound("this job is over".to_string()))?;
+            tracing::info!(id, ?act, "heavy job changed");
+            let data = turns::data(&all);
+            serde_json::to_value(data).map_err(|e| RunnerError::Internal(e.to_string()))
+        }
         // TAILCORE: the Conversation tail's host-side read. Claude and omp
         // (OMPTAIL); the path is derived from the session id and cwd and
         // opened beneath the harness's transcript folder, never taken from
@@ -779,6 +799,15 @@ async fn dispatch_inner<S: Supervisor>(
             "stream is a connection splice, not an RPC".to_string(),
         )),
     }
+}
+
+/// The queue `kb-term turn` uses on this host.
+fn turn_queue<S: Supervisor>(runner: &Runner<S>) -> turns::Queue {
+    turns::Queue::in_run_dir(&runner.cfg.run_dir, runner.cfg.proc_root.clone())
+}
+
+fn turns_failed(e: std::io::Error) -> RunnerError {
+    RunnerError::Io(format!("the queue of heavy jobs: {e}"))
 }
 
 /// Decode a `keys` input payload to verbatim bytes (4 KiB decoded cap).
@@ -923,6 +952,8 @@ mod parse_tests {
         assert!(parse_request(br#"{"op":"term_sessions"}"#).is_ok());
         assert!(parse_request(br#"{"op":"set_meta","id":"abcd1234","pinned":true}"#).is_ok());
         assert!(parse_request(br#"{"op":"search","text":"needle"}"#).is_ok());
+        assert!(parse_request(br#"{"op":"turns"}"#).is_ok());
+        assert!(parse_request(br#"{"op":"turn_act","id":"abcd1234","act":"stop"}"#).is_ok());
         assert!(parse_request(
             br#"{"op":"fs_tail","harness":"claude","session_id":"s1","cwd":"/w"}"#
         )
@@ -994,6 +1025,69 @@ mod ping_tests {
                 })
             ),
             Response::Err { code, .. } => panic!("ping failed: {code}"),
+        }
+    }
+}
+
+/// The queue of heavy jobs through `dispatch`: the same folder `kb-term turn`
+/// uses, shown and changed.
+#[cfg(test)]
+mod turns_tests {
+    use super::*;
+    use crate::wire::{TurnAct, TurnState};
+
+    #[tokio::test]
+    async fn the_queue_is_shown_and_changed_by_job_id() {
+        let root = tempfile::tempdir().unwrap();
+        let cfg = crate::runner::config::RunnerConfig::test_config(
+            root.path().to_path_buf(),
+            "/pinned/tmux".to_string(),
+            std::path::PathBuf::from("/dev/null"),
+        );
+        let runner = crate::runner::Runner::direct(cfg);
+        let empty = dispatch(&runner, &Request::Turns {}).await;
+        assert_eq!(
+            empty,
+            Response::Ok {
+                data: json!({"turns": []})
+            }
+        );
+        let owner = turns::Process::of(std::process::id()).unwrap();
+        let join = |name: &str| {
+            let new = turns::NewTicket {
+                owner,
+                name: name.to_string(),
+                folder: "demo".to_string(),
+                term_id: Some("abcd1234".to_string()),
+            };
+            turn_queue(&runner).join(new).unwrap()
+        };
+        let (first, second) = (join("cargo test"), join("npm ci"));
+        let act = |id: &str, act: TurnAct| Request::TurnAct {
+            id: id.to_string(),
+            act,
+        };
+        let shown = |reply: Response| match reply {
+            Response::Ok { data } => {
+                serde_json::from_value::<crate::wire::TurnsData>(data)
+                    .unwrap()
+                    .turns
+            }
+            Response::Err { code, message } => panic!("{code}: {message}"),
+        };
+        let rows = shown(dispatch(&runner, &act(&second.id, TurnAct::First)).await);
+        assert_eq!(rows[0].name, "npm ci");
+        assert_eq!(rows[0].term_id.as_deref(), Some("abcd1234"));
+        assert_eq!(rows[0].state, TurnState::Waiting);
+        dispatch(&runner, &act(&first.id, TurnAct::Stop)).await;
+        let rows = shown(dispatch(&runner, &Request::Turns {}).await);
+        let stopping: Vec<_> = rows.iter().map(|r| (&*r.name, r.stopping)).collect();
+        assert_eq!(stopping, [("npm ci", false), ("cargo test", true)]);
+        for (id, want) in [("zzzz9999", "not-found"), ("../x", "invalid-id")] {
+            match dispatch(&runner, &act(id, TurnAct::Stop)).await {
+                Response::Err { code, .. } => assert_eq!(code, want),
+                Response::Ok { data } => panic!("{id}: {data}"),
+            }
         }
     }
 }

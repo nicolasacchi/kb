@@ -1070,6 +1070,20 @@ pub enum Request {
     /// reply. An older runner answers `bad-request` (unknown variant
     /// `usage_limits`).
     UsageLimits {},
+    /// The queue of heavy jobs (`kb-term turn`): who runs and who waits, in
+    /// order. The queue is a folder of files that the jobs keep themselves; the
+    /// runner reads it. READ-ONLY, no arguments; the answer is [`TurnsData`]. An
+    /// older runner answers `bad-request` (unknown variant `turns`).
+    Turns {},
+    /// Let one waiting job go first, or end a job. The runner writes the wish
+    /// into the job's ticket and the job's own process carries it out. The
+    /// answer is [`TurnsData`] as it is then; `not-found` when the job is gone.
+    TurnAct {
+        /// The job's id (a ticket, not a terminal).
+        id: String,
+        /// What to do.
+        act: TurnAct,
+    },
     /// Read the in-progress transcript of a harness session on the host
     /// (TAILCORE): the Conversation tail's source. Claude and omp (OMPTAIL).
     /// The runner resolves
@@ -1209,6 +1223,8 @@ pub const RUNNER_OPS: &[&str] = &[
     "fs_recent",
     "term_sessions",
     "usage_limits",
+    "turns",
+    "turn_act",
     "fs_tail",
     "exec",
     "typed",
@@ -1526,6 +1542,53 @@ pub struct UsageLimitsData {
     /// The plans of the last reading that worked: after a failed one they
     /// are older than `checked_unix`.
     pub providers: Vec<UsagePlanRow>,
+}
+
+/// What can be done to a job in the queue of heavy jobs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TurnAct {
+    /// Before all others that wait. Nothing for a job that runs.
+    First,
+    /// End it: TERM to the whole command, KILL after 10 seconds. A job that
+    /// waits leaves the queue.
+    Stop,
+}
+
+/// Whether a job runs or waits for its turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TurnState {
+    /// It waits.
+    Waiting,
+    /// It runs.
+    Running,
+}
+
+/// One job of the queue (`turns`). It never carries the command line.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnRow {
+    /// The job's id.
+    pub id: String,
+    /// What it is: the name it was given, or the program and its first word.
+    pub name: String,
+    /// The last part of the folder it runs in.
+    pub folder: String,
+    /// The terminal it was started in, if it was one.
+    pub term_id: Option<String>,
+    /// Whether it runs.
+    pub state: TurnState,
+    /// Since when it is in that state (unix seconds).
+    pub since_unix: i64,
+    /// Somebody asked to end it, and it has not ended yet.
+    pub stopping: bool,
+}
+
+/// Success payload for `turns` and `turn_act`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnsData {
+    /// Those that run first, then those that wait, the next one first.
+    pub turns: Vec<TurnRow>,
 }
 
 /// One terminal of a `term_sessions` reply (DISPREBIND).

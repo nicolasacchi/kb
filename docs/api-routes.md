@@ -333,6 +333,8 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | GET | `/api/terms/memory` | `routes::terms_pause::memory` |
 | POST | `/api/terms/search` | `terminal::search::search` |
 | POST | `/api/terms/search/past` | `terminal::search_past::search` |
+| GET | `/api/terms/turns` | `terminal::turns::list` |
+| POST | `/api/terms/turns/{id}` | `terminal::turns::act` |
 | PATCH | `/api/terms/{id}` | `routes::terms::set_meta` |
 | GET | `/api/terms/{id}/changes` | `terminal::files_diff::changes` |
 | GET | `/api/terms/{id}/conversation/tail` | `terminal::conv_tail::tail` |

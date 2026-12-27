@@ -51,6 +51,7 @@ pub mod search_past;
 pub mod share_file;
 pub mod ticket;
 pub(crate) mod timers;
+pub mod turns;
 pub(crate) mod unsaved;
 pub mod upload;
 pub mod usage_by_session;

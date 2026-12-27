@@ -288,6 +288,12 @@ async fn disabled_by_default_returns_bodiless_404_on_every_terms_route() {
             "/api/terms/search/past",
             Some("{\"text\":\"needle\"}"),
         ),
+        ("GET", "/api/terms/turns", None),
+        (
+            "POST",
+            "/api/terms/turns/abcd1234",
+            Some("{\"act\":\"stop\"}"),
+        ),
     ];
     for (m, path, body) in routes {
         let mut req = match m {
@@ -852,6 +858,7 @@ async fn every_terms_route_enforces_intent_and_origin() {
         ("/abcd1234/viewer-close", "{}"),
         ("/search", "{\"text\":\"needle\"}"),
         ("/search/past", "{\"text\":\"needle\"}"),
+        ("/turns/abcd1234", "{\"act\":\"stop\"}"),
     ];
     for (suffix, body) in &posts {
         for intent in [None, Some("nope")] {
@@ -2313,6 +2320,8 @@ fn every_get_suffix() -> Vec<String> {
     // FXKEPT: the kept-file list is a static route with the same gate.
     v.push("/files/kept".to_string());
     v.push("/files/kept?limit=5".to_string());
+    // The queue of heavy jobs: static too, the same gate.
+    v.push("/turns".to_string());
     v
 }
 
@@ -4940,6 +4949,94 @@ async fn search_route_runs_one_search_at_a_time() {
 
 fn err_reply(code: &str, message: &str) -> String {
     format!("{{\"status\":\"err\",\"code\":\"{code}\",\"message\":\"{message}\"}}")
+}
+
+// The queue of heavy jobs — `GET /api/terms/turns` and `POST
+// /api/terms/turns/{id}`. Their gate rows are in the tables above; these are the
+// relay, what is refused before it, and an older runner.
+
+const QUEUE: &str = r#"{"turns":[{"id":"q1w2e3r4t5","name":"cargo test","folder":"demo","term_id":"abcd1234","state":"running","since_unix":1700000000,"stopping":false}]}"#;
+
+/// POST as the web app sends it.
+async fn post_turn(addr: std::net::SocketAddr, id: &str, body: &str) -> reqwest::Response {
+    client()
+        .post(format!("{}/api/terms/turns/{id}", base_url(addr)))
+        .header("Origin", origin_header(addr))
+        .header("x-kb-intent", "terminal")
+        .header("Content-Type", "application/json")
+        .body(body.to_string())
+        .send()
+        .await
+        .unwrap()
+}
+
+async fn get_turns(addr: std::net::SocketAddr) -> reqwest::Response {
+    client()
+        .get(format!("{}/api/terms/turns", base_url(addr)))
+        .header("x-kb-intent", "terminal")
+        .send()
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn the_queue_of_heavy_jobs_is_relayed_and_changed_by_job_id() {
+    let tmp = tempfile::tempdir().unwrap();
+    let replies = [
+        ("turns".to_string(), ok_reply(QUEUE)),
+        ("turn_act".to_string(), ok_reply("{\"turns\":[]}")),
+    ]
+    .into();
+    let fake = spawn_fake(tmp.path(), replies);
+    let (_tmp, addr) = boot(enabled_terminal(), &fake, false).await;
+    let resp = get_turns(addr).await;
+    assert_eq!(resp.status().as_u16(), 200);
+    assert_eq!(resp.headers()["cache-control"], "no-store");
+    assert_eq!(resp.text().await.unwrap(), QUEUE);
+    let resp = post_turn(addr, "q1w2e3r4t5", "{\"act\":\"first\"}").await;
+    assert_eq!(resp.status().as_u16(), 200);
+    assert_eq!(resp.text().await.unwrap(), "{\"turns\":[]}");
+    let asked = fake.reqs.lock().unwrap().clone();
+    let want = [
+        serde_json::json!({"op": "turns"}),
+        serde_json::json!({"op": "turn_act", "id": "q1w2e3r4t5", "act": "first"}),
+    ];
+    assert_eq!(asked, want);
+    // What is wrong in itself never reaches the runner.
+    let long = format!("{{\"act\":\"stop\"{}}}", " ".repeat(1024));
+    for (id, body, status) in [
+        ("NOT-AN-ID", "{\"act\":\"stop\"}", 400),
+        ("q1w2e3r4t5", "{\"act\":\"last\"}", 400),
+        ("q1w2e3r4t5", "{}", 400),
+        ("q1w2e3r4t5", "{\"act\":\"stop\",\"all\":true}", 400),
+        ("q1w2e3r4t5", long.as_str(), 413),
+    ] {
+        let resp = post_turn(addr, id, body).await;
+        assert_eq!(resp.status().as_u16(), status, "{id} {status}");
+    }
+    assert_eq!(fake.reqs.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn the_queue_names_an_older_runner_and_a_job_that_is_over() {
+    let too_old = "bad request: unknown variant `turns`, expected one of `list`, `launch`";
+    let tmp = tempfile::tempdir().unwrap();
+    let replies = [
+        ("turns".to_string(), err_reply("bad-request", too_old)),
+        (
+            "turn_act".to_string(),
+            err_reply("not-found", "this job is over"),
+        ),
+    ]
+    .into();
+    let fake = spawn_fake(tmp.path(), replies);
+    let (_tmp, addr) = boot(enabled_terminal(), &fake, false).await;
+    let resp = get_turns(addr).await;
+    assert_eq!(resp.status().as_u16(), 409);
+    assert_problem(&body_text(resp).await.1, "terminal-runner-too-old");
+    let resp = post_turn(addr, "q1w2e3r4t5", "{\"act\":\"stop\"}").await;
+    assert_eq!(resp.status().as_u16(), 404);
+    assert_problem(&body_text(resp).await.1, "this job is over");
 }
 
 // `GET /api/usage-limits` — how much of each plan on the host is used. The
