@@ -13,6 +13,7 @@ import {
   mergeCatalogue,
   searchEntries,
   toKeystrokes,
+  wordOf,
   type DefaultsDoc,
   type Effective,
   type Entry,
@@ -232,7 +233,18 @@ function item(over: Partial<EffItem>): EffItem {
   return { id: "x", kind: "command", label: "X", text: "/x", origin: "default", ...over };
 }
 
+it("a quick reply with a plus is a word that goes along", () => {
+  expect(wordOf("+in parallel")).toBe("in parallel");
+  expect(wordOf(" + orchestrate ")).toBe("orchestrate");
+  expect(["+", "1 + 1", "continue"].map(wordOf)).toEqual([null, null, null]);
+});
+
 describe("toKeystrokes", () => {
+  it("a word that goes along with a message is pasted without its plus", () => {
+    expect(toKeystrokes(item({ kind: "reply", text: "+in parallel" }))).toMatchObject({ kind: "text", text: "in parallel", enter: false });
+    expect(toKeystrokes(item({ kind: "command", text: "+x" }))).toMatchObject({ text: "+x" });
+  });
+
   it("to_keystrokes_paste_default_has_enter_false_and_no_trailing_newline", () => {
     const k = toKeystrokes(item({ text: "/compact" }));
     expect(k).toEqual({ kind: "text", text: "/compact", enter: false, unverified: false });

@@ -17,6 +17,7 @@ import { tellOnce } from "../inputLine";
 import { agentName, isPlainCommand } from "../harnessCaps";
 import { DriveError, sendKeys, sendText, type Drive, type SendTextResult } from "./driveApi";
 import { UPLOAD_TYPES, pastedPictureFiles, uploadImage, uploadRefusal } from "../upload";
+import { loadAlong, saveAlong, withWords } from "./along";
 import { CAPTION, planSend } from "./planSend";
 import { WHEN_DONE_LABEL, WHEN_DONE_TITLE } from "../prompts/whenDone";
 import { IconBtn } from "./IconBtn";
@@ -158,6 +159,12 @@ export function Composer(props: ComposerProps) {
   const [text, setText] = useState(() => loadDraft(drive.termId));
   const [busy, setBusy] = useState(false);
   const [chip, setChip] = useState<string | null>(null);
+  const [along, setAlong] = useState(() => loadAlong(drive.termId));
+  const toggleAlong = (word: string): void => {
+    const next = along.includes(word) ? along.filter((w) => w !== word) : [...along, word];
+    setAlong(next);
+    saveAlong(drive.termId, next);
+  };
   const fileRef = useRef<HTMLInputElement | null>(null);
   // A picture upload is in flight (a ref: two pastes can land before a re-render).
   const attaching = useRef(false);
@@ -234,7 +241,8 @@ export function Composer(props: ComposerProps) {
   // `override` is a quick reply: the same plan and calls, but the draft is left alone.
   const send = async (override?: string): Promise<void> => {
     if (sending.current) return;
-    const body = override ?? text;
+    // What is typed while the agent asks is an answer: nothing goes along with it.
+    const body = blocked ? (override ?? text) : withWords(override ?? text, along);
     const plan = planSend(body, { harness: drive.harness, bracketPaste, blocked });
     if (plan.kind === "empty") return;
     if (openWith !== undefined && blocked) {
@@ -302,7 +310,7 @@ export function Composer(props: ComposerProps) {
     setBusy(true);
     onCaption(null);
     try {
-      const why = await hold(text);
+      const why = await hold(withWords(text, along));
       if (why !== null) {
         onCaption(why);
         return;
@@ -393,6 +401,8 @@ export function Composer(props: ComposerProps) {
       {guard && guardHost ? createPortal(guard, guardHost) : guard}
       <QuickReplies
         onSend={(t) => void send(t)}
+        along={along}
+        onAlong={toggleAlong}
         disabled={busy}
         host={repliesHost}
         harness={drive.harness}
@@ -443,7 +453,7 @@ export function Composer(props: ComposerProps) {
           data-testid="kb-drive-input"
           aria-label={props.label ?? (openWith === undefined ? "Message to the terminal" : `Message to ${agentName(drive.harness)}`)}
           aria-describedby={hintId}
-          placeholder="Message"
+          placeholder={along.length === 0 ? "Message" : `Message, with: ${along.join(" ")}`}
           rows={1}
           enterKeyHint="send"
           autoCapitalize="sentences"

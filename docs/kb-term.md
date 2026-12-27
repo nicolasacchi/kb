@@ -3481,7 +3481,8 @@ after the defaults of their group; a default can be hidden but not reordered).
 - **The omp catalogue.** omp ships 4 `kb` commands, 15 `slash` commands (`compact`,
   `shake` and `tree` plus 12 built-ins: `model`, `resume`, `session`, `context`,
   `usage`, `plan`, `todo`, `jobs`, `hub`, `retry`, `new`, `exit`), a `keys` group
-  (`esc`, `esc-esc`, `cycle-mode`, `interrupt`) and 4 quick replies. `compact`,
+  (`esc`, `esc-esc`, `cycle-mode`, `interrupt`), 4 quick replies and 2 words that go
+  along. `compact`,
   `shake` and `tree` carry a `docs` provenance; the 12 built-ins and the 4 keys are
   `unverified: true` and show the "Not checked" badge until someone has tried them
   on a live omp. The names were read from the installed omp 18.13.3 source (the
@@ -3496,6 +3497,15 @@ after the defaults of their group; a default can be hidden but not reordered).
   shuts omp down. `new` and `exit` stay paste entries: they are never run for you.
   `/hub` opens omp's live Agent Hub (subagents, finished ones included), not a
   session hub.
+- **Words that go along.** A quick reply whose text starts with a plus (`+in
+  parallel`) is not sent by itself. It is a switch behind the other quick replies:
+  while it is ticked its words go behind every message and quick reply you send from
+  the message field of that terminal, also one that is sent when the agent is done. The
+  empty field says which are on. They are left out of commands, file names, answers to a
+  question and a message that says them already. Shipped are "in parallel", and for omp
+  "orchestrate", a word omp itself knows; add your own in Settings > Terminal commands.
+  Which ones are ticked is kept per terminal in the browser. From the palette such a word
+  is pasted without its plus.
 - **Palette.** On desktop the header's Commands button and the palette shortcut (Alt+K unless you chose another in Settings > Terminal) open a searchable,
   grouped list (a native modal dialog); the same list is the rail's Commands tab.
   An entry with arguments shows an inline form first. **Paste** entries go in as

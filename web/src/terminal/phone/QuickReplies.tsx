@@ -11,13 +11,16 @@
 // guard applies: a reply starting with `/` or `@` is pasted only, a blocked
 // session pastes and holds, a multi-line reply is refused without bracketed
 // paste. Nothing here talks to the terminal itself.
+//
+// A reply that starts with a plus is not sent: it is a word that goes along with the messages while it is ticked
+// (along.ts). Those chips come after the others.
 
 import { QueryClientContext } from "@tanstack/react-query";
 import { useContext, useState } from "react";
 import { createPortal } from "react-dom";
 import { useInRouterContext, useNavigate } from "react-router-dom";
 import { Icon } from "@kb/ui/icons";
-import { forHarness, type Effective } from "../commands/catalog";
+import { forHarness, wordOf, type Effective } from "../commands/catalog";
 import { useTermCommands } from "../commands/settings/useTermCommands";
 import { useRegisterMoreAction } from "./moreActions";
 import { useKeyboardOpen } from "./useKeyboardOpen";
@@ -62,6 +65,9 @@ function saveReplies(list: string[]): void {
 export interface QuickRepliesProps {
   /** Send this text exactly as the composer's Send would. */
   onSend: (text: string) => void;
+  /** The words that are ticked to go along. */
+  along: readonly string[];
+  onAlong: (word: string) => void;
   disabled?: boolean;
   /**
    * POLISH2 — a landscape phone: the chips render inside this element (the key
@@ -110,20 +116,25 @@ export function catalogueChips(c: Effective | undefined, harness: string): Chip[
 interface RowProps {
   chips: Chip[];
   onSend: (text: string) => void;
+  along: readonly string[];
+  onAlong: (word: string) => void;
   disabled: boolean;
   host: HTMLElement | null;
   pending: boolean;
   inKeys: boolean;
 }
 
-function ChipRow({ chips, onSend, disabled, host, pending, inKeys }: RowProps) {
+function ChipRow({ chips, onSend, along, onAlong, disabled, host, pending, inKeys }: RowProps) {
   const kb = useKeyboardOpen();
   // Hidden (not unmounted: the owner's registration lives above) while the keyboard is up and nothing is pending.
   // A row in the landscape key bar is part of the key row and is never hidden.
-  if (chips.length === 0 || (kb && !pending && !inKeys)) return null;
+  const replies = chips.filter((c) => wordOf(c.text) === null);
+  // One that is ticked shows also when it is no quick reply any more: it still goes along.
+  const words = [...new Set([...chips.map((c) => wordOf(c.text)).filter((w) => w !== null), ...along])];
+  if (replies.length + words.length === 0 || (kb && !pending && !inKeys)) return null;
   const row = (
     <div className="kb-drive__replies" data-testid="kb-drive-replies" role="toolbar" aria-label="Quick replies">
-      {chips.map((r, i) => (
+      {replies.map((r, i) => (
         <button
           key={`${i}-${r.text}`}
           type="button"
@@ -135,6 +146,21 @@ function ChipRow({ chips, onSend, disabled, host, pending, inKeys }: RowProps) {
         >
           <Icon.Send width={12} height={12} aria-hidden="true" />
           <span className="kb-drive__reply-text">{r.label}</span>
+        </button>
+      ))}
+      {words.map((w, i) => (
+        <button
+          key={`+${w}`}
+          type="button"
+          className="kb-drive__reply kb-drive__reply--along"
+          data-testid={`kb-drive-along-${i}`}
+          aria-pressed={along.includes(w)}
+          title="Goes along with every message while it is ticked"
+          {...keepFocus}
+          onClick={() => onAlong(w)}
+        >
+          {along.includes(w) ? <Icon.Check width={12} height={12} aria-hidden="true" /> : <Icon.Plus width={12} height={12} aria-hidden="true" />}
+          <span className="kb-drive__reply-text">{w}</span>
         </button>
       ))}
     </div>
@@ -167,20 +193,20 @@ export function QuickReplies(props: QuickRepliesProps) {
 }
 
 function CatalogueReplies(props: QuickRepliesProps) {
-  const { onSend, disabled = false, host = null, harness, pending = false, inKeys = false } = props;
+  const { onSend, along, onAlong, disabled = false, host = null, harness, pending = false, inKeys = false } = props;
   const q = useTermCommands();
   const chips = catalogueChips(q.isError ? undefined : (q.data as unknown as Effective | undefined), harness);
   if (chips === null) return <LocalReplies {...props} />;
   return (
     <>
       <SettingsEditRegistrar />
-      <ChipRow chips={chips} onSend={onSend} disabled={disabled} host={host} pending={pending} inKeys={inKeys} />
+      <ChipRow chips={chips} onSend={onSend} along={along} onAlong={onAlong} disabled={disabled} host={host} pending={pending} inKeys={inKeys} />
     </>
   );
 }
 
 /** The browser-local list: the fallback while the catalogue is unavailable. */
-function LocalReplies({ onSend, disabled = false, host = null, pending = false, inKeys = false }: QuickRepliesProps) {
+function LocalReplies({ onSend, along, onAlong, disabled = false, host = null, pending = false, inKeys = false }: QuickRepliesProps) {
   const [replies, setReplies] = useState<string[]>(loadReplies);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
@@ -230,6 +256,8 @@ function LocalReplies({ onSend, disabled = false, host = null, pending = false, 
     <ChipRow
       chips={replies.map((r) => ({ label: r, text: r }))}
       onSend={onSend}
+      along={along}
+      onAlong={onAlong}
       disabled={disabled}
       host={host}
       pending={pending}

@@ -98,9 +98,11 @@ describe("shipped defaults", () => {
   });
 
   it("each harness carries the migrated quick replies", () => {
-    for (const cat of Object.values(DEFAULT_CATALOGUE.harnesses)) {
+    for (const [harness, cat] of Object.entries(DEFAULT_CATALOGUE.harnesses)) {
       const g = cat.groups.find((x) => x.id === "replies");
-      expect(g?.items.map((i) => i.text)).toEqual(["yes, proceed", "continue", "run the tests", "commit and push"]);
+      // "orchestrate" is a word omp itself knows.
+      const along = harness === "omp" ? ["+in parallel", "+orchestrate"] : ["+in parallel"];
+      expect(g?.items.map((i) => i.text)).toEqual(["yes, proceed", "continue", "run the tests", "commit and push", ...along]);
     }
   });
 });

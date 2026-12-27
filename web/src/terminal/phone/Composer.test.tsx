@@ -514,6 +514,44 @@ describe("FUKEYBAR r1 M1: the draft write is debounced", () => {
   });
 });
 
+describe("words that go along", () => {
+  const along = (i: number): HTMLElement => byId(m!.host, `kb-drive-along-${i}`);
+  const texts = (): unknown[] => rig.calls.map((c) => c.json?.text);
+  beforeEach(() => localStorage.setItem("kb.term.quickReplies", JSON.stringify(["go on", "+in parallel", "+orchestrate"])));
+
+  it("a ticked word goes behind every message and quick reply until it is unticked, also after a reload", async () => {
+    m = mount(<Host drive={mkDrive({ harness: "omp" })} />);
+    click(along(0));
+    expect(rig.calls).toHaveLength(0);
+    expect(input().placeholder).toContain("in parallel");
+    typeInto(input(), "fix both");
+    await send();
+    m.unmount();
+    m = mount(<Host drive={mkDrive({ harness: "omp" })} />);
+    click(byId(m.host, "kb-drive-reply-0"));
+    await settle();
+    click(along(0));
+    typeInto(input(), "and now?");
+    await send();
+    expect(texts()).toEqual(["fix both in parallel", "go on in parallel", "and now?"]);
+  });
+
+  it("goes with a message that is sent when the agent is done, not with an answer", async () => {
+    const hold = vi.fn(async () => null);
+    m = mount(<Host drive={mkDrive({ harness: "omp" })} hold={hold} />);
+    click(along(1));
+    typeInto(input(), "then the tests");
+    click(byId(m.host, "kb-drive-when-done"));
+    await settle();
+    expect(hold).toHaveBeenCalledExactlyOnceWith("then the tests orchestrate");
+    m.unmount();
+    m = mount(<Host drive={mkDrive({ harness: "omp" })} blocked />);
+    typeInto(input(), "2");
+    await send();
+    expect(texts()).toEqual(["2"]);
+  });
+});
+
 describe("FUKEYBAR FEATURES-3: quick replies go through planSend", () => {
   beforeEach(() => {
     localStorage.clear();

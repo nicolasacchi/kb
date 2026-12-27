@@ -3,6 +3,7 @@
 // FUMINPHONE (FUKEYBAR follow-up) - the quick-reply list: what `normalizeReplies`
 // keeps and what `loadReplies` falls back to when storage is empty, corrupt or
 // the wrong shape. Pure helpers; the chip UI is pinned in Composer.test.tsx.
+import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   DEFAULT_REPLIES,
@@ -75,10 +76,10 @@ describe("loadReplies", () => {
 });
 
 describe("catalogueChips (CMDKEYS)", () => {
-  it("the shipped catalogue offers the four default replies for each harness, in order", () => {
+  it("the shipped catalogue offers the four default replies for each harness, in order, then the words that go along", () => {
     const c = effectiveCatalogue(null);
-    for (const h of ["claude", "omp"]) {
-      expect(catalogueChips(c, h)?.map((x) => x.text)).toEqual([...DEFAULT_REPLIES]);
+    for (const [h, words] of [["claude", ["+in parallel"]], ["omp", ["+in parallel", "+orchestrate"]]] as const) {
+      expect(catalogueChips(c, h)?.map((x) => x.text)).toEqual([...DEFAULT_REPLIES, ...words]);
     }
   });
 
@@ -89,7 +90,7 @@ describe("catalogueChips (CMDKEYS)", () => {
   });
 
   it("an overlay that hides every reply leaves an empty row, not the local list", () => {
-    const hidden = ["reply-yes-proceed", "reply-continue", "reply-run-tests", "reply-commit-push"];
+    const hidden = ["reply-yes-proceed", "reply-continue", "reply-run-tests", "reply-commit-push", "along-in-parallel"];
     const c = effectiveCatalogue({ harnesses: {}, hidden: { claude: hidden } });
     expect(catalogueChips(c, "claude")).toEqual([]);
   });
@@ -138,7 +139,7 @@ describe("QuickReplies row (PHUI-TERM)", () => {
   const row = (): HTMLElement | null => m!.host.querySelector('[data-testid="kb-drive-replies"]');
 
   it("renders one pill per reply with a leading Send icon and the text; there is no Edit chip", () => {
-    m = mount(<QuickReplies onSend={() => {}} harness="omp" />);
+    m = mount(<QuickReplies onSend={() => {}} along={[]} onAlong={() => {}} harness="omp" />);
     const pills = [...m.host.querySelectorAll<HTMLButtonElement>('[data-testid^="kb-drive-reply-"]')];
     expect(pills.map((p) => p.textContent)).toEqual([...DEFAULT_REPLIES]);
     for (const p of pills) {
@@ -151,20 +152,36 @@ describe("QuickReplies row (PHUI-TERM)", () => {
 
   it("is hidden while the keyboard is up and nothing is pending, and stays (one row) while the session waits", () => {
     kbState.open = true;
-    m = mount(<QuickReplies onSend={() => {}} harness="omp" />);
+    m = mount(<QuickReplies onSend={() => {}} along={[]} onAlong={() => {}} harness="omp" />);
     expect(row()).toBeNull();
     m.unmount();
-    m = mount(<QuickReplies onSend={() => {}} harness="omp" pending />);
+    m = mount(<QuickReplies onSend={() => {}} along={[]} onAlong={() => {}} harness="omp" pending />);
     expect(row()).not.toBeNull();
     m.unmount();
     // In the landscape key row the replies are part of the keys and never hide.
-    m = mount(<QuickReplies onSend={() => {}} harness="omp" inKeys />);
+    m = mount(<QuickReplies onSend={() => {}} along={[]} onAlong={() => {}} harness="omp" inKeys />);
     expect(row()).not.toBeNull();
+  });
+
+  it("a reply with a plus is a switch, not a message; one that is ticked stays when it is no reply any more", () => {
+    localStorage.setItem(REPLIES_KEY, JSON.stringify(["go on", "+in parallel"]));
+    const sent = vi.fn();
+    const ticked = vi.fn();
+    m = mount(<QuickReplies onSend={sent} along={["carefully"]} onAlong={ticked} harness="omp" />);
+    expect(m.host.querySelectorAll('[data-testid^="kb-drive-reply-"]')).toHaveLength(1);
+    const words = [...m.host.querySelectorAll<HTMLButtonElement>('[data-testid^="kb-drive-along-"]')];
+    expect(words.map((w) => [w.textContent, w.getAttribute("aria-pressed")])).toEqual([
+      ["in parallel", "false"],
+      ["carefully", "true"],
+    ]);
+    act(() => words[0].click());
+    expect(ticked.mock.calls).toEqual([["in parallel"]]);
+    expect(sent).not.toHaveBeenCalled();
   });
 
   it("an emptied catalogue row renders nothing (no empty 44 px strip)", () => {
     localStorage.setItem(REPLIES_KEY, JSON.stringify([]));
-    m = mount(<QuickReplies onSend={() => {}} harness="omp" />);
+    m = mount(<QuickReplies onSend={() => {}} along={[]} onAlong={() => {}} harness="omp" />);
     expect(row()).toBeNull();
   });
 });

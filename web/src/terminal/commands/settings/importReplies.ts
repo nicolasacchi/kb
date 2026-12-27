@@ -3,7 +3,7 @@
 // does the PUT (with If-Match) and clears the local key only on success.
 import type { OverlayPut } from "../../../api/generated/OverlayPut";
 import { REPLIES_KEY, normalizeReplies } from "../../phone/QuickReplies";
-import { effectiveCatalogue, forHarness } from "../catalog";
+import { effectiveCatalogue, forHarness, wordOf } from "../catalog";
 import { EDITOR_HARNESSES, hideDefault, sameOverlay, upsertItem } from "./overlayOps";
 
 export const REPLIES_GROUP_ID = "replies";
@@ -28,6 +28,7 @@ export function replyItemId(text: string): string {
  * equal the local list: each local reply not already offered (by text) is
  * added as a `qr-<hash>` item in the `replies` group, and each SHIPPED reply
  * (still unchanged and visible) whose text is not in the local list is hidden.
+ * The shipped words that go along with messages stay: a local list never had any.
  * An overlay reply the operator wrote or edited in the catalogue is never
  * touched. Idempotent: importing twice yields the same overlay.
  */
@@ -48,7 +49,8 @@ export function importOverlay(overlay: OverlayPut, localReplies: readonly string
       present.add(text);
     }
     for (const e of replies) {
-      if (e.item.origin === "default" && !local.includes(e.item.text ?? "")) {
+      const text = e.item.text ?? "";
+      if (e.item.origin === "default" && wordOf(text) === null && !local.includes(text)) {
         next = hideDefault(next, harness, e.item.id);
       }
     }

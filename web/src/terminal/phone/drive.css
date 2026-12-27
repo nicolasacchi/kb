@@ -377,6 +377,18 @@
   opacity: 0.4;
 }
 
+/* A word that goes along with the messages: a ring instead of the tint, and the pressed look while it is ticked. */
+.kb-drive__reply--along {
+  background: none;
+  color: var(--ink-mute);
+  box-shadow: inset 0 0 0 var(--drv-bw) var(--rule-hi);
+}
+.kb-drive__reply--along[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  color: var(--ink);
+  box-shadow: inset 0 0 0 var(--drv-bw) var(--accent-bor);
+}
+
 .kb-drive__reply-text {
   min-width: 0;
   overflow: hidden;

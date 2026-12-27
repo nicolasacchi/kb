@@ -17,11 +17,10 @@ describe("importOverlay", () => {
     expect(replyHash("")).toBe("811c9dc5");
   });
 
-  it("makes both harnesses offer exactly the local replies: adds the missing, hides the unlisted shipped ones", () => {
+  it("makes both harnesses offer the local replies: adds the missing, hides the unlisted shipped ones, keeps the shipped words", () => {
     const next = importOverlay(EMPTY_OVERLAY, ["ship it", "continue"]);
-    for (const h of ["claude", "omp"]) {
-      expect(replies(next, h).sort()).toEqual(["continue", "ship it"]);
-    }
+    expect(replies(next, "claude").sort()).toEqual(["+in parallel", "continue", "ship it"]);
+    expect(replies(next, "omp").sort()).toEqual(["+in parallel", "+orchestrate", "continue", "ship it"]);
     const added = next.harnesses.claude.groups.find((g) => g.id === "replies");
     expect(added?.label).toBe("Quick replies");
     expect(added?.items).toEqual([{ id: replyItemId("ship it"), kind: "reply", label: "ship it", text: "ship it" }]);

@@ -320,6 +320,12 @@
               "kind": "reply",
               "label": "commit and push",
               "text": "commit and push"
+            },
+            {
+              "id": "along-in-parallel",
+              "kind": "reply",
+              "label": "+ in parallel",
+              "text": "+in parallel"
             }
           ]
         }
@@ -608,6 +614,18 @@
               "kind": "reply",
               "label": "commit and push",
               "text": "commit and push"
+            },
+            {
+              "id": "along-in-parallel",
+              "kind": "reply",
+              "label": "+ in parallel",
+              "text": "+in parallel"
+            },
+            {
+              "id": "along-orchestrate",
+              "kind": "reply",
+              "label": "+ orchestrate",
+              "text": "+orchestrate"
             }
           ]
         }

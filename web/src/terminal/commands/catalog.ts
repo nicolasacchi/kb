@@ -250,6 +250,12 @@ function valueOk(v: string, run: boolean): boolean {
   return true;
 }
 
+/** The word of a quick reply that goes along with messages (`+in parallel`), or null for one that is sent by itself. */
+export function wordOf(reply: string): string | null {
+  const m = /^\+\s*(\S.*)$/.exec(reply.trim());
+  return m === null ? null : m[1];
+}
+
 /**
  * Exactly what an entry sends. Chords become key names; commands and replies
  * become a text payload plus an `enter` flag (true only for `mode: "run"`).
@@ -280,7 +286,8 @@ export function toKeystrokes(x: Entry | EffItem, args?: Record<string, string>):
   }
   if (missing.length > 0) return { kind: "incomplete", missing };
 
-  const chars = [...item.text];
+  // A word that goes along with a message is pasted without its plus.
+  const chars = [...((item.kind === "reply" ? wordOf(item.text) : null) ?? item.text)];
   let text = "";
   for (let i = 0; i < chars.length; i++) {
     const c = chars[i];
