@@ -212,6 +212,15 @@ the request changes while the row stays blocked and carries only `request_kind`
 (`permission|question|plan`), never any text. `kb sessions status` prints the
 name in its NAME column and the request on an indented line under a blocked row.
 
+## What it told you
+
+`kb tell "<one line>"` from an agent in a kb terminal puts that line on the session's
+row (`told: {text, at_unix}` on `live-status`) and sends it to your devices, see
+[kb-term.md](kb-term.md#an-agent-tells-you-something). The newest line stays until the
+session ends; beats neither carry nor clear it. Like the request it is registry memory,
+shown and never scored. `session.state` fires once for it, with the state as it is and
+nothing that says there is a line.
+
 ## `kb sessions status`
 
 ```
@@ -496,6 +505,7 @@ and never any request text. There is **no** `title`/`last_line`/`detail_reason`
 (those only ever ride the request/response bodies, never the broadcast). It
 fires on a change of `(state, blocked)`, so becoming blocked or unblocked
 is its own event even though the state stays `working`. It also fires when
+the session told you something (`kb tell`, nothing in the payload says so) and when
 only the pending request changes on an already-blocked row, so a second
 `blocked` frame can follow the first: a webhook or ntfy consumer should
 de-duplicate on `blocked` (or on `session_id` plus `request_kind`). Because it fires

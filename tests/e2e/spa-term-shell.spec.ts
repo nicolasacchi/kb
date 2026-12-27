@@ -620,8 +620,11 @@ test.describe("BSTATE terminal state overlays", () => {
     expect(box.y).toBeGreaterThanOrEqual(before.y - 1);
     expect(box.x + box.width).toBeLessThanOrEqual(before.x + before.width + 1);
     expect(box.y + box.height).toBeLessThanOrEqual(before.y + before.height + 1);
-    stats.refuse(null);
+    // Pressed while it still refuses: a recovery that comes by itself would take the button away under the press.
+    const asked = stats.tickets;
     await page.locator('[data-testid="kb-term-overlay-action"]').click();
+    await expect.poll(() => stats.tickets).toBeGreaterThan(asked);
+    stats.refuse(null);
     await expect(view).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
     await expect(page.locator('[data-testid="kb-term-overlay"]')).toHaveCount(0);
     expect(await view.boundingBox()).toEqual(before);

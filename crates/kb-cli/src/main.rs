@@ -560,6 +560,23 @@ enum Cmd {
         #[command(subcommand)]
         action: IdeaAction,
     },
+    /// `kb tell`: one line to the operator's phone, from an agent in a kb
+    /// terminal. For when he asked to be told, or what he waits for is ready.
+    /// Once for each thing, never for progress. The answer says whether it was
+    /// sent. Exit 0 taken, 1 daemon not reached or too old, 2 usage, 3 refused.
+    Tell {
+        /// The line (at most 160 characters, no secrets).
+        #[arg(required = true, num_args = 1..)]
+        text: Vec<String>,
+        /// The terminal it is from. Default: the one you run in (KB_TERM_ID).
+        #[arg(long)]
+        term: Option<String>,
+        /// Force HTTP against this daemon URL (default 127.0.0.1:4000).
+        #[arg(long)]
+        daemon: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
     // Provenance: DISP12
     /// `kb dispatch`: read the dispatch ledger — who told which session to
     /// do what, and what became of it — and start a new session (`new`).
@@ -9011,6 +9028,22 @@ async fn run(cli: Cli) -> Result<()> {
                 IdeaAction::Reopen { id } => ideas::set_state(&ctx, &id, "open").await,
                 IdeaAction::Drop { id } => ideas::drop(&ctx, &id).await,
             }
+        }
+        Cmd::Tell {
+            text,
+            term,
+            daemon,
+            json,
+        } => {
+            let bearer = read_bearer();
+            commands::tell::run(&commands::tell::TellArgs {
+                text: &text.join(" "),
+                term: term.as_deref(),
+                daemon: daemon.as_deref(),
+                bearer: bearer.as_deref(),
+                json,
+            })
+            .await
         }
         Cmd::Slate { common, action } => {
             let bearer = read_bearer();

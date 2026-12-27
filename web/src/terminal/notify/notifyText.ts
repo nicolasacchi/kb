@@ -5,6 +5,7 @@
 import type { ContextReading } from "./contextFull";
 import type { AttnEvent } from "./derive";
 import { buildHubUrl } from "../hub/termHub";
+import type { ToldReading } from "../told/toldModel";
 
 export const TITLE_MAX = 60;
 
@@ -30,8 +31,21 @@ export function contextText(group: readonly ContextReading[]): string {
   return `${clip(r.title)} (${clip(r.project)}): context ${Math.floor(r.pct ?? 0)}% full`;
 }
 
-export function contextLabel(group: readonly ContextReading[]): string {
+/** What the button of a notice about these sessions says. */
+export function groupLabel(group: readonly unknown[]): string {
   return group.length === 1 ? "Go" : "Terminals";
+}
+
+/** `group`: what one agent told the operator, or all of a burst. The one notice with a text of the session in it. */
+export function toldText(group: readonly ToldReading[]): string {
+  if (group.length !== 1) return `${group.length} terminals told you something`;
+  const [r] = group;
+  return `${clip(r.title)} (${clip(r.project)}): ${r.text}`;
+}
+
+/** The same as the push message's (`push-sw.js`): one line of a terminal does not take the place of another. */
+export function toldTag(group: readonly ToldReading[]): string {
+  return group.length === 1 ? `kb-told-${group[0].termId}-${group[0].text}` : "kb-told-summary";
 }
 
 export function contextTag(group: readonly ContextReading[]): string {

@@ -1197,6 +1197,7 @@ pub(super) mod tests {
             status: None,
             request: None,
             first_prompt: None,
+            told: None,
         };
         let effect = if event == "blocked" {
             BlockEffect::Set

@@ -24,7 +24,7 @@
 
 use kb_core::sessions::live::{
     derive_state, BackgroundCounts, BlockedRequest, Confidence, Holder, LivePolicy, LiveState,
-    LiveStatusInfo,
+    LiveStatusInfo, ToldLine,
 };
 use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
@@ -196,6 +196,11 @@ pub struct LiveRow {
     /// first non-empty wins, carried forward by later beats, cleared by an
     /// `end` beat. Only ever a name-ladder rung; never a `derive_state` input.
     pub first_prompt: Option<String>,
+    /// The last line this session told the operator (`kb tell`). Display only,
+    /// never a `derive_state` input. No beat carries one: the value on input is
+    /// ignored, the stored one is carried forward under the lock and cleared by
+    /// the end, and only [`LiveRegistry::tell`] writes it.
+    pub told: Option<ToldLine>,
 }
 
 /// What [`LiveRegistry::record_status`] did.
@@ -484,6 +489,13 @@ impl LiveRegistry {
                 .or_else(|| row.first_prompt.take())
         };
 
+        // What it told the operator outlives every beat but the end.
+        row.told = if row.holder == Holder::Ended {
+            None
+        } else {
+            g.get(&row.session_id).and_then(|old| old.told.clone())
+        };
+
         // Cap enforcement: only relevant when inserting a KEY THAT DOESN'T
         // ALREADY EXIST (an update to an existing session never grows the
         // map). Evict the row with the oldest `touched_unix`.
@@ -716,6 +728,19 @@ impl LiveRegistry {
         }
     }
 
+    /// Put what the session told the operator on its row, in the place of what
+    /// it told before. Touches nothing else, so it can never move the derived
+    /// state. False when there is no such session or it has ended.
+    pub fn tell(&self, session_id: &str, line: ToldLine) -> bool {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let row = g.get_mut(session_id);
+        let Some(row) = row.filter(|r| r.holder != Holder::Ended) else {
+            return false;
+        };
+        row.told = Some(line);
+        true
+    }
+
     /// What the row's note says of its save; `None` without one.
     pub fn save_of(&self, session_id: &str) -> Option<kb_core::sessions::live::SaveState> {
         let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -912,6 +937,7 @@ impl LiveRegistry {
             r.background = None;
             r.status = None;
             r.first_prompt = None;
+            r.told = None;
             let (state, confidence) = derive_state(
                 r.holder,
                 r.last_activity_unix,
@@ -1144,6 +1170,7 @@ impl LiveRegistry {
                         status: None,
                         request: None,
                         first_prompt: None,
+                        told: None,
                     },
                 );
             }
@@ -1265,6 +1292,7 @@ mod tests {
             status: None,
             request: None,
             first_prompt: None,
+            told: None,
         }
     }
 
@@ -2517,6 +2545,70 @@ mod tests {
         }
     }
 
+    fn told(text: &str, at_unix: i64) -> ToldLine {
+        ToldLine {
+            text: text.to_string(),
+            at_unix,
+        }
+    }
+
+    #[test]
+    fn what_a_session_told_outlives_every_beat_but_the_end() {
+        let reg = LiveRegistry::new();
+        let t = 1_000_000;
+        assert!(!reg.tell("s", told("nobody", t)), "no row is made for it");
+        assert_eq!(reg.len(), 0);
+        reg.record_beat(row("s", Holder::Agent, t, t), t);
+        assert!(reg.tell("s", told("It is live", t + 1)));
+        for (holder, effect) in [
+            (Holder::Agent, BlockEffect::Set),
+            (Holder::Agent, BlockEffect::Keep),
+            (Holder::Human, BlockEffect::Clear),
+            (Holder::Agent, BlockEffect::Clear),
+        ] {
+            // A beat brings none of its own.
+            let mut beat = row("s", holder, t + 2, t + 2);
+            beat.told = Some(told("from a beat", t + 2));
+            let out = reg.record_beat_effect(beat, t + 2, effect);
+            assert_eq!(out.row.told, Some(told("It is live", t + 1)));
+        }
+        assert!(reg.tell("s", told("The build is there", t + 3)));
+        let kept = stored(&reg, t + 3).told;
+        assert_eq!(kept, Some(told("The build is there", t + 3)));
+
+        reg.record_beat(row("s", Holder::Ended, t + 4, t + 4), t + 4);
+        assert_eq!(stored(&reg, t + 4).told, None);
+        assert!(!reg.tell("s", told("too late", t + 5)));
+        reg.record_beat(row("s", Holder::Agent, t + 6, t + 6), t + 6);
+        assert_eq!(stored(&reg, t + 6).told, None, "the next life has none");
+    }
+
+    // invariant:11 what an agent told never changes the derived state
+    #[test]
+    fn what_a_session_told_never_changes_the_derived_state() {
+        let with = LiveRegistry::new();
+        let without = LiveRegistry::new();
+        let t = 1_000_000;
+        for (holder, at) in [
+            (Holder::Agent, t),
+            (Holder::Human, t + 20),
+            (Holder::Agent, t + 3000),
+            (Holder::Ended, t + 3020),
+        ] {
+            let a = with.record_beat(row("s", holder, at, at), at);
+            let b = without.record_beat(row("s", holder, at, at), at);
+            assert_eq!((a.state, a.confidence), (b.state, b.confidence));
+            with.tell("s", told("It is live", at + 1));
+            for off in [5, 5000, 100_000] {
+                let (ra, sa, ca) = with.snapshot(at + off).remove(0);
+                let (rb, sb, cb) = without.snapshot(at + off).remove(0);
+                assert_eq!((sa, ca), (sb, cb));
+                assert_eq!(ra.last_activity_unix, rb.last_activity_unix);
+                assert_eq!(ra.touched_unix, rb.touched_unix);
+            }
+        }
+    }
+
     // ---- DISPBIND: the remembered claim -------------------------------
 
     fn dir_with(entries: &[(&str, i64)]) -> crate::terminal::binding::TermDirectory {
@@ -2690,6 +2782,7 @@ mod tests {
                 ..Default::default()
             };
             assert!(reg.record_status("s1", "claude", status).applied);
+            assert!(reg.tell("s1", told("It is live", 101)));
             reg
         };
         let by_beat = full();

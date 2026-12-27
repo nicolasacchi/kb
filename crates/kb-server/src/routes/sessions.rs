@@ -31,7 +31,7 @@ use kb_core::sessions::resume_command;
 use kb_core::sessions::live::{
     background_visible, derive_state, is_tool_label, tool_evidence_visible, tool_label,
     BackgroundCounts, BlockedRequest, Holder, LivePolicy, LiveState, LiveStatusInfo, NameSource,
-    StateSource, BACKGROUND_COUNT_MAX,
+    StateSource, ToldLine, BACKGROUND_COUNT_MAX,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -9823,26 +9823,43 @@ pub(crate) fn session_state_payload(
     {
         return None;
     }
+    Some(session_state_body(&outcome.row, outcome.state))
+}
+
+/// How a session stands, without any of its text.
+fn session_state_body(row: &crate::live_registry::LiveRow, state: LiveState) -> serde_json::Value {
     let mut v = serde_json::json!({
-        "session_id": outcome.row.session_id,
-        "harness": outcome.row.harness,
-        "state": outcome.state,
-        "holder": outcome.row.holder,
-        "project": derive_project(outcome.row.cwd.as_deref()),
-        "since_unix": outcome.row.last_activity_unix,
-        "blocked": outcome.row.blocked,
+        "session_id": row.session_id,
+        "harness": row.harness,
+        "state": state,
+        "holder": row.holder,
+        "project": derive_project(row.cwd.as_deref()),
+        "since_unix": row.last_activity_unix,
+        "blocked": row.blocked,
     });
-    if outcome.row.blocked {
-        if let Some(t) = &outcome.row.blocked_tool {
+    if row.blocked {
+        if let Some(t) = &row.blocked_tool {
             v["blocked_tool"] = serde_json::Value::String(t.clone());
         }
         // GLANCE1 — the closed enum word only; the request text never rides
         // SSE (a subscriber that wants it reads `live-status`).
-        if let Some(r) = &outcome.row.request {
+        if let Some(r) = &row.request {
             v["request_kind"] = serde_json::Value::String(r.kind.as_str().to_string());
         }
     }
-    Some(v)
+    v
+}
+
+/// The session told the operator something: a page that is open reads the live
+/// rows again and finds it there. As for a changed request, the event says how
+/// the session stands and nothing of the text, nor that there is one.
+pub(crate) fn emit_session_told(
+    state: &KbHandles,
+    row: &crate::live_registry::LiveRow,
+    live: LiveState,
+) {
+    let payload = session_state_body(row, live);
+    state.bus.emit("session.state", payload);
 }
 
 /// Parse the beat's `at` field: RFC 3339 (`kb-beat.sh` emits `date -u
@@ -10105,6 +10122,7 @@ pub async fn beat(State(state): State<Arc<KbHandles>>, Json(body): Json<BeatBody
         status: None,
         request,
         first_prompt,
+        told: None,
     };
 
     let had_term_claim = term_str.is_some();
@@ -10349,6 +10367,12 @@ pub struct LiveStatusRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub request: Option<BlockedRequest>,
+    /// The last line this session told the operator (`kb tell`) and when.
+    /// Memory-only, display only, gone with the session, re-checked off
+    /// loopback. Hook rows only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub told: Option<ToldLine>,
     /// GLANCE1: the row's one display name from the daemon's ladder (native
     /// beat title, then kb title, then first prompt, then `<project> · <id8>`).
     /// Always present from the daemon; optional in the type so older fixtures
@@ -10527,6 +10551,7 @@ pub(crate) fn redact_for_non_loopback(row: &mut LiveStatusRow) {
     // GLANCE1 — the pending request is re-validated, re-capped and RE-SCRUBBED
     // (every string); a surviving token pattern drops the whole request.
     row.request = row.request.take().and_then(|r| r.sanitized());
+    row.told = row.told.take().and_then(|t| t.sanitized());
     // GLANCE1 — the raw `title` rides the same floor as `name`: a hook row's
     // native title is re-scrubbed and dropped whole when a token survives.
     if row.source == StateSource::Hook {
@@ -10912,6 +10937,7 @@ pub(crate) async fn live_rows(state: &Arc<KbHandles>, opts: &LiveRowsOpts) -> Ve
                 term,
                 status: r.status,
                 request: r.request.filter(|_| r.blocked),
+                told: r.told,
                 // GLANCE1 — filled by the name pass below, once the kb-title
                 // lookup has run (one batched call for every hook row).
                 name: None,
@@ -11022,6 +11048,7 @@ pub(crate) async fn live_rows(state: &Arc<KbHandles>, opts: &LiveRowsOpts) -> Ve
                         term: None,
                         status: None,
                         request: None,
+                        told: None,
                         name: name_rungs.first().map(|(_, n)| n.clone()),
                         name_source: name_rungs.first().map(|(s, _)| *s),
                         name_rungs,
@@ -11336,6 +11363,7 @@ mod lsc2_tests {
             term: None,
             status: None,
             request: None,
+            told: None,
             name: None,
             name_source: None,
             name_rungs: Vec::new(),
@@ -11811,6 +11839,7 @@ mod lsc2_tests {
             status: None,
             request,
             first_prompt: None,
+            told: None,
         };
         let out = reg.record_beat_effect(row, at, block_effect(event));
         session_state_payload(&out)
@@ -12089,6 +12118,18 @@ mod lsc2_tests {
         // unblocking clears it and carries no request_kind
         let u = drive(&reg, "unblocked", None, 1_006).expect("unblock edge fires");
         assert!(u.get("request_kind").is_none());
+    }
+
+    #[test]
+    fn what_a_session_told_is_checked_again_off_loopback() {
+        let told = |text: String| {
+            let mut r = row(LiveState::Working, 10, "a");
+            r.told = Some(ToldLine { text, at_unix: 7 });
+            redact_for_non_loopback(&mut r);
+            r.told.map(|t| t.text)
+        };
+        assert_eq!(told("It is live".into()).as_deref(), Some("It is live"));
+        assert_eq!(told(format!("use {}", glance_token())), None);
     }
 
     #[test]
@@ -12544,6 +12585,7 @@ mod lsc2_tests {
             status: None,
             request: None,
             first_prompt: None,
+            told: None,
         };
         let a = reg.record_beat(
             mk("a", sanitize_touches("tool", with.detail.as_ref(), 500)),
@@ -12789,6 +12831,7 @@ mod lsc2_tests {
             status: None,
             request: None,
             first_prompt: None,
+            told: None,
         };
         reg.record_beat_effect(row, at, block_effect(event))
     }
@@ -13021,6 +13064,7 @@ mod lsc2_tests {
                 status: None,
                 request: None,
                 first_prompt: None,
+                told: None,
             };
             reg.record_beat_term(r, now, crate::live_registry::BlockEffect::Clear, is_start)
         };
@@ -14431,6 +14475,7 @@ mod evidence_wire_tests {
             term: None,
             status: None,
             request: None,
+            told: None,
             name: None,
             name_source: None,
             name_rungs: Vec::new(),

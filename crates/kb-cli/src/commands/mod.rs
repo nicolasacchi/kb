@@ -83,6 +83,7 @@ pub mod slo;
 pub mod sources;
 pub mod status;
 pub mod synth;
+pub mod tell;
 pub mod timeline;
 pub mod token;
 pub mod tools;

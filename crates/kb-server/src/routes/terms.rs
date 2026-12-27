@@ -2690,6 +2690,7 @@ mod tests {
                 "kind": "permission", "tool": "Bash", "summary": "cargo test",
             })),
             first_prompt: None,
+            told: None,
         };
         state
             .live_registry

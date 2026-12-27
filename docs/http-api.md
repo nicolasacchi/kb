@@ -2341,7 +2341,9 @@ POST /api/sessions/beat                     LSC-2/3 (live-sessions cockpit
                                             fires when only the request
                                             changes (a fingerprint) and then
                                             carries `request_kind?` (the enum
-                                            word) and no text.
+                                            word) and no text, and after a
+                                            `POST /api/tell`, with nothing
+                                            that says so.
                                             Response
                                             `{ok, session_id, state, holder,
                                             confidence}`. `auth_bearer` — see
@@ -2432,7 +2434,12 @@ GET  /api/sessions/live-status              LSC-2 — the merged cockpit read:
                                             title, first prompt, `<project> ·
                                             <id8>`) and `name_source`
                                             (`native|derived|fallback`; `operator`
-                                            is reserved). OL IDEA4:
+                                            is reserved). A hook row whose
+                                            session told the operator something
+                                            carries `told?` `{text, at_unix}`
+                                            (the last line of `POST /api/tell`;
+                                            until the session ends, checked
+                                            again off loopback). OL IDEA4:
                                             a quiet agent-held hook row also
                                             carries `last_tool?` (a label,
                                             never arguments) and
@@ -6170,6 +6177,31 @@ POST   /api/term-push/{id}/test             send it a test message now, also in
                                             is 500 `push-corrupt`, a failed read
                                             or write 500 `push-io`, on every
                                             route [terminal]
+POST   /api/tell                            {term, text}: one line from an agent to
+                                            the operator (`kb tell`), onto the live
+                                            row of the terminal (`told` of
+                                            `GET /api/sessions/live-status`) and to
+                                            every push device. `auth_bearer`, not of
+                                            the terminal tier. 200 {sent, waiting,
+                                            until_unix?, missed}: the push service
+                                            took it for `sent` devices; for `waiting`
+                                            it is quiet, they hear at the end of that
+                                            (`until_unix`, the first one) that there
+                                            is something; `missed` could not be
+                                            reached. All 0: no device gets messages.
+                                            The same text of the same session within
+                                            10 minutes is answered like the first
+                                            time and not sent again. 400 `bad-tell`
+                                            (not one line of 1 to 160 characters, or
+                                            control or hidden characters); 404
+                                            `tell-no-session` (no live session in
+                                            that terminal, or the terminals are off);
+                                            422 `tell-secret` (the scrub found
+                                            something); 429 `tell-too-many` with
+                                            `again_unix` and `Retry-After` (6 an hour
+                                            for a session, 20 in all). No refusal
+                                            repeats the text, nothing of it is kept
+                                            on disk or logged
 GET    /api/usage-by-session                whose tokens the last hours were:
                                             `?window=5h|7d` (required; anything
                                             else is 400) and `?provider=` (omp's

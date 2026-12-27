@@ -224,6 +224,12 @@ fn wake_hook_tells_agents_in_a_terminal_about_the_queue_of_heavy_jobs() {
     run("test-wake-turn.sh");
 }
 
+/// So is the one on `kb tell`, for a kb that knows the verb.
+#[test]
+fn wake_hook_tells_agents_in_a_terminal_how_to_tell_the_operator() {
+    run("test-wake-tell.sh");
+}
+
 /// The three distill nudges (which since SLATE2 post nothing to the slate);
 /// these run each end to end.
 #[test]

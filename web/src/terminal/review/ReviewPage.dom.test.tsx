@@ -224,6 +224,20 @@ describe("which terminals", () => {
 });
 
 describe("what a card says", () => {
+  it("what its agent told stands on top until the terminal was looked at; it puts nobody on the page", () => {
+    const told = (ago: number) => ({ told: { text: "It is <b>live</b>", at_unix: NOW - ago } });
+    finished("a", 100, 500, told(120));
+    finished("old", 100, 500, told(600));
+    finished("busy", 100, 500, { state: "working", holder: "agent", ...told(120) });
+    open();
+    expect(ids()).toEqual(["a", "old"]);
+    const line = within(card("a")).getByTestId("told");
+    expect(line.textContent).toBe("Told you 2m ago: It is <b>live</b>");
+    expect(line.querySelector("b")).toBeNull();
+    expect(line.previousElementSibling?.textContent).toBe("A");
+    expect(within(card("old")).queryByTestId("told")).toBeNull();
+  });
+
   it("the last prompt in one line, the last answer as Markdown, the files, and no word about where it is from", async () => {
     finished("a", 100, 500);
     open();

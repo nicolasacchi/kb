@@ -388,6 +388,78 @@ pub fn scrub_line_opt(raw: &str, max_chars: usize) -> Option<String> {
     }
 }
 
+/// Longest line `kb tell` sends to the operator, in chars.
+pub const TOLD_MAX_CHARS: usize = 160;
+
+/// What an agent told the operator with `kb tell`, and when. In memory only,
+/// display only: never a [`derive_state`] input, never ranked, never
+/// persisted, never on an event.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub struct ToldLine {
+    pub text: String,
+    /// Unix seconds.
+    pub at_unix: i64,
+}
+
+/// The text stays out of every log, also as a part of something that is printed.
+impl std::fmt::Debug for ToldLine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ToldLine")
+            .field("at_unix", &self.at_unix)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Why a text is no [`ToldLine`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotALine {
+    /// Nothing that can be seen.
+    Empty,
+    /// Over [`TOLD_MAX_CHARS`].
+    Long,
+    /// A line break, a control character, or one that hides or turns text.
+    Unprintable,
+    /// The secrets scrub found something in it.
+    Secret,
+}
+
+impl ToldLine {
+    /// The line as it was written, without the spaces at its ends. Nothing is
+    /// cut or replaced: a text that would have to be is refused, so the agent
+    /// knows what the operator reads.
+    pub fn parse(raw: &str, at_unix: i64) -> Result<Self, NotALine> {
+        use crate::invisible::is_format_char;
+        let text = raw.trim();
+        let shows = |c: char| !c.is_whitespace() && !is_format_char(c);
+        if !text.chars().any(shows) {
+            return Err(NotALine::Empty);
+        }
+        if text.chars().count() > TOLD_MAX_CHARS {
+            return Err(NotALine::Long);
+        }
+        // Joiners and variation selectors are a part of many emoji.
+        let hides = |c: char| {
+            is_format_char(c) && !matches!(c, '\u{200C}' | '\u{200D}' | '\u{FE0E}' | '\u{FE0F}')
+        };
+        if text.chars().any(|c| c.is_control() || hides(c)) {
+            return Err(NotALine::Unprintable);
+        }
+        match scrub_line_marked(text, TOLD_MAX_CHARS) {
+            (LineScrub::Text(_), false) => Ok(Self {
+                text: text.to_string(),
+                at_unix,
+            }),
+            _ => Err(NotALine::Secret),
+        }
+    }
+
+    /// The same rules once more, for a caller that is not on this host.
+    pub fn sanitized(&self) -> Option<Self> {
+        Self::parse(&self.text, self.at_unix).ok()
+    }
+}
+
 /// A tool name safe to broadcast and render: 1..=128 chars of
 /// `[A-Za-z0-9_.:-]`. The ONE grammar for a blocked beat's `tool`.
 pub fn is_beat_tool_name(t: &str) -> bool {
@@ -2778,8 +2850,48 @@ mod tests {
         assert_eq!(NameSource::parse("x"), None);
     }
 
-    // invariant:11 the pending request, first prompt and name provenance are
-    // surfaced, never scored
+    #[test]
+    fn a_told_line_is_what_was_written_or_nothing() {
+        let told = |raw: &str| ToldLine::parse(raw, 7).map(|t| t.text);
+        assert_eq!(told("  It is live. \n").as_deref(), Ok("It is live."));
+        // Nothing is redrawn: two spaces, markup and emoji stay as they are.
+        for text in [
+            "a  b",
+            "<b>x</b> [y](z)",
+            "done \u{2714}\u{FE0F}",
+            "\u{1F469}\u{200D}\u{1F4BB}",
+        ] {
+            assert_eq!(told(text).as_deref(), Ok(text));
+        }
+        let longest = "\u{e8}".repeat(TOLD_MAX_CHARS);
+        assert_eq!(told(&longest), Ok(longest.clone()));
+        let token = ["ghp_", &"a1B2".repeat(9)].concat();
+        for (raw, why) in [
+            (String::new(), NotALine::Empty),
+            (" \n\t".into(), NotALine::Empty),
+            ("\u{200B}\u{FE0F}".into(), NotALine::Empty),
+            (format!("{longest}x"), NotALine::Long),
+            ("one\ntwo".into(), NotALine::Unprintable),
+            ("one\u{2028}two".into(), NotALine::Unprintable),
+            ("a\u{1b}[31m".into(), NotALine::Unprintable),
+            ("safe \u{202E}txt.exe".into(), NotALine::Unprintable),
+            ("a\u{2066}b".into(), NotALine::Unprintable),
+            (format!("the key is {token}"), NotALine::Secret),
+        ] {
+            assert_eq!(told(&raw), Err(why), "{raw:?}");
+        }
+        let line = ToldLine::parse("It is live", 7).unwrap();
+        assert_eq!(line.sanitized(), Some(line.clone()));
+        assert!(!format!("{line:?}").contains("live"), "never in a log");
+        let kept = ToldLine {
+            text: format!("the key is {token}"),
+            at_unix: 7,
+        };
+        assert_eq!(kept.sanitized(), None);
+    }
+
+    // invariant:11 the pending request, first prompt, name provenance and what
+    // an agent told are surfaced, never scored
     #[test]
     fn no_ranking_module_reads_live_request() {
         const RANKERS: &[(&str, &str)] = &[
@@ -2796,10 +2908,11 @@ mod tests {
                 "first_prompt",
                 "name_source",
                 "NameSource",
+                "ToldLine",
             ] {
                 assert!(
                     !src.contains(needle),
-                    "{name} names `{needle}` -- the live request, first-prompt hint and name provenance are \
+                    "{name} names `{needle}` -- the live request, first-prompt hint, name provenance and what an agent told are \
                      SURFACED, NEVER SCORED: they may be rendered beside a row, never folded into a rank, \
                      a sort key or a filter"
                 );
@@ -2813,7 +2926,7 @@ mod tests {
             .nth(1)
             .and_then(|r| r.split(") ->").next())
             .unwrap();
-        for needle in ["request", "first_prompt", "name", "title"] {
+        for needle in ["request", "first_prompt", "name", "title", "told"] {
             assert!(!sig.contains(needle), "derive_state takes `{needle}`");
         }
     }

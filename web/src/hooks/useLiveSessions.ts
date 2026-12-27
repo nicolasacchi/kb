@@ -8,7 +8,8 @@
 // re-polling faster buys nothing) PLUS a targeted invalidation on the
 // `session.state` SSE kind, wired through the EXISTING bridge
 // (`queryClient.ts`'s `startSseInvalidationBridge`) so a real transition
-// sharpens the view immediately rather than waiting out the poll. This hook
+// sharpens the view immediately rather than waiting out the poll (a line an agent
+// told the operator, `told`, comes with the same kind). This hook
 // opens NO stream of its own — invariant #24, one SSE connection per
 // browser via the SharedWorker; every consumer (the /sessions Now band, the
 // Header chip) shares this ONE cached query/poll.

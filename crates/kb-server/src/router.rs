@@ -620,6 +620,9 @@ fn operator_router(state: Arc<KbHandles>) -> Router {
         .route("/term-push/quiet", put(terminal::push::set_quiet))
         .route("/term-push/{id}", delete(terminal::push::delete))
         .route("/term-push/{id}/test", post(terminal::push::test))
+        // One line from an agent to those devices and onto its row. Not of the
+        // terminal tier: the CLI brings the token (the beat's posture).
+        .route("/tell", post(terminal::tell::tell))
         // kbt2 CMDSTORE — the command-catalogue overlay (terminal tier; the gate
         // runs in each handler). A static path wins over the bare
         // `/terms/{id}`, so `commands` is never read as a terminal id.

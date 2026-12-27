@@ -22,6 +22,7 @@ import { useKeepPoints } from "../ideas/useIdeas";
 import { useHoldUntilDone } from "../prompts/whenDone";
 import { WhenDoneBar } from "../prompts/WhenDoneBar";
 import { PullList } from "../pulls/Pulls";
+import { Told } from "../told/Told";
 import { ReviewAnswer, type ReviewAnswerProps } from "./ReviewAnswer";
 import type { ReviewItem } from "./reviewModel";
 import "../phone/drive.css";
@@ -85,6 +86,7 @@ export function ReviewCard({ item, look, now, phone, load, onNear, onRead, onFol
         <h2 className="kb-review__name" id={headId} dir="auto">
           {title}
         </h2>
+        <Told live={row.live} sid={sid} now={now} whole />
         <p className="kb-review__facts" data-testid="review-facts">
           <span dir="auto">{row.project}</span>
           {harness !== "" ? <span>{harness}</span> : null}

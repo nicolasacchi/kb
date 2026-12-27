@@ -320,8 +320,17 @@ if [ -n "${KB_TERM_ID:-}" ] && command -v kb-term >/dev/null 2>&1 \
   turn_block='Heavy work (builds, big copies, benchmarks): run it as `kb-term turn -- <command>`; it waits until the machine is free.'
 fi
 
+# The line to the operator's phone (`kb tell`, docs/kb-term.md), under the same
+# two conditions: in a kb terminal, and a `kb` that knows the verb.
+tell_block=""
+if [ -n "${KB_TERM_ID:-}" ] && command -v kb >/dev/null 2>&1 \
+  && run_to 1 kb tell --help </dev/null >/dev/null 2>&1; then
+  tell_block='When he asked to be told, or what he waits for is ready (a deploy is live, a long build is done): `kb tell "<one line>"` sends it to his phone. Once for each thing, never for progress.'
+fi
+
 ctx="$protocol"
 [ -n "$turn_block" ] && ctx="$ctx"$'\n\n'"$turn_block"
+[ -n "$tell_block" ] && ctx="$ctx"$'\n\n'"$tell_block"
 [ -n "${index:-}" ] && ctx="$ctx"$'\n\n'"$index"
 [ -n "${pending_block:-}" ] && ctx="$ctx"$'\n\n'"$pending_block"
 [ -n "${slate_text:-}" ] && ctx="$ctx"$'\n\n'"$slate_text"

@@ -599,6 +599,21 @@ one, and the captures are then read through the one interpreter, scrubbed first 
 secrets floor. The reading has one deadline of 2 s; what was not read by then is named
 and the answer is `partial`. Nothing of it is cached or persisted.
 
+*TELL addendum (2026-12-27): one line from an agent to the operator.* `POST /api/tell`
+(`{term, text}`, `terminal::tell`, CLI `kb tell`) is about a terminal and is NOT of the
+terminal tier: it rides `auth_bearer` like `POST /api/sessions/beat`, because its caller
+is the CLI with the daemon's token, which that tier refuses. It can do one thing: put
+one line on the live row of a terminal that has a live session, and send it to the
+operator's own registered push devices through `terminal::push::say`. It types nothing,
+starts nothing, and answers counts and a time, never a device's name or address. The
+text is one line of 1 to 160 characters without control or hidden characters, and one
+in which the secrets scrub would change anything is refused whole (422), never sent
+redacted. Six an hour for a session and twenty in all (429), the same line of a session
+within ten minutes is sent once; the book of that is times and hashes, in memory only.
+The text is in no log, no event and no file, and no refusal repeats it. When the
+registry does not know the terminal, because the daemon has just started, the runner's
+attestation is asked once (`rebind`), as for a dispatch.
+
 *TURNS addendum (2026-12-26): the queue of heavy jobs.* `GET /api/terms/turns` (runner
 op `turns`) shows who runs and who waits in the host's queue of `kb-term turn`, and
 `POST /api/terms/turns/{id}` (op `turn_act`, body `{"act": "first" | "stop"}`) lets a
@@ -964,7 +979,10 @@ reader search. On the way in, a guest drop whose parsed text carries raw HTML
   webhook address policy, refuses this host as well, binds the connection to the
   addresses that passed and follows no redirect. A message carries a kind, the
   terminal's id, its name and its project, encrypted for the browser (RFC 8291);
-  no text of the session may be added to it. After a restart of the machine one
+  no text of the session may be added to it. The ONE exception is the line an agent
+  addressed to the operator with `kb tell` (`Kind::Told`, the TELL addendum above): it
+  was written for him, it passed the secrets scrub, and the push service cannot read
+  it. After a restart of the machine one
   message says how many terminals can be reopened, and names none.
   *Addendum (2026-12-25): the quiet hours.* The same file holds the operator's quiet
   hours (one `rev`, `If-Match` required, `term.quiet` `{rev}`) and per device its
@@ -2408,12 +2426,13 @@ live_adapters/{codex,grok,opencode}.rs` — the three sibling adapters +
   for a loopback-only gate to protect; a tokenless non-loopback request gets
   the ordinary 401.
 - **`session.state` fires ONLY on a CHANGE of the derived view `(state,
-  blocked)` or of the pending request's fingerprint (GLANCE1), per invariant #24.** `routes::sessions::beat` builds the frame
+  blocked)` or of the pending request's fingerprint (GLANCE1), or when the session told the operator something (TELL, at most twenty an hour), per invariant #24.** `routes::sessions::beat` builds the frame
   with `session_state_payload`, which compares `RecordOutcome::previous_state`
   and `previous_blocked` (what `derive_state` and the row would have reported
   immediately before this beat, against the SAME `now_unix`) to the
   freshly-derived pair and emits iff they differ — never once per beat, or a
-  busy fleet would flood every browser. It fires only from `beat` and from a
+  busy fleet would flood every browser. It fires only from `beat`, from
+  `terminal::tell` (the state as it is, nothing about a text) and from a
   verified-bound terminal's end (`terminal::events::end_bound_sessions`, always
   `finished`), and the
   new `state` is derived from the beat just recorded (its own `at`, so
@@ -2604,6 +2623,13 @@ it), at a `turn_end` or `end` beat, on another session in the terminal, after 15
 of silence and when nobody looks. It is display only: never a `derive_state`
 input, never merged into a turn.
 (9) *CAPFIX 2026-12:* freshness is bounded by capture cadence; refused/failed captures are surfaced (live-status `capture`, doctor, footer). A refused (over the 48 MiB cap, never raised, `--allow-oversized` never passed) or failed capture is a closed, content-free outcome (`ok|refused|failed` + `over_cap|timeout|error`, bytes, epoch) the hook records in a host-local marker for `kb doctor --hooks` and sends as ONE `status.capture` beat on a change; the daemon holds it in memory on the live row, surfaced only (never a `derive_state` input, never scored, never persisted). The mid-turn capture runs detached and single-flight, and Stop and the detached worker share one per-transcript lock around `kb sessions capture`'s read and publish, so the corpus file never goes backwards. In an attended session Stop hands its capture to that worker and returns; a content-free intent file, written before Stop returns, claimed under the lock before the transcript is read and removed only once a capture has landed (or the spool holds the raw copy), is what keeps the turn from being lost. After three killed workers an intent whose transcript still exists is given up only with a failed record. A spooled copy records the corpus it was captured for and is replayed into that one, never into the replayer's. A headless Stop stays synchronous.
+*Addendum TELL (2026-12-27):* the live row's `told` (`{text, at_unix}`, the last line of
+`kb tell`) is a field of the same kind as `request`: memory only, checked at intake and
+again off loopback, surfaced (the terminal's row, its card on To review, a toast) and
+never scored, never read by `derive_state` or a ranking module (the same source-scan
+test). No beat carries or clears it; the end of the session or of its terminal does.
+Whether it is still shown is the page's own rule: until the operator's last look at that
+session (`term-looked`) is later than it. It puts no session on To review.
 (10) *A session its agent stopped saving (2026-12):* a harness can go on working
 while nothing reaches its own session file any more. The hooks notice it, never
 the daemon: omp's extension compares the entries it holds with the end of the

@@ -801,6 +801,26 @@ kb idea show|done|reopen|drop ID
                                     then has its turn. There is no verb to start one
                                     or to put it in line: the daemon refuses that to
                                     a token.
+kb tell "ONE LINE" [--term ID] [--json]
+                                    One line to the operator's phone, from an
+                                    agent in a kb terminal: for when he asked to
+                                    be told, or what he waits for is ready. Once
+                                    for each thing, never for progress. It goes to
+                                    every device with push messages and onto the
+                                    row of the terminal until he has looked there.
+                                    The terminal is `KB_TERM_ID` or `--term`; a
+                                    session has to run in it. The answer says what
+                                    became of it: sent to so many devices, waits
+                                    for the end of the quiet hours, or no device
+                                    gets messages (it stands on the Terminals page
+                                    all the same). Exit 0 in all three; 1 the
+                                    daemon was not reached, failed or is too old;
+                                    2 usage, no terminal; 3 refused, with the
+                                    reason: over 160 characters, more than one
+                                    line, looks like a secret, no session there,
+                                    more than 6 an hour from one session or 20 in
+                                    all. The same line again within 10 minutes is
+                                    answered like the first and not sent twice.
 kb push [--filter EVENTKIND] [--daemon URL]
                                     v0.4 C2: tail /api/events as Claude-
                                     prompt-formatted blocks. Reconnects

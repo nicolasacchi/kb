@@ -9,7 +9,9 @@
 //! be reopened.
 //!
 //! * A message says a kind, the terminal's id, its name and its project. Never
-//!   the question, a command, an answer or any other text of the session.
+//!   the question, a command, an answer or any other text of the session. ONE
+//!   exception: the line an agent addressed to the operator with `kb tell`
+//!   ([`super::tell`]), which was checked for secrets before it got here.
 //! * It is encrypted for that browser ([`crypto`]): the push service of the
 //!   browser's maker carries it and sees only that something was sent, and when.
 //! * [`SETTLE`] passes between the event and the message, and the session is
@@ -226,6 +228,9 @@ struct Message<'a> {
     count: Option<usize>,
     name: String,
     project: String,
+    /// Only of [`Kind::Told`]: what the agent addressed to the operator.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    text: Option<&'a str>,
 }
 
 /// What a message is about. A new kind needs its sentence in the service worker
@@ -236,6 +241,8 @@ struct Message<'a> {
 pub(crate) enum Kind {
     Asks,
     Finished,
+    /// Its agent has a line for the operator ([`super::tell`]).
+    Told,
     /// Its turn ended because a limit is reached, and nobody goes on by himself.
     Limit,
     /// Its turn ended with an error, likewise.
@@ -272,6 +279,7 @@ impl Kind {
         match self {
             Kind::Asks
             | Kind::Finished
+            | Kind::Told
             | Kind::Limit
             | Kind::Failed
             | Kind::Restarted
@@ -288,6 +296,7 @@ impl Kind {
         match self {
             Kind::Asks => "asks",
             Kind::Finished => "finished",
+            Kind::Told => "told",
             Kind::Limit => "limit",
             Kind::Failed => "failed",
             Kind::Merged => "merged",
@@ -315,8 +324,54 @@ pub(crate) struct Note {
     pub project: String,
     /// See [`Message::count`].
     pub count: Option<usize>,
+    /// See [`Message::text`].
+    pub text: Option<String>,
     /// When it happened: a later look at the session makes it no news.
     pub at_unix: i64,
+}
+
+impl Note {
+    /// Under which name the push service lets a newer message take the place of
+    /// one it could not deliver yet. Of a terminal the newest says how it stands;
+    /// what an agent told is no such thing, and each line arrives.
+    fn topic(&self) -> String {
+        match (&self.term, self.kind) {
+            // At most 32 characters are allowed.
+            (Some(term), Kind::Told) => {
+                let mut topic = format!("{:x}-{term}", self.at_unix);
+                topic.truncate(32);
+                topic
+            }
+            (Some(term), _) => term.clone(),
+            (None, kind) => kind.topic().to_string(),
+        }
+    }
+}
+
+/// How many devices a note reached.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Reached {
+    /// The push service took it for them.
+    pub sent: usize,
+    /// It is quiet there: they are told when that ends.
+    pub waiting: usize,
+    /// The first end of those quiet hours.
+    pub until_unix: Option<i64>,
+    /// It did not get to them.
+    pub missed: usize,
+}
+
+impl Reached {
+    fn count(&mut self, outcomes: &[Outcome]) {
+        for outcome in outcomes {
+            match outcome {
+                Outcome::Accepted => self.sent += 1,
+                Outcome::Refused(_) | Outcome::Unreachable => self.missed += 1,
+                // It is a device no more.
+                Outcome::Gone => {}
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -476,7 +531,8 @@ fn still_true(state: &KbHandles, news: &News) -> Option<String> {
     let holds = match news.kind {
         Kind::Asks => gate.blocked,
         Kind::Finished => !gate.blocked && gate.state == Some(LiveState::Waiting),
-        Kind::Limit
+        Kind::Told
+        | Kind::Limit
         | Kind::Failed
         | Kind::Merged
         | Kind::Restarted
@@ -508,6 +564,7 @@ async fn tell(state: &Arc<KbHandles>, news: News) {
         name: None,
         project: news.project,
         count: None,
+        text: None,
         at_unix: news.at_unix,
     };
     say(state, note).await;
@@ -517,15 +574,18 @@ async fn tell(state: &Arc<KbHandles>, news: News) {
 /// is gets nothing: the ids, the kind and the time are kept for the message at
 /// their end, where it is left out if it is no news any more. Does nothing while
 /// the terminal tier is off or no device is registered.
-pub(crate) async fn say(state: &Arc<KbHandles>, note: Note) {
+pub(crate) async fn say(state: &Arc<KbHandles>, note: Note) -> Reached {
+    let mut reached = Reached::default();
     if !state.config.read().await.terminal.enabled() {
-        return;
+        return reached;
     }
     let Ok(Ok(Some(book))) = with_file(state, store::read).await else {
-        return;
+        return reached;
     };
     let (devices, quiet) = quiet::split(&book.quiet, note.kind, book.devices, now_unix());
     if !quiet.is_empty() {
+        let waiting = quiet.len();
+        let until = quiet.iter().map(|(_, end)| *end).min();
         let held = Held {
             kind: note.kind,
             term: note.term.clone(),
@@ -533,11 +593,18 @@ pub(crate) async fn say(state: &Arc<KbHandles>, note: Note) {
             at_unix: note.at_unix,
         };
         // A failure is logged by the store, and is one line less in the morning.
-        let _ = change(state, move |paths| store::hold(paths, &quiet, &held)).await;
+        match change(state, move |paths| store::hold(paths, &quiet, &held)).await {
+            Ok(()) => {
+                reached.waiting = waiting;
+                reached.until_unix = until;
+            }
+            Err(_) => reached.missed = waiting,
+        }
     }
     if devices.is_empty() {
-        return;
+        return reached;
     }
+    let topic = note.topic();
     let name = match (note.name, &note.term) {
         (Some(name), _) => name,
         (None, Some(term)) => {
@@ -554,18 +621,22 @@ pub(crate) async fn say(state: &Arc<KbHandles>, note: Note) {
         count: note.count,
         name: clip(&name, NAME_CHARS),
         project: clip(&note.project, PROJECT_CHARS),
+        text: note.text.as_deref(),
     };
     let Ok(message) = serde_json::to_vec(&message) else {
-        return;
+        reached.missed += devices.len();
+        return reached;
     };
     let delivery = Delivery {
         keep_secs: match note.kind {
             Kind::Finished => KEEP_FINISHED_SECS,
             _ => KEEP_ASK_SECS,
         },
-        topic: note.term.as_deref().unwrap_or(note.kind.topic()),
+        topic: &topic,
     };
-    post(state, &book.sender, &devices, &message, delivery).await;
+    let outcomes = post(state, &book.sender, &devices, &message, delivery).await;
+    reached.count(&outcomes);
+    reached
 }
 
 /// Look after what was kept in the quiet hours: what was answered or looked at
@@ -690,6 +761,7 @@ async fn tell_restarted(state: &Arc<KbHandles>) {
         name: None,
         project: String::new(),
         count: Some(count),
+        text: None,
         at_unix: now_unix(),
     };
     say(state, note).await;
@@ -723,9 +795,33 @@ async fn say_with(state: &Arc<KbHandles>, kind: Kind, term: &str, count: Option<
         session: row.map(|r| r.session_id),
         name: None,
         count,
+        text: None,
         at_unix: now,
     };
     say(state, note).await;
+}
+
+/// The one line of a session that may leave the host: `text` is what its agent
+/// addressed to the operator, checked by [`super::tell`].
+pub(super) async fn say_told(
+    state: &Arc<KbHandles>,
+    term: &str,
+    row: &LiveRow,
+    text: &str,
+    now: i64,
+) -> Reached {
+    let project = crate::routes::sessions::derive_project(row.cwd.as_deref());
+    let note = Note {
+        kind: Kind::Told,
+        term: Some(term.to_string()),
+        session: Some(row.session_id.clone()),
+        name: None,
+        project: project.unwrap_or_default(),
+        count: None,
+        text: Some(text.to_string()),
+        at_unix: now,
+    };
+    say(state, note).await
 }
 
 /// A timed launch did not go as wanted, and nobody was there to see it. `name` is
@@ -747,6 +843,7 @@ pub(super) async fn say_timer(
         name: Some(name.to_string()),
         project: String::new(),
         count: None,
+        text: None,
         at_unix: now_unix(),
     };
     say(state, note).await;
@@ -1069,6 +1166,7 @@ pub async fn test(
         count: None,
         name: String::new(),
         project: String::new(),
+        text: None,
     };
     let Ok(message) = serde_json::to_vec(&message) else {
         return refused(StoreError::Io);
@@ -1218,6 +1316,7 @@ mod tests {
             count: None,
             name: clip("Synthetic\u{1b}[31m task", NAME_CHARS),
             project: clip(&"p".repeat(90), PROJECT_CHARS),
+            text: None,
         };
         let value = serde_json::to_value(&message).unwrap();
         assert_eq!(
@@ -1227,5 +1326,56 @@ mod tests {
                 "name": "Synthetic[31m task", "project": format!("{}…", "p".repeat(39)),
             })
         );
+        // The one kind with a text.
+        let told = Message {
+            kind: Kind::Told,
+            name: "Task".into(),
+            project: "demo".into(),
+            text: Some("It is live"),
+            ..message
+        };
+        assert_eq!(
+            serde_json::to_value(&told).unwrap(),
+            serde_json::json!({
+                "v": 1, "kind": "told", "term": "t1", "name": "Task",
+                "project": "demo", "text": "It is live",
+            })
+        );
+    }
+
+    /// An undelivered message gives way to a newer one about the same terminal.
+    /// What an agent told gives way to nothing, and nothing gives way to it.
+    #[test]
+    fn what_was_told_takes_the_place_of_no_other_message() {
+        let note = |kind: Kind, term: &str, at_unix: i64| Note {
+            kind,
+            term: Some(term.to_string()),
+            session: None,
+            name: None,
+            project: String::new(),
+            count: None,
+            text: None,
+            at_unix,
+        };
+        let topic = |kind, at| note(kind, "t1", at).topic();
+        assert_eq!(topic(Kind::Asks, 1), topic(Kind::Finished, 2));
+        assert_ne!(topic(Kind::Told, 1), topic(Kind::Told, 2));
+        assert_ne!(topic(Kind::Told, 1), topic(Kind::Finished, 1));
+        let longest = note(Kind::Told, &"a".repeat(32), 1_800_000_000).topic();
+        assert_eq!(longest.len(), 32, "the most a push service takes");
+    }
+
+    #[test]
+    fn a_device_counts_as_reached_only_when_the_push_service_took_it() {
+        let mut reached = Reached::default();
+        reached.count(&[
+            Outcome::Accepted,
+            Outcome::Gone,
+            Outcome::Refused(429),
+            Outcome::Unreachable,
+            Outcome::Accepted,
+        ]);
+        assert_eq!((reached.sent, reached.missed), (2, 2));
+        assert_eq!((reached.waiting, reached.until_unix), (0, None));
     }
 }

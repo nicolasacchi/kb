@@ -1,0 +1,32 @@
+/* What an agent told the operator, on a terminal's row and on a card of To review (Told.tsx). Tokens only. */
+.kb-told {
+  display: flex;
+  align-items: center;
+  gap: var(--pad-1);
+  min-width: 0;
+  color: var(--ink);
+  font-size: var(--fs-sm);
+}
+.kb-told__mark {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--accent);
+}
+.kb-told__line {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kb-told__when {
+  color: var(--ink-mute);
+}
+.kb-told--whole {
+  align-items: flex-start;
+}
+.kb-told--whole .kb-told__line {
+  overflow: visible;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}

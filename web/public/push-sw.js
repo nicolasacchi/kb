@@ -21,6 +21,8 @@ function digest(m) {
   const said = [];
   if (finished) said.push(`${finished} finished`);
   if (asks) said.push(asks === 1 ? "1 asks you something" : `${asks} ask you something`);
+  const told = number(m.told);
+  if (told) said.push(told === 1 ? "1 has something to tell you" : `${told} have something to tell you`);
   if (reopen) said.push(`the machine restarted (${reopen === 1 ? "1 terminal" : `${reopen} terminals`} can be reopened)`);
   const stopped = number(m.stopped);
   if (stopped) said.push(`${stopped} stopped on a limit or an error`);
@@ -33,7 +35,7 @@ function digest(m) {
 /** The names it has, and how many more there are. */
 function named(m) {
   const names = Array.isArray(m.names) ? m.names.filter((n) => typeof n === "string" && n) : [];
-  const more = number(m.finished) + number(m.asks) + number(m.unsaved) + number(m.stopped) - names.length;
+  const more = number(m.finished) + number(m.asks) + number(m.told) + number(m.unsaved) + number(m.stopped) - names.length;
   return names.join(", ") + (names.length && more > 0 ? ` and ${more} more` : "");
 }
 
@@ -44,6 +46,9 @@ function sentence(m) {
       return `${name} needs you`;
     case "finished":
       return `${name} finished its turn`;
+    case "told":
+      // What it told is the text below.
+      return name;
     case "limit":
       return `${name} stopped: a limit of the plan is reached`;
     case "failed":
@@ -79,19 +84,23 @@ function mustShow() {
 
 async function show(event) {
   const m = read(event);
-  // An open page says it itself, with a toast, when a session asks or its turn is over. Of the rest it says nothing.
-  if (m && ["asks", "finished"].includes(m.kind) && !mustShow()) {
+  // An open page says it itself, with a toast, when a session asks, when its turn is over and when its agent told
+  // something. Of the rest it says nothing.
+  if (m && ["asks", "finished", "told"].includes(m.kind) && !mustShow()) {
     const pages = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
     if (pages.some((p) => p.visibilityState === "visible" && p.focused)) return;
   }
   const term = m && typeof m.term === "string" ? m.term : null;
   const quiet = m !== null && m.kind === "quiet";
+  // The one message with a text: a line the agent wrote for the operator.
+  const told = m !== null && m.kind === "told" && typeof m.text === "string" ? m.text : null;
   // Several terminals: the page that shows them one under the other.
   const review = quiet && term === null && number(m.finished) + number(m.asks) + number(m.stopped) > 0;
   await self.registration.showNotification(sentence(m), {
-    body: quiet ? named(m) : (m && typeof m.project === "string" && m.project) || "",
-    // One per terminal: a newer one takes the place of the older, and rings again.
-    tag: term ? `kb-term-${term}` : quiet ? "kb-term-quiet" : "kb-term",
+    body: told ?? (quiet ? named(m) : (m && typeof m.project === "string" && m.project) || ""),
+    // One per terminal: a newer one takes the place of the older, and rings again. What an agent told keeps its place:
+    // that its turn ended a moment later says less.
+    tag: told !== null ? `kb-told-${term}-${told}` : term ? `kb-term-${term}` : quiet ? "kb-term-quiet" : "kb-term",
     renotify: true,
     icon: "/icon-192.png",
     data: { term, review },

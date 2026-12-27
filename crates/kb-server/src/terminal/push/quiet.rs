@@ -144,13 +144,15 @@ pub(crate) struct Held {
 
 /// Keep one more. Of one terminal only the newest: five turns that ended in it
 /// are one terminal that finished, and a question ends with the turn after it.
-/// That a session is not saved is said once, and that a launch went wrong is not
-/// about the turn: neither takes the place of another thing, or loses its own.
+/// That a session is not saved is said once, that a launch went wrong is not
+/// about the turn, and neither is what an agent told: none of them takes the
+/// place of another thing, or loses its own.
 pub(super) fn keep(held: &mut Vec<Held>, new: Held) {
     let about = |kind: Kind| match kind {
         Kind::Notstarted | Kind::Unsent => 0,
         Kind::Unsaved => 1,
-        _ => 2,
+        Kind::Told => 2,
+        _ => 3,
     };
     held.retain(|h| match &new.term {
         Some(_) => h.term != new.term || about(h.kind) != about(new.kind),
@@ -188,7 +190,8 @@ impl Facts {
     /// Whether it is still news: not answered, not looked at, not over.
     fn holds(&self, held: &Held) -> bool {
         match held.kind {
-            Kind::Asks | Kind::Finished | Kind::Limit | Kind::Failed | Kind::Unsaved => {}
+            Kind::Asks | Kind::Finished | Kind::Limit | Kind::Failed => {}
+            Kind::Unsaved | Kind::Told => {}
             Kind::Restarted => return self.reopen > 0,
             Kind::Notstarted | Kind::Unsent => return self.timer,
             // Kept by an earlier daemon.
@@ -211,7 +214,9 @@ impl Facts {
             return false;
         }
         match self.sessions.get(session) {
-            Some(_) if held.kind == Kind::Unsaved => true,
+            // What an agent told is news until it was looked at, also while it
+            // works on.
+            Some(_) if matches!(held.kind, Kind::Unsaved | Kind::Told) => true,
             Some(stand) if held.kind == Kind::Asks => stand.asks,
             Some(stand) => stand.rests,
             None => true,
@@ -264,6 +269,10 @@ pub(super) struct Digest {
     /// How many stopped on a limit or an error.
     #[serde(skip_serializing_if = "is_zero")]
     stopped: usize,
+    /// How many have a line for the operator. The page shows it: a text is
+    /// never kept.
+    #[serde(skip_serializing_if = "is_zero")]
+    told: usize,
     /// A timed launch went wrong. The page says which and why.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     timer: bool,
@@ -285,18 +294,32 @@ impl Digest {
             .filter(|h| {
                 matches!(
                     h.kind,
-                    Kind::Asks | Kind::Finished | Kind::Limit | Kind::Failed | Kind::Unsaved
+                    Kind::Asks
+                        | Kind::Finished
+                        | Kind::Told
+                        | Kind::Limit
+                        | Kind::Failed
+                        | Kind::Unsaved
                 )
             })
             .collect();
         // Who asks is named first, then whose session is not saved. A terminal
-        // counts once, as the first of these it is.
-        terms.sort_by_key(|h| (h.kind != Kind::Asks, h.kind != Kind::Unsaved, h.at_unix));
+        // counts once, as the first of these it is: one that told something and
+        // then finished has told something.
+        let rank = |kind: Kind| match kind {
+            Kind::Asks => 0,
+            Kind::Unsaved => 1,
+            Kind::Limit | Kind::Failed => 2,
+            Kind::Told => 3,
+            _ => 4,
+        };
+        terms.sort_by_key(|h| (rank(h.kind), h.at_unix));
         let mut seen = HashSet::new();
         terms.retain(|h| h.term.is_none() || seen.insert(&h.term));
         let of_kind = |kind: Kind| terms.iter().filter(|h| h.kind == kind).count();
         let (asks, unsaved) = (of_kind(Kind::Asks), of_kind(Kind::Unsaved));
         let stopped = of_kind(Kind::Limit) + of_kind(Kind::Failed);
+        let told = of_kind(Kind::Told);
         Digest {
             v: 1,
             kind: Kind::Quiet,
@@ -304,10 +327,11 @@ impl Digest {
                 [one] if !restarted && !timer => one.term.clone(),
                 _ => None,
             },
-            finished: terms.len() - asks - unsaved - stopped,
+            finished: terms.len() - asks - unsaved - stopped - told,
             asks,
             unsaved,
             stopped,
+            told,
             reopen: if restarted { reopen } else { 0 },
             timer,
             names: terms.iter().take(MAX_NAMES).map(|h| name(h)).collect(),
@@ -482,6 +506,7 @@ mod tests {
         };
         assert_eq!(told(&night(), Kind::Asks, phone()), (0, 1));
         assert_eq!(told(&night(), Kind::Finished, phone()), (0, 1));
+        assert_eq!(told(&night(), Kind::Told, phone()), (0, 1));
         // Never set: off.
         let off = TermPushQuiet::default();
         assert_eq!(told(&off, Kind::Asks, phone()), (1, 0));
@@ -496,6 +521,7 @@ mod tests {
         };
         assert_eq!(told(&questions, Kind::Asks, phone()), (1, 0));
         assert_eq!(told(&questions, Kind::Finished, phone()), (0, 1));
+        assert_eq!(told(&questions, Kind::Told, phone()), (0, 1));
         // By the morning these are no news: they are not kept, and take the place
         // of nothing that is.
         for kind in [Kind::Memory, Kind::Merged] {
@@ -512,7 +538,9 @@ mod tests {
             finished: false,
             ..phone()
         };
-        assert_eq!(told(&night(), Kind::Finished, asks_only), (0, 0));
+        assert_eq!(told(&night(), Kind::Finished, asks_only.clone()), (0, 0));
+        // What an agent told goes to every device.
+        assert_eq!(told(&night(), Kind::Told, asks_only), (0, 1));
     }
 
     #[test]
@@ -589,6 +617,46 @@ mod tests {
         assert_eq!(morning(asked(), STAND_WORKS), (0, 1, 0), "answered");
         let finished = kept(&[Kind::Unsaved, Kind::Finished]);
         assert_eq!(morning(finished, STAND_RESTS), (0, 1, 0));
+    }
+
+    #[test]
+    fn what_an_agent_told_waits_for_the_morning_and_is_counted() {
+        // Its turn ended after it, and it told two things: the page has the last.
+        let mut list = Vec::new();
+        for (kind, n, at) in [
+            (Kind::Told, 1, 100),
+            (Kind::Told, 1, 110),
+            (Kind::Finished, 1, 120),
+            (Kind::Told, 2, 100),
+            (Kind::Limit, 2, 120),
+            (Kind::Told, 3, 100),
+            (Kind::Finished, 4, 100),
+        ] {
+            keep(&mut list, held(kind, n, at));
+        }
+        assert_eq!(list.len(), 6);
+        assert!(!list.contains(&held(Kind::Told, 1, 100)));
+
+        // Neither its work nor its rest makes it no news, a look does.
+        let news = held(Kind::Told, 1, 110);
+        for stand in [STAND_WORKS, STAND_RESTS, STAND_ASKS] {
+            let looked = |ms: i64| Facts {
+                sessions: stands(&[("s1", stand)]),
+                looks: [("s1".to_string(), ms)].into(),
+                ..Facts::default()
+            };
+            assert!(looked(109_999).holds(&news));
+            assert!(!looked(110_000).holds(&news));
+        }
+
+        let digest = Digest::of(&list, 0, |h| h.term.clone().unwrap());
+        assert_eq!(
+            serde_json::to_value(&digest).unwrap(),
+            serde_json::json!({
+                "v": 1, "kind": "quiet", "finished": 1, "asks": 0, "reopen": 0,
+                "stopped": 1, "told": 2, "names": ["t2", "t3", "t1"],
+            })
+        );
     }
 
     const STAND_ASKS: Stand = Stand {

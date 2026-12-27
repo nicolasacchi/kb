@@ -7,6 +7,7 @@ import type { LiveState } from "./LiveState";
 import type { LiveStatusInfo } from "./LiveStatusInfo";
 import type { NameSource } from "./NameSource";
 import type { StateSource } from "./StateSource";
+import type { ToldLine } from "./ToldLine";
 
 /**
  * One row in `GET /api/sessions/live-status`'s response (design §5 "the
@@ -73,6 +74,12 @@ status?: LiveStatusInfo,
  * scrubbed at intake and re-scrubbed off loopback. Blocked hook rows only.
  */
 request?: BlockedRequest, 
+/**
+ * The last line this session told the operator (`kb tell`) and when.
+ * Memory-only, display only, gone with the session, re-checked off
+ * loopback. Hook rows only.
+ */
+told?: ToldLine, 
 /**
  * GLANCE1: the row's one display name from the daemon's ladder (native
  * beat title, then kb title, then first prompt, then `<project> · <id8>`).

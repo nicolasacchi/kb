@@ -26,6 +26,7 @@ import { pauseCopy } from "../pause/pauseCopy";
 import { canResume, endedKind, endedLine } from "../pause/pauseModel";
 import { KeepMark, PausingNote, ResumeButton } from "../pause/RowPause";
 import { PullList } from "../pulls/Pulls";
+import { Told } from "../told/Told";
 import { TurnMark } from "../turns/Turns";
 import { AttentionMarks } from "./AttentionMarks";
 import { HubRowActions } from "./HubRowActions";
@@ -165,6 +166,7 @@ export const HubItem = memo(function HubItem({ row, now, phone, onBusy, offHint 
             </span>
           )}
         </span>
+        {live ? <Told live={row.live} sid={term.session_id} now={now} whole={phone} /> : null}
         {phone ? (
           news === null ? null : (
             <span className="kb-hub__facts" data-testid="hub-since">

@@ -30,6 +30,7 @@ mod sessions_handoff;
 mod sessions_scrub;
 mod status;
 mod status_watch;
+mod tell;
 mod test_sandbox_lint;
 mod token;
 mod version;

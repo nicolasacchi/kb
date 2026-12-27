@@ -229,6 +229,9 @@ fn example_for(name: &str) -> Option<&'static str> {
              kb idea show i_0123456789ab       # the whole text\n\
              kb idea done i_0123456789ab       # built, or not needed any more",
         ),
+        "tell" => Some(
+            "kb tell 'The new version is live'   # to the operator's phone, once for each thing",
+        ),
         "model" => Some("kb model list\nkb model set bge-small-en-v1.5 --kb canon --in-place"),
         "refs" => Some(
             "kb refs kitchen-sink.html --kb canon --json\n\

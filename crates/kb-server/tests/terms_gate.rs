@@ -2236,11 +2236,13 @@ async fn ticket_and_paste_text_never_reach_the_tracing_output() {
     replies.insert("list".to_string(), list_reply(&[TERM_ID]));
     replies.insert("viewer_open".to_string(), ok_reply("{\"viewer\":\"spa\"}"));
     replies.insert("paste".to_string(), ok_reply("{\"pasted\":true}"));
+    replies.insert("term_sessions".to_string(), tell_attests());
     let tmp = tempfile::tempdir().unwrap();
     let fake = spawn_fake(tmp.path(), replies);
     let (_tmp, addr) = boot(enabled_terminal(), &fake, false).await;
     let c = client();
     const SENTINEL: &str = "synthetic-paste-sentinel-9f2c";
+    const TOLD: &str = "synthetic-told-sentinel-c07d";
 
     // Mint a ticket and take it back out of the response body (the only
     // place it is allowed to be).
@@ -2272,6 +2274,18 @@ async fn ticket_and_paste_text_never_reach_the_tracing_output() {
         .unwrap();
     assert_eq!(resp.status().as_u16(), 200);
 
+    // A line for the operator, sent and refused.
+    for (text, status) in [
+        (TOLD.to_string(), 200),
+        (format!("{TOLD}\n{TOLD}"), 400),
+        (format!("{TOLD} ghp_{}", "a1B2".repeat(9)), 422),
+    ] {
+        let resp = tell_post(&c, addr, TERM_ID, &text).send().await.unwrap();
+        let (got, answer) = body_text(resp).await;
+        assert_eq!(got, status, "{answer}");
+        assert!(!answer.contains(TOLD), "{answer}");
+    }
+
     // Everything the server (and this test process) logged while
     // serving the requests above.
     let logged = String::from_utf8_lossy(&capture.buf.lock().unwrap()).into_owned();
@@ -2286,6 +2300,10 @@ async fn ticket_and_paste_text_never_reach_the_tracing_output() {
     assert!(
         !logged.contains(SENTINEL),
         "paste text must never reach the log stream"
+    );
+    assert!(
+        !logged.contains(TOLD),
+        "what an agent told must never reach the log stream"
     );
 }
 
@@ -3951,6 +3969,68 @@ async fn quiet_hours_are_one_setting_for_every_device() {
     assert_eq!(add.send().await.unwrap().status().as_u16(), 200);
     assert_eq!(list().await["devices"][0]["always"], true);
     assert_eq!(fake.conns.load(Ordering::SeqCst), 0);
+}
+
+// ---------------------------------------------------------------------------
+// `POST /api/tell` — one line from an agent to the operator. The CLI's route: the
+// posture of a beat, not that of the terminal tier. Its limits, the duplicate and
+// the quiet hours are unit-tested beside it.
+// ---------------------------------------------------------------------------
+
+/// The runner knows which session is in `TERM_ID`; the daemon was told by nobody.
+fn tell_attests() -> String {
+    let entries = serde_json::json!([{
+        "id": TERM_ID, "pane_pid": 4242, "harness": "claude",
+        "cwd": "/work/proj", "session_id": "synthetic-told",
+    }]);
+    ok_reply(&entries.to_string())
+}
+
+fn tell_post(
+    c: &reqwest::Client,
+    addr: std::net::SocketAddr,
+    term: &str,
+    text: &str,
+) -> reqwest::RequestBuilder {
+    c.post(format!("{}/api/tell", base_url(addr)))
+        .json(&serde_json::json!({"term": term, "text": text}))
+}
+
+#[tokio::test]
+async fn tell_takes_the_token_and_refuses_another_page_and_a_terminal_without_a_session() {
+    let tmp = tempfile::tempdir().unwrap();
+    let replies = [("term_sessions".to_string(), tell_attests())].into();
+    let fake = spawn_fake(tmp.path(), replies);
+    let c = client();
+    let token = format!("Bearer {FIXTURE_TOKEN}");
+
+    let (_on, addr) = boot(enabled_terminal(), &fake, true).await;
+    // The terminal tier refuses this caller; here it is the one that is meant. The
+    // daemon has just started and knows the session from the runner alone.
+    let sent = tell_post(&c, addr, TERM_ID, "It is live").header("Authorization", token);
+    let (status, text) = body_text(sent.send().await.unwrap()).await;
+    assert_eq!(status, 200, "{text}");
+    assert_eq!(text, r#"{"sent":0,"waiting":0,"missed":0}"#);
+    let live = format!("{}/api/sessions/live-status", base_url(addr));
+    let rows: serde_json::Value = c.get(&live).send().await.unwrap().json().await.unwrap();
+    let row = &rows["sessions"][0];
+    assert_eq!(row["session_id"], "synthetic-told");
+    assert_eq!(row["told"]["text"], "It is live");
+    assert!(row["told"]["at_unix"].as_i64().unwrap() > 1_700_000_000);
+
+    let evil = tell_post(&c, addr, TERM_ID, "x").header("Origin", "https://evil.example");
+    assert_eq!(evil.send().await.unwrap().status().as_u16(), 403);
+    let other = tell_post(&c, addr, "zzzz9999", "x").send().await.unwrap();
+    let (status, text) = body_text(other).await;
+    assert_eq!(status, 404);
+    assert_problem(&text, "tell-no-session");
+
+    // With the terminals off there is none either.
+    let (_off, addr) = boot(TerminalSection::default(), &fake, false).await;
+    let resp = tell_post(&c, addr, TERM_ID, "x").send().await.unwrap();
+    let (status, text) = body_text(resp).await;
+    assert_eq!(status, 404);
+    assert_problem(&text, "tell-no-session");
 }
 
 // ---------------------------------------------------------------------------

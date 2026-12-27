@@ -275,6 +275,47 @@ describe("NotifyHost", () => {
   });
 });
 
+describe("NotifyHost and what an agent told", () => {
+  const P = "/terminals/a";
+  const told = (text: string, at_unix = 100) => ({ told: { text, at_unix } });
+  const said = () => toastInfo.mock.calls.map((c) => c[0] as string);
+
+  it("each new line is one toast; what was told before the page opened is none", () => {
+    state.live = [lv("a"), lv("b", told("before"))];
+    const r = render(ui(P));
+    change(r, P, [lv("a"), lv("b", told("before"))]);
+    expect(toastInfo).not.toHaveBeenCalled();
+    change(r, P, [lv("a"), lv("b", told("It is live", 200))]);
+    // The same row again, and one read without it.
+    change(r, P, [lv("a"), lv("b", told("It is live", 200))]);
+    change(r, P, [lv("a")]);
+    change(r, P, [lv("a"), lv("b", told("It is live", 200))]);
+    expect(said()).toEqual(["Title b (proj): It is live"]);
+    expect(peekMarks()).toEqual({});
+    act(() => toastInfo.mock.calls[0][1].onClick());
+    expect(where).toBe("/terminals/b");
+  });
+
+  it("the terminal on screen is told too, for the device shows nothing meanwhile", () => {
+    const r = render(ui(P));
+    change(r, P, [lv("a", told("The build is there")), lv("b")]);
+    expect(said()).toEqual(["Title a (proj): The build is there"]);
+    expect(toastInfo.mock.calls[0][1].label).toBe("OK");
+  });
+
+  it("a burst is one toast, and what is no line is none", () => {
+    const ids = ["a", "b", "c", "d", "e"];
+    state.terms = ids.map((i) => term(i));
+    state.live = ids.map((i) => lv(i));
+    const r = render(ui("/terminals"));
+    const odd = [null, "text", {}, { text: 5, at_unix: 1 }, { text: "x", at_unix: null }];
+    change(r, "/terminals", ids.map((i, n) => lv(i, { told: odd[n] })));
+    expect(toastInfo).not.toHaveBeenCalled();
+    change(r, "/terminals", ids.map((i) => lv(i, told("ready", 300))));
+    expect(said()).toEqual(["5 terminals told you something"]);
+  });
+});
+
 // A holder is stale after ONE missed 2 s probe and may answer the very next read. A stale read raises
 // nothing and shows no ask, but it must not lose anything either: only a dead pane ends a terminal.
 describe("NotifyHost and a terminal that is stale for a read", () => {

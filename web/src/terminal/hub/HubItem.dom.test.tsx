@@ -111,6 +111,46 @@ describe("HubItem", () => {
     expect(within(mount(mkTerm("a"))).queryByTestId("hub-when-done")).toBeNull();
   });
 
+  describe("what its agent told", () => {
+    const TOLD_S = 999_999_700;
+    const show = (phone: boolean, text: string, o: Parameters<typeof mkTerm>[1] = {}): void => {
+      window.localStorage.clear();
+      __resetLooked();
+      const live = mkLive("s-a", { state: "working", told: { text, at_unix: TOLD_S } });
+      const [row] = joinHub([mkTerm("a", { state: "working", ...o })], [live], { labels: {}, pins: new Set() });
+      render(
+        <MemoryRouter>
+          <ul>
+            <HubItem row={row} now={1_000_000_000_000} phone={phone} onBusy={() => {}} />
+          </ul>
+        </MemoryRouter>,
+      );
+    };
+    const told = (): string | null => screen.queryByTestId("told")?.textContent ?? null;
+
+    it.each([false, true])("stands on its row until somebody looks at the terminal (phone: %s)", (phone) => {
+      show(phone, "It is live");
+      expect(told()).toBe("Told you 5m ago: It is live");
+      expect(spoken(screen.getByTestId("hub-row"))).toContain("Told you 5m ago: It is live");
+      act(() => writeMark("s-a", { at: (TOLD_S - 1) * 1000, turn: null }));
+      expect(told()).toBe("Told you 5m ago: It is live");
+      act(() => writeMark("s-a", { at: TOLD_S * 1000, turn: null }));
+      expect(told()).toBeNull();
+    });
+
+    it("is a text whatever it says: no link, no markup, one line", () => {
+      show(false, "see https://example.com/x\n<img src=x onerror=alert(1)> [y](z)");
+      const line = screen.getByTestId("told");
+      expect(line.textContent).toBe("Told you 5m ago: see https://example.com/x <img src=x onerror=alert(1)> [y](z)");
+      expect(line.querySelector("a, img")).toBeNull();
+    });
+
+    it("goes with the terminal", () => {
+      show(false, "It is live", { pane_dead: true });
+      expect(told()).toBeNull();
+    });
+  });
+
   describe("a turn that ended since the operator looked", () => {
     const NOW_S = 1_000_000_000;
     const idle = (phone: boolean): HTMLElement => {

@@ -100,6 +100,19 @@ describe("a push message", () => {
     ]);
   });
 
+  it("what an agent told is the text under the terminal's name, and keeps its place beside the end of the turn", async () => {
+    const told = (text: string) => push({ v: 1, kind: "told", term: "t1", name: "Synthetic task", project: "demo", text });
+    await told("It is live <b>now</b>");
+    await told("The build is there");
+    await push({ v: 1, kind: "finished", term: "t1", name: "Synthetic task", project: "demo" });
+    const shown = showNotification.mock.calls.map((c) => [c[0], c[1].body, c[1].data]);
+    expect(shown.slice(0, 2)).toEqual([
+      ["Synthetic task", "It is live <b>now</b>", { term: "t1", review: false }],
+      ["Synthetic task", "The build is there", { term: "t1", review: false }],
+    ]);
+    expect(new Set(showNotification.mock.calls.map((c) => c[1].tag)).size).toBe(3);
+  });
+
   it("after the quiet hours it says how many, names up to three, and leads to the page that shows them", async () => {
     pages = [page("/search", true)];
     const quiet = (more: Record<string, unknown>) => push({ v: 1, kind: "quiet", finished: 0, asks: 0, reopen: 0, names: [], ...more });
@@ -109,6 +122,8 @@ describe("a push message", () => {
     await quiet({ reopen: 6 });
     await quiet({ finished: 1, names: ["A"], timer: true });
     await quiet({ finished: 1, unsaved: 1, names: ["A", "B"] });
+    await quiet({ finished: 1, told: 2, names: ["A", "B", "C"] });
+    await quiet({ told: 1, names: ["A"], term: "t1" });
     expect(showNotification.mock.calls.map((c) => [c[0], c[1].body, c[1].tag, c[1].data])).toEqual([
       ["While it was quiet: 3 finished, 1 asks you something", "A, B, C and 1 more", "kb-term-quiet", { term: null, review: true }],
       ["While it was quiet: 2 ask you something", "A, B", "kb-term-quiet", { term: null, review: true }],
@@ -116,6 +131,8 @@ describe("a push message", () => {
       ["While it was quiet: the machine restarted (6 terminals can be reopened)", "", "kb-term-quiet", { term: null, review: false }],
       ["While it was quiet: 1 finished, a timed launch went wrong", "A", "kb-term-quiet", { term: null, review: true }],
       ["While it was quiet: 1 finished, 1 is not saved", "A, B", "kb-term-quiet", { term: null, review: true }],
+      ["While it was quiet: 1 finished, 2 have something to tell you", "A, B, C", "kb-term-quiet", { term: null, review: true }],
+      ["While it was quiet: 1 has something to tell you", "A", "kb-term-t1", { term: "t1", review: false }],
     ]);
   });
 
@@ -123,6 +140,7 @@ describe("a push message", () => {
     pages = [page("/terminals", true)];
     const asks = { v: 1, kind: "asks", term: "t1", name: "n", project: "p" };
     await push(asks);
+    await push({ ...asks, kind: "told", text: "It is live" });
     expect(showNotification).not.toHaveBeenCalled();
     userAgent = SAFARI;
     await push(asks);

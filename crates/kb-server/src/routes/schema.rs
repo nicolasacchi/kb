@@ -230,8 +230,9 @@ const V0_0_1_TYPES: &[&str] = &[
     // LSC-2 (`docs/research/kb-live-sessions-cockpit-2026-08.html` §6
     // "Events") — `POST /api/sessions/beat` fires this ONLY when a
     // session's DERIVED state actually changes (never once per beat, or a
-    // busy fleet would flood every browser, invariant #24). Daemon-wide
-    // (no `{kb}` scope — see `routes::sessions::beat`).
+    // busy fleet would flood every browser, invariant #24), and
+    // `POST /api/tell` once per line it takes (the state as it is, no text).
+    // Daemon-wide (no `{kb}` scope — see `routes::sessions::beat`).
     "session.state",
     // STATREG — a `status` beat fires this ONLY when the merged typed status
     // changed (never per beat); the payload names the session, never values.

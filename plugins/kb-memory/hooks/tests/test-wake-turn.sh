@@ -31,7 +31,8 @@ done)"
 export PATH
 unset KB_TERM_ID
 
-printf '#!/usr/bin/env bash\n[ "$1" = version ] && echo 1\nexit 0\n' >"$TMPROOT/bin/kb"
+# This kb has no `tell`: that sentence has its own test (test-wake-tell.sh).
+printf '#!/usr/bin/env bash\n[ "$1" = version ] && echo 1\n[ "$1" = tell ] && exit 2\nexit 0\n' >"$TMPROOT/bin/kb"
 # Answers `turn --help` as told: 0 knows the verb, 2 is an older one.
 printf '#!/usr/bin/env bash\n[ "$*" = "turn --help" ] || exit 9\nexit "${FAKE_TURN_RC:-0}"\n' >"$TMPROOT/term/kb-term"
 chmod +x "$TMPROOT/bin/kb" "$TMPROOT/term/kb-term"

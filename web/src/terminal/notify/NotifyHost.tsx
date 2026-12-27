@@ -17,7 +17,7 @@ import { askFocus } from "../focusIntent";
 import { openTerminal, seenTerminals, useSplitPage } from "../split/splitPage";
 import { MAX_INDIVIDUAL, NONE_VIEWED, deriveAttention, holdStale, transitions, type AttnRow } from "./derive";
 import { setMarks, __resetMarks, type TermMarks } from "./attention";
-import { contextLabel, contextTag, contextText, eventLabel, eventTag, eventText, eventUrl } from "./notifyText";
+import { contextTag, contextText, eventLabel, eventTag, eventText, eventUrl, groupLabel, toldTag, toldText } from "./notifyText";
 import { contextStep, getContextLimit } from "./contextFull";
 import { getNotifyPref } from "./notifyPref";
 import { setExtraAttention } from "../../hooks/useDocumentTitle";
@@ -26,6 +26,7 @@ import { findSwRegistration, markNotifyConstructorBroken, notifySupport } from "
 import { PauseNotifier } from "../pause/usePauseNotifications";
 import { QuietReader } from "../push/QuietReader";
 import { mayRing } from "../push/quietHours";
+import { toldSince, toldStep } from "../told/toldModel";
 
 function hidden(): boolean {
   return typeof document !== "undefined" && document.hidden === true;
@@ -50,6 +51,8 @@ export default function NotifyHost(): ReactElement | null {
   const finishedRef = useRef<Set<string>>(new Set());
   // The sessions whose context was named as almost full (contextFull.ts).
   const fullRef = useRef<ReadonlySet<string> | null>(null);
+  // The newest line each session told (told/toldModel.ts).
+  const toldRef = useRef<ReadonlyMap<string, string> | null>(null);
   const navRef = useRef(navigate);
   navRef.current = navigate;
 
@@ -71,6 +74,7 @@ export default function NotifyHost(): ReactElement | null {
       prevRef.current = null;
       finishedRef.current = new Set();
       fullRef.current = null;
+      toldRef.current = null;
       __resetMarks();
       setExtraAttention(0);
       return;
@@ -141,6 +145,36 @@ export default function NotifyHost(): ReactElement | null {
       if (wantOs && mayRing(question)) osNotify(eventTag(e), text, e.kind === "summary" ? null : e.termId, go);
     }
 
+    /** One notice for one terminal, or for a burst of `count`. */
+    const announce = (one: string | null, count: number, text: string, label: string | null, tag: string): void => {
+      const go = (): void => {
+        if (one === null) return void navRef.current(eventUrl({ kind: "summary", count, asks: 0, finished: 0 }));
+        askFocus(one);
+        openTerminal(navRef.current, one);
+      };
+      toast.info(text, label === null ? undefined : { label, onClick: go });
+      if (wantOs && mayRing(false)) osNotify(tag, text, one, go);
+    };
+
+    // The device shows no notification while this page is in front (push-sw.js), so every line gets its toast, that
+    // of the terminal on screen too: looking at it takes the line off the rows.
+    const told = toldStep(
+      toldRef.current,
+      joined.flatMap((h) => {
+        const sid = h.term.session_id;
+        const line = sid ? toldSince(h.live, null) : null;
+        if (!sid || line === null || h.term.pane_dead || h.term.ended !== undefined) return [];
+        return [{ ...line, sid, termId: h.term.id, title: h.title, project: h.project }];
+      }),
+    );
+    toldRef.current = told.seen;
+    for (const group of told.fresh.length > MAX_INDIVIDUAL ? [told.fresh] : told.fresh.map((r) => [r])) {
+      const one = group.length === 1 ? group[0].termId : null;
+      // There is nowhere to go from the terminal itself; a button keeps the toast long enough to read the line.
+      if (one !== null && viewed.has(one)) toast.info(toldText(group), { label: "OK", onClick: () => undefined });
+      else announce(one, group.length, toldText(group), groupLabel(group), toldTag(group));
+    }
+
     const context = contextStep(
       fullRef.current,
       joined.flatMap((h) => {
@@ -154,15 +188,9 @@ export default function NotifyHost(): ReactElement | null {
     fullRef.current = context.told;
     // The terminal on screen is named too: its bar only changes colour.
     for (const group of context.full.length > MAX_INDIVIDUAL ? [context.full] : context.full.map((r) => [r])) {
-      const text = contextText(group);
       const one = group.length === 1 ? group[0].termId : null;
-      const go = (): void => {
-        if (one === null) return void navRef.current(eventUrl({ kind: "summary", count: group.length, asks: 0, finished: 0 }));
-        askFocus(one);
-        openTerminal(navRef.current, one);
-      };
-      toast.info(text, one !== null && viewed.has(one) ? undefined : { label: contextLabel(group), onClick: go });
-      if (wantOs && mayRing(false)) osNotify(contextTag(group), text, one, go);
+      const label = one !== null && viewed.has(one) ? null : groupLabel(group);
+      announce(one, group.length, contextText(group), label, contextTag(group));
     }
     // `prefs` is a dependency for the names only: a rename re-derives against the same states, which is no event.
   }, [admitted, settled, terms, live, split, pageId, vis, snoozed, prefs]);

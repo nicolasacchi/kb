@@ -3267,11 +3267,13 @@ me**, off by default and set on each device.
   again. A snooze is of one browser, so it does not stop a message.
 - **What it says.** That it needs you or finished its turn, the terminal's name
   (your label, else the session's title, else the agent) and the project. Never the
-  question, a command or an answer. It is encrypted for that one browser. The push
+  question, a command or an answer. The one text of a session it can carry is a line
+  that its agent wrote for you, see
+  [An agent tells you something](#an-agent-tells-you-something). It is encrypted for that one browser. The push
   service of the browser's maker (Google, Apple, Mozilla, Microsoft) delivers it:
   it cannot read it, but sees that something was sent to the device, and when.
 - **On the device.** One notification per terminal, a newer one in the place of the
-  older. A tap opens the terminal, in the page that is open if there is one. While a
+  older; each line that an agent wrote for you has its own. A tap opens the terminal, in the page that is open if there is one. While a
   page of kb has the focus the device shows no notification, because the page says it
   itself; Safari shows it all the same, or it would take the permission away.
   A message waits four hours for a device that is off (the end of a turn one hour).
@@ -3305,6 +3307,31 @@ me**, off by default and set on each device.
 - **Where it is kept.** `term-push.json` in the state dir, with the daemon's signing
   key: a secret, not in a backup. After a restore every device turns it on again.
 
+#### An agent tells you something
+
+Write "tell me when it is live" to an agent and go. When it is, the agent runs
+`kb tell "<one line>"`, and the line is on your phone, with the terminal's name above
+it. A session that starts in a kb terminal is told of the command.
+
+- **Where it goes.** To every device that gets push messages, also one that wants no
+  message at the end of a turn. And onto the terminal's row on the Terminals page and
+  the top of its card on [To review](#to-review), until you have looked at that
+  terminal (see [New since you looked](#new-since-you-looked)). It does not put a
+  terminal on To review: that is for turns that ended. The row has the newest line, the
+  phone has all of them.
+- **While you use kb** the page in front shows it as a toast, and the device shows no
+  notification. A toast comes for the terminal on screen too.
+- **What the agent hears.** "Sent to 2 devices.", or "It is quiet there until 08:00; he
+  gets it then.", or "No device gets messages. It stands on the Terminals page." So it
+  can say so in the terminal instead of believing that you know.
+- **In the [quiet hours](#quiet-hours)** nothing rings. The message at their end counts
+  it ("2 have something to tell you"), and the line is on the page.
+- **What it may say.** One line of at most 160 characters. One that looks like it holds
+  a secret is refused, not shortened. At most 6 an hour from one session and 20 from
+  all; the same line again within 10 minutes is not sent twice.
+- **Where it is kept.** In the memory of the daemon, as long as the session runs. A
+  restart of the daemon forgets it. It is in no file, no log and no search.
+
 #### Quiet hours
 
 **Quiet hours** in Settings > Terminal, off by default: from one time of day to
@@ -3320,7 +3347,8 @@ Set on one device, they count on all of them.
   opened on it again. An end that the clock skips in spring is the moment it goes
   on; one that it shows twice in autumn is the first.
 - **When they end** one message says what came in: "While it was quiet: 3 finished,
-  1 asks you something", with up to three names. It counts terminals, not turns.
+  1 asks you something", with up to three names. It counts terminals, not turns; one that
+  told you something counts as that, also when its turn ended after it.
   A question that was answered, a terminal that was looked at since on any device,
   one whose agent works again and one that was closed are left out; when nothing is
   left, nothing is sent. A tap opens [To review](#to-review), or the terminal when
@@ -3711,6 +3739,9 @@ which the daemon keeps.
   machine, one operator.
 - **Push messages leave the host**, for the devices the operator registered and
   only then: see [Push messages](#push-messages) for what they say.
+- **`POST /api/tell` is not of this tier.** An agent's token may send the operator one
+  line through it ([An agent tells you something](#an-agent-tells-you-something)), and
+  can do nothing else with it: it types into no terminal and reads none.
 - **Terminal bytes are not scrubbed**, so they and the pictures never leave this
   gate. `/api/sessions/presence` and `/api/sessions/{id}/live` stay loopback-only.
 - **Restarts:** a config edit restarts the daemon in process and closes every
