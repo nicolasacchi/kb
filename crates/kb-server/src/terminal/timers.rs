@@ -448,11 +448,10 @@ async fn start(state: &Arc<KbHandles>, item: &TermLaunch) -> Came {
             return (Outcome::Skipped, Some(term), Some(why));
         }
     }
-    let term =
-        match launch_by_timer(state, &item.harness, &item.cwd, item.renderer.as_deref()).await {
-            Ok(term) => term,
-            Err(why) => return (Outcome::Refused, None, Some(why)),
-        };
+    let term = match launch_by_timer(state, item).await {
+        Ok(term) => term,
+        Err(why) => return (Outcome::Refused, None, Some(why)),
+    };
     // The operator did not start it: it says what it is. It runs all the same
     // when a runner cannot name it.
     name_terminal(state, &term, &item.name).await;
@@ -595,6 +594,7 @@ mod tests {
             cwd: "/srv/demo".into(),
             renderer: None,
             prompt: Some("go".into()),
+            model: None,
             timer: Some(timer("08:00", &EVERY_DAY)),
             timer_set_unix: Some(set),
             last: last.map(|due_unix| TermLaunchRun {
@@ -635,6 +635,7 @@ mod tests {
             cwd: "/srv/demo".into(),
             renderer: None,
             prompt: Some("look at the runs".into()),
+            model: None,
             timer: Some(TermLaunchTimer {
                 at: at.strftime("%H:%M").to_string(),
                 days: EVERY_DAY.to_vec(),

@@ -2,4 +2,4 @@
 import type { TermLaunchRun } from "./TermLaunchRun";
 import type { TermLaunchTimer } from "./TermLaunchTimer";
 
-export type TermLaunch = { id: string, name: string, harness: string, cwd: string, renderer?: string, prompt?: string, timer?: TermLaunchTimer, timer_set_unix?: number, last?: TermLaunchRun, next_unix?: number, };
+export type TermLaunch = { id: string, name: string, harness: string, cwd: string, renderer?: string, prompt?: string, model?: string, timer?: TermLaunchTimer, timer_set_unix?: number, last?: TermLaunchRun, next_unix?: number, };

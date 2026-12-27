@@ -20,6 +20,7 @@ const same = (a: TermLaunch, b: TermLaunch): boolean =>
   a.cwd === b.cwd &&
   a.renderer === b.renderer &&
   a.prompt === b.prompt &&
+  a.model === b.model &&
   sameTimer(a.timer, b.timer);
 
 function suggestedName(t: LaunchTarget): string {
@@ -79,6 +80,8 @@ export function SaveLaunch({
       return;
     }
     const timed = timer === null ? {} : { timer };
+    // An empty one takes the saved model away.
+    const model = target.model === editing?.model ? {} : { model: target.model ?? "" };
     if (editing !== null) {
       const now = acts.current(editing.id);
       if (now === undefined || !same(now, editing)) {
@@ -91,10 +94,11 @@ export function SaveLaunch({
     try {
       const list =
         editing === null
-          ? await acts.add({ ...wanted, ...timed })
+          ? await acts.add({ ...wanted, ...timed, ...model })
           : await acts.patch(editing.id, {
               ...wanted,
               ...timed,
+              ...model,
               ...(timer === null && editing.timer !== undefined ? { timer_off: true } : {}),
             });
       setSaved(wanted.name);

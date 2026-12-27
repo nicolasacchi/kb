@@ -207,6 +207,8 @@ export interface LaunchBody {
   renderer?: "fullscreen";
   /** Only ever `false`: start without the operator's rules for new sessions. */
   rules?: false;
+  /** The model a fresh session starts on; absent is the tool's own choice. */
+  model?: string;
 }
 
 /**

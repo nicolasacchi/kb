@@ -1042,6 +1042,7 @@ pub(crate) async fn do_resume(state: &Arc<KbHandles>, id: &str) -> Result<Resume
         renderer,
         id: Some(id.to_string()),
         rules,
+        model: None,
     };
     match run(state, &req).await {
         Ok(_) => {

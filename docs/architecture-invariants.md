@@ -904,7 +904,7 @@ reader search. On the way in, a guest drop whose parsed text carries raw HTML
   `rev` never goes back. Storing one launches nothing: the page starts it through
   `POST /api/terms` with that route's checks, or `terminal::timers` does at the time
   of an item that has a `timer`. For as long as one has, the file is stamped
-  `kb-term-launches/2`, derived from the content at save time: an older daemon would
+  `kb-term-launches/2` (`/3` while an item names a `model`), derived from the content at save time: an older daemon would
   write the list back without the timers and without the record of what already ran.
   It refuses the file instead.
   *Addendum (2026-12-25): what was looked at.* `<state>/term-looked.json`

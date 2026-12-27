@@ -1819,6 +1819,7 @@ pub async fn run_new(args: NewArgs) -> u8 {
             env: None,
             exit_keys: None,
             rules: None,
+            model: None,
         })
         .await
     {

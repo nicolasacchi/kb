@@ -169,6 +169,7 @@ export function SavedLaunchList({
                   <Icon.Terminal aria-hidden="true" />
                   {[
                     launchHarnessLabel(l.harness),
+                    ...(l.model !== undefined ? [l.model] : []),
                     ...(l.renderer === "fullscreen" ? ["full screen"] : []),
                     ...(l.prompt ? ["first prompt"] : []),
                   ].join(" · ")}

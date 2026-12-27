@@ -1319,7 +1319,13 @@ moves it up the order and puts a pin beside its name.
   directory-listing route), harness chips (claude, codex, omp; opencode and grok
   marked experimental), a **Resume** tab that searches kb sessions, and a mandatory
   confirm that shows the exact directory and harness before the single
-  `POST /api/terms`. There are no model, mode or autonomy fields. An optional
+  `POST /api/terms`. There are no mode or autonomy fields. An optional **model** (Claude,
+  Codex, Grok and omp) is the name the tool itself takes after `--model`: the field
+  suggests the families, the names used in this browser and the models kb has seen
+  the tool run on, and takes any other; empty is the tool's own choice. It is for a
+  new session: one that goes on keeps its model, and a running one changes it from
+  its title bar (**Change model**). A runner from before this option refuses it
+  (`urn:kb:errors:terminal-model-unsupported`, 409). An optional
   one-line **first prompt** is held in memory, pasted into the terminal **without
   Enter** once it is live, and never appears in a URL, the launch request or a log
   (only a saved launch stores one, and one with a timer sends it, below); a
@@ -1351,7 +1357,7 @@ moves it up the order and puts a pin beside its name.
     starts with `kb dispatch` does not get them.
 - **Saved launches.** A terminal you start often can be saved: **Save this launch**
   beside Launch on the confirm step asks for a name (at most 60 characters) and
-  keeps the harness, the folder, the full-screen choice and the first prompt. The
+  keeps the harness, the folder, the full-screen choice, the model and the first prompt. The
   saved ones (at most 50) are a list on top of the launcher, on desktop and phone.
   One click starts one: the row shows the harness, the folder, and whether a first
   prompt is pasted, and it was confirmed when it was saved, so nothing is asked

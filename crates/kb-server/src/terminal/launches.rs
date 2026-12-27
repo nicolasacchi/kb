@@ -21,7 +21,8 @@
 //! file and its `rev` never goes back. An unknown schema or corrupt JSON is
 //! refused with a typed 500 and the file is left untouched. It is stamped
 //! `kb-term-launches/2` for as long as an item has a timer: a daemon from before
-//! timers would drop them on its next write. It refuses the file instead.
+//! timers would drop them on its next write. It refuses the file instead. With a
+//! model in it it is `kb-term-launches/3`, for the same reason.
 //!
 //! Names, folders and first prompts are operator-authored content: never
 //! logged, never indexed, never in an event or a problem `detail`; the `Debug`
@@ -44,7 +45,7 @@ use super::prompts::{
     ERR_PRECONDITION_REQUIRED,
 };
 use super::timers;
-use super::wire::{Harness, Renderer};
+use super::wire::{takes_model, Harness, Renderer};
 use crate::middleware::Identity;
 use crate::routes::terms::{free_text, parse_harness};
 use crate::state::KbHandles;
@@ -54,6 +55,8 @@ use crate::terminal::gate::{gate, gate_read};
 pub const SCHEMA: &str = "kb-term-launches/1";
 /// The one of a document in which an item has, or had, a timer.
 pub const SCHEMA_V2: &str = "kb-term-launches/2";
+/// The one of a document in which an item names a model.
+pub const SCHEMA_V3: &str = "kb-term-launches/3";
 /// Longest name, in characters after trimming.
 pub const MAX_NAME_CHARS: usize = 60;
 /// Most saved launches.
@@ -160,6 +163,9 @@ pub struct TermLaunch {
     pub prompt: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
     pub timer: Option<TermLaunchTimer>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional, type = "number"))]
@@ -206,11 +212,14 @@ pub struct TermLaunchAdd {
     pub prompt: Option<String>,
     #[serde(default)]
     #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub model: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
     pub timer: Option<TermLaunchTimer>,
 }
 
 // `PATCH` body: at least one field. An absent field is left as it is;
-// `renderer` "classic", an empty `prompt` and `timer_off` clear theirs. `seen`:
+// `renderer` "classic", an empty `prompt` or `model` and `timer_off` clear theirs. `seen`:
 // what came of its last run was read.
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
 #[derive(Default, Deserialize)]
@@ -231,6 +240,9 @@ pub struct TermLaunchPatch {
     #[serde(default)]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub prompt: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub model: Option<String>,
     #[serde(default)]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub timer: Option<TermLaunchTimer>,
@@ -283,7 +295,9 @@ fn now_unix() -> i64 {
 /// The schema string `items` are written under, derived from them at every
 /// write.
 fn schema_for(items: &[TermLaunch]) -> &'static str {
-    if items.iter().any(|i| i.timer.is_some() || i.last.is_some()) {
+    if items.iter().any(|i| i.model.is_some()) {
+        SCHEMA_V3
+    } else if items.iter().any(|i| i.timer.is_some() || i.last.is_some()) {
         SCHEMA_V2
     } else {
         SCHEMA
@@ -382,6 +396,12 @@ fn check(raw: TermLaunch) -> Result<TermLaunch, StoreError> {
             Some(text)
         }
     };
+    let model = raw.model.filter(|m| !m.is_empty());
+    if model.as_deref().is_some_and(|m| !takes_model(harness, m)) {
+        return Err(StoreError::BadLaunch(
+            "a model is one name, for claude, codex, grok or omp",
+        ));
+    }
     let timer = match raw.timer {
         None => None,
         Some(timer) => {
@@ -402,6 +422,7 @@ fn check(raw: TermLaunch) -> Result<TermLaunch, StoreError> {
         name: name.to_string(),
         renderer,
         prompt,
+        model,
         timer_set_unix: raw.timer_set_unix.filter(|_| timer.is_some()),
         timer,
         next_unix: None,
@@ -427,7 +448,7 @@ fn load_doc(paths: &KbPaths) -> Result<Doc, StoreError> {
     // The serde error is dropped on purpose: it must not become a log line
     // or a response detail.
     match serde_json::from_slice::<Doc>(&bytes) {
-        Ok(doc) if doc.schema == SCHEMA || doc.schema == SCHEMA_V2 => Ok(doc),
+        Ok(doc) if [SCHEMA, SCHEMA_V2, SCHEMA_V3].contains(&doc.schema.as_str()) => Ok(doc),
         _ => {
             tracing::warn!(
                 "term-launches: file refused (corrupt or unknown schema), left untouched"
@@ -475,6 +496,7 @@ pub(crate) fn apply(paths: &KbPaths, if_match: Option<u64>, op: Op) -> Result<Ap
                 cwd: add.cwd,
                 renderer: add.renderer,
                 prompt: add.prompt,
+                model: add.model,
                 timer: add.timer,
                 timer_set_unix: Some(now_unix()),
                 last: None,
@@ -501,6 +523,7 @@ pub(crate) fn apply(paths: &KbPaths, if_match: Option<u64>, op: Op) -> Result<Ap
                 cwd: patch.cwd.unwrap_or_else(|| old.cwd.clone()),
                 renderer: patch.renderer.or_else(|| old.renderer.clone()),
                 prompt: patch.prompt.or_else(|| old.prompt.clone()),
+                model: patch.model.or_else(|| old.model.clone()),
                 // Another time counts from now: one that has passed today is not
                 // due any more.
                 timer_set_unix: if timer == old.timer {
@@ -743,13 +766,14 @@ pub async fn patch(
         && parsed.cwd.is_none()
         && parsed.renderer.is_none()
         && parsed.prompt.is_none()
+        && parsed.model.is_none()
         && parsed.timer.is_none()
         && parsed.timer_off.is_none()
         && parsed.seen.is_none()
     {
         return bad_request(
             "PATCH needs at least one of `name`, `harness`, `cwd`, `renderer`, `prompt`, \
-             `timer`, `timer_off`, `seen`",
+             `model`, `timer`, `timer_off`, `seen`",
         );
     }
     if parsed.timer.is_some() && parsed.timer_off == Some(true) {
@@ -808,8 +832,46 @@ mod tests {
             cwd: "/srv/demo".to_string(),
             renderer: None,
             prompt: None,
+            model: None,
             timer: None,
         }
+    }
+
+    #[test]
+    fn a_model_is_kept_cleared_and_marks_the_file() {
+        let (_tmp, paths) = fixture();
+        let add = TermLaunchAdd {
+            model: Some("opus".into()),
+            ..body("On opus")
+        };
+        let l = apply(&paths, None, Op::Add(add)).unwrap().list;
+        assert_eq!(l.items[0].model.as_deref(), Some("opus"));
+        assert_eq!(schema_on_disk(&paths), SCHEMA_V3);
+        let id = l.items[0].id.clone();
+        let patch = |change: TermLaunchPatch| {
+            let id = id.clone();
+            let rev = read_list(&paths).unwrap().rev;
+            apply(&paths, Some(rev), Op::Patch { id, patch: change })
+        };
+        let to_opencode = TermLaunchPatch {
+            harness: Some("opencode".into()),
+            ..Default::default()
+        };
+        assert!(matches!(patch(to_opencode), Err(StoreError::BadLaunch(_))));
+        let none = TermLaunchPatch {
+            model: Some(String::new()),
+            ..Default::default()
+        };
+        assert_eq!(patch(none).unwrap().list.items[0].model, None);
+        assert_eq!(schema_on_disk(&paths), SCHEMA);
+        let bad = TermLaunchAdd {
+            model: Some("--kb-off".into()),
+            ..body("Bad")
+        };
+        assert!(matches!(
+            apply(&paths, None, Op::Add(bad)),
+            Err(StoreError::BadLaunch(_))
+        ));
     }
 
     fn timer(at: &str) -> TermLaunchTimer {

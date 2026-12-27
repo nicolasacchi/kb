@@ -33,6 +33,8 @@ describe("modelChoices", () => {
       "lumo-max",
     ]);
     expect(modelChoices("claude", [], rows, past)).toEqual(["fable", "opus", "sonnet", "haiku"]);
+    // The families are names of Claude's: another maker's tool does not know them.
+    expect(modelChoices("codex", ["gpt-6"], rows, past)).toEqual(["gpt-6"]);
   });
 });
 

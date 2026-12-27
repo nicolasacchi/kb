@@ -730,6 +730,12 @@ pub enum Request {
         /// `launch_rules` is listed in `capabilities`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rules: Option<String>,
+        /// The model a FRESH session starts on, by the harness's own name for
+        /// it ([`is_model_name`]); never with a resume or a handoff, which
+        /// keep theirs. Absent means the harness's default. An older runner
+        /// refuses the unknown field.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
     },
     /// Kill a session.
     Kill {
@@ -1227,6 +1233,17 @@ pub const RUNNER_CAPABILITIES: &[&str] = &[
 
 /// Longest `rules` of a launch.
 pub const MAX_RULES_BYTES: usize = 16 * 1024;
+
+/// A model's name as the harnesses take it: `opus`, `claude-opus-5-6`,
+/// `openai-codex/gpt-6-luna:high`, `sonnet[1m]`. It becomes one argument, so it
+/// starts with a letter or a digit: never an option.
+pub fn is_model_name(name: &str) -> bool {
+    (1..=120).contains(&name.len())
+        && name.as_bytes()[0].is_ascii_alphanumeric()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._:/@[]-".contains(&b))
+}
 
 /// The runner ops the Files tab's Changes and Recent views need beyond the
 /// base set. `kb doctor --hooks` checks that a local runner lists both; the
@@ -2324,6 +2341,38 @@ mod handoff_wire_tests {
         let json = serde_json::to_string(&with).unwrap();
         assert!(json.contains(r#""rules":"Answer in Italian""#), "{json}");
         assert_eq!(serde_json::from_str::<Request>(&json).unwrap(), with);
+    }
+
+    #[test]
+    fn launch_model_is_optional_and_one_plain_word() {
+        let old: Request = serde_json::from_str(BASE).unwrap();
+        assert!(!serde_json::to_string(&old).unwrap().contains("model"));
+        let body = BASE.replace(r#""cwd":"/w""#, r#""cwd":"/w","model":"opus""#);
+        let with: Request = serde_json::from_str(&body).unwrap();
+        assert!(serde_json::to_string(&with)
+            .unwrap()
+            .contains(r#""model":"opus""#));
+        for good in [
+            "opus",
+            "claude-opus-5-6",
+            "openai-codex/gpt-6-luna:high",
+            "sonnet[1m]",
+        ] {
+            assert!(is_model_name(good), "{good}");
+        }
+        for bad in [
+            "",
+            "-c",
+            "--kb-off",
+            "two words",
+            "a\nb",
+            "a;b",
+            "$(x)",
+            "è",
+        ] {
+            assert!(!is_model_name(bad), "{bad}");
+        }
+        assert!(!is_model_name(&"x".repeat(121)));
     }
 
     /// `deny_unknown_fields` still rejects a misspelled sibling.

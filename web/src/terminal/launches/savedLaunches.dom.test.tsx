@@ -203,6 +203,15 @@ describe("launching a saved one", () => {
     expect(launches()[0].body).toEqual({ harness: "omp", cwd: "/srv/demo", renderer: "fullscreen" });
   });
 
+  it("a saved model shows in the row and goes with the launch", async () => {
+    store = { rev: 4, items: [{ ...DEMO, model: "gpt-6-luna" }] };
+    await dialog();
+    expect(rows()[0].textContent).toContain("Codex · gpt-6-luna");
+    fireEvent.click(rows()[0]);
+    await waitFor(() => expect(launches()).toHaveLength(1));
+    expect(launches()[0].body).toEqual({ harness: "codex", cwd: "/srv/demo", model: "gpt-6-luna" });
+  });
+
   it("a refusal is the dialog's own message; the saved launch stays and nothing is stashed", async () => {
     launchReply = { status: 400, body: { title: "Bad Request", detail: "no such directory" } };
     const { onLaunched } = await dialog();

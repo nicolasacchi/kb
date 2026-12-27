@@ -140,6 +140,7 @@ impl Rig {
             env: None,
             exit_keys: None,
             rules: None,
+            model: None,
         };
         let id = match dispatch(&runner, &launch).await {
             Response::Ok { data } => data["id"].as_str().unwrap().to_string(),

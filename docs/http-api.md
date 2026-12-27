@@ -2650,7 +2650,16 @@ GET    /api/terms                           Relay the runner's session
 POST   /api/terms                           Launch: body `{harness,
                                             resume_sid?, handoff_from?,
                                             cwd?, cols?, rows?,
-                                            renderer?, rules?}`.
+                                            renderer?, rules?, model?}`.
+                                            `model` is one name as the tool
+                                            takes it after `--model` (<= 120
+                                            characters, no spaces, never
+                                            an option), for a fresh
+                                            session of Claude, Codex,
+                                            Grok or omp (400 otherwise);
+                                            a runner that predates it
+                                            answers 409
+                                            `urn:kb:errors:terminal-model-unsupported`.
                                             `rules: false` starts
                                             without the operator's
                                             rules for new sessions
@@ -5876,13 +5885,15 @@ DELETE /api/term-prompts/{project}/{item}   remove an item, answer the queue;
                                             project's slot is free [terminal]
 GET    /api/term-launches                   the saved launches {rev, items:[{id,
                                             name, harness, cwd, renderer?,
-                                            prompt?, timer?, timer_set_unix?,
+                                            prompt?, model?, timer?,
+                                            timer_set_unix?,
                                             last?, next_unix?}]} + ETag "<rev>";
                                             rev 0 and
                                             no items when there are none. One
                                             daemon-wide list (schema
                                             `kb-term-launches/1`, `/2` while an
-                                            item has a timer; one 0600 file
+                                            item has a timer, `/3` while one
+                                            has a model; one 0600 file
                                             in the state dir, packed by backup),
                                             gated and stored like the prompt
                                             queue; its text is never logged,
@@ -5900,7 +5911,7 @@ GET    /api/term-launches                   the saved launches {rev, items:[{id,
                                             before, which the next run looks at
                                             first [terminal]
 POST   /api/term-launches                   append {name, harness, cwd,
-                                            renderer?, prompt?, timer?}: 201 +
+                                            renderer?, prompt?, model?, timer?}: 201 +
                                             the list.
                                             name 1..60 characters after trim;
                                             harness, cwd and renderer as in
@@ -5914,12 +5925,14 @@ POST   /api/term-launches                   append {name, harness, cwd,
                                             prompt that opens no menu. No
                                             If-Match (adds commute) [terminal]
 PATCH  /api/term-launches/{id}              {name?, harness?, cwd?, renderer?,
-                                            prompt?, timer?, timer_off?, seen?}
+                                            prompt?, model?, timer?, timer_off?,
+                                            seen?}
                                             (>=1): If-Match REQUIRED
                                             (428 without, 412 `launches-stale` +
                                             current ETag and a numeric `rev`
                                             when stale); `renderer` `classic` and
-                                            an empty `prompt` clear theirs, as
+                                            an empty `prompt` or `model` clear
+                                            theirs, as
                                             `timer_off` true does (not beside
                                             `timer`); `seen` true marks `last` as
                                             read; a

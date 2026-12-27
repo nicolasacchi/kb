@@ -33,6 +33,7 @@ fn request<'a>(
         base_env: env,
         extra_passthrough: &[],
         rules: None,
+        model: None,
     }
 }
 
@@ -668,4 +669,32 @@ fn profiles_rules_need_a_harness_that_takes_them() {
         let refused = matches!(profiles::plan(&req), Err(PlanError::RulesUnsupported));
         assert_eq!(refused, !matches!(harness, "claude" | "omp"), "{harness}");
     }
+}
+
+#[test]
+fn profiles_model_is_two_arguments_of_a_fresh_session() {
+    let env = base_env();
+    let dir = tempfile::tempdir().unwrap();
+    for harness in profiles::HARNESSES {
+        let mut req = request(harness, dir.path(), &env);
+        let plain = profiles::plan(&req).unwrap();
+        req.model = Some("opus");
+        match profiles::plan(&req) {
+            Ok(plan) => {
+                let added = plan.argv.strip_prefix(plain.argv.as_slice()).unwrap();
+                assert_eq!(added, ["--model", "opus"], "{harness}");
+                assert_eq!(plan.env, plain.env);
+            }
+            Err(e) => assert_eq!((harness, e), ("opencode", PlanError::UnsafeToken("model"))),
+        }
+        req.model = Some("--kb-off");
+        assert!(profiles::plan(&req).is_err(), "{harness}");
+    }
+    let mut req = request("omp", dir.path(), &env);
+    req.model = Some("opus");
+    req.resume_sid = Some("s-1");
+    assert!(
+        profiles::plan(&req).is_err(),
+        "a resumed session keeps its own"
+    );
 }

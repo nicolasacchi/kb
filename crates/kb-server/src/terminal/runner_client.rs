@@ -981,6 +981,7 @@ mod tests {
             env: None,
             exit_keys: None,
             rules: None,
+            model: None,
         };
         let reply = UnixRunner::new(sock, base).call(&launch).await;
         assert!(
@@ -1079,6 +1080,7 @@ mod tests {
             env: None,
             exit_keys: None,
             rules: None,
+            model: None,
         };
         assert!(op_budget(&launch, base) >= Duration::from_secs(60));
         // FXUP: the chunk ops get a 30 s floor, begin/abort stay on the base.

@@ -61,6 +61,7 @@ import {
   type LaunchTarget,
 } from "../launches/startTerminal";
 import { useTermLaunches } from "../launches/useLaunches";
+import { isModelName, modelChoices, startsOnModel, usedModels } from "../model/models";
 import { LaunchRules } from "../rules/LaunchRules";
 import { useTerms } from "../useTerms";
 import { TermLimitNote, useAtCap } from "./TermLimitNote";
@@ -111,6 +112,9 @@ function LaunchBody({ onClose, onLaunched, prefill, past }: LaunchDialogProps) {
   const canFullscreen = useCanLaunchFullscreen(harness);
   const [fullscreenFor, setFullscreenFor] = useState<string | null>(null);
   const fullscreen = fullscreenFor === harness;
+  // The model a New terminal starts on, for the harness it was typed for; empty: the tool's own choice.
+  const [modelFor, setModelFor] = useState<{ harness: string; name: string } | null>(null);
+  const model = startsOnModel(harness) && modelFor?.harness === harness ? modelFor.name : "";
   const [cwd, setCwd] = useState("");
   const [touched, setTouched] = useState(false);
   const [picked, setPicked] = useState<PastSession | null>(null);
@@ -181,6 +185,7 @@ function LaunchBody({ onClose, onLaunched, prefill, past }: LaunchDialogProps) {
     // loadRecentTermCwds is read once per mount of the body on purpose.
     [groups, terms],
   );
+  const models = useMemo(() => modelChoices(harness, usedModels(harness), [], sessionsQ.data?.sessions ?? []), [harness, sessionsQ.data]);
   const groupOf = useMemo(() => new Map(groups.map((g) => [g.cwd, g.group])), [groups]);
 
   const resumeQ = useQuery({
@@ -243,11 +248,17 @@ function LaunchBody({ onClose, onLaunched, prefill, past }: LaunchDialogProps) {
 
   const cwdTrim = cwd.trim();
   const newInvalid = validateCwd(cwdTrim);
+  const modelTrim = model.trim();
+  const modelIssue = modelTrim === "" || isModelName(modelTrim) ? null : "A model is one name, without spaces.";
   let target: LaunchTarget | null;
   if (prefillSid !== undefined || tab === "resume") target = resumeInvalid === null ? resumeAs : null;
   else {
     const fs = canFullscreen && fullscreen;
-    target = newInvalid === null ? { harness, cwd: cwdTrim, ...(fs ? { renderer: "fullscreen" as const } : {}) } : null;
+    const on = modelTrim === "" ? {} : { model: modelTrim };
+    target =
+      newInvalid === null && modelIssue === null
+        ? { harness, cwd: cwdTrim, ...(fs ? { renderer: "fullscreen" as const } : {}), ...on }
+        : null;
   }
 
   const abort = () => {
@@ -348,6 +359,7 @@ function LaunchBody({ onClose, onLaunched, prefill, past }: LaunchDialogProps) {
     setHarness(pickLaunchHarness(l.harness));
     setCwd(l.cwd);
     setFullscreenFor(l.renderer === "fullscreen" ? l.harness : null);
+    setModelFor(l.model === undefined ? null : { harness: l.harness, name: l.model });
     setPrompt(l.prompt ?? "");
     setTouched(false);
     setError(null);
@@ -357,6 +369,7 @@ function LaunchBody({ onClose, onLaunched, prefill, past }: LaunchDialogProps) {
     setEditing(null);
     setCwd("");
     setFullscreenFor(null);
+    setModelFor(null);
     setPrompt("");
     setTouched(false);
   };
@@ -418,6 +431,15 @@ function LaunchBody({ onClose, onLaunched, prefill, past }: LaunchDialogProps) {
             <dd data-testid="launch-confirm-renderer">
               <span className="kb-launch__sr">Renderer: </span>
               <code>Full screen</code>
+            </dd>
+          </div>
+        )}
+        {target.model !== undefined && (
+          <div>
+            <dt>Model</dt>
+            <dd data-testid="launch-confirm-model">
+              <span className="kb-launch__sr">Model: </span>
+              <code>{target.model}</code>
             </dd>
           </div>
         )}
@@ -707,6 +729,35 @@ function LaunchBody({ onClose, onLaunched, prefill, past }: LaunchDialogProps) {
       {cwdField(cwd, setCwd, newInvalid)}
       {harnessField("Harness", LAUNCH_HARNESSES.map((h) => h.id), harness, setHarness)}
       <LaunchPlanLimit harness={harness} />
+      {startsOnModel(harness) && (
+        <>
+          <label className="kb-launch__field">
+            <span>Model (optional)</span>
+            <input
+              type="text"
+              autoCapitalize="off"
+              autoCorrect="off"
+              spellCheck={false}
+              data-testid="launch-model"
+              placeholder={`${agentName(harness)}'s own choice`}
+              list={`${listId}-models`}
+              value={model}
+              onChange={(e) => setModelFor({ harness, name: e.target.value })}
+              aria-invalid={modelIssue !== null}
+            />
+            <datalist id={`${listId}-models`}>
+              {models.map((m) => (
+                <option key={m} value={m} />
+              ))}
+            </datalist>
+          </label>
+          {modelIssue !== null && (
+            <p role="alert" className="kb-launch__err" data-testid="launch-model-issue">
+              {modelIssue}
+            </p>
+          )}
+        </>
+      )}
       {canFullscreen && (
         <div className="kb-launch__renderer" data-testid="launch-renderer">
           <label className="kb-launch__check">

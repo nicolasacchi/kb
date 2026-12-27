@@ -48,6 +48,9 @@ export function fullName(status: { model?: string; provider?: string } | undefin
   return status.provider === undefined || status.model.includes("/") ? status.model : `${status.provider}/${status.model}`;
 }
 
+/** Whether a new session of `harness` can start on a chosen model (`takes_model` in terminal/wire.rs). */
+export const startsOnModel = (harness: string): boolean => ["claude", "codex", "grok", "omp"].includes(harness);
+
 /** What can be pressed: the families, the names used here before, then what kb saw `harness` run on, newest first. */
 export function modelChoices(
   harness: string,
@@ -63,7 +66,7 @@ export function modelChoices(
     seen.add(bare(name));
     out.push(name);
   };
-  [...FAMILIES, ...used].forEach(add);
+  [...(canSwitch(harness) ? FAMILIES : []), ...used].forEach(add);
   // Claude's full names pin a version, which the families do not: whoever wants one types it.
   if (harness === "claude") return out;
   live.filter((r) => r.harness === harness).forEach((r) => add(fullName(r.status)));

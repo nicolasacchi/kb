@@ -49,12 +49,14 @@ use crate::terminal::keys_allow::{
     is_named_key, is_valid_viewer_id, ERR_TERMINAL_BAD_KEY, MAX_KEYS_PER_REQUEST,
 };
 use crate::terminal::launch_guard::{
-    at_cap, audit_fields, cap_facts, cap_refusal, count_live, emit_audit, renderer_unsupported,
-    runner_predates_renderer, Outcome,
+    at_cap, audit_fields, cap_facts, cap_refusal, count_live, emit_audit, model_unsupported,
+    renderer_unsupported, runner_predates_model, runner_predates_renderer, Outcome,
 };
 use crate::terminal::runner_client::{RunnerError, UnixRunner};
 use crate::terminal::when_done::starts_no_turn;
-use crate::terminal::wire::{ExistsData, Harness, Renderer, RunnerReply, RunnerRequest};
+use crate::terminal::wire::{
+    takes_model, ExistsData, Harness, Renderer, RunnerReply, RunnerRequest,
+};
 use axum::Extension;
 
 use kb_core::sessions::live::LiveState;
@@ -945,6 +947,8 @@ struct LaunchBody {
     renderer: Option<String>,
     /// `false`: start without the operator's rules for new sessions.
     rules: Option<bool>,
+    /// The model a fresh session starts on; absent is the tool's own choice.
+    model: Option<String>,
 }
 
 pub(crate) fn parse_harness(name: &str) -> Option<Harness> {
@@ -980,11 +984,14 @@ pub async fn launch(
 /// the sentence that route would have answered with.
 pub(crate) async fn launch_by_timer(
     state: &Arc<KbHandles>,
-    harness: &str,
-    cwd: &str,
-    renderer: Option<&str>,
+    launch: &crate::terminal::launches::TermLaunch,
 ) -> Result<String, String> {
-    let body = serde_json::json!({ "harness": harness, "cwd": cwd, "renderer": renderer });
+    let body = serde_json::json!({
+        "harness": launch.harness,
+        "cwd": launch.cwd,
+        "renderer": launch.renderer,
+        "model": launch.model,
+    });
     let mut facts = LaunchFacts::default();
     let (resp, outcome) = launch_admitted(state, &body.to_string().into(), &mut facts).await;
     emit_audit(&audit_fields(
@@ -1090,6 +1097,16 @@ async fn launch_admitted(
             Some(renderer).filter(|r| *r == Renderer::Fullscreen)
         }
     };
+    if let Some(model) = &parsed.model {
+        if !takes_model(harness, model) {
+            return bad(bad_request(
+                "model must be one name, for claude, codex, grok or omp",
+            ));
+        }
+        if parsed.resume_sid.is_some() || parsed.handoff_from.is_some() {
+            return bad(bad_request("a session that goes on keeps its model"));
+        }
+    }
     // HUBGUARD: `max_terms = 0` refuses every launch before the lock or the
     // runner is touched.
     let cap = state.config.read().await.terminal.max_terms();
@@ -1120,6 +1137,7 @@ async fn launch_admitted(
         env: None,
         exit_keys: None,
         rules,
+        model: parsed.model.clone(),
     };
     // HUBGUARD: list -> count -> launch under ONE async lock, dropped before
     // the event and the response. A runner problem on the pre-check fails
@@ -1191,6 +1209,9 @@ async fn launch_admitted(
             if renderer_fwd.is_some() && code == "bad-request" && runner_predates_renderer(&message)
             {
                 return (renderer_unsupported(), Outcome::BadRequest);
+            }
+            if parsed.model.is_some() && code == "bad-request" && runner_predates_model(&message) {
+                return (model_unsupported(), Outcome::BadRequest);
             }
             let outcome = if code == "bad-request" || code == "invalid-harness" {
                 Outcome::BadRequest

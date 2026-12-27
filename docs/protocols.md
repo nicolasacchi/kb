@@ -134,7 +134,7 @@ any, pins its shape.
      `kb-guest-token/1` (`crates/kb-core/src/reader_tokens.rs`; the CLI writes
      them, the daemon reads them), `kb-dispatch/1` (the dispatch ledger),
      `kb-term-commands/1`, `kb-term-commands/2`, `kb-term-prompts/1`, `kb-term-prompts/2` and
-     `kb-term-launches/1`, `kb-term-launches/2` (the terminal command, prompt and saved-launch stores), `kb-term-rules/1` (the operator's rules for new sessions),
+     `kb-term-launches/1`, `kb-term-launches/2`, `kb-term-launches/3` (the terminal command, prompt and saved-launch stores), `kb-term-rules/1` (the operator's rules for new sessions),
      `kb-term-go-on/1` (the terminals that go on by themselves), `kb-term-merges/1` (the merges the operator waits for), `kb-term-push/1` (the devices that get push messages and their quiet hours; a secret), `kb-term/1` (the `kb-term` wire,
      golden-pinned in `crates/kb-term/tests`), and the session read models
      `kb-handoff/1`, `kb-session-brief/1`, `kb-session-card/1`,

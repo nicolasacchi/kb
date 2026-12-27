@@ -233,6 +233,34 @@ describe("nothing is sent before the Launch click", () => {
   });
 });
 
+describe("the model of a new terminal", () => {
+  const model = (v: string) => fireEvent.change(screen.getByTestId("launch-model"), { target: { value: v } });
+  it("is named before the launch, goes with it, and belongs to the tool it was typed for", async () => {
+    mount();
+    type("/work");
+    fireEvent.click(screen.getByTestId("launch-harness-omp"));
+    model(" gpt-6-luna ");
+    fireEvent.click(screen.getByTestId("launch-harness-claude"));
+    expect((screen.getByTestId("launch-model") as HTMLInputElement).value).toBe("");
+    fireEvent.click(screen.getByTestId("launch-harness-omp"));
+    review();
+    expect(screen.getByTestId("launch-confirm-model").textContent).toBe("Model: gpt-6-luna");
+    confirm();
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    expect(posts()[0].body).toEqual({ harness: "omp", cwd: "/work", model: "gpt-6-luna" });
+  });
+  it("is one name; and there is no field for a tool that takes none", () => {
+    mount();
+    type("/work");
+    model("--dangerous");
+    review();
+    expect(screen.queryByTestId("launch-confirm-view")).toBeNull();
+    expect(screen.getByTestId("launch-model-issue").textContent).toContain("one name");
+    fireEvent.click(screen.getByTestId("launch-harness-opencode"));
+    expect(screen.queryByTestId("launch-model")).toBeNull();
+  });
+});
+
 describe("confirm step", () => {
   it("shows the exact cwd and harness label, and Back returns without a POST", () => {
     mount();
@@ -310,11 +338,9 @@ describe("suggestions", () => {
     ];
     termRows = [{ id: "t-live", cwd: "/live" }, { id: "t-new", cwd: "/new" }];
     mount();
-    await waitFor(() => {
-      const opts = [...document.querySelectorAll("datalist option")].map((o) => o.getAttribute("value"));
-      expect(opts).toEqual(["/recent", "/new", "/live"]);
-    });
-    const opt = [...document.querySelectorAll("datalist option")].find((o) => o.getAttribute("value") === "/new");
+    const folders = () => [...document.getElementById(screen.getByTestId("launch-cwd").getAttribute("list")!)!.querySelectorAll("option")];
+    await waitFor(() => expect(folders().map((o) => o.getAttribute("value"))).toEqual(["/recent", "/new", "/live"]));
+    const opt = folders().find((o) => o.getAttribute("value") === "/new");
     expect(opt?.getAttribute("label")).toBe("p");
     for (const c of calls) expect(c.url).toMatch(/^\/api\/(sessions|terms|term-launches|usage-limits)\b/);
     expect(posts()).toHaveLength(0);

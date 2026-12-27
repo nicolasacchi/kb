@@ -407,6 +407,7 @@ mod tests {
                 env: None,
                 exit_keys: None,
                 rules: None,
+                model: None,
             },
         )
         .unwrap();

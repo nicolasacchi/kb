@@ -11,6 +11,7 @@ import { continueBody, isLaunchHarness, launchBody, validateCwd } from "../../li
 import { askFocus, type Press } from "../focusIntent";
 import { firstPromptIssue, firstPromptPresent, firstPromptText } from "../hub/firstPrompt";
 import { stashFirstPrompt } from "../hub/firstPromptStash";
+import { rememberModel } from "../model/models";
 import type { TermLaunch } from "./launchesApi";
 
 export interface LaunchTarget {
@@ -24,6 +25,8 @@ export interface LaunchTarget {
   renderer?: "fullscreen";
   /** Set: without the operator's rules for new sessions. */
   rules?: false;
+  /** The model a fresh session starts on. */
+  model?: string;
 }
 
 /** The launch that waits for its answer, by the signal that ends the wait. */
@@ -65,10 +68,12 @@ export async function startTerminal(
       ? launchBody(target.harness, target.cwd, undefined, target.renderer)
       : continueBody(target.harness, target.cwd, target.sid);
   if (target.rules === false) body.rules = false;
+  if (target.sid === undefined && target.model !== undefined) body.model = target.model;
   const { id } = await launchTerm(body, signal).finally(done);
   if (signal.aborted) return null;
   saveLastTermHarness(target.harness);
   saveRecentTermCwd(target.cwd);
+  if (body.model !== undefined) rememberModel(target.harness, body.model);
   if (firstPromptPresent(prompt)) stashFirstPrompt(id, firstPromptText(prompt));
   askFocus(id, press);
   return id;
@@ -85,7 +90,12 @@ export function isFolderGone(e: unknown): boolean {
 }
 
 export function savedTarget(l: TermLaunch): LaunchTarget {
-  return { harness: l.harness, cwd: l.cwd, ...(l.renderer === "fullscreen" ? { renderer: "fullscreen" as const } : {}) };
+  return {
+    harness: l.harness,
+    cwd: l.cwd,
+    ...(l.renderer === "fullscreen" ? { renderer: "fullscreen" as const } : {}),
+    ...(l.model !== undefined ? { model: l.model } : {}),
+  };
 }
 
 /** What the dialog would refuse before it sends anything, or null. */

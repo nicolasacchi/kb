@@ -178,6 +178,12 @@ fn spawn_fake_with(
                             "message": "bad request: unknown field `renderer`, expected one of `op`, `harness`"
                         })
                     }
+                    "launch" if matches!(ping, PingMode::Old) && req.get("model").is_some() => {
+                        serde_json::json!({
+                            "status": "err", "code": "bad-request",
+                            "message": "bad request: unknown field `model`, expected one of `op`, `harness`"
+                        })
+                    }
                     "launch"
                         if matches!(ping, PingMode::ClaudeOnly)
                             && req.get("renderer").is_some()
@@ -924,4 +930,43 @@ async fn a_runner_from_before_the_rules_starts_the_session_without_them() {
     assert_eq!(status, 201, "{v}");
     let sent = fake.launch_reqs.lock().unwrap().last().unwrap().clone();
     assert!(sent.get("rules").is_none());
+}
+
+#[tokio::test]
+async fn a_fresh_session_starts_on_the_model_that_was_asked_for() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake_with(tmp.path(), vec![], ListMode::Rows, PingMode::New);
+    let (_t, addr) = boot(fake.socket.clone(), Some(20), false).await;
+    let (status, v) = launch(
+        addr,
+        r#"{"harness":"codex","cwd":"/work/proj","model":"gpt-6-luna"}"#,
+    )
+    .await;
+    assert_eq!(status, 201, "{v}");
+    let sent = fake.launch_reqs.lock().unwrap().last().unwrap().clone();
+    assert_eq!(sent["model"], "gpt-6-luna");
+    for body in [
+        r#"{"harness":"claude","cwd":"/work/proj","model":"--kb-off"}"#,
+        r#"{"harness":"opencode","cwd":"/work/proj","model":"opus"}"#,
+        r#"{"harness":"omp","cwd":"/work/proj","model":"opus","handoff_from":"s-1"}"#,
+        r#"{"harness":"omp","cwd":"/work/proj","model":"opus","resume_sid":"s-1"}"#,
+    ] {
+        let (status, v) = launch(addr, body).await;
+        assert_eq!(status, 400, "{body}: {v}");
+    }
+    assert_eq!(fake.launch_reqs.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_runner_from_before_the_model_refuses_it_with_the_typed_reason() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake_with(tmp.path(), vec![], ListMode::Rows, PingMode::Old);
+    let (_t, addr) = boot(fake.socket.clone(), Some(20), false).await;
+    let (status, v) = launch(
+        addr,
+        r#"{"harness":"claude","cwd":"/work/proj","model":"opus"}"#,
+    )
+    .await;
+    assert_eq!(status, 409, "{v}");
+    assert_eq!(v["type"], "urn:kb:errors:terminal-model-unsupported", "{v}");
 }

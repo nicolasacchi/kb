@@ -1111,6 +1111,7 @@ async fn term_int_graceful_kill_via_exit_keys() {
         env: None,
         exit_keys: Some(vec!["C-d".to_string()]),
         rules: None,
+        model: None,
     };
     let (id, _) = match tr.launch_raw(&req).await {
         Response::Ok { data } => (
@@ -1208,6 +1209,7 @@ async fn term_int_kill_sigkills_a_group_member_that_outlives_its_leader() {
         env: None,
         exit_keys: Some(vec!["C-d".to_string()]),
         rules: None,
+        model: None,
     };
     let id = match tr.launch_raw(&req).await {
         Response::Ok { data } => data["id"].as_str().unwrap().to_string(),

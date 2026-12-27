@@ -99,6 +99,18 @@ impl Renderer {
     }
 }
 
+/// Whether a fresh session of `harness` can start on the model `name` (mirrors
+/// kb-term's `profiles::takes_model` and `wire::is_model_name`): one plain name,
+/// never an option.
+pub fn takes_model(harness: Harness, name: &str) -> bool {
+    harness != Harness::Opencode
+        && (1..=120).contains(&name.len())
+        && name.as_bytes()[0].is_ascii_alphanumeric()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._:/@[]-".contains(&b))
+}
+
 /// The profile a `stream` asks for. The runner also knows `desktop`, which is
 /// what it assumes when the field is absent and is never forwarded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -249,6 +261,11 @@ pub enum RunnerRequest {
         /// the system prompt. Sent only to a runner that lists `launch_rules`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rules: Option<String>,
+        /// The model a fresh session starts on ([`takes_model`]). An older
+        /// runner refuses the unknown field, which the launch route maps to a
+        /// typed `model-unsupported` refusal.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
     },
     /// Kill a session.
     Kill {
@@ -1578,6 +1595,7 @@ mod tests {
             env: None,
             exit_keys: None,
             rules: None,
+            model: None,
         })
         .unwrap();
         assert!(out.contains(r#""cols":null"#), "{out}");
@@ -1595,6 +1613,7 @@ mod tests {
             env: None,
             exit_keys: None,
             rules: None,
+            model: None,
         };
         let back: RunnerRequest = serde_json::from_str(&out).unwrap();
         assert_eq!(back, expected);
@@ -1626,6 +1645,7 @@ mod tests {
             env: None,
             exit_keys: None,
             rules: None,
+            model: None,
         };
         let out = serde_json::to_string(&launch).unwrap();
         assert!(!out.contains("handoff_from"), "{out}");
@@ -1649,6 +1669,19 @@ mod tests {
         ));
         let back: RunnerRequest = serde_json::from_str(&out).unwrap();
         assert_eq!(back, launch);
+    }
+
+    /// The route and the runner answer alike which harness starts on a model,
+    /// and what a model's name is.
+    #[test]
+    fn models_match_the_runners() {
+        for harness in Harness::ALL {
+            for name in ["opus", "a/b:high", "x[1m]", "", "-c", "a b", "è"] {
+                let runners = kb_term::profiles::takes_model(harness.as_str())
+                    && kb_term::wire::is_model_name(name);
+                assert_eq!(takes_model(harness, name), runners, "{harness:?} {name}");
+            }
+        }
     }
 
     /// The route and the runner answer alike which harness may be launched

@@ -1827,6 +1827,7 @@ impl DeliveryService {
             renderer: None,
             id: None,
             rules: None,
+            model: None,
         }
     }
 

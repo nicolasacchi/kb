@@ -12,7 +12,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use crate::wire::{Harness, Renderer};
+use crate::wire::{is_model_name, Harness, Renderer};
 
 /// Pinned copy of `kb_core::sessions::HARNESSES` (same order).
 pub const HARNESSES: [&str; 5] = ["claude", "codex", "opencode", "grok", "omp"];
@@ -115,6 +115,8 @@ pub struct PlanRequest<'a> {
     /// Written below `run_dir` and named on the command line, so the text is
     /// not in the process list.
     pub rules: Option<&'a str>,
+    /// The model a fresh session starts on, for a harness that [`takes_model`].
+    pub model: Option<&'a str>,
 }
 
 /// The complete launch plan for one pane.
@@ -231,6 +233,11 @@ pub fn takes_rules(harness: &str) -> bool {
     rules_args(harness, "").is_some()
 }
 
+/// Whether `harness` can start on a chosen model. OpenCode has its own way.
+pub fn takes_model(harness: &str) -> bool {
+    matches!(harness, "claude" | "codex" | "grok" | "omp")
+}
+
 /// The arguments that add the text in the file `path` to the system prompt of
 /// `harness`; `None` for one without such an option.
 pub fn rules_args(harness: &str, path: &str) -> Option<Vec<String>> {
@@ -264,6 +271,12 @@ pub fn plan(req: &PlanRequest<'_>) -> Result<LaunchPlan, PlanError> {
     if let Some(sid) = req.resume_sid {
         if !is_plain_token(sid) {
             return Err(PlanError::UnsafeToken("resume_sid"));
+        }
+    }
+    if let Some(model) = req.model {
+        let fresh = req.resume_sid.is_none() && req.handoff_from.is_none();
+        if !is_model_name(model) || !takes_model(req.harness) || !fresh {
+            return Err(PlanError::UnsafeToken("model"));
         }
     }
     if let Some(sid) = req.handoff_from {
@@ -376,6 +389,9 @@ pub fn plan(req: &PlanRequest<'_>) -> Result<LaunchPlan, PlanError> {
         (None, None) => {
             let mut argv = vec![row.bin.to_string()];
             argv.extend(row.fresh_flags.iter().map(|s| s.to_string()));
+            if let Some(model) = req.model {
+                argv.extend(["--model".to_string(), model.to_string()]);
+            }
             argv
         }
     };
@@ -447,6 +463,7 @@ mod handoff_tests {
             base_env: env,
             extra_passthrough: &[],
             rules: None,
+            model: None,
         }
     }
 

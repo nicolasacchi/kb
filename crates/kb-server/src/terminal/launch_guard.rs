@@ -54,6 +54,26 @@ pub(crate) fn renderer_unsupported() -> Response<Body> {
     ))
 }
 
+/// `urn:kb:errors:terminal-model-unsupported`: the runner is too old to start a
+/// session on a chosen model (HTTP 409).
+pub(crate) const ERR_TERMINAL_MODEL_UNSUPPORTED: &str = "urn:kb:errors:terminal-model-unsupported";
+
+/// Whether a runner's `bad-request` means that it does not know `model`.
+pub(crate) fn runner_predates_model(message: &str) -> bool {
+    message.contains("unknown field `model`")
+}
+
+/// The typed 409 for a model the runner cannot be told.
+pub(crate) fn model_unsupported() -> Response<Body> {
+    no_store(Problem::response(
+        ERR_TERMINAL_MODEL_UNSUPPORTED,
+        StatusCode::CONFLICT,
+        "Conflict",
+        "the terminal runner is too old to choose the model; update it, or start without one"
+            .to_string(),
+    ))
+}
+
 /// Longest value (in chars) any audit field carries.
 const AUDIT_FIELD_CAP: usize = 64;
 
