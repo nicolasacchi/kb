@@ -510,9 +510,12 @@ async fn path_filter_narrows_files_symbols_and_text_lanes_before_truncation() {
 
     // `path:nested/` must keep ONLY the nested file across files/text —
     // proves the filter is applied (not just present in the unfiltered
-    // superset).
+    // superset). The lanes of one search read the index each for itself, so
+    // while it is being written one can have the file and the other not yet.
     let body = wait_for_search(&client, &base, "gizmo path:nested/", |b| {
-        section(b, "files").is_some_and(|f| !f["results"].as_array().unwrap().is_empty())
+        ["files", "text"].iter().all(|lane| {
+            section(b, lane).is_some_and(|s| !s["results"].as_array().unwrap().is_empty())
+        })
     })
     .await;
     let files = section(&body, "files").unwrap();
