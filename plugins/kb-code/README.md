@@ -21,7 +21,7 @@ Three pieces:
 
 | Hook | Event | What it does |
 |---|---|---|
-| `kb-code-why.sh` | `PreToolUse` (matcher `Edit\|Write`) | Resolves the file being edited to a configured kb-code repo (longest-prefix match against `GET /api/repos`, 5-min cached), queries `GET /api/why` (line-grade when an `Edit`'s `old_string` locates a line, else file-grade), and — **only** on `confidence: trailer` or `confidence: exact`, never `fuzzy`/`none` — injects a 3-5 line block: which session wrote it, when (from the covering blame region), its top recorded decision (line-grade only), and a link to the session in kb. |
+| `kb-code-why.sh` | `PreToolUse` (matcher `Edit\|Write`) | Resolves the file being edited to a configured kb-code repo (against `GET /api/repos`, 5-min cached; see "Which repo a file belongs to"), queries `GET /api/why` (line-grade when an `Edit`'s `old_string` locates a line, else file-grade), and — **only** on `confidence: trailer` or `confidence: exact`, never `fuzzy`/`none` — injects a 3-5 line block: which session wrote it, when (from the covering blame region), its top recorded decision (line-grade only), and a link to the session in kb. |
 
 Injected block shape:
 
@@ -43,6 +43,32 @@ the target file at `tool_input.file_path` — the same
 `hookSpecificOutput`/`additionalContext` mechanism kb-memory's
 `UserPromptSubmit` `kb-recall.sh` already uses in production, just on a
 different event. No fallback event was needed.
+
+**Which repo a file belongs to**: the first rule that answers wins. When none
+does the hook stays silent, because a wrong repo is worse than none.
+
+1. A registered path is a prefix of the file's path (and no other git work
+   tree starts in between).
+2. `KB_CODE_REPO_MAP` names the file's work tree or its main checkout.
+3. The file is in a linked worktree whose main checkout is a registered path.
+4. A registered repo is named like the main checkout's directory, and the
+   commit it has checked out is an ancestor or a descendant of the HEAD of the
+   file's work tree or of the main checkout. This covers a kb-code that runs in
+   a container, where the registered paths mean nothing on the host. Neither
+   half is enough alone: another project can have the same name, and a fetched
+   fork or a merged subtree leaves its commits in your repository too. If your
+   checkout has another name, use `KB_CODE_REPO_MAP`.
+
+If kb-code has its own clone and that clone is ahead of yours, rule 4 cannot
+see its commit until you `git fetch`; `KB_CODE_REPO_MAP` settles it for good.
+With rules 2-4 the edited line is looked up in kb-code's version of the file,
+so a worktree that has moved on still asks about the right line. `kb doctor
+--hooks` says whether the daemon answers, accepts the token and has the repo.
+
+A daemon in a container also needs `KB_CODE_DAEMON_URL` (unless it is published
+on the default address) and `KB_CODE_TOKEN_FILE` where the agent's hooks see
+them, for example in the `env` block of `~/.claude/settings.json`. Without them
+the hook gets no list of repos and stays silent.
 
 **Caps + dedupe**: at most 3 injections per Claude Code session; a given
 `(repo, path)` pair is injected at most once per session — both tracked in
@@ -67,7 +93,8 @@ uses `kb-code-omp.ts` and `kb-code-annotations-omp.ts`, installed by
 |---|---|---|
 | `KB_CODE_WHY_HOOK` | unset | `off`, `1`, `true` or `yes` is a kill switch — the hook exits immediately. |
 | `KB_CODE_TOKEN` / `KB_CODE_TOKEN_FILE` | unset | Bearer for a daemon that does not see the hook as loopback (a Docker publish); prefer the file. |
-| `KB_CODE_HOOK_MAX_TIME` | `1.5` | Per-request curl limit in seconds (there for the test harness). |
+| `KB_CODE_REPO_MAP` | unset | `<checkout path>=<repo name>` pairs separated by `:`, for a checkout the hook cannot recognise. Paths are exact; a main checkout's entry covers its worktrees. |
+| `KB_CODE_HOOK_MAX_TIME` | `1.5` | Limit in seconds of each curl request and each git call (there for the test harness). |
 | `KB_CODE_DAEMON_URL` | `http://127.0.0.1:4747` | The kb-code daemon (provenance API). |
 | `KB_DAEMON_URL` | `http://127.0.0.1:4000` | The kb daemon — used only to build the "kb session" deep link (same env var kb-memory's `kb-recall.sh` already uses for the same daemon). |
 
@@ -86,7 +113,7 @@ back to `?focus=` alone — not always corpus-pre-scoped.
 
 | Hook | Event | What it does |
 |---|---|---|
-| `kb-code-annotations.sh` | `PreToolUse` (matcher `Edit\|Write`) | Resolves the edited file to its configured repo (SAME longest-prefix match + repos cache as `kb-code-why.sh` — one shared cache file, not a second one), queries `GET /api/annotations/open?repo=&intent=flag-for-agent`, client-filters to the annotations anchored on THIS file, and injects up to 2 per call with the exact commands to close the loop. |
+| `kb-code-annotations.sh` | `PreToolUse` (matcher `Edit\|Write`) | Resolves the edited file to its configured repo (longest-prefix match only, so not yet a container's repos or a worktree outside the registered path; same repos cache file as `kb-code-why.sh`), queries `GET /api/annotations/open?repo=&intent=flag-for-agent`, client-filters to the annotations anchored on THIS file, and injects up to 2 per call with the exact commands to close the loop. |
 | `kb-code-annotations.sh --session-start` | `SessionStart` (matcher `startup\|resume\|clear`) | If the session's cwd sits inside a configured repo with ANY open `flag-for-agent` annotations a person wrote, emits ONE summary line (no per-annotation dump). |
 
 PreToolUse injected block shape (one per annotation, blank-line separated —

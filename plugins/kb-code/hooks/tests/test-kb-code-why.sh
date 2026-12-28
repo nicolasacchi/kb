@@ -113,7 +113,7 @@ stop_mock() {
   MOCK_PID=""
 }
 
-# repo_dir <name> — a plain (non-git — the hook never shells to git) dir
+# make_repo <dir> — a plain (non-git: a registered path needs no git) dir
 # with a small file, longest-prefix-matchable against fixture repos.json.
 make_repo() {
   local dir="$1"
@@ -415,6 +415,204 @@ assert_empty "failed request: silent" "$out"
 cp "$TRAILER_WHY_JSON" "$LATE_WHY_JSON"
 out="$(shimmed_edit "sess-L" "http://127.0.0.1:$port" "$TMPROOT/xdg-11")"
 assert_contains "failed request: the next edit asks again and injects" "$out" "fixed the gizmo race"
+stop_mock
+
+# =======================================================================
+# 12. kb-code's paths are not this host's (a container), or the file is in a
+#     linked worktree: the repo is recognised by its name AND its history
+# =======================================================================
+g() { # g <dir> <git args...>, blind to the operator's own configuration
+  local dir="$1"
+  shift
+  GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C "$dir" \
+    -c user.name=Test -c user.email=test@example.com -c core.hooksPath=/dev/null "$@" >/dev/null 2>&1
+}
+make_git_repo() { # <dir> [text that makes its history its own]
+  make_repo "$1"
+  printf '// %s\n' "${2:-$1}" >>"$1/src/greet.rs"
+  g "$1" init -b main && g "$1" add -A && g "$1" commit -m c1
+}
+head_of() { git -C "$1" rev-parse HEAD; }
+repo_rows() { # <out-file> then triples: <name> <path> <head sha or "">
+  local out="$1" rows="[]"
+  shift
+  while [ $# -ge 3 ]; do
+    rows="$(jq -c --arg n "$1" --arg p "$2" --arg s "$3" \
+      '. + [{name: $n, path: $p, head: (if $s == "" then null else {sha: $s} end)}]' <<<"$rows")"
+    shift 3
+  done
+  jq '{repos: .}' <<<"$rows" >"$out"
+}
+# edit_in <n> <file> [map]: one Edit in a fresh session and cache. $out is what
+# the hook printed, $asked the /api/why URL without its host.
+edit_in() {
+  : >"$CURL_ARGV_LOG"
+  out="$(
+    unset KB_CODE_REPO_MAP
+    [ -n "${3:-}" ] && export KB_CODE_REPO_MAP="$3"
+    export PATH="$SHIM_DIR:$PATH"
+    run_hook_env "Edit" "$2" 'println!("hello");' "sess-R$1" \
+      "http://127.0.0.1:$port" "$UNUSED_KB_DAEMON" "$TMPROOT/xdg-r$1"
+  )"
+  asked="$(grep -F '/api/why?' "$CURL_ARGV_LOG" | sed 's|^.*/api/why?||')"
+}
+GREET="path=src%2Fgreet.rs"
+
+MAIN="$TMPROOT/work/proj"
+make_git_repo "$MAIN"
+WT="$TMPROOT/trees/some-branch"
+mkdir -p "$TMPROOT/trees"
+g "$MAIN" worktree add -b some-branch "$WT"
+# The worktree's copy has moved on: the edited line is line 4 here and still
+# line 2 in what kb-code blames.
+printf '// one\n// two\n%s\n' "$(cat "$WT/src/greet.rs")" >"$WT/src/greet.rs"
+OTHER="$TMPROOT/elsewhere/proj" # same directory name, another history
+make_git_repo "$OTHER"
+
+ROWS="$TMPROOT/rows.json"
+repo_rows "$ROWS" proj /srv/repos/proj "$(head_of "$MAIN")" other /srv/repos/other "$(head_of "$OTHER")"
+port="$(free_port)"
+start_mock "$port" "$ROWS" "$TRAILER_WHY_JSON"
+
+edit_in 1 "$MAIN/src/greet.rs"
+assert_contains "container: a file of the main checkout injects" "$out" "fixed the gizmo race"
+assert_eq "container: repo, path and line asked" "repo=proj&$GREET&line=2" "$asked"
+
+edit_in 2 "$WT/src/greet.rs"
+assert_contains "container + worktree: injects" "$out" "fixed the gizmo race"
+assert_eq "container + worktree: the line is the one kb-code has" "repo=proj&$GREET&line=2" "$asked"
+
+out="$(
+  export GIT_DIR="$OTHER/.git" GIT_WORK_TREE="$OTHER" PATH="$SHIM_DIR:$PATH"
+  : >"$CURL_ARGV_LOG"
+  run_hook_env "Edit" "$WT/src/greet.rs" 'println!("hello");' "sess-R2b" \
+    "http://127.0.0.1:$port" "$UNUSED_KB_DAEMON" "$TMPROOT/xdg-r2b"
+)"
+assert_eq "an inherited GIT_DIR does not name the repo" "1" \
+  "$(grep -c "api/why?repo=proj&" "$CURL_ARGV_LOG")"
+
+# kb-code reads the main checkout's file with its uncommitted changes.
+printf '// draft\n%s\n' "$(cat "$MAIN/src/greet.rs")" >"$MAIN/src/greet.rs"
+edit_in 3 "$WT/src/greet.rs"
+assert_eq "worktree: an uncommitted change of the main checkout is counted" "repo=proj&$GREET&line=3" "$asked"
+g "$MAIN" checkout -- src/greet.rs
+
+# The main checkout moved on, kb-code's clone did not: its commit is read.
+OLD_HEAD="$(head_of "$MAIN")"
+printf '// newer\n%s\n' "$(cat "$MAIN/src/greet.rs")" >"$MAIN/src/greet.rs"
+g "$MAIN" commit -am c2
+edit_in 4 "$WT/src/greet.rs"
+assert_eq "worktree: kb-code's own commit gives the line" "repo=proj&$GREET&line=2" "$asked"
+stop_mock
+
+# --- a name alone is never enough -------------------------------------------
+repo_rows "$ROWS" proj /srv/repos/proj "$(head_of "$OTHER")"
+port="$(free_port)"
+start_mock "$port" "$ROWS" "$TRAILER_WHY_JSON"
+edit_in 5 "$WT/src/greet.rs"
+assert_empty "same name, other history: silent" "$out"
+assert_empty "same name, other history: nothing asked" "$asked"
+# ... and the operator can say so explicitly. kb-code's commit is not here, so
+# there is no line to ask about.
+edit_in 6 "$WT/src/greet.rs" "/nowhere=x:$MAIN/=proj"
+assert_eq "KB_CODE_REPO_MAP: the main checkout's entry covers its worktree" "repo=proj&$GREET" "$asked"
+edit_in 7 "$WT/src/greet.rs" "$MAIN=nosuch:$WT=proj"
+assert_eq "KB_CODE_REPO_MAP: the worktree's own entry wins" "repo=proj&$GREET" "$asked"
+edit_in 8 "$WT/src/greet.rs" "$MAIN=nosuch"
+assert_empty "KB_CODE_REPO_MAP: an unregistered name asks nothing" "$asked"
+stop_mock
+
+# --- one registered repo, whose commit is in this repository but which is not
+# the repo of this checkout --------------------------------------------------
+only_row() { # <name> <head sha>: the daemon knows one repo
+  repo_rows "$ROWS" "$1" "/srv/repos/$1" "$2"
+  port="$(free_port)"
+  start_mock "$port" "$ROWS" "$TRAILER_WHY_JSON"
+}
+FORK="$TMPROOT/forks/fork"
+mkdir -p "$TMPROOT/forks"
+g "$TMPROOT" clone "$MAIN" "$FORK"
+printf '// fork\n' >>"$FORK/src/greet.rs"
+g "$FORK" commit -am "fork only"
+g "$MAIN" fetch "$OTHER" main
+g "$MAIN" fetch "$FORK" main
+assert_eq "fixture: both foreign commits are in the object store" "commit commit" \
+  "$(git -C "$MAIN" cat-file -t "$(head_of "$OTHER")") $(git -C "$MAIN" cat-file -t "$(head_of "$FORK")")"
+only_row proj "$(head_of "$OTHER")"
+edit_in 13 "$WT/src/greet.rs"
+assert_empty "same name, a fetched commit of another history: silent" "$out$asked"
+stop_mock
+only_row other "$(head_of "$OTHER")"
+edit_in 14 "$WT/src/greet.rs"
+assert_empty "another repo, only its fetched commit is here: silent" "$out$asked"
+stop_mock
+only_row fork "$(head_of "$FORK")"
+edit_in 15 "$WT/src/greet.rs"
+assert_empty "a fetched fork ahead of this checkout: silent" "$out$asked"
+edit_in 16 "$WT/src/greet.rs" "$MAIN=fork"
+assert_eq "... unless KB_CODE_REPO_MAP names it" "repo=fork&$GREET&line=3" "$asked"
+stop_mock
+
+# A merged subtree makes the library's commit a real ancestor of HEAD.
+SUPER="$TMPROOT/super/app"
+make_git_repo "$SUPER"
+g "$SUPER" fetch "$OTHER" main
+g "$SUPER" merge -s ours --no-commit --allow-unrelated-histories FETCH_HEAD
+g "$SUPER" read-tree --prefix=vendor/lib/ -u FETCH_HEAD
+g "$SUPER" commit -m "add the library as a subtree"
+git -C "$SUPER" merge-base --is-ancestor "$(head_of "$OTHER")" HEAD &&
+  ok "fixture: the subtree's commit is an ancestor of HEAD" ||
+  bad "fixture: the subtree's commit is an ancestor of HEAD"
+only_row lib "$(head_of "$OTHER")"
+edit_in 17 "$SUPER/src/greet.rs"
+assert_empty "a subtree's own repo does not answer for the parent: silent" "$out$asked"
+stop_mock
+
+# Same name: the history may be ahead of here, or settled by either HEAD, but a
+# branch that went its own way from both is not the same line.
+only_row proj "$(head_of "$FORK")"
+edit_in 18 "$WT/src/greet.rs"
+assert_eq "kb-code ahead of this checkout, fetched: matches" "repo=proj&$GREET&line=3" "$asked"
+stop_mock
+SIDE="$TMPROOT/trees/side"
+g "$MAIN" worktree add -b side "$SIDE" "$OLD_HEAD"
+printf '// side\n' >>"$SIDE/src/greet.rs"
+g "$SIDE" commit -am "side only"
+only_row proj "$(head_of "$MAIN")"
+edit_in 19 "$SIDE/src/greet.rs"
+assert_eq "a branch behind kb-code: the main checkout's HEAD settles it" "repo=proj&$GREET&line=3" "$asked"
+stop_mock
+only_row proj "$(head_of "$SIDE")"
+edit_in 20 "$SIDE/src/greet.rs"
+assert_eq "kb-code on this branch: the work tree's HEAD settles it" "repo=proj&$GREET&line=2" "$asked"
+edit_in 21 "$MAIN/src/greet.rs"
+assert_empty "kb-code on a branch that went another way: silent" "$out$asked"
+stop_mock
+
+# --- several registered repos hold the commit -------------------------------
+repo_rows "$ROWS" proj /srv/a "$OLD_HEAD" fork /srv/b "$OLD_HEAD"
+port="$(free_port)"
+start_mock "$port" "$ROWS" "$TRAILER_WHY_JSON"
+edit_in 9 "$WT/src/greet.rs"
+assert_eq "two candidates: the one with the checkout's name" "repo=proj&$GREET&line=2" "$asked"
+stop_mock
+repo_rows "$ROWS" fork-a /srv/a "$OLD_HEAD" fork-b /srv/b "$OLD_HEAD"
+port="$(free_port)"
+start_mock "$port" "$ROWS" "$TRAILER_WHY_JSON"
+edit_in 10 "$WT/src/greet.rs"
+assert_empty "two candidates, neither named so: silent" "$out$asked"
+stop_mock
+
+# --- kb-code on this host: registered paths are real ------------------------
+NESTED="$MAIN/.trees/inner"
+g "$MAIN" worktree add -b inner "$NESTED"
+repo_rows "$ROWS" registered "$MAIN" ""
+port="$(free_port)"
+start_mock "$port" "$ROWS" "$TRAILER_WHY_JSON"
+edit_in 11 "$WT/src/greet.rs"
+assert_eq "worktree of a registered checkout" "repo=registered&$GREET&line=3" "$asked"
+edit_in 12 "$NESTED/src/greet.rs"
+assert_eq "worktree INSIDE a registered checkout: its own path" "repo=registered&$GREET&line=3" "$asked"
 stop_mock
 
 echo

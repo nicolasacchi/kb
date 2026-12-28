@@ -835,3 +835,25 @@ exec "$REAL_CURL" "${args[@]}"
 
     task.abort();
 }
+
+/// The why-hook's own shell matrices (a stub daemon, fixture git repos) run
+/// here so that CI runs them at all.
+#[test]
+fn the_why_hook_shell_matrices_pass() {
+    let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/kb-code/hooks/tests");
+    for script in ["test-kb-code-why.sh", "test-kb-code-why-codex.sh"] {
+        let out = StdCommand::new("bash")
+            .arg(tests.join(script))
+            .env("KB_CODE_HOOK_MAX_TIME", "20")
+            .env_remove("KB_CODE_TOKEN")
+            .env_remove("KB_CODE_TOKEN_FILE")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{script}:\n{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}

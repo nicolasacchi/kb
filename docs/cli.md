@@ -217,7 +217,19 @@ kb doctor --hooks [--repo PATH]     v0.38 CT-C6: the provenance-chain
                                     origins, sampled — an unreadable
                                     census or an unserved source kb SKIPs,
                                     never a false WARN), and kb-code's
-                                    why-hook. --repo defaults to cwd.
+                                    why-hook. When that hook is wired, three
+                                    more rows ask its daemon what the hook
+                                    would get: `kb-code-reach` (it answers),
+                                    `kb-code-auth` (it accepts the request)
+                                    and `kb-code-repo` (it has this repo),
+                                    each a WARN with its own fix. They read
+                                    the hook's `KB_CODE_DAEMON_URL`,
+                                    `KB_CODE_TOKEN`, `KB_CODE_TOKEN_FILE`
+                                    and `KB_CODE_REPO_MAP` from the `env`
+                                    block of ~/.claude/settings.json, then
+                                    from this process's environment, and
+                                    never print the token. --repo defaults
+                                    to cwd.
                                     v1 checks Claude Code only (the codex
                                     adapter is unchecked). D30 (v0.42)
                                     adds one more, unrelated to provenance:

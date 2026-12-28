@@ -11,7 +11,8 @@
 //!   3. the git `prepare-commit-msg` trailer dispatcher
 //!      (`plugins/kb-memory/hooks/git-dispatch/`) that stamps `Kb-Session:`;
 //!   4. the V0035 `memory_recalls` ledger fed by capture;
-//!   5. kb-code's why-hook (`plugins/kb-code/hooks/kb-code-why.sh`).
+//!   5. kb-code's why-hook (`plugins/kb-code/hooks/kb-code-why.sh`), and
+//!      whether its daemon answers it for this repo (child module `why_hook`).
 //!
 //! v0.44 F8 adds `cli-skew` (this binary's build stamp vs the daemon's
 //! `build_sha`; a missing stamp is a WARN), per-kb `backup-age:<kb>` ids,
@@ -59,6 +60,7 @@ mod capture_files;
 mod term;
 mod term_files;
 mod unsaved;
+mod why_hook;
 
 // ============================================================ status/render
 
@@ -1244,20 +1246,17 @@ fn decide_kb_code_why_hook(
     }
 }
 
-fn kb_code_why_hook_check() -> HookCheck {
+fn claude_settings() -> Option<serde_json::Value> {
+    let text = std::fs::read_to_string(claude_settings_path()?).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+fn kb_code_why_hook_check(settings: Option<&serde_json::Value>) -> HookCheck {
     let raw = std::env::var("KB_CODE_WHY_HOOK").ok();
-    let settings = claude_settings_path()
-        .and_then(|p| std::fs::read_to_string(p).ok())
-        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok());
     let wired = settings
-        .as_ref()
         .zip(std::env::var_os("HOME"))
         .is_some_and(|(v, home)| kb_code_why_hook_wired(v, Path::new(&home)));
-    decide_kb_code_why_hook(
-        raw.as_deref(),
-        settings.as_ref().map(kb_code_plugin_enabled),
-        wired,
-    )
+    decide_kb_code_why_hook(raw.as_deref(), settings.map(kb_code_plugin_enabled), wired)
 }
 
 // ============================================ h) slate marker GC (D30, v0.42)
@@ -2899,8 +2898,14 @@ pub async fn hooks(
     // CLI vs daemon build skew (v0.44 F8).
     checks.push(cli_skew_check(&client, &base, &repo_path).await);
 
-    // f) kb-code why-hook.
-    checks.push(kb_code_why_hook_check());
+    // f) kb-code why-hook: wired here, and does its daemon answer for this repo.
+    let settings = claude_settings();
+    let why_hook = kb_code_why_hook_check(settings.as_ref());
+    let wired = why_hook.status == CheckStatus::Pass;
+    checks.push(why_hook);
+    if wired {
+        checks.extend(why_hook::why_hook_probe(&repo_path, settings.as_ref()).await);
+    }
 
     // i) captures at rest: any lane still holding a redactable secret.
     checks.push(unscrubbed_captures_check());

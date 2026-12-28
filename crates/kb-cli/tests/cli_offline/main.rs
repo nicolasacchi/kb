@@ -16,6 +16,7 @@ mod doctor;
 mod doctor_hooks;
 mod doctor_term;
 mod doctor_term_files;
+mod doctor_why_hook;
 mod fleet;
 mod hook_shell;
 mod import_memory;

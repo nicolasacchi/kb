@@ -36,11 +36,34 @@
 #                                daemon). Prefer KB_CODE_TOKEN_FILE.
 #   KB_CODE_TOKEN_FILE          optional path to the same bearer (no
 #                                newline). Used when KB_CODE_TOKEN is unset.
+#   KB_CODE_REPO_MAP            optional `<checkout path>=<repo name>` pairs,
+#                                separated by `:` like PATH. Names the
+#                                registered repo of a checkout that the rules
+#                                below cannot recognise (a work tree or the
+#                                main checkout it belongs to; exact paths).
 #   KB_DAEMON_URL                kb daemon base, used ONLY to build the
 #                                "kb session" deep link (default
 #                                http://127.0.0.1:4000) — same env var name
 #                                kb-recall.sh already uses for the same
 #                                daemon.
+#
+# Which repo a file belongs to (the first rule that answers wins, and no
+# answer is silence: a wrong repo is worse than none):
+#   1. a registered path is a prefix of the file's path, and no other git work
+#      tree starts between the two;
+#   2. KB_CODE_REPO_MAP names the file's work tree or its main checkout;
+#   3. the main checkout of the file's linked worktree is a registered path;
+#   4. a registered repo has the main checkout's directory name AND the commit
+#      it has checked out (`head.sha`) is an ancestor or a descendant of the
+#      HEAD of the file's work tree or of the main checkout. This is what works
+#      when kb-code runs in a container and its paths mean nothing here. Neither
+#      half is enough alone: another project can have the name, and a fetched
+#      fork or a merged subtree leaves its commits here too. A checkout under
+#      another name needs KB_CODE_REPO_MAP.
+# With 2-4 the file on disk may differ from the one kb-code blames, so the
+# line is looked up in kb-code's version of the file, not in the edited one.
+# `kb doctor --hooks` follows the same rules
+# (crates/kb-cli/src/commands/doctor/why_hook.rs): change both together.
 #
 # State (per Claude Code session, capped + deduped — see the module doc in
 # the W5.3 plan): `~/.cache/kb-code/why-hook-seen-<session_id>` records
@@ -160,25 +183,130 @@ fi
 repos_json="$(cat "$repos_cache" 2>/dev/null)" || exit 0
 [ -n "$repos_json" ] || exit 0
 
-# --- longest-prefix repo match + repo-relative path -------------------------
+# --- rule 1: longest-prefix repo match + repo-relative path -----------------
 # Done in jq (not bash parameter-expansion prefix stripping) so a repo path
 # containing glob-special characters can never be misread as a pattern.
-match_json="$(printf '%s' "$repos_json" | jq -c --arg fp "$file_path" '
+repo_name="" rel_path="" repo_root=""
+fields="$(printf '%s' "$repos_json" | jq -r --arg fp "$file_path" '
   (.repos // [])
   | map(.path |= rtrimstr("/"))
-  | map(select(
-      . as $r
-      | ($fp == $r.path) or ($fp | startswith($r.path + "/"))
-    ))
+  | map(select(.path as $p | $fp | startswith($p + "/")))
   | sort_by(.path | length)
   | last
   | if . == null then empty
-    else { name: .name, rel: (if $fp == .path then "" else $fp[(.path | length) + 1:] end) }
+    else [.name, $fp[(.path | length) + 1:], .path, ""] | join("\u001f")
     end
 ' 2>/dev/null)"
-[ -n "$match_json" ] && [ "$match_json" != "null" ] || exit 0
-repo_name="$(printf '%s' "$match_json" | jq -r '.name // empty' 2>/dev/null)"
-rel_path="$(printf '%s' "$match_json" | jq -r '.rel // empty' 2>/dev/null)"
+[ -n "$fields" ] && IFS=$'\x1f' read -r -d '' repo_name rel_path repo_root _ <<<"$fields"
+
+# The work tree the file is in: the nearest directory above it with a `.git`.
+work_tree=""
+case "$file_path" in
+*/../* | */./* | *//*) ;;
+*)
+  dir="${file_path%/*}"
+  while [ -n "$dir" ]; do
+    if [ -e "$dir/.git" ]; then
+      work_tree="$dir"
+      break
+    fi
+    dir="${dir%/*}"
+  done
+  ;;
+esac
+# A worktree kept INSIDE a registered checkout is not that checkout.
+case "$work_tree" in
+"${repo_root:-/}"/*) repo_name="" ;;
+esac
+
+# --- rules 2-4: the file's own repository ------------------------------------
+# `blamed_file` / `blamed_rev`: where kb-code's version of the file can be read
+# when it is not the edited file itself.
+direct=1 blamed_file="" blamed_rev=""
+git_time="${KB_CODE_HOOK_MAX_TIME:-1.5}"
+bounded() {
+  if command -v timeout >/dev/null 2>&1; then
+    timeout "$git_time" "$@" 2>/dev/null
+  else
+    "$@" 2>/dev/null
+  fi
+}
+run_git() { bounded git -C "$work_tree" "$@"; }
+# Whether commit $1 is an ancestor or a descendant of the HEAD of the work tree
+# or of the main checkout. All the git calls share ONE time limit.
+same_line_of_history() {
+  # shellcheck disable=SC2016 # expanded by the inner bash
+  bounded bash -c '
+    for ref in HEAD main-worktree/HEAD; do
+      tip="$(git -C "$1" rev-parse --verify --quiet "$ref^{commit}")" || continue
+      base="$(git -C "$1" merge-base "$2" "$tip")" || continue
+      [ "$base" = "$2" ] || [ "$base" = "$tip" ] && exit 0
+    done
+    exit 1' _ "$work_tree" "$1"
+}
+if [ -z "$repo_name" ]; then
+  [ -n "$work_tree" ] || exit 0
+  command -v git >/dev/null 2>&1 || exit 0
+  # Nothing inherited may point git at another repository, and a missing
+  # object must not be fetched over the network.
+  unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY \
+    GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE
+  export GIT_NO_LAZY_FETCH=1 GIT_TERMINAL_PROMPT=0
+  direct=0
+  rel_path="${file_path:$((${#work_tree} + 1))}"
+
+  # The main checkout is the parent of the common `.git`. A bare repository
+  # has none, and only lends its name.
+  common_dir="$(run_git rev-parse --path-format=absolute --git-common-dir)" || exit 0
+  main_root=""
+  case "$common_dir" in
+  */.git)
+    main_root="${common_dir%/.git}"
+    main_name="${main_root##*/}"
+    ;;
+  *)
+    main_name="${common_dir##*/}"
+    main_name="${main_name%.git}"
+    ;;
+  esac
+
+  fields="$(printf '%s' "$repos_json" | jq -r \
+    --arg map "${KB_CODE_REPO_MAP:-}" --arg wt "$work_tree" \
+    --arg main "$main_root" --arg name "$main_name" '
+    def only: if length == 1 then .[0] else null end;
+    ($map | split(":") | map(select(contains("="))
+        | {path: (split("=")[:-1] | join("=") | rtrimstr("/")), name: (split("=")[-1])})
+        | map(select(.path != ""))) as $map
+    | (($map | map(select(.path == $wt)) | first)
+        // ($map | map(select($main != "" and .path == $main)) | first)) as $mapped
+    | (.repos // []) as $repos
+    | (if $mapped != null then ($repos | map(select(.name == $mapped.name)) | only)
+       else
+         ($repos | map(select($main != "" and (.path | rtrimstr("/")) == $main)) | only)
+         // ($repos | map(select(.name == $name)) | only)
+       end)
+    | if . == null then empty
+      else (if $main != "" and (.path | rtrimstr("/")) == $main then "path" else "" end) as $by_path
+        | [ .name, $by_path,
+            (if $mapped == null and $by_path == "" then "name" else "" end),
+            (.head.sha? // "" | tostring | select(test("^[0-9a-f]{40,64}$")) // ""),
+            "" ] | join("\u001f")
+      end' 2>/dev/null)"
+  [ -n "$fields" ] || exit 0
+  IFS=$'\x1f' read -r -d '' repo_name by_path by_name blamed_rev _ <<<"$fields"
+  if [ -n "$by_name" ]; then
+    # Only the name so far: the histories must agree.
+    [ -n "$blamed_rev" ] && same_line_of_history "$blamed_rev" || exit 0
+  elif [ -n "$blamed_rev" ]; then
+    run_git cat-file -e "$blamed_rev^{commit}" || blamed_rev=""
+  fi
+  # The main checkout's own file when that is what kb-code reads (uncommitted
+  # changes included), else the file at the commit kb-code has checked out.
+  if [ -n "$main_root" ] && { [ -n "$by_path" ] ||
+    { [ -n "$blamed_rev" ] && [ "$(work_tree="$main_root" && run_git rev-parse HEAD)" = "$blamed_rev" ]; }; }; then
+    blamed_file="$main_root/$rel_path"
+  fi
+fi
 [ -n "$repo_name" ] && [ -n "$rel_path" ] || exit 0
 
 # --- dedupe: never repeat an (repo, path) pair already injected this session
@@ -195,13 +323,21 @@ fi
 # non-blank line in the CURRENT on-disk file (pre-edit, since PreToolUse
 # fires before the tool runs) via a fixed-string grep. Falls back to a
 # file-grade query when it can't be found (new content, ambiguous, Write).
+# For a file matched by rules 2-4 the search runs in kb-code's version.
 line=""
 if [ "$tool_name" = "Edit" ]; then
   old_string="$(printf '%s' "$input" | jq -r '.tool_input.old_string // empty' 2>/dev/null)"
   if [ -n "$old_string" ]; then
     first_line="$(printf '%s' "$old_string" | awk 'NF{print; exit}')"
     if [ -n "$first_line" ]; then
-      line="$(grep -n -F -m1 -- "$first_line" "$file_path" 2>/dev/null | head -n1 | cut -d: -f1)"
+      if [ "$direct" -eq 1 ]; then
+        blamed_file="$file_path"
+      fi
+      if [ -n "$blamed_file" ]; then
+        line="$(grep -n -F -m1 -- "$first_line" "$blamed_file" 2>/dev/null | head -n1 | cut -d: -f1)"
+      elif [ -n "$blamed_rev" ]; then
+        line="$(run_git cat-file blob "$blamed_rev:$rel_path" | grep -n -F -m1 -- "$first_line" 2>/dev/null | cut -d: -f1)"
+      fi
     fi
   fi
 fi
