@@ -266,6 +266,12 @@ fn example_for(name: &str) -> Option<&'static str> {
              kb desk ls --all                                          # fleet-wide, * = attention\n\
              kb desk promote handoff/ticket-123.md --to notes/ticket-123.md --category note",
         ),
+        "inbox" => Some(
+            "kb inbox                  # what needs you now, oldest wait first in each lane\n\
+             kb inbox --limit 20       # more lines per lane\n\
+             kb inbox --json           # {lanes:[{id,status,total,more,others,items}], not_checked:[...]}\n\
+             # an agent relays these to the operator; it never answers, approves or rejects for them",
+        ),
         "chores" => Some(
             "kb chores                 # what agent-layer upkeep is due, and which skill runs it\n\
              kb chores --json          # {due:[{id,skill,reason}], unavailable:[...]}\n\

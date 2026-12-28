@@ -1336,6 +1336,35 @@ kb sessions rescrub [--dir D] [--apply|--dry-run] [--json]  v0.44 F7b — re-scr
 kb sessions list [--limit N] [--json] List captured sessions newest-first. Filters: --project, --substance (trivial|routine|substantive), --harness (claude|codex|opencode|grok|omp), --folder, --since (unix|YYYY-MM-DD|<N>d|<N>h), v0.46 `--collapse logical` (one row per segmented session: its last part; default lists every part with a `[part k/N]` chip). v0.44 F10 `--undistilled` is the distill-debt queue (committed, no memory, not trivial; `/kb-distill --pending` works through it)
 kb sessions coverage [--days N] [--json]  v0.44 F10 — recall-hook coverage per harness: user turns vs turns where a memory injection landed vs serves that never landed (GET /api/sessions/recall-coverage). A floor, not a target
 kb sessions distilled <sid> [--note TEXT] [--slate SLUG]  v0.44 F10 — idempotently close the session's slate distill ask (`Distill session <sid>?`, ref `session:<sid>`) with `done` (the daemon decides what is open under its per-slate lock, so concurrent runs post exactly one); no open ask is a no-op
+kb inbox [--limit N] [--json] [--daemon URL]
+                                    what needs you right now, one lane each, in a
+                                    fixed order: blocked live sessions, dispatch
+                                    cards waiting for your tap, comments for you,
+                                    slate asks to you, memory proposals, pending
+                                    guest drops. Inside a lane the oldest wait
+                                    comes first and every line ends with a
+                                    command or link; nothing is ranked across
+                                    lanes. A comment is for you when the agent
+                                    wrote it and nobody has replied, or when it
+                                    came through a reader link; the other open
+                                    comments are one count line. A slate ask
+                                    links to its board: an agent reading this
+                                    relays it and does not answer as you. A
+                                    proposal and a guest drop link to their page
+                                    too: approving or rejecting is yours. With
+                                    --daemon, the printed commands carry it. --limit is per lane
+                                    (default 5), the rest are counted as
+                                    "N more". A lane that is off, refused or
+                                    failed is named as "not checked", never
+                                    shown as empty; where the daemon serves only
+                                    part of a list, the lane says so. A drop's
+                                    title, note and tags are never printed.
+                                    Reads only, no terminal-tier route; exit 0
+                                    once the daemon is reached. GET /api/inbox,
+                                    /api/sessions/live-status?blocked=1,
+                                    /api/dispatch, /api/slates, /api/proposals,
+                                    /api/guest/drops. For one day in review
+                                    rather than now, see `kb changes`.
 kb chores [--json] [--line]            v0.44 F10 — one derived agenda of due agent-layer upkeep (distill queue, slate tidy/rotate/hand, memory triage, resurface, stale hook markers, an aged `weekly-review` note, CLI/daemon build skew), one `chore → skill (why)` line each. `--line` prints a single counts-only line, at most once per UTC day, and prints nothing (exit 0) when nothing is due or the daemon is down; `kb-wake.sh` appends it to the SessionStart context. The line reads its own stamps first: after a shown line it asks the daemon nothing until the next UTC day, and after a "nothing is due" answer nothing for an hour in the same directory. It skips the whole-fleet notes read (no weekly-note chore there) and names a lane that has not answered within about 2 seconds, or that failed (a 5xx, a cut connection), as `not checked` instead of hiding it; such an answer never counts as "nothing is due". A lane that is off for good is not named: a route or permission the daemon does not have (a 4xx), or `resurface` without exactly one kb. A daemon that stops answering altogether is silent, like one that is down. It names `cli-skew` (CLI build vs daemon build) unless `KB_SKEW_SHOWN=1` is set, which `kb-wake.sh` does when it just printed its own, different, CLI-older-than-hooks notice. Pull-only; schedules and stores nothing
 kb sessions folders                    List the folders (working directories) sessions ran in, with counts
 kb sessions backfill-project-key [--apply] [--daemon URL]

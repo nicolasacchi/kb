@@ -20,6 +20,7 @@ mod doctor_why_hook;
 mod fleet;
 mod hook_shell;
 mod import_memory;
+mod inbox;
 mod json_output;
 mod lookup;
 mod omp_tail_parity;

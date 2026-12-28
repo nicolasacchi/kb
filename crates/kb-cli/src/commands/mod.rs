@@ -36,6 +36,7 @@ pub mod history;
 pub mod idea;
 pub mod import;
 pub mod import_memory;
+pub mod inbox;
 pub mod index_page;
 pub mod links;
 pub mod lint;

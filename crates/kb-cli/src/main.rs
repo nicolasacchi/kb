@@ -942,6 +942,20 @@ enum Cmd {
         #[arg(long)]
         daemon: Option<String>,
     },
+    /// What needs you right now, one lane each: blocked live sessions,
+    /// dispatch cards waiting for your tap, comments for you, slate asks to
+    /// you, memory proposals and guest drops. Oldest wait first inside a lane,
+    /// each line with a command or link. A lane that is off,
+    /// refused or failed is named as not checked. Reads only.
+    Inbox {
+        /// Items shown per lane; the rest are counted.
+        #[arg(long, default_value_t = commands::inbox::DEFAULT_LIMIT)]
+        limit: usize,
+        #[arg(long)]
+        json: bool,
+        #[arg(long)]
+        daemon: Option<String>,
+    },
     /// Pull-only queue of artifacts worth picking back up:
     /// open (unresolved) comments + unfinished reads, deterministically
     /// scored with reasons on every item. Nothing pushes, nothing nags;
@@ -7576,6 +7590,14 @@ async fn run(cli: Cli) -> Result<()> {
                 bearer.as_deref(),
             )
             .await
+        }
+        Cmd::Inbox {
+            limit,
+            json,
+            daemon,
+        } => {
+            let bearer = read_bearer();
+            commands::inbox::run(limit, json, daemon.as_deref(), bearer.as_deref()).await
         }
         Cmd::Chores { json, line, daemon } => {
             let bearer = read_bearer();
