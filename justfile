@@ -71,10 +71,13 @@ ci-invariants:
 # of invariants #4/#11/#13/#23/#24 and their CLAUDE.md pointers + mobile
 # phone-DRIVE mirrors are still present — deleting/re-labelling/reverting one
 # must fail here, not pass silently (FXT22).
+# The sibling scripts/check-claude-md.sh caps the root CLAUDE.md (every agent
+# session loads it): total bytes, longest line, and all 35 index entries present.
 doc-anchors:
     scripts/check-doc-anchors.sh
     scripts/check-pinned-by.sh
     scripts/check-kt-amendments.sh
+    scripts/check-claude-md.sh
 
 # v0.44 F1 (I3) — compile-free proof that CI cannot pass without running, and
 # that the gates' own self-tests still pass. A step of ci.yml's supply-chain
@@ -120,6 +123,7 @@ ci-selfcheck:
     scripts/redeploy-units-selftest.sh
     scripts/check-pinned-by.sh --self-test
     scripts/check-kt-amendments.sh --self-test
+    scripts/check-claude-md.sh --self-test
     plugins/kb-research/skills/kb-claims/claims.sh --self-test
     bash plugins/kb-memory/hooks/tests/test-omp-install.sh
 

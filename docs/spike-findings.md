@@ -2377,3 +2377,265 @@ holder-kill and cgroup-SIGKILL probes also settle which result (`signal` or
 `oom-kill`) a main-process kill and an oomd-style kill produce under this host's
 `OOMPolicy=continue`; record both here, because they decide whether "Stopped by the
 out-of-memory killer" ever appears on this host.
+
+## Crate history (moved from CLAUDE.md, 2026-12-26)
+
+The Layout block of the root `CLAUDE.md` had grown a release history for each
+crate. It is kept here word for word, because that file is loaded into every agent
+session. It says what each release added at the time; the current rules are in
+[crates/kb-code-server/CLAUDE.md](../crates/kb-code-server/CLAUDE.md),
+[web-code/CLAUDE.md](../web-code/CLAUDE.md) and [kb-code.md](kb-code.md). Paths and
+links in the block are relative to the repo root.
+
+```text
+  kb-cli/          bin (`kb`) — daemon, search, model, add, comments, atlas,
+                       exclude, events, fleet, …; v0.38 adds the
+                       connective-tissue verbs: `context` (the ONE budgeted
+                       pack), `why-memory`, `memory {flag,expand,recalled-by}`,
+                       `links {suggest,apply}`, `slo {status,snapshot,log}`,
+                       `doctor --hooks`, `refs --by-target/--gallery`,
+                       `versions --at`, `daycard --since`; v0.41 adds the
+                       `slate` verb family (SL3) — the per-project
+                       blackboard's protocol: `open` (the digest, printed
+                       from the daemon's own `text`; the CLI NEVER renders
+                       one), `show`/`delta`/`history`, the twelve kinds
+                       (`now`/`warn`/`take`/`done`/`hand`/`ask`/`answer`/
+                       `found`/`idea`/`tried`/`drop`/`mark`) plus the
+                       `edit`/`pin`/`unpin` sugars, `promote --to
+                       memory|note|plan`, `close`/`reopen`/`rotate`,
+                       `watch` (SSE `?filter=slug:`), `wait`, `stats`, `ls`,
+                       `doctor`. Exit 3 = refused (`slate-taken` or
+                       `slate-live-author`); the cursor
+                       (`~/.cache/kb/slate-cursor-<sid>`) and topic marker
+                       are CLIENT state written only by `open`/`delta`.
+  kb-code-server/  lib + bin (`kb-code-server`) — SEPARATE sibling read-oriented
+                       code-browsing daemon (design v4 "The read-first IDE" →
+                       v2 "Operable Reader" → v3.0 "The Full Instrument",
+                       research kb corpus). Live-mirrored index + tiered
+                       tree-sitter extraction, Search Everywhere, provenance
+                       (incremental blame + session↔commit join + why/story),
+                       annotations, confirmed checkout, agent verbs. v3.0 adds:
+                       bookmarks/TODO index/scopes (V0011-12), locals scope
+                       graph + import graph + classified usages with
+                       exact/likely/candidate trust classes (oracle-bar test:
+                       a wrong exact is a release blocker; V0013/V0015), and
+                       local review sessions (refs/kbc/review/<id>/ps<n>
+                       patchsets + interdiff + blob-sha viewed state, V0014 —
+                       mutations loopback-only). v4.0 "The Review Room"
+                       (V0023): review-SCOPED comments pinned to patchset
+                       blobs w/ lazy per-read carry-forward (exact→fuzzy→
+                       snippet-guard ladder; an uncertain match is an honest
+                       orphan, never a guessed line) via GET /reviews/{id}/
+                       comments; review verdicts (loopback, verdict_ps
+                       staleness); atomic annotation batches (one tx, one
+                       SSE); suggestion storage + the APPLY route (loopback,
+                       exact-match splice — drift = 409 w/ tree untouched;
+                       the SECOND sanctioned working-tree mutation beside
+                       checkout); branches with remote-tracking enumeration,
+                       origin/HEAD default, ?sort=suggested (named terms).
+                       v5.0 "The PR Room" (PRR, V0024–26): PR-BOUND reviews
+                       (start-pr binds refs/kbc/pr/<n>, pr_meta snapshots,
+                       pr-status drift probe, sweep refresh), agent-imported
+                       FINDINGS (kbc-findings/1 — severity blocker|concern|ok,
+                       f-* slugs, location ladder, origin import|manual w/
+                       manual NEVER superseded by re-import, human
+                       dispositions agree|dispute|waive|fix-later riding the
+                       carry-forward ladder), agent report + verdict dialectic,
+                       inbox/timeline/analytics/recurrence/impact reads
+                       (deterministic named terms, never a quality verdict),
+                       github-threads (diff_hunk→same ladder, live-composed
+                       never persisted), export-github (kbc-github-export/1 —
+                       orphans/multi/whole_file skipped honestly; kb-code
+                       NEVER writes GitHub, the gh round is agent-layer via
+                       /kb-review-work + publish recording), apply-batch
+                       (verify-all-then-apply-all), hover + /framework/edges +
+                       resolve-symbol (sym= addresses) + /diagnostics, scip
+                       staleness + `scip run`, the Rails lens (rails-lens/1,
+                       frameworks/rails — convention edges capped at
+                       likely/candidate, structurally no exact), and the
+                       lsp-live tier ([[intel.providers]] → kb-lip, exact
+                       ONLY blob-verified, computed-fresh-NEVER-persisted).
+                       v6.0 "One Inbox" (S2, tag v0.40): federated GET
+                       /api/inbox (reviews + working-tree annotations + a
+                       live kb desk/comments pull, surfaced-never-scored,
+                       honest per-lane kb degrade); POST /api/code-actions
+                       relays lip LSP quick fixes (conversion to a
+                       suggestion rides the EXISTING annotations/batch op,
+                       no new mutation route); [review] remote_mutations
+                       (default OFF) graduates five review-mutation route
+                       families off loopback-only for a bearer caller via
+                       review_gate, working-tree line never moving; GET
+                       /api/repos gains intel_providers (every matching lip
+                       provider, not just the first).
+                       Transcript-text + tree/ref-
+                       mutating routes are loopback-only; the rest imports
+                       kb-server's `auth_bearer`. Excluded from `ci-workspace`/
+                       CI's `workspace` job (own `ci-code` recipe/CI job) —
+                       build-time isolation, no ORT. **v7.0 "The
+                       Continuum" added the security posture, git-argv
+                       discipline, the cmd/1 + kbc-theme/1 registries and
+                       workspaces v0 — all of it, with the invariants,
+                       in [crates/kb-code-server/CLAUDE.md](crates/kb-code-server/CLAUDE.md);
+                       read that before touching any of them.**
+                       **v8.0 "The Margin" (2026-09-18/19)** — the human turn:
+                       review comments are annotations rows bound at create
+                       OR after the fact (`PUT`/`DELETE /api/annotations/{id}/
+                       review`, batch `bind_review`/`unbind_review`; a rebind
+                       emits `annotation.changed` for BOTH reviews) and every
+                       `GET /reviews/{id}/comments` group carries `in_diff` —
+                       a per-read caption, never a filter, never stored;
+                       `GET /api/identity` carries `review_mutations_admitted`
+                       (computed per request from the gate's own peer
+                       classification, so the SPA can disable-with-caption
+                       BEFORE a refused write); inbox rows carry `human_open`;
+                       findings may adopt a bound human comment
+                       (`from_annotation_id`, origin manual) and carry a
+                       derived `touched_in` (later patchsets whose hunks
+                       overlap the finding's lines — surfaced, never a
+                       verdict). Full text: crates/kb-code-server/CLAUDE.md.
+  kb-lip/          bin (`kb-lip`) — generic LSP→HTTP adapter (lip/1):
+                       wraps ANY language server (config argv, stdio
+                       JSON-RPC) behind identity/hover/definition/references/
+                       symbols/diagnostics (push cache + LSP 3.17 pull);
+                       the blob-hash guard hashes on-disk bytes before AND
+                       after every LSP round trip and REFUSES on mismatch —
+                       what lets kb-code mint lsp-live/exact; $/progress
+                       tracking → refused:"indexing", never an empty guess.
+                       v6.0 (S2-C): 6th endpoint POST /lip/code-actions —
+                       the design-lip.md "no code actions" refusal
+                       partially reversed (rename/formatting/
+                       executeCommand still refused); same pre/post
+                       blob guard, bracketing any codeAction/resolve
+                       round trips. Reference provider configs +
+                       Dockerfile.{ruby,rust,typescript,python,go} live
+                       in providers/ (ruby-lsp default, solargraph alt;
+                       rust-analyzer/typescript-language-server/pyright/
+                       gopls added v6.0). Joins the kb-code CI carve-out
+                       (ci-code lane).
+  kb-code-cli/     bin (`kb-code`) — clap CLI, one verb per server surface
+                       (search/blame/why/story/session-diff/map/pack/usages/
+                       bookmarks/todos/review {start,snapshot,files,interdiff,
+                       viewed,gc}/…, `hook install` for the why-hook plugin).
+                       v4.0 adds branches/compare/merge-check/repo-state,
+                       review {comments,verdict}, suggest {create,list,
+                       apply,drop}, annotate batch, and `annotate watch` —
+                       the /loop-ready SSE triage verb (seed-then-diff
+                       seen-set; the connect-time event replay is idempotent
+                       by construction; --ignore-agents). v5.0 adds
+                       the pr family {list,show,checks,comments,fetch},
+                       review {start-pr,pr-status,report,artifact,findings
+                       {import,list,add},disposition,inbox,timeline,sweep,
+                       analytics,github-threads,export-github,publish},
+                       suggest apply-batch, hover/framework/resolve-symbol/
+                       diagnostics, scip run, and the watch loop's Finding
+                       key (dispositions surface, own imports don't). v6.0
+                       "One Inbox" adds `inbox` (--watch/--interval poll
+                       loop over unified-inbox/1, own seed-then-diff
+                       seen-set — not the SSE `annotate watch` machinery)
+                       and `code-actions` (--suggest N converts an LSP
+                       quick fix into an annotation+suggestion via the
+                       existing annotations/batch op).
+  kb-buildstamp/   lib — leaf git-stamp crate (PF-B1): the ONLY build.rs
+                       watching .git/HEAD; a commit re-stamps ~20 lines
+                       instead of kb-server + everything downstream. BIN-only
+                       consumers (kb-cli); kb-server takes the stamp at
+                       runtime via `set_build_stamp` (unset ⇒ 0.0.0-dev/
+                       unknown; the SPA names that "stamp missing", not a silent no-op).
+                       **v0.44 stabilisation** (no new surface; record in
+                       docs/spike-findings.md): kb-code-server's store moved to
+                       `store/` (the 2026-08-31 starvation rationale is the
+                       `store/mod.rs` module doc); kb-code's review-store forge
+                       fetches are fail-closed (`forge_ctx`; deployed policy in
+                       docs/configuration.md); `kb doctor --hooks --strict`
+                       exits 1 on WARN/FAIL (default exit stays 0); a bare
+                       `kb search` on a multi-kb daemon is federated but keeps
+                       R0's transcript exclusion. Guards an agent will meet in
+                       CI: the doc-anchor gate (`scripts/check-doc-anchors.sh`),
+                       the whole-tree public gate, two-way ratchets with
+                       witness counts, and docs tests that every `[backup]`/
+                       `[server]`/`[review.store]` key is documented and that
+                       the published `[server]` block passes its own Host guard.
+web/               React 19 + Vite + TypeScript SPA (v0.50 "One Language": the Spine,
+                       ViewBar, StateCard, Sheet, icons and themes come from the shared `ui/`)
+  src/             routes, components, hooks, api, styles
+  dist/            vite output (gitignored; daemon serves via ServeDir)
+web-code/          kb-code's own SPA (React 18 + Vite + TS, mirrors web/'s
+                       tooling): omnibox + /search page, CM6 read-only reader
+                       with blame gutter + why-panel + hover originating-change,
+                       session-diff, annotations, checkout dialog; v3.0 adds
+                       nav memory (Ctrl-o/i, g.), structure popup (gO), sticky
+                       context, occurrence highlight, speed search, bookmarks
+                       rail (gm/gM), ~todos, and the ~reviews cockpit
+                       (patchset timeline, interdiff, viewed progress).
+                       v4.0 "The Review Room": light/system THEME live
+                       (dark→light→system Sun toggle; tokens carry z-ladder/
+                       shadows/type-ramp; self-hosted fonts; 40+ icon set,
+                       zero unicode-glyph buttons), TopBar IA (review chips
+                       + Explore menu + mobile nav sheet), ~branches smart
+                       landing (default hero, ranked reason-chip rows,
+                       Start-review CTA, RefTypeahead), unified+SPLIT diff
+                       renderers w/ server-span syntax highlight (per-line
+                       integrity guard), full-page review diff
+                       (~reviews/:id/diff[/*], j/k-keyboard, reading-order
+                       sections), review comment THREADS on both gutters
+                       (carry-forward lines, orphan sections, verdict bar,
+                       ThreadsCard deep-links), CM6 suggestion editor w/
+                       live preview + one-click loopback apply, and a
+                       mobile review sheet + coarse-pointer comment pills.
+                       v5.0 "The PR Room": ~reviews is the attention-ranked
+                       INBOX landing; the Room cockpit's Report tab (verdict
+                       dialectic + risk dial + finding cards w/ dispositions
+                       + CI + GitHub-conversation cards, every count DERIVED,
+                       drift captioned); diff findings as DiffThread variants
+                       behind overlay lanes (findings/comments/diagnostics/
+                       github), finding-mode + question-mode composers,
+                       t/T/o/d/y keys, guided tour, dialectic ledger,
+                       recurrence chips, X-ray caller chips; publish preview
+                       composes real gh commands from export-github (the SPA
+                       never calls GitHub); ask-the-agent card + awaiting
+                       chips (pure voice derivation) + agent-reply toasts
+                       (query-snapshot watermark diff); diagnostics gutter
+                       (3rd lineGutter lane) + inspector card; peek trust
+                       badges incl. lsp-live, ?sym= links, FrameworkCard.
+                       v6.0 "One Inbox": `/~inbox` landing (reviews +
+                       working-tree questions + kb desk/comments lanes,
+                       Home/TopBar link) and QuickFixes (LSP quick-fix →
+                       suggestion, shared by DiagnosticsCard + the
+                       review-diff inspector). **v7.0 "The Continuum"
+                       added the Desk, cmd/1, the Location Contract,
+                       kbc-theme/1 and `~workspaces` — all of it, with the
+                       invariants, in [web-code/CLAUDE.md](web-code/CLAUDE.md).
+                       Its keyboard-dispatch section is load-bearing for
+                       every future bare-key binding; read it first.**
+                       **v8.0 "The Margin"**: the reading contract everywhere —
+                       ONE type ramp (`tokens.css` 12/13/14/15 · body 15 ·
+                       title 20 · hero 28; compact = one step down, never
+                       below 14/12) with an explicit html base, ONE density
+                       pref (the Room's `?density=` mirrors it), `PageHeader`
+                       + `MetaLine` on every dock page, labelled toolbar
+                       clusters (Search, reader, review diff — one line at
+                       ≥1280px), the Room's findings rail at body scale;
+                       plus the marginalia: the review diff renders ANY file
+                       whole at the patchset tip (`?files=all`), the reader
+                       composer binds to a review (current review =
+                       browser state + `?review=` on reader URLs, the
+                       daemon knows nothing), the rail's Review tab lists
+                       the file's threads, the Room sections threads In the
+                       diff / Outside the diff / General, human comments
+                       promote to findings. Every `var()` must resolve
+                       (`lint:css-vars`). Full text: web-code/CLAUDE.md.
+                       **v9.0 "One Language"** (kb v0.50 shares it): top bar =
+                       `@kb/ui/Spine` with four doors (Code · Search · Review ·
+                       Collections) + Inbox + Settings; `~collections` and
+                       `/~settings` pages; the quiet reader (breadcrumbs in the
+                       Spine scope slot, one pane-header row, toolbar verbs +
+                       More); rail = five homes + All; ReaderLegacy deleted.
+                       Full text: web-code/CLAUDE.md.
+                       **v9.1 "Crossings"** (kb v0.51): the Cited-by chip and strip
+                       also read kb's live code refs (`source: pinned|kb-live`), Home
+                       shows kb-blocked sessions, and the file tree marks files agents
+                       just changed (presence, attributed in kb-code's own trust
+                       words). Full text: web-code/CLAUDE.md.
+                       `just ci-code-spa` (build + vitest);
+                       web-code/e2e/ Playwright harness (`just ci-code-e2e`)
+```

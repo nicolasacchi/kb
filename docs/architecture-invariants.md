@@ -2,8 +2,9 @@
 
 The deep "developing" reference for the kb workspace. The root
 [`../CLAUDE.md`](../CLAUDE.md) carries a one-line **index** of every invariant
-below (so the "you'll break this" signal stays in the always-loaded guide); this
-file holds the full text plus the file-by-file code map and the Rust/build
+below (so the "you'll break this" signal stays in the always-loaded guide); every
+amendment is written HERE, and the index line changes only when the rule itself
+does. This file holds the full text plus the file-by-file code map and the Rust/build
 pitfalls. Read the matching entry here before changing a load-bearing subsystem.
 
 Invariants that live **entirely inside `kb-core`** (lance schema, storage actor,
@@ -63,7 +64,8 @@ deterministic given the bytes, golden-pinned in `crates/kb-core/tests/coderef_go
 Refs ride their own `code_refs` / `code_refs_docs` tables, NOT `edges`: the
 edges PK is artifact↔artifact and `backlinks_of` / the graph BFS / the atlas
 link layer / the orphan-delete cascade all assume `get_by_id` resolves the
-destination, which a repo path never will.
+destination, which a repo path never will. Recording them never bumps the index
+generation (#15): they change no gallery row, like `UpsertChunks`.
 
 **Every kb-side field is a HINT and is named like one** — `path_hint`,
 `line_start`, `symbol_container`, `context_tokens`. kb has no working tree and
@@ -296,7 +298,8 @@ single-route twin by the matrix test
 `batch_and_single_route_twins_agree_across_the_privacy_matrix`; the SPA mirrors it via
 the pure `canEditComment(comment, me, operator)`, which takes the operator name
 from `/api/identity` rather than hardcoding a default. Resolve, reply, attach,
-and reanchor stay open to every user — that is the collaboration surface, and
+and reanchor stay open to every user (except on a private note, where every
+single-row mutation needs the operator's explicit intent, #6) — that is the collaboration surface, and
 the agent triage loop resolves the human's comments by design.
 
 **Storage keys the username string.** No users table, no numeric ids: Authelia
@@ -700,7 +703,8 @@ default.
 *GUEST amendment (2026-12): a third, narrow trust boundary.* With `[guest]
 enabled` and a valid `hostname` (`GuestSection`, `validate_guest` in
 `kb-core`'s `config.rs`) the daemon reserves ONE Host for agents that are not the
-operator's. `[guest]` is not an identity tier and not an ACL.
+operator's. `[guest]` is not an identity tier and not an ACL. It is off by default,
+and a disabled `[guest]` mounts and creates nothing.
 
 - **Divert before routing.** `OriginConfig::boundary_of` is the one place a
   request Host is compared with the reader or guest name. It uses
@@ -1082,7 +1086,8 @@ reader search. On the way in, a guest drop whose parsed text carries raw HTML
     daemon-wide persistent member. The token directory
     (`<state>/guest-tokens/` or `[guest] tokens_dir`) is not a member, like the
     reader's. `kb reset` removes per-kb targets only and leaves the guest
-    ledgers alone.
+    ledgers alone. The family is mutated only through `/g/v1`, `/api/guest*` and
+    `kb guest`.
   - **Locks** (order in the `routes/guest.rs` module doc): the grant's async
     lock, then the daemon-wide `drops_lock`, then leaf std mutexes, never the
     reverse.
@@ -1422,6 +1427,8 @@ scan — so an old memory drops even when its superseder isn't in the hit window
 **Ingest is write-only** (route writes; watcher indexes once — `Created` bypasses
 the dedup gate) with a collision-resistant slug (`<slug>-<unix>[-n].html`).
 Memory corpora are discovered at daemon (re)start, not hot-added.
+The `/memory` list (`?sort=` / `?cursor=` on the recall route) orders by salience ×
+decay alone and never changes what agents get.
 
 **MI-W2 amendment (2026-08) — `scoring_v2`: two additional deterministic
 factors, gated off by default; `forget` is now itself a soft-forget
@@ -1792,7 +1799,8 @@ an empty value aliases it) — the omp subagent flood hides behind its
 roots) and a per-row
 `child_count` that uses the ONE card predicate (a root counts its whole
 flood, any depth; a non-root counts its direct children), so list and
-card agree on the number for every row including mid-tree nodes; omp
+card agree on the number for every row including mid-tree nodes (a child's own
+counts are never summed into its parent); omp
 resume commands target the tree ROOT (`root_session_id`, else the
 segment head, else the row's own id) on every surface (`GET /api/sessions`,
 the detail route, the card's `summary.resume`, and live-status registry
@@ -3772,7 +3780,7 @@ and the `fastembed::*` enum maps (`fastembed_model`/`fastembed_reranker`) are al
 without ORT. Load-bearing consequences: (a) ORT is **statically bundled**
 (`ort-download-binaries-rustls-tls`, NOT `ort-load-dynamic`) — the old dlopen
 path deadlocked (macOS-era finding); the static bundle also keeps the daemon
-ORT-free and portable; (b)
+ORT-free and portable, and no in-process `Reranker` may come back into kb-server; (b)
 `cargo {test,clippy} --workspace` must pass `--exclude kb-embedder`, else Cargo
 unifies `local-embedder` ON across the shared kb-core rlib and pulls ORT into
 every binary (the `justfile` `ci-workspace` does this; `ci-embedder` covers the
@@ -4184,7 +4192,7 @@ Every reader-chrome feature has exactly ONE home, by altitude:
   add-to-list · share · **More** (`data-kb-act="more"`). The More menu holds
   anchor · copy-link · split · folio · **fullscreen** (`data-kb-act="fullscreen"`
   → `setImmersive(true)`, binds `o`) · **bare** (`data-kb-act="bare"`, binds
-  `b`) · **exclude from index** (`data-kb-act="exclude"`, moved out of the rail
+  `b`) · ebook (`data-kb-act="ebook"`) · **exclude from index** (`data-kb-act="exclude"`, moved out of the rail
   by OL-R2, still behind the `useConfirm` modal). Every row keeps its
   `data-kb-act` value and shows its key; hotkeys are unchanged (they bypass the
   menu). Mobile keeps `inspect` visible. Copy-link shows a 1.5 s inline
@@ -4959,7 +4967,9 @@ together, with goldens.
   backticked file-and-test token, that resolves to no definition.
   `scripts/check-kt-amendments.sh` requires the literal "KT amendment (2026-11)"
   in sections #4, #11, #13, #23 and #24 and the `*KT` pointers in the
-  `CLAUDE.md` index: append, never reword. `scripts/check-invariants.sh` reports
+  `CLAUDE.md` index: append here, never reword; never append to the index.
+  `scripts/check-claude-md.sh` caps the size of the root `CLAUDE.md` and checks that
+  its 35 entries are there. `scripts/check-invariants.sh` reports
   which of the 35 invariants have a test carrying `// invariant:N`. The other
   guards are `check-license-set.sh`, `check-ts-shadows.sh`,
   `check-wire-ratchet.sh` (ceilings only go down), `check-posture-swallow.py`
