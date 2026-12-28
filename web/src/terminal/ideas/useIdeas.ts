@@ -15,12 +15,12 @@ export function useIdeas() {
 
 export const why = (e: unknown): string => (e instanceof Error ? problemDetail(e.message) : String(e));
 
-/** Write points of an answer down as ideas of the project in `cwd`. Undefined where the project is not known. */
-export function useKeepPoints(cwd: string | null | undefined, harness: string, session: string): ((points: readonly Point[]) => void) | undefined {
+/** Write points of an answer down as ideas of the project in `cwd`. Undefined where the folder is not known. */
+export function useKeepPoints(cwd: string | null | undefined, project: string | undefined, harness: string, session: string): ((points: readonly Point[]) => void) | undefined {
   const keep = useCallback(
     (points: readonly Point[]): void => {
       if (!cwd) return;
-      const ideas = points.map((p) => ideaOf(p, { cwd, harness, session })).filter((i) => i !== null);
+      const ideas = points.map((p) => ideaOf(p, { cwd, project, harness, session })).filter((i) => i !== null);
       // One after the other: they keep the answer's order.
       const all = async (): Promise<void> => {
         for (const idea of ideas) await addIdea(idea);
@@ -30,7 +30,7 @@ export function useKeepPoints(cwd: string | null | undefined, harness: string, s
         (e: unknown) => toast.err(`Not kept: ${why(e)}`),
       );
     },
-    [cwd, harness, session],
+    [cwd, project, harness, session],
   );
   return useMemo(() => (cwd ? keep : undefined), [cwd, keep]);
 }

@@ -589,7 +589,7 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
     },
     [termId, props.harness, onFocusTerm, alone],
   );
-  const keepPoints = useKeepPoints(live?.cwd, props.harness, sid);
+  const keepPoints = useKeepPoints(live?.cwd, live?.project, props.harness, sid);
   const reads = collapsed === null;
   useEffect(() => (reads ? () => reportReader(termId, null) : undefined), [reads, termId]);
   useEffect(() => {

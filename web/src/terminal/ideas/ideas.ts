@@ -37,9 +37,12 @@ export function groupIdeas(ideas: readonly ProjectIdea[]): IdeaGroup[] {
   return [...by].map(([project, list]) => ({ project, ideas: list }));
 }
 
+/** The project of a folder: what the daemon calls it (a working copy belongs to its repository), else its name. */
+export const projectOf = (t: { project?: string | null; cwd: string | null | undefined }): string | null => t.project ?? cwdBasename(t.cwd);
+
 /** A point of an answer as an idea: its first sentence, and all of it when that is not the whole. */
-export function ideaOf(point: Point, from: { cwd: string; harness: string; session: string }): IdeaAdd | null {
-  const project = cwdBasename(from.cwd);
+export function ideaOf(point: Point, from: { cwd: string; project?: string; harness: string; session: string }): IdeaAdd | null {
+  const project = projectOf(from);
   const text = point.full;
   if (project === null || text === "") return null;
   const end = text.search(/[.;:](?=\s)/);

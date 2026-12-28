@@ -30,6 +30,10 @@ describe("ideaOf", () => {
     expect(long?.title.length).toBeLessThanOrEqual(110);
     expect(long?.body).toContain("word word");
   });
+  it("belongs to the project the daemon names: a working copy is no project of its own", () => {
+    const copy = { ...from, cwd: "/srv/copies/fix-1", project: "demo" };
+    expect(ideaOf(point("One search"), copy)).toMatchObject({ project: "demo", cwd: "/srv/copies/fix-1" });
+  });
   it("is none without a folder or a text", () => {
     expect(ideaOf(point("x"), { ...from, cwd: "/" })).toBeNull();
     expect(ideaOf(point(""), from)).toBeNull();

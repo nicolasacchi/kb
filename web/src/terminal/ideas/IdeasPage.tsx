@@ -15,7 +15,7 @@ import { buildHubUrl, FROM_HUB_STATE, type HubRow } from "../hub/termHub";
 import { useSwitchRows } from "../hub/useSwitchRows";
 import { canChoose } from "../many/manyModel";
 import { sendText } from "../phone/driveApi";
-import { ASK_FOR_IDEAS, MAX_TITLE_CHARS, groupIdeas, isHarness, type IdeaGroup } from "./ideas";
+import { ASK_FOR_IDEAS, MAX_TITLE_CHARS, groupIdeas, isHarness, projectOf, type IdeaGroup } from "./ideas";
 import { IdeaLine, Sessions } from "./IdeaLine";
 import { addIdea, closeIdea, dropIdea, intoLine, startIdea, type IdeaQueue, type ProjectIdea } from "./ideasApi";
 import { useIdeas, why } from "./useIdeas";
@@ -24,7 +24,7 @@ import "./ideas.css";
 /** The agents an idea can be given to: those that take a message now, of the project first. */
 function agentsFor(rows: readonly HubRow[], project: string | null): HubRow[] {
   const usable = rows.filter((r) => canChoose(r) && isHarness(r.term.harness) && r.run !== "needs");
-  const near = (r: HubRow): number => (project !== null && cwdBasename(r.term.cwd) === project ? 0 : 1);
+  const near = (r: HubRow): number => (project !== null && projectOf(r.term) === project ? 0 : 1);
   return [...usable].sort((a, b) => near(a) - near(b));
 }
 
@@ -154,8 +154,9 @@ function Add({ groups, rows }: { groups: readonly IdeaGroup[]; rows: readonly Hu
     const out = new Map<string, string>();
     for (const { ideas } of groups) for (const i of ideas) if (i.cwd !== undefined) out.set(i.project, i.cwd);
     for (const { term } of rows) {
-      const name = cwdBasename(term.cwd);
-      if (name !== null) out.set(name, term.cwd);
+      const name = projectOf(term);
+      // The repository itself before a working copy of it, which may be gone tomorrow.
+      if (name !== null && (!out.has(name) || cwdBasename(term.cwd) === name)) out.set(name, term.cwd);
     }
     return out;
   }, [groups, rows]);

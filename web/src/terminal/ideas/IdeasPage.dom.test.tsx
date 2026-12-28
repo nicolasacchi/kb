@@ -201,6 +201,19 @@ describe("the Ideas page", () => {
     await waitFor(() => expect(sent).toEqual([{ method: "POST", url: "/api/terms/aaaa1111/paste", body: { text: ASK_FOR_IDEAS, enter: true, if_free: true } }]));
   });
 
+  it("an agent in a working copy is one of the project, and a new idea still gets the project's own folder", async () => {
+    const copy = row("eeee5555", "/srv/copies/fix-1");
+    rows.list = [row("aaaa1111", "/srv/other"), { ...copy, term: { ...copy.term, project: "demo" } }, row("bbbb2222", "/srv/demo")];
+    store = [idea(1, { cwd: undefined })];
+    await open();
+    const give = item(1).getByTestId("idea-give") as HTMLSelectElement;
+    expect([...give.options].map((o) => o.value)).toEqual(["", "eeee5555", "bbbb2222", "aaaa1111"]);
+    fireEvent.change(screen.getByTestId("ideas-add-title"), { target: { value: "A dark theme" } });
+    fireEvent.change(screen.getByTestId("ideas-add-project"), { target: { value: "demo" } });
+    fireEvent.click(screen.getByTestId("ideas-add-go"));
+    await waitFor(() => expect(sent.at(-1)?.body).toEqual({ project: "demo", title: "A dark theme", cwd: "/srv/demo" }));
+  });
+
   it("adds one of yours with the folder of its project", async () => {
     await open();
     fireEvent.change(screen.getByTestId("ideas-add-title"), { target: { value: "A dark theme" } });

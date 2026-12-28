@@ -51,7 +51,7 @@ export function ReviewCard({ item, look, now, phone, load, onNear, onRead, onFol
     composer.current?.insert(text);
     composer.current?.focus();
   }, []);
-  const keep = useKeepPoints(term.cwd, harness, sid);
+  const keep = useKeepPoints(term.cwd, term.project, harness, sid);
   const age = relativeAge(finished, now);
   // A card with the keyboard in it stays while its agent goes on: nobody is typed away from.
   const again = row.run !== "idle";
