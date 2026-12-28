@@ -238,6 +238,7 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | GET | `/api/memory/tombstone-era` | `routes::memory::tombstone_era` |
 | GET | `/api/memory/triage` | `routes::memory::triage` |
 | GET | `/api/metrics` | `routes::metrics::get` |
+| GET | `/api/metrics/usage` | `routes::metrics::usage` |
 | GET | `/api/notes` | `routes::notes::list_all` |
 | GET | `/api/proposals` | `routes::proposals::list` |
 | GET | `/api/queries/zero-hit` | `routes::search::queries_zero_hit_all` |

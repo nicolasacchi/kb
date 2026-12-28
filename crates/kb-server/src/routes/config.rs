@@ -674,6 +674,7 @@ mod tests {
                 "metrics",
                 "log_retention_days",
                 "fanout_cap",
+                "usage_counts",
             ],
         ),
         (

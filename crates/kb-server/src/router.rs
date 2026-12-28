@@ -130,6 +130,7 @@ fn operator_router(state: Arc<KbHandles>) -> Router {
         // `[server] metrics = true`). A Read route, auth + loopback-bypass
         // like /identity + /stats; no rate-limit bucket.
         .route("/metrics", get(routes::metrics::get))
+        .route("/metrics/usage", get(routes::metrics::usage))
         // /search lives in `rate_limited` below.
         .route("/kb/{kb}/docs", get(routes::docs::list))
         // R5 — list/query comments across a kb (folder/status/author/stale

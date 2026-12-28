@@ -1425,6 +1425,7 @@ fn rate_limited(retry_after_seconds: u64) -> Response<Body> {
 /// slot. Lock-free: one path classification + 3 atomic adds per
 /// request (1 for total, 1 for route count, 1 for the latency bucket).
 /// Detailed metrics add one short read lock, to find the route's timing.
+/// The usage counts add one map lookup and one atomic add.
 pub async fn count_requests(
     State(metrics): State<std::sync::Arc<crate::state::RequestMetrics>>,
     req: Request<Body>,
@@ -1451,8 +1452,14 @@ pub async fn count_requests(
     } else {
         None
     };
+    let usage = metrics.usage.as_ref();
+    let used = usage.and_then(|u| u.slot(&req).map(|slot| (u, slot)));
     let started = std::time::Instant::now();
     let resp = next.run(req).await;
+    // Somebody without a valid credential did not use the route.
+    if let Some((usage, slot)) = used.filter(|_| resp.status() != StatusCode::UNAUTHORIZED) {
+        usage.count(slot);
+    }
     let ms = started.elapsed().as_millis() as u64;
     metrics.by_route[kind as usize].observe(ms);
     if let Some(kb) = kb {
@@ -2085,6 +2092,48 @@ mod tests {
             };
             assert_eq!(timed, want);
         }
+    }
+
+    /// A request counts under its registered route and caller. One that was not
+    /// let in, one no route matched and one with a wrong method do not count.
+    #[tokio::test]
+    async fn usage_is_counted_by_route_and_only_for_admitted_requests() {
+        use crate::state::RequestMetrics;
+        use crate::usage_counts::{today, UsageCounts};
+        use tower::ServiceExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let metrics = Arc::new(RequestMetrics {
+            usage: Some(UsageCounts::open(tmp.path().to_path_buf(), today())),
+            ..RequestMetrics::default()
+        });
+        let api: Router = Router::new()
+            .route("/kb/{kb}/docs", get(|| async { "docs" }))
+            .route("/kbs", get(|| async { StatusCode::UNAUTHORIZED }))
+            .layer(axum::middleware::from_fn_with_state(
+                metrics.clone(),
+                count_requests,
+            ));
+        let app = Router::new().nest("/api", api);
+        for (method, uri) in [
+            ("GET", "/api/kb/private/docs?q=words"),
+            ("GET", "/api/kb/other/docs"),
+            ("POST", "/api/kb/other/docs"),
+            ("GET", "/api/kbs"),
+            ("GET", "/api/private"),
+        ] {
+            let req = Request::builder().method(method).uri(uri);
+            let req = req.header("x-requested-by", "kb-cli");
+            let req = req.body(Body::empty()).unwrap();
+            app.clone().oneshot(req).await.unwrap();
+        }
+        let usage = metrics.usage.as_ref().unwrap();
+        let report = usage.report("d".into(), 1, today());
+        let counted: Vec<(&str, Option<&u64>, u64)> = report
+            .routes
+            .iter()
+            .map(|r| (r.route.as_str(), r.callers.get("cli"), r.calls))
+            .collect();
+        assert_eq!(counted, [("GET /api/kb/{kb}/docs", Some(&2), 2)]);
     }
 
     // --- v0.7.1 H6 — rate-limiter eviction -----------------------------

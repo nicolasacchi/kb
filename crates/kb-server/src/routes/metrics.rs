@@ -274,6 +274,35 @@ pub async fn get(
     Json(out)
 }
 
+#[derive(Debug, Deserialize)]
+pub struct UsageQuery {
+    days: Option<u32>,
+}
+
+/// `GET /api/metrics/usage[?days=30]` — which routes were called, by UTC day
+/// and kind of caller, and which were not (`crate::usage_counts`).
+pub async fn usage(
+    State(state): State<Arc<KbHandles>>,
+    Query(query): Query<UsageQuery>,
+) -> axum::response::Response {
+    use crate::usage_counts::{today, UsageReport};
+    let days = query.days.unwrap_or(30);
+    let read = tokio::task::spawn_blocking(move || {
+        let daemon = state.daemon_name.clone();
+        match &state.metrics.usage {
+            Some(usage) => usage.report(daemon, days, today()),
+            None => UsageReport::off(daemon, days, today()),
+        }
+    });
+    match read.await {
+        Ok(report) => Json(report).into_response(),
+        Err(e) => {
+            tracing::error!(error = %e, "reading the usage counts failed");
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
+    }
+}
+
 /// `GET /metrics` — Prometheus text of [`snapshot`]. Same counters, no new state.
 pub async fn prometheus(State(state): State<Arc<KbHandles>>) -> impl IntoResponse {
     let body = render_prometheus(&snapshot(&state));

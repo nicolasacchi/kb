@@ -31,6 +31,7 @@ pub mod terminal;
 mod test_log;
 pub mod touches_cache;
 pub mod touches_scan;
+pub mod usage_counts;
 
 use anyhow::{Context, Result};
 use kb_core::{
@@ -483,6 +484,7 @@ pub async fn serve_with_paths(
             config.server.metrics,
             config.kb.keys().map(|k| k.as_str().to_string()),
         )
+        .with_usage_counts(config.server.usage_counts)
         // CE — install the running config + the file it came from so
         // GET/PUT /api/config can read it + write edits back to the right
         // file (explicit --config or the home-local default).
@@ -519,6 +521,11 @@ pub async fn serve_with_paths(
     // (1Hz, single Relaxed load) and the SSE bus is broadcast so
     // every connected TUI gets it.
     tasks.push(spawn_metrics_ticker(handles.clone()));
+    // Keeps the usage counts of this daemon on its own disk. Joined in
+    // `teardown_tasks`; the last write is below, after the drain.
+    if let Some(h) = usage_counts::spawn_task(handles.clone()) {
+        tasks.push(h);
+    }
     // Re-resolve named `trusted_proxies` entries (no task for an IP-only list).
     if let Some(h) = proxy_resolver.spawn(handles.shutdown.subscribe()) {
         tasks.push(h);
@@ -627,6 +634,7 @@ pub async fn serve_with_paths(
     // OS-signal shutdown and the CE in-process restart (the loop re-enters
     // `serve_with_paths` → `KbHandles::new` → `load_or_new` reloads it).
     let embed_cache = handles.embed_cache.clone();
+    let metrics = handles.metrics.clone();
     let app = build_router(handles);
     // listener + local_addr were bound up-front (before task spawns).
     tracing::info!(addr = %local_addr, daemon = %paths.daemon_name, "kb-server listening");
@@ -718,6 +726,10 @@ pub async fn serve_with_paths(
     // logged, never fatal, and never blocks the outcome.
     if let Err(e) = embed_cache.save(&paths.embed_cache_file()) {
         tracing::warn!(error = %e, "failed to persist query-embed cache");
+    }
+    // Before an in-process restart opens the same file again.
+    if let Some(usage) = &metrics.usage {
+        usage.tick(usage_counts::today(), true);
     }
 
     // CE — decide the outcome. terminate (real stop) wins; else a config
@@ -2041,6 +2053,7 @@ async fn serve_fixture(
             config.server.metrics,
             config.kb.keys().map(|k| k.as_str().to_string()),
         )
+        .with_usage_counts(config.server.usage_counts)
         // CE — populate config so /api/config GET/PUT tests work against the
         // random-port helper; config_path points at the rooted temp dir.
         .with_config(config.clone(), paths.config_file());

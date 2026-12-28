@@ -62,15 +62,7 @@ pub async fn run(
 }
 
 fn client(bearer: Option<&str>) -> Result<reqwest::Client> {
-    let mut builder = reqwest::Client::builder().timeout(std::time::Duration::from_secs(10));
-    if let Some(token) = bearer {
-        let mut headers = reqwest::header::HeaderMap::new();
-        let value = reqwest::header::HeaderValue::from_str(&format!("Bearer {token}"))
-            .context("bearer token contained an invalid header byte")?;
-        headers.insert(reqwest::header::AUTHORIZATION, value);
-        builder = builder.default_headers(headers);
-    }
-    builder.build().context("reqwest client")
+    crate::http::client_with_timeout_and_bearer(10, bearer)
 }
 
 async fn fetch_metadata_json(base: &str, kb: &str, id: &str, bearer: Option<&str>) -> Result<()> {

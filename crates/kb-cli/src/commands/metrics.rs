@@ -4,6 +4,9 @@
 //! (search stages / per-kb / slowest routes / ingest pipeline) appear only when the daemon was
 //! started with `[server] metrics = true`; otherwise a hint is printed.
 //! Percentiles are bucket-approximated — indicative, not exact.
+//!
+//! `kb metrics --days N` prints `GET /api/metrics/usage` instead: which routes
+//! were called in the last N days and which were not.
 
 use crate::http::client_with_timeout_and_bearer;
 use anyhow::{anyhow, Result};
@@ -25,14 +28,33 @@ pub async fn run(
     json: bool,
 ) -> Result<()> {
     let base = base_url(daemon);
-    let client = client_with_timeout_and_bearer(5, bearer)?;
     let ask = if memory { "?memory=1" } else { "" };
-    let url = format!("{base}/api/metrics{ask}");
+    let body = fetch(&base, bearer, &format!("/api/metrics{ask}")).await?;
+
+    if json {
+        println!("{}", serde_json::to_string_pretty(&body)?);
+        return Ok(());
+    }
+    print_human(&base, &body);
+    if memory {
+        println!("\n{}", memory_line(&body));
+    }
+    Ok(())
+}
+
+async fn fetch(base: &str, bearer: Option<&str>, path: &str) -> Result<Value> {
+    let client = client_with_timeout_and_bearer(5, bearer)?;
+    let url = format!("{base}{path}");
     let resp =
         client.get(&url).send().await.map_err(|e| {
             anyhow!("daemon not reachable at {base} ({e}); start it with `kb daemon`")
         })?;
     let status = resp.status();
+    if status == reqwest::StatusCode::NOT_FOUND {
+        return Err(anyhow!(
+            "daemon at {base} does not have {path}: it runs an older build"
+        ));
+    }
     if !status.is_success() {
         let body = resp.text().await.unwrap_or_default();
         return Err(anyhow!("daemon returned {status}: {body}"));
@@ -53,17 +75,77 @@ pub async fn run(
              (`kb daemon`)."
         ));
     }
-    let body: Value = resp.json().await?;
+    Ok(resp.json().await?)
+}
 
+/// `kb metrics --days N`.
+pub async fn usage(
+    daemon: Option<&str>,
+    bearer: Option<&str>,
+    days: u32,
+    json: bool,
+) -> Result<()> {
+    let base = base_url(daemon);
+    let mut body = fetch(&base, bearer, &format!("/api/metrics/usage?days={days}")).await?;
+    // A daemon without a `[daemon] name` calls itself `default`, like every
+    // other one, so the answer also says where it came from.
+    if let Some(body) = body.as_object_mut() {
+        body.insert("url".to_string(), Value::from(base));
+    }
     if json {
         println!("{}", serde_json::to_string_pretty(&body)?);
-        return Ok(());
-    }
-    print_human(&base, &body);
-    if memory {
-        println!("\n{}", memory_line(&body));
+    } else {
+        print!("{}", usage_text(&body));
     }
     Ok(())
+}
+
+fn usage_text(body: &Value) -> String {
+    use std::fmt::Write;
+    let s = |v: &Value, key: &str| v[key].as_str().unwrap_or("?").to_string();
+    let mut out = format!(
+        "daemon {} at {}, {} to {} (UTC)\n",
+        s(body, "daemon"),
+        s(body, "url"),
+        s(body, "from"),
+        s(body, "to"),
+    );
+    if body["enabled"] != true {
+        out.push_str("Usage is not counted here: `[server] usage_counts` is off.\n");
+        return out;
+    }
+    let Some(since) = body["counted_since"].as_str() else {
+        out.push_str("Nothing counted yet.\n");
+        return out;
+    };
+    let _ = writeln!(out, "counted since {since}\n");
+    let empty = Vec::new();
+    let list = |key: &str| body[key].as_array().unwrap_or(&empty);
+    let _ = writeln!(
+        out,
+        "{:>9} {:>9} {:>9} {:>9}  {:<10}  route",
+        "requests", "web", "cli", "unknown", "last day"
+    );
+    for r in list("routes") {
+        let by = |caller: &str| u(&r["callers"], caller);
+        let last = r["days"].as_object().and_then(|d| d.keys().max());
+        let _ = writeln!(
+            out,
+            "{:>9} {:>9} {:>9} {:>9}  {:<10}  {}",
+            u(r, "calls"),
+            by("web"),
+            by("cli"),
+            by("unknown"),
+            last.map_or("?", String::as_str),
+            s(r, "route"),
+        );
+    }
+    let unused = list("unused");
+    let _ = writeln!(out, "\nno request ({}):", unused.len());
+    for route in unused {
+        let _ = writeln!(out, "  {}", route.as_str().unwrap_or("?"));
+    }
+    out
 }
 
 fn u(v: &Value, key: &str) -> u64 {
@@ -252,4 +334,50 @@ fn ms(v: u64) -> String {
 
 fn trio(p50: u64, p95: u64, p99: u64) -> String {
     format!("{}/{}/{}", ms(p50), ms(p95), ms(p99))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn usage_lists_calls_and_the_routes_without_any() {
+        let text = usage_text(&json!({
+            "daemon": "default", "url": "http://desk:4000", "enabled": true,
+            "from": "2026-03-01", "to": "2026-03-30",
+            "counted_since": "2026-03-10",
+            "routes": [{
+                "route": "GET /api/kbs", "calls": 7,
+                "callers": {"web": 5, "cli": 2},
+                "days": {"2026-03-10": 3, "2026-03-12": 4},
+            }],
+            "unused": ["GET /api/tags"],
+        }));
+        let lines: Vec<Vec<&str>> = text
+            .lines()
+            .map(|l| l.split_whitespace().collect())
+            .collect();
+        assert!(
+            text.starts_with("daemon default at http://desk:4000, 2026-03-01 to"),
+            "{text}"
+        );
+        assert!(text.contains("counted since 2026-03-10"), "{text}");
+        assert!(
+            lines.contains(&vec!["7", "5", "2", "0", "2026-03-12", "GET", "/api/kbs"]),
+            "{text}"
+        );
+        assert!(
+            text.ends_with("no request (1):\n  GET /api/tags\n"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn usage_says_when_it_is_off_or_empty() {
+        let off = usage_text(&json!({"enabled": false}));
+        assert!(off.contains("usage_counts` is off"), "{off}");
+        let none = usage_text(&json!({"enabled": true, "counted_since": null}));
+        assert!(none.contains("Nothing counted yet"), "{none}");
+    }
 }

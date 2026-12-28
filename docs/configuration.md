@@ -71,7 +71,7 @@ the file, which also opens the terminal tier to those callers.
 
 | key | type | default | meaning |
 |---|---|---|---|
-| `name` | string | short hostname | Daemon name. Used in `kb fleet status` output, the pid-file path (`<state>/kb/<name>/`), and `/api/identity`. |
+| `name` | string | `default` | Daemon name. Used in `kb fleet status` output, the pid-file path (`<state>/kb/<name>/`), and `/api/identity`. |
 
 ## `[server]`
 
@@ -86,6 +86,7 @@ the file, which also opens the terminal tier to those callers.
 | `metrics` | bool | `false` | Opt-in detailed metrics. The coarse per-route latency histograms + `metrics.tick` SSE are always on (cheap atomics); this adds the richer layer to `GET /api/metrics`: per-search-stage (embed/bm25/vector/hybrid) + per-kb + per-route request timing, and ingest-pipeline timing (indexer throughput, index-side embed latency, storage-actor queue-wait + handler-time). Read once at boot; a config edit restarts in-process to apply. View with `kb metrics` or the SPA Settings → Traffic tab. |
 | `log_retention_days` | u32 | `14` | v0.24 (L2) — retention window for the daemon's ndjson log files under `<state>/log/` (see [Daemon logging](#daemon-logging-v024) below). Files older than the window are deleted at boot + daily. Always on (logs are the daemon's own diagnostics; an unbounded daily-rolled log dir is a disk-fill risk); must be ≥ 1 — `0` is a hard validation error. |
 | `fanout_cap` | usize | `8` | PF-R1 — concurrency cap for federated (`scope=all`) read handlers' per-corpus fan-out (`search`, `memory` recall, `sessions`, `lists`, `notes`, `anchors`, `/inbox`, `/desk`, `/queries/zero-hit`, `/stats`, `/kbs`, …; invariant #28's `routes::buffered_join`). Bounds how many corpora are queried concurrently for one such request — caps `spawn_blocking` pool + embedder IPC pressure. Raising it lowers fan-out latency on many-kb fleets at the cost of more parallel storage-actor pressure per request; lowering it trades latency for a gentler per-request load. Read once at boot; a config edit restarts in-process to apply (invariant #13). Never changes fan-out order — corpora are still queried in the same deterministic (`BTreeMap`) submission order regardless of this value. |
+| `usage_counts` | bool | `true` | Count which routes are called, per UTC day and per kind of caller, in `<state>/usage-counts/` (one small file per day, kept 400 days). It is **not telemetry**: kb sends the counts nowhere, they stay on this machine, and only whoever may use `/api` can read them. Kept are the route as registered (`GET /api/kb/{kb}/docs`), the method and one of `web`, `cli`, `unknown`; never a real path, a query, an id, a user or an address. Read them with `kb metrics --days 30`. Turning it off leaves the stored files where they are; delete the folder to forget them. |
 
 ### Daemon logging (v0.24)
 
@@ -1337,7 +1338,7 @@ unusual.
 Not backed up, on purpose: `<state>/query-embed-cache.json` (a
 regenerable perf cache), `<state>/kb-daemon.pid`, the `exports/` dir
 itself, `<state>/quarantine/`, `<state>/guest-access/` (the guest access
-log), `<state>/state-instance`, and the token directories (`reader-tokens/`,
+log), `<state>/usage-counts/` (the usage counts), `<state>/state-instance`, and the token directories (`reader-tokens/`,
 `guest-tokens/`). After a restore onto a new host, reader links and guest keys
 must be issued again.
 
@@ -1479,7 +1480,7 @@ A kb keeps its state in a folder of the same name, beside the daemon's own
 state folders. These names are taken, and `kb add` and config validation refuse
 them: `dispatch`, `exports`, `guest`, `guest-access`, `guest-tokens`, `log`,
 `quarantine`, `reader-tokens`, `runs`, `slates`, `state-instance`,
-`term-prompts`.
+`term-prompts`, `usage-counts`.
 
 Only files inside `path` belong to the kb. `path` itself may be a link, but a
 link below it is not followed out of the folder: a file it leads to outside

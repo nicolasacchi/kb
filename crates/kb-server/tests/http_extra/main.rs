@@ -26,3 +26,4 @@ mod session_touches;
 mod since_visit;
 mod slates;
 mod slo;
+mod usage_counts;

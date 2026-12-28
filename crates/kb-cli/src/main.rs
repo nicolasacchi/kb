@@ -826,6 +826,13 @@ enum Cmd {
         /// and how much its allocator only keeps.
         #[arg(long)]
         memory: bool,
+        /// Instead of the timing: which routes were called in the last N UTC
+        /// days (1 to 400), by whom, and which were not
+        /// (`GET /api/metrics/usage`). Kept across restarts, on that machine
+        /// only.
+        #[arg(long, value_name = "N", conflicts_with = "memory",
+              value_parser = clap::value_parser!(u32).range(1..=400))]
+        days: Option<u32>,
         /// Emit the raw JSON snapshot instead of the human-readable tables.
         #[arg(long)]
         json: bool,
@@ -6205,7 +6212,17 @@ async fn run(cli: Cli) -> Result<()> {
         }
         Cmd::Metrics {
             daemon,
+            days: Some(days),
+            json,
+            ..
+        } => {
+            let bearer = read_bearer();
+            commands::metrics::usage(daemon.as_deref(), bearer.as_deref(), days, json).await
+        }
+        Cmd::Metrics {
+            daemon,
             memory,
+            days: None,
             json,
         } => {
             let bearer = read_bearer();

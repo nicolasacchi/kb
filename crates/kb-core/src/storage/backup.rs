@@ -1107,6 +1107,7 @@ mod tests {
                 ["guest-access", rest @ ..] => rest
                     .iter()
                     .fold(self.paths.guest_access_dir(), |a, s| a.join(s)),
+                ["usage-counts", day] => self.paths.usage_counts_dir().join(day),
                 other => panic!("write_packed: unmapped path {other:?}"),
             };
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -1472,6 +1473,7 @@ mod tests {
             paths.guest_access_dir().join("access.jsonl"),
             b"{\"seq\":1}\n",
         );
+        write(paths.usage_counts_dir().join("2026-03-01.json"), b"{}");
         write(paths.embed_cache_file(), b"cache");
         write(
             paths.state_instance_file(),
@@ -1526,6 +1528,7 @@ mod tests {
             "kb-daemon.pid",
             "state-instance",
             "guest-access",
+            "usage-counts",
         ] {
             assert!(
                 !listing.iter().any(|l| l.contains(never)),
@@ -1741,6 +1744,14 @@ mod tests {
             f.skip(),
             "an access-log append must not un-skip the scheduled backup"
         );
+    }
+
+    /// The counts change whenever the daemon is used.
+    #[test]
+    fn a_change_under_usage_counts_does_not_unskip_the_scheduled_backup() {
+        let f = SkipFixture::new(Some(1_700_003_600));
+        f.write_packed(&["usage-counts", "2026-03-01.json"], b"{}");
+        assert!(f.skip());
     }
 
     /// GCONF — an acts or drop change IS operator data and does un-skip it,

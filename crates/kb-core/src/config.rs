@@ -2004,7 +2004,7 @@ impl BackupSection {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DaemonSection {
-    /// Override for the daemon name (defaults to short hostname when absent).
+    /// Override for the daemon name (`default` when absent).
     pub name: Option<String>,
 }
 
@@ -2160,6 +2160,12 @@ pub struct ServerSection {
     /// panic or unbounded concurrency.
     #[serde(default = "ServerSection::default_fanout_cap")]
     pub fanout_cap: usize,
+
+    /// Count the requests per day, registered route and kind of caller, in
+    /// `<state>/usage-counts/`. On by default. The counts stay on this
+    /// machine: nothing sends them anywhere.
+    #[serde(default = "ServerSection::default_usage_counts")]
+    pub usage_counts: bool,
 }
 
 /// Per-route rate-limit overrides. Each field overrides the v0.4
@@ -2291,6 +2297,7 @@ impl Default for ServerSection {
             metrics: false,
             log_retention_days: Self::default_log_retention_days(),
             fanout_cap: Self::default_fanout_cap(),
+            usage_counts: Self::default_usage_counts(),
         }
     }
 }
@@ -2310,6 +2317,10 @@ impl ServerSection {
     /// so an absent/default config is byte-identical to today's behaviour.
     fn default_fanout_cap() -> usize {
         8
+    }
+
+    fn default_usage_counts() -> bool {
+        true
     }
 
     fn default_artifact_host_suffix() -> String {
@@ -4582,6 +4593,15 @@ mod tests {
             .validate()
             .iter()
             .all(|i| i.pointer != "/identity/operator"));
+    }
+
+    #[test]
+    fn usage_counts_are_on_unless_switched_off() {
+        assert!(ServerSection::default().usage_counts);
+        let c = KbConfig::from_toml_str("[server]\nmdns = false\n").unwrap();
+        assert!(c.server.usage_counts);
+        let c = KbConfig::from_toml_str("[server]\nusage_counts = false\n").unwrap();
+        assert!(!c.server.usage_counts);
     }
 
     // ---- L2 (v0.24) — [server] log_retention_days ----

@@ -20,16 +20,7 @@ pub async fn run(
         crate::http::encode_path_segment(kb),
     );
 
-    let mut builder = reqwest::Client::builder().timeout(std::time::Duration::from_secs(60));
-    if let Some(token) = bearer {
-        let mut headers = reqwest::header::HeaderMap::new();
-        let value = reqwest::header::HeaderValue::from_str(&format!("Bearer {token}"))
-            .context("invalid bearer header")?;
-        headers.insert(reqwest::header::AUTHORIZATION, value);
-        builder = builder.default_headers(headers);
-    }
-    let resp: serde_json::Value = builder
-        .build()?
+    let resp: serde_json::Value = crate::http::client_with_timeout_and_bearer(60, bearer)?
         .get(&url)
         .send()
         .await

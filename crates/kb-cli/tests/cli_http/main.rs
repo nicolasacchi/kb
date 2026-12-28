@@ -20,6 +20,7 @@ mod exclude;
 mod guest_live;
 mod import_memory;
 mod memory_cli;
+mod metrics;
 mod notes;
 mod queries;
 mod search_json;

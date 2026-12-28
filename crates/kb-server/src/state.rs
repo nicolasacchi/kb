@@ -662,6 +662,9 @@ pub struct RequestMetrics {
     /// families above are too coarse to name a slow route. Bounded by the
     /// number of routes: a key never holds a path as it was asked for.
     pub by_template: std::sync::RwLock<HashMap<String, Arc<TemplateMetrics>>>,
+    /// Requests per day and route, kept on disk. `None` when `[server]
+    /// usage_counts` is off.
+    pub usage: Option<crate::usage_counts::UsageCounts>,
 }
 
 /// Timing of one registered route.
@@ -1651,6 +1654,18 @@ impl KbHandles {
     ) -> Self {
         self.metrics = Arc::new(RequestMetrics::with_detail(enabled, kb_names));
         self.pipeline = Arc::new(kb_core::metrics::PipelineMetrics::new(enabled));
+        self
+    }
+
+    /// `[server] usage_counts`. After [`Self::with_metrics`], which starts the
+    /// metrics anew, and before anything else holds them.
+    pub fn with_usage_counts(mut self, enabled: bool) -> Self {
+        use crate::usage_counts::{today, UsageCounts};
+        let usage = enabled.then(|| UsageCounts::open(self.paths.usage_counts_dir(), today()));
+        match Arc::get_mut(&mut self.metrics) {
+            Some(metrics) => metrics.usage = usage,
+            None => tracing::error!("the metrics are already shared; usage is not counted"),
+        }
         self
     }
 

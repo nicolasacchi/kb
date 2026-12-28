@@ -300,13 +300,35 @@ kb status [--json | --watch SECS] [--daemon URL]
                                     is the fallback for `--daemon`. --watch
                                     loops with ANSI clear (mutually exclusive
                                     with --json)
-kb metrics [--memory] [--daemon URL] [--json]
+kb metrics [--memory | --days N] [--daemon URL] [--json]
                                     print the daemon's request + pipeline
                                     timing tables, with the routes that took
                                     the most time (GET /api/metrics). Detailed
                                     tables need [server] metrics = true.
                                     --memory adds its size, what of it is in use
-                                    and what its allocator only keeps
+                                    and what its allocator only keeps.
+                                    --days N (1 to 400) prints instead which
+                                    routes were called in the last N UTC days,
+                                    by whom (web, cli, unknown), and which were
+                                    not (GET /api/metrics/usage). Each daemon
+                                    counts for itself and sends the counts
+                                    nowhere. --json also says which address was
+                                    asked (`url`). To add up several machines,
+                                    save --json of each in a file named after
+                                    the machine (`daemon` is `default` unless
+                                    [daemon] name is set, and `url` is the same
+                                    wherever kb is asked locally), then run:
+                                    jq -s '([.[].routes[]] | group_by(.route)
+                                    | map({route: .[0].route,
+                                    calls: (map(.calls) | add)})) as $r
+                                    | {counted_since:
+                                    (map(.counted_since) | max),
+                                    routes: ($r | sort_by(-.calls)),
+                                    unused: ([.[].unused[]] | unique
+                                    - [$r[].route])}' *.json
+                                    `unused` is then what no machine called,
+                                    and `counted_since` the day from which all
+                                    of them counted
 kb queries --zero-hit [--kb NAME] [--scope one|all] [--min-count N] [--daemon URL] [--json]
                                     GC-B3: zero-hit search queries as a
                                     corpus-gap signal — the daemon's per-kb

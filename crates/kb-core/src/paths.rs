@@ -27,6 +27,7 @@ pub const RESERVED_KB_NAMES: &[&str] = &[
     "state-instance",
     "term-pauses",
     "term-prompts",
+    "usage-counts",
 ];
 
 /// True when `kb` is one of [`RESERVED_KB_NAMES`].
@@ -398,6 +399,11 @@ impl KbPaths {
         self.state.join("guest-access")
     }
 
+    /// `<state>/usage-counts/`: requests per route, one file per UTC day.
+    pub fn usage_counts_dir(&self) -> PathBuf {
+        self.state.join("usage-counts")
+    }
+
     /// `<state>/guest-tokens/` — the default guest token directory
     /// (`[guest] tokens_dir` overrides it). Like the reader's token
     /// directory it is not a registered state member.
@@ -650,6 +656,10 @@ impl KbPaths {
             // restarts (nothing deletes it), never packed, never an input of
             // the scheduled-backup skip probe (only persistent members are).
             member("guest-access", self.guest_access_dir(), Daemon, Regenerable),
+            // Not packed, for the same reason: it changes whenever the daemon is
+            // used, so as a persistent member it would make every scheduled
+            // backup due.
+            member("usage-counts", self.usage_counts_dir(), Daemon, Regenerable),
             member(
                 "saved-queries.json",
                 self.saved_queries_file(),

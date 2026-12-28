@@ -9,19 +9,12 @@ const DEFAULT_DAEMON: &str = "http://127.0.0.1:4000";
 /// short timeout. Returns the daemon URL if reachable, else None.
 pub async fn detect_daemon(explicit: Option<&str>, bearer: Option<&str>) -> Option<String> {
     let candidate = explicit.unwrap_or(DEFAULT_DAEMON).to_string();
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_millis(500))
-        .build()
-        .ok()?;
-    let url = format!("{candidate}/api/identity");
     // Send the bearer: against an auth-on daemon reached over a non-loopback
     // hop (e.g. a published Docker port), an unauthenticated probe gets 401
     // and the caller would wrongly conclude the daemon is down.
-    let mut req = client.get(&url);
-    if let Some(token) = bearer {
-        req = req.bearer_auth(token);
-    }
-    match req.send().await {
+    let client = client_with_exact_timeout(Duration::from_millis(500), bearer).ok()?;
+    let url = format!("{candidate}/api/identity");
+    match client.get(&url).send().await {
         Ok(r) if r.status().is_success() => Some(candidate),
         _ => None,
     }
@@ -61,7 +54,13 @@ pub(crate) fn client_with_exact_timeout(
     timeout: Duration,
     bearer: Option<&str>,
 ) -> Result<reqwest::Client> {
-    build_client(timeout, bearer, false)
+    build_client(Some(timeout), bearer, false)
+}
+
+/// For `/api/events`: the same headers and NO request timeout, because the
+/// stream stays open for as long as the caller follows it.
+pub(crate) fn client_for_events(bearer: Option<&str>) -> Result<reqwest::Client> {
+    build_client(None, bearer, false)
 }
 
 /// [`client_with_timeout_and_bearer`] for a request that may carry
@@ -83,15 +82,20 @@ pub fn client_for_daemon(
         .ok()
         .and_then(|s| s.parse::<u64>().ok())
         .unwrap_or(secs);
-    build_client(Duration::from_secs(secs), bearer, true)
+    build_client(Some(Duration::from_secs(secs)), bearer, true)
 }
 
-fn build_client(timeout: Duration, bearer: Option<&str>, isolate: bool) -> Result<reqwest::Client> {
+fn build_client(
+    timeout: Option<Duration>,
+    bearer: Option<&str>,
+    isolate: bool,
+) -> Result<reqwest::Client> {
     let mut headers = reqwest::header::HeaderMap::new();
     // M6: every kb-cli request advertises itself as a first-party
     // client so the daemon's Origin-allowlist middleware lets the
     // Origin-less POST through. Cross-site browser forms can't spoof
-    // this header.
+    // this header. The daemon's usage counts also tell the `kb` command
+    // from other programs by it.
     headers.insert(
         "X-Requested-By",
         reqwest::header::HeaderValue::from_static("kb-cli"),
@@ -101,9 +105,10 @@ fn build_client(timeout: Duration, bearer: Option<&str>, isolate: bool) -> Resul
             .context("bearer token contained an invalid header byte")?;
         headers.insert(reqwest::header::AUTHORIZATION, value);
     }
-    let mut b = reqwest::Client::builder()
-        .timeout(timeout)
-        .default_headers(headers);
+    let mut b = reqwest::Client::builder().default_headers(headers);
+    if let Some(timeout) = timeout {
+        b = b.timeout(timeout);
+    }
     if isolate {
         b = b.no_proxy().redirect(reqwest::redirect::Policy::none());
     }
@@ -565,6 +570,18 @@ pub(crate) mod tests {
             target_flags("canon", Some("http://box:4100/")),
             " --kb canon --daemon http://box:4100"
         );
+    }
+
+    /// A client with a timeout names it in its `Debug` text, one without does
+    /// not; the first assertion holds that true.
+    #[test]
+    fn the_events_client_has_no_request_timeout() {
+        let text = |c: reqwest::Client| format!("{c:?}").to_lowercase();
+        let ordinary = super::client_with_exact_timeout(super::Duration::from_secs(5), None);
+        assert!(text(ordinary.unwrap()).contains("timeout"));
+        let events = text(super::client_for_events(None).unwrap());
+        assert!(!events.contains("timeout"), "{events}");
+        assert!(events.contains("kb-cli"), "{events}");
     }
 
     #[tokio::test]

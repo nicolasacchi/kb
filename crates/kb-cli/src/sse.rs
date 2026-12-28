@@ -80,18 +80,13 @@ pub async fn open_events_stream(
     last_event_id: Option<&str>,
     query: &str,
 ) -> Result<reqwest::Response> {
-    let client = reqwest::Client::builder()
-        // The /api/events stream is long-lived; no per-request timeout.
-        .build()?;
+    let client = crate::http::client_for_events(bearer)?;
     let url = if query.is_empty() {
         format!("{base}/api/events")
     } else {
         format!("{base}/api/events?{query}")
     };
     let mut req = client.get(url).header("Accept", "text/event-stream");
-    if let Some(token) = bearer {
-        req = req.header("Authorization", format!("Bearer {token}"));
-    }
     if let Some(eid) = last_event_id {
         req = req.header("Last-Event-ID", eid);
     }

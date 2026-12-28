@@ -922,6 +922,26 @@ GET  /api/metrics                           request + pipeline timing snapshot.
                                             glibc.
                                             curl-able companion to the
                                             metrics.tick SSE.
+GET  /api/metrics/usage                     which routes are called, kept across
+                                            restarts (kb-usage/1). `?days=N`, 1 to
+                                            400, default 30, UTC, today
+                                            included. `daemon`, `enabled`,
+                                            `from`, `to`, `counted_since` (the
+                                            oldest day there is a count for),
+                                            `routes` (`route` as registered,
+                                            `calls`, `callers`, `days`; most
+                                            called first) and `unused` (routes
+                                            of this build without a request).
+                                            A request counts whatever the
+                                            answer, except 401. It is a request,
+                                            not a person: the web app also asks
+                                            by itself, and `cli` includes hooks
+                                            that run `kb`. `unknown` = neither
+                                            the kb command nor a browser. Pages
+                                            of the web app are not counted, only
+                                            what they ask of `/api`. Off with
+                                            [server] usage_counts = false.
+                                            Never sent anywhere.
 GET  /metrics                               the same snapshot as Prometheus text
                                             0.0.4 (top-level, same auth). Also
                                             carries BPH-B2's
