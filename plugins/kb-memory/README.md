@@ -49,6 +49,11 @@ Claude Code memory via the kb daemon. Three surfaces:
   (decisions plus the `tried` dead ends with their reasons), one narrative
   note, and a dated plan-file Status line. Same write discipline as
   `/kb-distill`: ADD/SUPERSEDE only, dedup via `kb recall`, provenance-linked.
+- **`/kb-upkeep`** (`skills/kb-upkeep/SKILL.md`) — one bounded pass over
+  what `kb chores` lists: at most 3 sessions distilled into `kb propose`
+  candidates (never `kb remember`); the slate and memory triage are reported,
+  not changed. `--dry-run` supported. It can run
+  [on a timer](#running-upkeep-on-a-timer).
 - **`/kb-setup`** (`commands/kb-setup.md`) — a guided first-run bootstrap. It
   checks `kb` on PATH (offering [`scripts/install.sh`](../../scripts/install.sh)
   if missing), checks a daemon with `kb status`, and — after your approval —
@@ -71,6 +76,77 @@ recall/capture, paste [`hooks/CLAUDE.memory.md`](hooks/CLAUDE.memory.md) into
 your project's `CLAUDE.md`, distill finished sessions into durable facts with
 `/kb-distill` (this plugin — the Stop-hook nudge tells you when), and
 consolidate corpus-wide later with `/kb-reflect` (the `kb-reflect` plugin).
+
+## Running upkeep on a timer
+
+Try it by hand first: `/kb-upkeep --dry-run`. The skill asks for Sonnet in
+its frontmatter (`model: sonnet`), so a timed run does not use your larger
+model.
+
+**With kb's web terminal.** In **New session**, pick Claude and a project
+folder, use `/kb-memory:kb-upkeep --kb <memory-corpus>` as the first prompt,
+then **Save this launch** with **Start by itself at a set time**. See
+[saved launches](../../docs/kb-term.md#open-it-on-the-web). The terminal stays
+open and counts for `[terminal] max_terms`: read it, then end it. It runs with
+your own Claude Code permissions, not the list below: in the default mode a
+permission question waits there for you; do not use it with permission checks
+turned off.
+
+**With cron**, on any machine that has `claude`, `kb` and a reachable daemon
+(`KB_DAEMON_URL` when it is not local), save this script, make it executable
+and call it from the crontab:
+
+```sh
+#!/bin/sh
+# ~/bin/kb-upkeep.sh
+cd "$HOME/your-project" || exit 1
+exec claude -p "/kb-memory:kb-upkeep --kb <memory-corpus>" \
+  --model sonnet --permission-mode dontAsk \
+  --tools "Bash,Read,Edit,Write,Skill" \
+  --allowedTools \
+  "Skill(kb-memory:kb-distill *)" \
+  "Read(~/.local/state/kb-upkeep/seen)" \
+  "Edit(~/.local/state/kb-upkeep/seen)" \
+  "Bash(kb chores *)" \
+  "Bash(kb proposals list *)" \
+  "Bash(kb propose *)" \
+  "Bash(kb sessions list *)" \
+  "Bash(kb sessions show *)" \
+  "Bash(kb context *)" \
+  "Bash(kb search *)" \
+  "Bash(kb slate open *)" \
+  "Bash(kb memory triage *)" \
+  --disallowedTools \
+  "Bash(kb remember *)" \
+  "Bash(kb forget *)" \
+  "Bash(kb proposals approve *)" \
+  "Bash(kb proposals reject *)" \
+  "Bash(kb *--daemon*)"
+```
+
+```
+30 7 * * * "$HOME/bin/kb-upkeep.sh" >> "$HOME/.local/state/kb-upkeep.log" 2>&1
+```
+
+- Replace `<memory-corpus>` with the corpus that holds your memories. Without
+  `--kb`, a run on a daemon with several kbs may queue nothing.
+- Cron has a short `PATH`: set it in the crontab so that `claude` and `kb` are
+  found.
+- The folder decides which project's slate is reported.
+- Run one upkeep job per machine at a time.
+
+The run reads captured session text with nobody watching, so it may run only
+the `kb` commands listed. `dontAsk` refuses whatever would need your approval,
+but Claude Code still reads files in the working folder and runs its built-in
+read-only commands (`cat`, `grep`, `ls`) without asking. Start it in a folder
+with no secret files, or deny reading them in your settings. Approving stays
+with you: candidates wait in `kb proposals` and in the web inbox. Do not
+shorten the list to `Bash(kb *)`: that would let the run approve its own
+candidates, or share and delete. Allow rules in your own Claude Code settings
+still apply on top of this list. The deny list holds even against those, but
+it names only the memory writes and `--daemon`, which could send text to
+another server. A candidate that quotes `--daemon` is refused too, and
+reported.
 
 ## Prerequisites
 

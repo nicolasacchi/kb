@@ -250,6 +250,12 @@ kind = "cfg-test"
 reason = "repo_root().join(\"plugins\") in a helper of `#[cfg(test)] mod tests` that walks the plugin markdown: not in the kb binary"
 
 [[lane.e2e.ignore]]
+file = "crates/kb-cli/src/commands/tools.rs"
+path = "plugins/kb-memory/"
+kind = "cfg-test"
+reason = "skill and README text read by a unit test inside `#[cfg(test)] mod tests`: not in the kb binary"
+
+[[lane.e2e.ignore]]
 file = "crates/kb-cli/src/commands/memory.rs"
 path = "plugins/kb-memory/hooks/"
 kind = "cfg-test"

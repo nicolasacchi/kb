@@ -1,6 +1,6 @@
 ---
 name: kb-distill
-description: Distill one captured Claude Code session (or a --since window of them) into 1–3 durable kb memories — what was decided, what shipped, what failed and why. Use when a finished session had commits but produced no curated memory (the Stop-hook nudge names this skill), when the user asks to distill/keep what a session learned, or after substantial work worth remembering. Dedups against existing memory, quality-gates every write, stamps session provenance. Supports --dry-run.
+description: Distill one captured Claude Code session (or a --since window of them) into 1–3 durable kb memories — what was decided, what shipped, what failed and why. Use when a finished session had commits but produced no curated memory (the Stop-hook nudge names this skill), when the user asks to distill/keep what a session learned, or after substantial work worth remembering. Dedups against existing memory, quality-gates every write, stamps session provenance. Supports --dry-run, and --propose to queue candidates for human approval instead of writing.
 ---
 
 # /kb-distill — episodic → semantic memory
@@ -35,6 +35,9 @@ corpus-wide, human-gated other half):
   skipped (the idempotency gate).
 - `--dry-run` — run the full pipeline, print the Step 7 plan table, write
   **nothing**.
+- `--propose` — queue each candidate for a person to approve instead of
+  writing it (see "Propose mode" below). For runs nobody is watching.
+- `--kb <name>` — with `--propose`, the memory corpus to queue candidates in.
 - `--pending` — work through the distill-debt queue instead of a window:
   `kb sessions list --undistilled --json [--since <7d|YYYY-MM-DD>]` (newest
   captures that committed work, have no memory stamped to them and are not
@@ -225,6 +228,42 @@ a SHIPPED memory that merely mentions a fixed bug is not `--failed`.
 `--session-id` is **mandatory** — provenance plus the idempotency stamp (it
 lifts the session's `memory_count`, so the next window run skips it). It takes
 one id; when several sessions contributed, name the others in the body.
+
+### Propose mode (`--propose`)
+
+Steps 1–6 are unchanged, except that Step 1's reindex and Step 2's raw
+transcript reads are skipped. Run no `kb remember` and no `kb forget`, and
+never `kb proposals approve` or `kb proposals reject`. With `--dry-run`, stop
+at the plan table. Otherwise, for each ADD, queue a candidate:
+
+```bash
+kb proposals list --json
+kb propose --kb <memory-corpus> --title '<title>' --salience <g> \
+  --tags <a,b> [--link <kb,kb>] --session-id <clean-uuid> --body - <<'KB_BODY'
+<gloss>
+
+<body>
+KB_BODY
+```
+
+- Keep the quotes around `'KB_BODY'` and the single quotes around the title
+  (write the title without an apostrophe). Inside double quotes the shell
+  runs backticks and `$(...)`, and a memory body is full of backticks. Put
+  any other text that comes from a session in single quotes too.
+
+- List the queue first and skip a candidate it already holds.
+- `<memory-corpus>` is `--kb` when given, else the corpus that the Step 5
+  recall hits for this project come from. When none is clear and the daemon
+  has several kbs, do not guess and do not ask: queue nothing for this
+  session, and report `no corpus: pass --kb` with the candidate titles.
+- There is no `--summary`: put the one-line gloss first in the body.
+- A FAILED-lens candidate adds `outcome:failed` to `--tags`, the tag recall
+  warns on.
+- A SUPERSEDE is not queued (`kb propose` cannot name the old memory): report
+  the new fact and the old id for a person to write.
+
+Approving a proposal stamps the session, so it then leaves the undistilled
+queue. Skip Steps 8 and 9: nothing is written yet. Report the proposal ids.
 
 ## Step 8 — verify + report
 

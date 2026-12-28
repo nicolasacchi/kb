@@ -4750,6 +4750,7 @@ together, with goldens.
 | Slate CLI verbs (`kb slate open/take/found/drop/edit/mark/pin/promote/…`) | `crates/kb-cli/src/commands/slate.rs` (see its module doc — the CLI never renders a digest, exit codes 1/2/3, the client-side cursor/topic markers) + `Cmd::Slate`/`SlateAction` in `main.rs` |
 | Slate hook wiring (session-start hybrid block, per-prompt delta, protocol paragraph) | `plugins/kb-memory/hooks/{kb-wake.sh,kb-recall.sh,kb-omp.ts,memory-protocol.txt,CLAUDE.memory.md}` + `plugins/kb-memory/hooks/tests/test-*-slate.sh` |
 | Slate tidy/distill skills | `plugins/kb-memory/skills/{kb-slate-tidy,kb-slate-distill}/SKILL.md` |
+| Upkeep skill (bounded pass over `kb chores`; queues proposals, never writes memory) | `plugins/kb-memory/skills/kb-upkeep/SKILL.md` + `kb-distill`'s `--propose` mode |
 | Slate operator doc | `docs/slate.md` |
 | Slate dispatcher bridge (digest-in / take-on-spawn / harvest-out, all five job-exit paths) | an external, separately-repo'd dispatcher tool (`with_kb_slate_digest`, `post_kb_slate_take`, `trigger_kb_slate`/`trigger_kb_slate_abandoned`, `reap` — outside this repo, not shipped here) + `plugins/kb-memory/hooks/kb-slate-harvest.sh` (kb-side adapter) + `plugins/kb-memory/hooks/tests/test-slate-harvest.sh` |
 

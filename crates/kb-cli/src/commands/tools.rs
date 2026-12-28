@@ -454,6 +454,8 @@ mod tests {
                     _ if dropped => {}
                     _ if c.is_whitespace() => flush(&mut toks, &mut cur, &mut quoted),
                     '#' if cur.is_empty() => break,
+                    // A here-doc is not an argument.
+                    '<' if chars.get(i + 1) == Some(&'<') => break,
                     '|' if depth > 0 => flush(&mut toks, &mut cur, &mut quoted),
                     '|' | ';' | '&' | '`' => break,
                     '>' => {
@@ -818,6 +820,151 @@ mod tests {
         assert!(r.inline >= 90, "witness floor: {counts}");
     }
 
+    /// All that the unattended `kb-upkeep` run may type. The README's timer
+    /// script must allow exactly these.
+    const UPKEEP_ALLOWED: &[&str] = &[
+        "kb chores",
+        "kb proposals list",
+        "kb propose",
+        "kb sessions list",
+        "kb sessions show",
+        "kb context",
+        "kb search",
+        "kb slate open",
+        "kb memory triage",
+    ];
+
+    /// The person's half: never typed by the run, and denied by the script.
+    const UPKEEP_NEVER: &[&str] = &[
+        "kb remember",
+        "kb forget",
+        "kb proposals approve",
+        "kb proposals reject",
+    ];
+
+    fn plugin_file(rel: &str) -> String {
+        let path = plugin_scan::repo_root().join("plugins/kb-memory").join(rel);
+        std::fs::read_to_string(path).expect(rel)
+    }
+
+    fn is_verb(cmd: &str, verb: &str) -> bool {
+        cmd.strip_prefix(verb)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+    }
+
+    /// What `text` tells the run to type that it must not: any fenced command
+    /// off the allow list, and any inline mention of a forbidden verb outside
+    /// the sentence that forbids it.
+    fn upkeep_offences(text: &str) -> Vec<String> {
+        let (fenced, _) = plugin_scan::extract(text, "kb");
+        let mut bad: Vec<String> = fenced
+            .into_iter()
+            .map(|f| f.text)
+            .filter(|c| !UPKEEP_ALLOWED.iter().any(|v| is_verb(c, v)))
+            .collect();
+        let rest: Vec<&str> = text
+            .lines()
+            .filter(|l| !l.starts_with("**Never run "))
+            .collect();
+        let (_, inline) = plugin_scan::extract(&rest.join("\n"), "kb");
+        bad.extend(inline.into_iter().map(|f| f.text).filter(|c| {
+            // `kb-distill` runs in place of this one write; nothing else may
+            // name a forbidden verb.
+            c.as_str() != "kb remember" && UPKEEP_NEVER.iter().any(|v| is_verb(c, v))
+        }));
+        if text.contains("--anyway") {
+            bad.push("--anyway".into());
+        }
+        bad
+    }
+
+    /// `kb-upkeep` runs unattended over captured session text: it may read and
+    /// queue, never write memory, decide a proposal or post to a slate.
+    #[test]
+    fn upkeep_skill_types_only_allowed_commands() {
+        let upkeep = plugin_file("skills/kb-upkeep/SKILL.md");
+        assert_eq!(upkeep_offences(&upkeep), Vec::<String>::new());
+        let never = upkeep
+            .lines()
+            .find(|l| l.starts_with("**Never run "))
+            .expect("the never-run rule");
+        for verb in UPKEEP_NEVER {
+            assert!(never.contains(verb), "the skill does not forbid `{verb}`");
+        }
+        // The check itself bites.
+        for bad in [
+            "```bash\nkb proposals approve x\n```",
+            "```bash\nkb slate done 4 \"old\"\n```",
+            "```bash\nkb sessions distilled x\n```",
+            "Then run `kb proposals reject <id>`.",
+            "Pass `--anyway`.",
+        ] {
+            assert!(!upkeep_offences(bad).is_empty(), "missed: {bad}");
+        }
+    }
+
+    /// The propose mode `kb-upkeep` relies on: the corpus is passed on, and the
+    /// body never goes through shell quoting that runs its backticks.
+    #[test]
+    fn distill_propose_mode_takes_a_corpus_and_a_quoted_body() {
+        let upkeep = plugin_file("skills/kb-upkeep/SKILL.md");
+        assert!(upkeep.contains("`<session-id> --propose`, adding\n`--kb <name>`"));
+        let distill = plugin_file("skills/kb-distill/SKILL.md");
+        assert!(distill.contains("\n- `--kb <name>`"));
+        let (_, mode) = distill
+            .split_once("### Propose mode (`--propose`)")
+            .expect("propose mode");
+        let mode = mode.split("\n## ").next().unwrap();
+        let (fenced, _) = plugin_scan::extract(mode, "kb");
+        let propose = fenced
+            .iter()
+            .find(|f| is_verb(&f.text, "kb propose"))
+            .expect("a kb propose command");
+        assert!(
+            propose.text.ends_with("--body - <<'KB_BODY'"),
+            "{}",
+            propose.text
+        );
+        assert!(!propose.text.contains('"'), "{}", propose.text);
+        for f in &fenced {
+            assert!(
+                UPKEEP_ALLOWED.iter().any(|v| is_verb(&f.text, v)),
+                "not in the timer's allow list: {}",
+                f.text
+            );
+        }
+    }
+
+    /// The timer script in the README allows those commands and no others, so
+    /// a wrong or injected step cannot approve, publish or delete.
+    #[test]
+    fn upkeep_timer_script_allows_only_the_commands_of_the_pass() {
+        let readme = plugin_file("README.md");
+        let script = readme
+            .split("```")
+            .find(|b| b.contains("claude -p"))
+            .expect("the timer script");
+        assert!(script.contains("--permission-mode dontAsk"));
+        assert!(script.contains("/kb-memory:kb-upkeep --kb <memory-corpus>"));
+        let (allow, deny) = script
+            .split_once("--allowedTools")
+            .and_then(|(_, r)| r.split_once("--disallowedTools"))
+            .expect("an allow list, then a deny list");
+        let bash = |list: &str| -> Vec<String> {
+            list.split('"')
+                .filter_map(|r| r.strip_prefix("Bash("))
+                .map(|r| r.trim_end_matches(')').to_string())
+                .collect()
+        };
+        let want: Vec<String> = UPKEEP_ALLOWED.iter().map(|v| format!("{v} *")).collect();
+        assert_eq!(bash(allow), want);
+        let denied = bash(deny);
+        for verb in UPKEEP_NEVER {
+            assert!(denied.contains(&format!("{verb} *")), "{verb} not denied");
+        }
+        assert!(denied.contains(&"kb *--daemon*".to_string()));
+    }
+
     /// Proves the guard is not vacuous, independent of the plugin files
     /// (kb-distill SKILL.md:243 shipped `kb sessions --undistilled`, AH5).
     #[test]
@@ -844,6 +991,7 @@ mod tests {
             "kb remember \"verified on $(date -u +%F)\" --title t",
             "kb comments add --kb <kb> --artifact-id <id> --body \"[kb-drift] a; b\"",
             "kb slate open --ref x",
+            "kb propose --title 't' --body - <<'EOF'",
             "kb sessions list --config x",
         ] {
             if let Err(e) = plugin_scan::check_line(&cli, "kb", ok) {

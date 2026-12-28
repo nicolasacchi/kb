@@ -1412,6 +1412,8 @@ moves it up the order and puts a pin beside its name.
     the terminal if there is one, until you dismiss it on any device; the devices with
     [push messages](#push-messages) get one too. The row in the list shows the next
     start and what came of the last, and **Turn the timer off** in its actions stops it.
+  A saved launch can run kb's own upkeep: see
+  [running upkeep on a timer](../plugins/kb-memory/README.md#running-upkeep-on-a-timer).
 - **Deep links.** `/terminals?launch=1&resume=<sid>` opens the launcher prefilled;
   the harness and directory come from that session's own row, never from the URL,
   the two parameters are consumed at once, and a GET never launches anything.
