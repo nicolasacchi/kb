@@ -4443,8 +4443,10 @@ enum MemoryAction {
     },
     /// The bounded, DERIVED hygiene queue: the memories most
     /// worth 90 seconds right now, each with a one-line justification.
-    /// Read-only; never mutates anything (act on an item with `pin`,
-    /// `salience`, `remember --supersedes`, or `forget`).
+    /// Read-only; never mutates anything. Act on an item with `kb remember
+    /// --supersedes` or `kb forget`, or pin, scope or change its salience on
+    /// /memory. It also lists memories recalled often in captured sessions
+    /// and never referenced.
     // Provenance: MI-W4.4
     Triage {
         /// Restrict the scan to ONE memory corpus.
@@ -9378,6 +9380,23 @@ mod tests {
 
     fn s(x: &str) -> Option<String> {
         Some(x.to_string())
+    }
+
+    /// `kb memory` has no `pin` or `salience` verb, so the triage help must
+    /// not name one.
+    #[test]
+    fn memory_triage_help_names_only_real_actions() {
+        let mut cmd = <Cli as clap::CommandFactory>::command();
+        let triage = cmd
+            .find_subcommand_mut("memory")
+            .and_then(|m| m.find_subcommand_mut("triage"))
+            .expect("kb memory triage");
+        let help = triage.render_long_help().to_string();
+        assert!(
+            !help.contains("`pin`") && !help.contains("`salience`"),
+            "{help}"
+        );
+        assert!(help.contains("/memory"), "{help}");
     }
 
     /// OL IDEA5 — `kb changes` clap wiring.

@@ -163,4 +163,38 @@ describe("HygieneQueue", () => {
       expect(patchMemorySalience).toHaveBeenCalledWith("globalmem", "aaaaaaaaaaaa", 1);
     });
   });
+
+  it("a never-used item lowers salience but stops above the recall floor", async () => {
+    vi.mocked(fetchMemoryTriage).mockResolvedValue(
+      triageResponse(
+        [{ ...ITEM, reason_kind: "recalled_never_used", salience: 0.3, recall_count: 24 }],
+        1,
+      ),
+    );
+    vi.mocked(patchMemorySalience).mockResolvedValueOnce({
+      id: "aaaaaaaaaaaa",
+      salience: 0.16,
+    });
+    renderQueue();
+    await waitFor(() => expect(screen.getByText("Old Fact")).toBeTruthy());
+    expect(screen.queryByText("+salience")).toBeNull();
+    expect(screen.getByText(/salience 0\.30/)).toBeTruthy();
+    fireEvent.click(screen.getByText("−salience"));
+    await waitFor(() => {
+      expect(patchMemorySalience).toHaveBeenCalledWith("globalmem", "aaaaaaaaaaaa", 0.16);
+    });
+  });
+
+  it("disables −salience with a caption at the recall floor", async () => {
+    vi.mocked(fetchMemoryTriage).mockResolvedValue(
+      triageResponse(
+        [{ ...ITEM, reason_kind: "recalled_never_used", salience: 0.16, recall_count: 24 }],
+        1,
+      ),
+    );
+    renderQueue();
+    await waitFor(() => expect(screen.getByText("Old Fact")).toBeTruthy());
+    expect((screen.getByText("−salience") as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText("salience is at the recall floor")).toBeTruthy();
+  });
 });

@@ -70,6 +70,16 @@ function HygieneRow({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const forget = useForgetMemory(item.kb, item.id, item.title, onChanged);
+  // Raising salience is the wrong nudge for a memory nobody uses.
+  const lower = item.reason_kind === "recalled_never_used";
+  const salience = item.salience ?? 0.5;
+  // Recall drops salience <= floor, so lowering stops just above it: leaving
+  // recall is what "forget" is for.
+  const lowest = item.floor === undefined ? 0 : Math.round(item.floor * 100 + 1) / 100;
+  const next = lower
+    ? Math.max(lowest, Math.round((salience - 0.2) * 100) / 100)
+    : Math.min(1, salience + 0.2);
+  const atLowest = lower && next >= salience;
 
   const run = async (label: string, action: () => Promise<unknown>) => {
     setBusy(true);
@@ -100,7 +110,10 @@ function HygieneRow({
         ) : (
           <span className="kb-mem__hygiene-title">{item.title}</span>
         )}
-        <span className="kb-mem__hygiene-kb">{item.kb}</span>
+        <span className="kb-mem__hygiene-kb">
+          {item.kb}
+          {lower && ` · salience ${salience.toFixed(2)}`}
+        </span>
       </div>
       <p className="kb-mem__hygiene-reason" data-testid="hygiene-queue-reason">
         {item.reason}
@@ -120,15 +133,19 @@ function HygieneRow({
         </button>
         <button
           type="button"
-          disabled={busy}
+          disabled={busy || atLowest}
           onClick={() =>
-            run("salience bump", () =>
-              patchMemorySalience(item.kb, item.id, Math.min(1, (item.salience ?? 0.5) + 0.2)),
-            )
+            run("salience change", () => patchMemorySalience(item.kb, item.id, next))
           }
-          title="raise salience by 0.2 — a quick 'this actually matters' nudge"
+          title={
+            !lower
+              ? "raise salience by 0.2 — a quick 'this actually matters' nudge"
+              : atLowest
+                ? "already as low as recall allows — use forget to leave it out"
+                : "lower salience, staying above the recall floor"
+          }
         >
-          +salience
+          {lower ? "−salience" : "+salience"}
         </button>
         <button
           type="button"
@@ -137,6 +154,7 @@ function HygieneRow({
         >
           forget
         </button>
+        {atLowest && <span>salience is at the recall floor</span>}
       </div>
     </li>
   );

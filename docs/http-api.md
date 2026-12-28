@@ -5512,6 +5512,14 @@ GET    /api/memory/triage[?kb=NAME&limit=N] MI-W4.4 — the bounded, DERIVED
                                             a candidate with more than one
                                             applicable reason keeps only its
                                             MOST URGENT one. Never mutates.
+                                            `recalled_never_used` (30+ days old,
+                                            20+ captured recalls in the last
+                                            90 days, no explicit reference; a
+                                            floor) ranks last and holds at
+                                            most 3 items; it adds
+                                            `recall_count` (those recalls),
+                                            `salience` and `floor`, and never
+                                            touches recall scoring.
                                             {items:[{kb, id, title,
                                             source_relative, reason_kind,
                                             reason, urgency, …the ranking

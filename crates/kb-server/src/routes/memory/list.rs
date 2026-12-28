@@ -333,8 +333,8 @@ pub(super) async fn page(
         .map(|(kb, doc)| {
             let seen = if sort.reads_recalls() {
                 let key = (kb.to_string(), doc.id.clone());
-                let (recall_count, last_recalled_at, _used) =
-                    recalls.get(&key).copied().unwrap_or((0, None, 0));
+                let (recall_count, last_recalled_at, ..) =
+                    recalls.get(&key).copied().unwrap_or((0, None, 0, 0));
                 Attention {
                     recall_count,
                     last_recalled_at,

@@ -411,18 +411,20 @@ fn parse_source_anchor(raw: Option<&str>) -> Option<kb_core::review::Anchor> {
     serde_json::from_str(raw?).ok()
 }
 
+/// `(recall_count, last_recalled_at, used_count, checked_recent_count)`, see
+/// [`kb_core::storage::sqlite::MemoryRecallCount`].
+type RecallStats = (u32, Option<i64>, u32, u32);
+
 /// MI-W1.3 — write the batched `memory_recalls` aggregate onto each hit,
 /// keyed by `(kb, id)`. Pure + IN-PLACE (mutates `hits[i]` by index, never
 /// re-sorts/filters/rebuilds the slice), so it structurally cannot reorder
 /// or drop a hit — the ordering guarantee `rerank_with_policy` already
 /// established survives this pass untouched. Split out from `recall` so it
 /// can be unit-tested without a storage actor.
-fn apply_recall_stats(
-    hits: &mut [RecallResult],
-    stats: &HashMap<(String, String), (u32, Option<i64>, u32)>,
-) {
+fn apply_recall_stats(hits: &mut [RecallResult], stats: &HashMap<(String, String), RecallStats>) {
     for h in hits.iter_mut() {
-        if let Some((count, last, used_count)) = stats.get(&(h.kb.clone(), h.id.clone())) {
+        if let Some((count, last, used_count, _checked)) = stats.get(&(h.kb.clone(), h.id.clone()))
+        {
             h.recall_count = *count;
             h.last_recalled_at = *last;
             h.recall_used_count = *used_count;
@@ -1453,13 +1455,15 @@ pub(crate) async fn recall_compose(
                 .push(h.id.clone());
         }
         let stats = fetch_recall_stats(&state, &ids_by_kb, None).await;
-        // CT-C5 — `used_count` (the tuple's 3rd slot) is deliberately
-        // discarded here: `kb_core::memory::RecallHit` (the SCORING struct,
-        // distinct from this route's own wire `RecallResult`) has no such
-        // field, and the stability term below only ever reads
+        // CT-C5 — `used_count` (the tuple's 3rd slot) and the checked count
+        // are deliberately discarded here: `kb_core::memory::RecallHit` (the
+        // SCORING struct, distinct from this route's own wire `RecallResult`)
+        // has no such field, and the stability term below only ever reads
         // `recall_count`/`last_recalled_at` — surfaced-never-scored.
         for h in &mut all_hits {
-            if let Some((count, last, _used_count)) = stats.get(&(h.kb.clone(), h.id.clone())) {
+            if let Some((count, last, _used_count, _checked)) =
+                stats.get(&(h.kb.clone(), h.id.clone()))
+            {
                 h.recall_count = *count;
                 h.last_recalled_at = *last;
             }
@@ -1717,7 +1721,7 @@ async fn fetch_recall_stats(
     state: &KbHandles,
     ids_by_kb: &std::collections::BTreeMap<String, Vec<String>>,
     until_unix: Option<i64>,
-) -> HashMap<(String, String), (u32, Option<i64>, u32)> {
+) -> HashMap<(String, String), RecallStats> {
     let mut futs: Vec<
         super::CorpusFut<'_, (String, Vec<kb_core::storage::sqlite::MemoryRecallCount>)>,
     > = Vec::new();
@@ -1741,12 +1745,12 @@ async fn fetch_recall_stats(
     // PF-R1 — the operator-configurable `[server] fanout_cap` (default 8,
     // byte-identical to the old hardcoded `super::FANOUT_CAP`).
     let partials = super::buffered_join(futs, state.fanout_cap).await;
-    let mut recall_stats: HashMap<(String, String), (u32, Option<i64>, u32)> = HashMap::new();
+    let mut recall_stats: HashMap<(String, String), RecallStats> = HashMap::new();
     for (hit_kb, parts) in partials {
         for c in parts {
             let e = recall_stats
                 .entry((hit_kb.clone(), c.memory_id))
-                .or_insert((0, None, 0));
+                .or_insert((0, None, 0, 0));
             e.0 = e.0.saturating_add(c.count);
             e.1 = match (e.1, c.last_recalled_at) {
                 (Some(a), Some(b)) => Some(a.max(b)),
@@ -1754,6 +1758,7 @@ async fn fetch_recall_stats(
                 (None, b) => b,
             };
             e.2 = e.2.saturating_add(c.used_count);
+            e.3 = e.3.saturating_add(c.checked_recent_count);
         }
     }
     recall_stats
@@ -3447,7 +3452,8 @@ pub struct TriageItemOut {
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub source_relative: Option<String>,
     /// Stable machine tag: `below_floor_now` | `high_salience_dormant` |
-    /// `duplicate` | `superseded_not_forgotten` | `flagged`.
+    /// `duplicate` | `superseded_not_forgotten` | `flagged` |
+    /// `recalled_never_used`.
     pub reason_kind: String,
     /// The one-line human justification, e.g. "salience 0.10 is at/below
     /// the 0.15 floor — excluded from recall now" — see
@@ -3484,6 +3490,12 @@ pub struct TriageItemOut {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub flag_reason: Option<String>,
+    /// Populated for `recalled_never_used`: captured recalls in the window.
+    /// Such an item also carries `salience` and, when the policy has one,
+    /// `floor`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub recall_count: Option<u32>,
 }
 
 /// Not a `From` impl — `source_relative` isn't on `kb_core::triage::TriageItem`
@@ -3510,6 +3522,7 @@ fn triage_item_out(
         cosine: None,
         superseded_by: None,
         flag_reason: None,
+        recall_count: None,
     };
     match item.reason {
         kb_core::triage::TriageReason::BelowFloorNow { salience, floor } => {
@@ -3532,6 +3545,9 @@ fn triage_item_out(
         }
         kb_core::triage::TriageReason::Flagged { reason } => {
             out.flag_reason = Some(reason);
+        }
+        kb_core::triage::TriageReason::RecalledNeverUsed { recall_count } => {
+            out.recall_count = Some(recall_count);
         }
     }
     out
@@ -3805,13 +3821,13 @@ pub async fn triage(
                     kb_core::paths::doc_rel_path(&d.path, sp),
                 );
             }
-            // CT-C5 — `used_count` (the 3rd slot) is unused here: the
-            // hygiene/triage queue doesn't surface it (out of scope; see
-            // `TriageCandidate`'s field list).
-            let (recall_count, last_recalled_at, _used_count) = recall_stats
-                .get(&(kb_str.clone(), d.id.clone()))
-                .cloned()
-                .unwrap_or((0, None, 0));
+            // CT-C5 — the use and checked counts feed the never-used triage
+            // reason only, never recall scoring.
+            let (recall_count, last_recalled_at, recall_used_count, recall_checked_count) =
+                recall_stats
+                    .get(&(kb_str.clone(), d.id.clone()))
+                    .cloned()
+                    .unwrap_or((0, None, 0, 0));
             candidates.push(kb_core::triage::TriageCandidate {
                 kb: kb_str.clone(),
                 id: d.id.clone(),
@@ -3821,6 +3837,9 @@ pub async fn triage(
                 salience: d.kb_salience,
                 recall_count,
                 last_recalled_at,
+                recall_used_count,
+                recall_checked_count,
+                created_unix: d.created_unix.or(d.mtime_unix),
                 superseded_by: superseded_by.get(&(kb_str.clone(), d.id.clone())).cloned(),
                 dupe_of: dupe_of.get(&(kb_str.clone(), d.id.clone())).cloned(),
                 flagged_reason: flagged_by_kb
@@ -3830,15 +3849,25 @@ pub async fn triage(
         }
     }
 
+    let salience_by_id: HashMap<(String, String), f32> = candidates
+        .iter()
+        .filter_map(|c| Some(((c.kb.clone(), c.id.clone()), c.salience?)))
+        .collect();
     let scanned = candidates.len() as u32;
     let items = kb_core::triage::build_queue(&candidates, now_unix, &floor_by_kb, limit);
     let items_out: Vec<TriageItemOut> = items
         .into_iter()
         .map(|it| {
-            let source_relative = source_relative_by_id
-                .get(&(it.kb.clone(), it.id.clone()))
-                .cloned();
-            triage_item_out(it, source_relative)
+            let key = (it.kb.clone(), it.id.clone());
+            let source_relative = source_relative_by_id.get(&key).cloned();
+            let mut out = triage_item_out(it, source_relative);
+            out.salience = out.salience.or_else(|| salience_by_id.get(&key).copied());
+            // The SPA needs the floor so lowering salience cannot drop the
+            // memory from recall.
+            if out.recall_count.is_some() {
+                out.floor = floor_by_kb.get(&key.0).copied().flatten();
+            }
+            out
         })
         .collect();
     Json(TriageResponse {
@@ -3996,11 +4025,17 @@ mod tests {
         let ids_before: Vec<(String, String)> =
             hits.iter().map(|h| (h.kb.clone(), h.id.clone())).collect();
 
-        let mut stats: HashMap<(String, String), (u32, Option<i64>, u32)> = HashMap::new();
-        stats.insert(("notes".into(), "bbbbbbbbbbbb".into()), (3, Some(500), 2));
+        let mut stats: HashMap<(String, String), RecallStats> = HashMap::new();
+        stats.insert(
+            ("notes".into(), "bbbbbbbbbbbb".into()),
+            (3, Some(500), 2, 0),
+        );
         // A stats entry for an id/kb pair that ISN'T in `hits` at all must
         // be silently ignored, never inserted as a new row.
-        stats.insert(("nowhere".into(), "cccccccccccc".into()), (99, Some(1), 99));
+        stats.insert(
+            ("nowhere".into(), "cccccccccccc".into()),
+            (99, Some(1), 99, 0),
+        );
 
         apply_recall_stats(&mut hits, &stats);
 

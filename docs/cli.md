@@ -621,9 +621,20 @@ kb memory triage [--kb NAME] [--limit N] [--daemon URL] [--json]
                                     constant), so "below the floor" is
                                     always a CURRENT state, never a
                                     predicted future date. Pinned and forgotten
-                                    memories never appear. NEVER mutates —
-                                    act on an item with `pin`/`salience`/
-                                    `remember --supersedes`/`forget`. GET
+                                    memories never appear. Also lists, at
+                                    the lowest urgency and at most 3 per
+                                    queue, a memory 30+ days old with 20+
+                                    recalls in captured sessions in the last
+                                    90 days, whose id or title no later turn
+                                    named ("used" counts explicit references
+                                    only, so it is a floor; a serve with no
+                                    capture was never checked and does not
+                                    count). Scoping it or lowering its
+                                    salience does not clear the item at once;
+                                    pin does.
+                                    NEVER mutates — act on an item with
+                                    `remember --supersedes`/`forget`, or pin,
+                                    scope or re-weigh it on /memory. GET
                                     /api/memory/triage.
 kb why-memory <id> [--kb NAME] [--daemon URL] [--json]
                                     CT-B1: the fact → origin session →

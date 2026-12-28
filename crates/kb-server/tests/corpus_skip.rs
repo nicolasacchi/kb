@@ -1004,3 +1004,79 @@ async fn recall_extras_are_batched_and_complete() {
     // Counts and the weekly histogram, for the one corpus the hits came from.
     assert_eq!(d.count("sessions", MessageClass::SessionTables), 2);
 }
+
+/// A capture of session `sid` in which `memory` was injected `n` times, just
+/// now, and no later turn names it.
+fn recall_capture(sid: &str, id: &str, n: u32) -> (String, String) {
+    let at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let hits = format!("\n- Bilby notes  [mem]  (id {id})").repeat(n as usize);
+    let injection = serde_json::json!({
+        "type": "attachment", "sessionId": sid, "timestamp": at,
+        "uuid": "20000001-0000-4000-8000-000000000001",
+        "attachment": {
+            "type": "hook_additional_context",
+            "content": [format!("Relevant memories from kb:{hits}")],
+        },
+    });
+    let user = serde_json::json!({
+        "type": "user", "sessionId": sid, "promptSource": "typed", "timestamp": at,
+        "uuid": "20000001-0000-4000-8000-000000000002",
+        "message": {"role": "user", "content": "go on"},
+    });
+    let (file, html) = transcript(sid, &[]);
+    let body = format!("{user}\n{injection}\n")
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    (
+        file,
+        html.replace("<pre></pre>", &format!("<pre>{body}</pre>")),
+    )
+}
+
+/// Serves that no capture ever examined do not list a memory; the same number
+/// of captured, unreferenced recalls does.
+#[tokio::test]
+async fn triage_lists_a_memory_recalled_often_and_never_referenced() {
+    let min = kb_core::triage::NEVER_USED_MIN_RECALLS;
+    let mut mem = memory_corpus();
+    let (file, html) = memory("a.html", "Bilby notes", "0.5", "a bilby digs");
+    mem.files = vec![(file, html.replace("4102444800", "1600000000"))];
+    let d = boot(vec![mem, sessions_corpus()]).await;
+    d.settle().await;
+    for n in 0..min {
+        d.get(&format!("/api/memory/recall?q=bilby&session=s-{n}"))
+            .await;
+    }
+    let id = common::poll_until("every serve to be counted", || async {
+        d.drain();
+        let got = d.get("/api/memory/recall?q=bilby").await;
+        let hit = got["hits"][0].clone();
+        (hit["recall_count"].as_u64() >= Some(u64::from(min)))
+            .then(|| hit["id"].as_str().unwrap().to_string())
+    })
+    .await;
+    let never_used = |body: &Value| {
+        body["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["reason_kind"] == "recalled_never_used")
+            .cloned()
+    };
+    let body = d.get("/api/memory/triage").await;
+    assert!(never_used(&body).is_none(), "{body}");
+
+    let (file, html) = recall_capture("s-bilby", &id, min);
+    std::fs::write(d.tmp.path().join("sessions").join(file), html).unwrap();
+    d.wait_session("s-bilby").await;
+    let item = common::poll_until("the captured recalls to be counted", || async {
+        d.drain();
+        never_used(&d.get("/api/memory/triage").await)
+    })
+    .await;
+    assert_eq!(item["title"], "Bilby notes", "{item}");
+    assert_eq!(item["recall_count"], min, "{item}");
+    assert_eq!(item["salience"], 0.5, "{item}");
+    assert!(item["floor"].is_number(), "{item}");
+}

@@ -45,6 +45,21 @@ pub const FLAGGED_URGENCY: f32 = 2.0;
 /// [`TriageReason::Flagged`]'s justification: a one-line nudge, not the
 /// whole comment body.
 pub const FLAG_REASON_EXCERPT_CHARS: usize = 140;
+/// Checked recalls after which a memory that was never explicitly referenced
+/// is worth a look. High on purpose: "used" is a floor, so a few unreferenced
+/// recalls say nothing. "Checked" = a capture holds the recall, so a later
+/// turn could be searched for a reference; a live serve alone is not checked.
+pub const NEVER_USED_MIN_RECALLS: u32 = 20;
+/// Only checked recalls this recent count, so an item the operator scoped or
+/// down-weighted leaves the lane once it stops being recalled.
+pub const NEVER_USED_WINDOW_DAYS: i64 = 90;
+/// Minimum age before [`TriageReason::RecalledNeverUsed`] applies.
+pub const NEVER_USED_MIN_AGE_DAYS: f32 = 30.0;
+/// Fixed urgency for [`TriageReason::RecalledNeverUsed`]: below every other
+/// reason, so it only takes room the other lanes leave.
+pub const NEVER_USED_URGENCY: f32 = 0.4;
+/// Most [`TriageReason::RecalledNeverUsed`] items one queue holds.
+pub const NEVER_USED_QUEUE_CAP: usize = 3;
 
 /// Why ONE candidate is in the queue, carrying the exact numbers the
 /// justification text is built from — "show the ranking terms" (the
@@ -79,6 +94,12 @@ pub enum TriageReason {
     /// justification excerpts it. An operator-action item, not a heuristic
     /// — see [`FLAGGED_URGENCY`].
     Flagged { reason: String },
+    /// At least [`NEVER_USED_MIN_RECALLS`] captured recalls in the last
+    /// [`NEVER_USED_WINDOW_DAYS`] days, at least
+    /// [`NEVER_USED_MIN_AGE_DAYS`] old, and no later turn named its id or
+    /// title. That last count is a floor, not proof the memory was useless.
+    /// Read here only, never by recall scoring (invariant #10).
+    RecalledNeverUsed { recall_count: u32 },
 }
 
 impl TriageReason {
@@ -95,6 +116,7 @@ impl TriageReason {
             TriageReason::Duplicate { cosine, .. } => cosine.clamp(0.0, 1.0),
             TriageReason::SupersededNotForgotten { .. } => SUPERSEDED_URGENCY,
             TriageReason::Flagged { .. } => FLAGGED_URGENCY,
+            TriageReason::RecalledNeverUsed { .. } => NEVER_USED_URGENCY,
         }
     }
 
@@ -122,6 +144,16 @@ impl TriageReason {
             TriageReason::Flagged { reason } => {
                 format!("flagged: {}", excerpt_reason(reason))
             }
+            TriageReason::RecalledNeverUsed { recall_count } => {
+                format!(
+                    "recalled {recall_count} times in captured sessions in the last \
+                     {NEVER_USED_WINDOW_DAYS} days, never referenced by id or title (only \
+                     explicit references count, so this is a floor) — scope it to its project \
+                     or lower its salience on /memory (neither clears this item at once: it \
+                     leaves as those recalls age out; pin clears it now), or `kb remember \
+                     --supersedes` / `kb forget` it"
+                )
+            }
         }
     }
 
@@ -133,6 +165,7 @@ impl TriageReason {
             TriageReason::Duplicate { .. } => "duplicate",
             TriageReason::SupersededNotForgotten { .. } => "superseded_not_forgotten",
             TriageReason::Flagged { .. } => "flagged",
+            TriageReason::RecalledNeverUsed { .. } => "recalled_never_used",
         }
     }
 }
@@ -168,6 +201,13 @@ pub struct TriageCandidate {
     pub salience: Option<f32>,
     pub recall_count: u32,
     pub last_recalled_at: Option<i64>,
+    /// How many of `recall_count` a later turn explicitly referenced.
+    pub recall_used_count: u32,
+    /// Captured recalls within [`NEVER_USED_WINDOW_DAYS`]: the ones that
+    /// were checked for a reference.
+    pub recall_checked_count: u32,
+    /// `kb-created`, else file mtime. `None` = unknown age.
+    pub created_unix: Option<i64>,
     /// Reverse `kb-supersedes` lookup (mirrors `CensusRow::superseded_by`):
     /// `Some(other_id)` when some OTHER memory names this one as superseded.
     pub superseded_by: Option<String>,
@@ -254,7 +294,24 @@ pub fn reasons_for(c: &TriageCandidate, now_unix: i64, floor: Option<f32>) -> Ve
             superseded_by: superseded_by.clone(),
         });
     }
+    let old_enough = c
+        .created_unix
+        .is_some_and(|t| (now_unix - t).max(0) as f32 / 86_400.0 >= NEVER_USED_MIN_AGE_DAYS);
+    if c.recall_checked_count >= NEVER_USED_MIN_RECALLS && c.recall_used_count == 0 && old_enough {
+        out.push(TriageReason::RecalledNeverUsed {
+            recall_count: c.recall_checked_count,
+        });
+    }
     out
+}
+
+/// Recall count of a never-used item, `0` for every other reason: orders
+/// that lane, whose urgency is fixed, most-recalled first.
+fn never_used_recalls(reason: &TriageReason) -> u32 {
+    match reason {
+        TriageReason::RecalledNeverUsed { recall_count } => *recall_count,
+        _ => 0,
+    }
 }
 
 /// Build the bounded, ranked hygiene queue.
@@ -267,7 +324,9 @@ pub fn reasons_for(c: &TriageCandidate, now_unix: i64, floor: Option<f32>) -> Ve
 ///   — the queue is one clear nudge per item, not a stacked audit; a caller
 ///   wanting the full reason set for one specific item can call
 ///   [`reasons_for`] directly.
-/// - Ranked by urgency desc, `(kb, id)` asc tie-break — deterministic.
+/// - Ranked by urgency desc, `(kb, id)` asc tie-break — deterministic. The
+///   never-used lane orders by recall count desc before that tie-break and
+///   holds at most [`NEVER_USED_QUEUE_CAP`] items.
 /// - Truncated to `limit` — this is the ONLY place size is bounded; the
 ///   function never mutates anything and holds no state of its own (it's a
 ///   VIEW over whatever `candidates` the caller already read this request).
@@ -296,8 +355,17 @@ pub fn build_queue(
     out.sort_by(|a, b| {
         b.urgency
             .total_cmp(&a.urgency)
+            .then_with(|| never_used_recalls(&b.reason).cmp(&never_used_recalls(&a.reason)))
             .then_with(|| a.kb.cmp(&b.kb))
             .then_with(|| a.id.cmp(&b.id))
+    });
+    let mut never_used = 0;
+    out.retain(|item| {
+        if !matches!(item.reason, TriageReason::RecalledNeverUsed { .. }) {
+            return true;
+        }
+        never_used += 1;
+        never_used <= NEVER_USED_QUEUE_CAP
     });
     out.truncate(limit);
     out
@@ -317,6 +385,9 @@ mod tests {
             salience: None,
             recall_count: 0,
             last_recalled_at: None,
+            recall_used_count: 0,
+            recall_checked_count: 0,
+            created_unix: None,
             superseded_by: None,
             dupe_of: None,
             flagged_reason: None,
@@ -615,5 +686,97 @@ mod tests {
         let _ = build_queue(&candidates, NOW, &floors, 10);
         let ids_after: Vec<String> = candidates.iter().map(|c| c.id.clone()).collect();
         assert_eq!(ids_before, ids_after);
+    }
+
+    // --- recalled often, never used ----------------------------------------
+
+    fn never_used(id: &str) -> TriageCandidate {
+        let mut c = candidate(id);
+        c.recall_count = NEVER_USED_MIN_RECALLS;
+        c.recall_checked_count = NEVER_USED_MIN_RECALLS;
+        c.created_unix = Some(NOW - 30 * DAY);
+        c
+    }
+
+    fn queue_of(candidates: &[TriageCandidate]) -> Vec<TriageItem> {
+        build_queue(candidates, NOW, &std::collections::HashMap::new(), 10)
+    }
+
+    #[test]
+    fn recalled_often_and_never_used_fires_at_both_thresholds() {
+        let q = queue_of(&[never_used("quiet")]);
+        assert_eq!(q.len(), 1, "queue: {q:?}");
+        assert_eq!(q[0].reason.kind(), "recalled_never_used");
+        let text = q[0].reason.justification();
+        assert!(text.contains("recalled 20 times"), "{text}");
+        assert!(text.contains("floor"), "{text}");
+        assert!(text.contains("pin clears it"), "{text}");
+    }
+
+    #[test]
+    fn unchecked_recalls_do_not_make_a_memory_never_used() {
+        let mut served_only = never_used("served-only");
+        served_only.recall_count = 500;
+        served_only.recall_checked_count = NEVER_USED_MIN_RECALLS - 1;
+        let q = queue_of(&[served_only]);
+        assert!(q.is_empty(), "queue: {q:?}");
+    }
+
+    #[test]
+    fn recalled_never_used_needs_count_age_and_zero_references() {
+        let mut few = never_used("few");
+        few.recall_checked_count = NEVER_USED_MIN_RECALLS - 1;
+        let mut young = never_used("young");
+        young.created_unix = Some(NOW - 29 * DAY);
+        let mut undated = never_used("undated");
+        undated.created_unix = None;
+        let mut used = never_used("used");
+        used.recall_used_count = 1;
+        let q = queue_of(&[few, young, undated, used]);
+        assert!(q.is_empty(), "queue: {q:?}");
+    }
+
+    #[test]
+    fn recalled_never_used_ranks_below_every_other_reason() {
+        let mut flagged = candidate("flagged");
+        flagged.flagged_reason = Some("wrong".into());
+        let mut dup = candidate("dup");
+        dup.dupe_of = Some(("other".into(), 0.90));
+        let mut superseded = candidate("superseded");
+        superseded.superseded_by = Some("newer".into());
+        let mut quiet = never_used("aaa-quiet");
+        quiet.recall_checked_count = 10_000;
+        let q = queue_of(&[quiet, superseded, dup, flagged]);
+        let ids: Vec<&str> = q.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(ids, ["flagged", "dup", "superseded", "aaa-quiet"]);
+    }
+
+    #[test]
+    fn recalled_never_used_lane_is_capped_most_recalled_first() {
+        let candidates: Vec<TriageCandidate> = (0..6)
+            .map(|i| {
+                let mut c = never_used(&format!("m{i}"));
+                c.recall_checked_count = NEVER_USED_MIN_RECALLS + i;
+                c
+            })
+            .collect();
+        let q = queue_of(&candidates);
+        let ids: Vec<&str> = q.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(ids, ["m5", "m4", "m3"]);
+    }
+
+    // invariant:10 explicit-use counts are surfaced, never scored
+    #[test]
+    fn recall_scoring_does_not_read_use_counts_or_triage() {
+        let scoring = include_str!("memory.rs");
+        for needle in [
+            "used_count",
+            "checked_count",
+            "triage::",
+            "RecalledNeverUsed",
+            "NEVER_USED",
+        ] {
+            assert!(!scoring.contains(needle), "memory.rs names `{needle}`");
+        }
     }
 }

@@ -11,7 +11,8 @@ export type MemoryTriageItem = { kb: string, id: string, title: string,
 source_relative?: string, 
 /**
  * Stable machine tag: `below_floor_now` | `high_salience_dormant` |
- * `duplicate` | `superseded_not_forgotten` | `flagged`.
+ * `duplicate` | `superseded_not_forgotten` | `flagged` |
+ * `recalled_never_used`.
  */
 reason_kind: string, 
 /**
@@ -34,4 +35,10 @@ floor?: number, salience?: number, dormant_days?: number, duplicate_of?: string,
  * CT-C1 — populated for `flagged`: the flag's own (untruncated) reason
  * text (`reason` above carries the excerpted justification line).
  */
-flag_reason?: string, };
+flag_reason?: string, 
+/**
+ * Populated for `recalled_never_used`: captured recalls in the window.
+ * Such an item also carries `salience` and, when the policy has one,
+ * `floor`.
+ */
+recall_count?: number, };

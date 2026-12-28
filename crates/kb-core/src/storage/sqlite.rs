@@ -5906,12 +5906,16 @@ impl Db {
             return Ok(Vec::new());
         }
         let placeholders = vec!["?"; memory_ids.len()].join(",");
+        let checked_since =
+            chrono::Utc::now().timestamp() - crate::triage::NEVER_USED_WINDOW_DAYS * 86_400;
         let sql = format!(
-            "SELECT memory_id, COUNT(*), MAX(recalled_at), SUM(used)
+            "SELECT memory_id, COUNT(*), MAX(recalled_at), SUM(used),
+                    SUM(NOT ({}) AND COALESCE(recalled_at, 0) >= {checked_since})
              FROM memory_recalls
              WHERE memory_id IN ({placeholders})
                AND ({} OR {}){}{}
              GROUP BY memory_id",
+            served_artifact_pred("artifact_id"),
             // The correlation target MUST be qualified by the outer table's
             // own name (`memory_recalls.session_id`), never a bare
             // `session_id` — the subquery's own `sessions AS s2` range var
@@ -5961,6 +5965,7 @@ impl Db {
                     count: i64_as_u32_sat(r.get(1)?),
                     last_recalled_at: r.get(2)?,
                     used_count: i64_as_u32_sat(r.get(3)?),
+                    checked_recent_count: i64_as_u32_sat(r.get(4)?),
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -9437,6 +9442,11 @@ pub struct MemoryRecallCount {
     /// CT-C5 (V0037) — how many of `count`'s rows have `used = true`
     /// (explicit reference in a later turn). Always `<= count`.
     pub used_count: u32,
+    /// Capture rows within [`crate::triage::NEVER_USED_WINDOW_DAYS`] of now:
+    /// the recalls a transcript was examined for. A live serve has `used = 0`
+    /// only because nothing looked, so it is not counted. Undated rows are
+    /// left out.
+    pub checked_recent_count: u32,
 }
 
 /// MI-W4.2a — one `(memory_id, weeks-ago bucket)` count from
@@ -14678,6 +14688,46 @@ mod tests {
         };
         assert_eq!(read(None), (4, Some(300)));
         assert_eq!(read(Some(200)), (3, Some(200)));
+    }
+
+    /// Only dated, recent capture rows are "checked": a live serve was never
+    /// examined for a reference, and an old recall has left the window.
+    #[test]
+    fn memory_recalls_counts_for_ids_counts_recent_captures_as_checked() {
+        let mut db = db();
+        let now = chrono::Utc::now().timestamp();
+        let old = now - (crate::triage::NEVER_USED_WINDOW_DAYS + 1) * 86_400;
+        let row = |turn: &str, at: Option<i64>| {
+            memory_recall_row("notes", "aaaaaaaaaaaa", "sid-a", turn, at, "cap-1")
+        };
+        db.sessions_upsert(&session_row("cap-1", "sid-a", 1_700_000_000))
+            .unwrap();
+        db.memory_recalls_replace(
+            "cap-1",
+            &[
+                row("t-1", Some(now - 60)),
+                row("t-2", Some(old)),
+                row("t-3", None),
+            ],
+        )
+        .unwrap();
+        db.memory_recalls_append(
+            "sid-served",
+            &[ServedRecallRow {
+                memory_kb: "notes".into(),
+                memory_id: "aaaaaaaaaaaa".into(),
+                pos: 1,
+                title: "t".into(),
+                injected_chars: 1,
+                served_at: now,
+            }],
+        )
+        .unwrap();
+        let ids = ["aaaaaaaaaaaa".to_string()];
+        let rows = db
+            .memory_recalls_counts_for_ids(Some("notes"), &ids, None)
+            .unwrap();
+        assert_eq!((rows[0].count, rows[0].checked_recent_count), (4, 1));
     }
 
     /// V0042 — a live serve appends rows and must not delete any other
