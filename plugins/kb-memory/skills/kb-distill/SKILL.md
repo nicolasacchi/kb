@@ -110,6 +110,12 @@ Most sessions yield **one** memory (a SHIPPED with the decision folded in).
 Merge lenses that tell one story; split only when the facts would be recalled
 by different future queries.
 
+**A session that worked a kb-code review** has its reasons in the review, not
+in the transcript. Read them with `kb-code review distill <id> --json` and
+follow "Keep what the human decided" in the `kb-review-work` skill: only a
+waived or disputed finding with its reason, or a rule the human stated, never
+one memory per finding. They count toward the 3.
+
 ## Step 4 — the quality gate (all four, or the candidate dies)
 
 1. **Outcome as fact** — past tense, falsifiable.

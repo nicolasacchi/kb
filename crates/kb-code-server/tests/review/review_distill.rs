@@ -333,6 +333,184 @@ async fn distill_full_document_comments_verdict_suggestion() {
     assert_eq!(body4["verdict_stale"], true);
 }
 
+async fn import_findings(
+    client: &reqwest::Client,
+    base: &str,
+    id: i64,
+    findings: serde_json::Value,
+) {
+    let resp = client
+        .post(format!("{base}/api/reviews/{id}/findings/import"))
+        .json(&serde_json::json!({
+            "schema": "kbc-findings/1",
+            "mode": "full",
+            "findings": findings,
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        resp.status(),
+        reqwest::StatusCode::OK,
+        "{}",
+        resp.text().await.unwrap()
+    );
+}
+
+/// An imported finding, a human waive with its reason: the distill document
+/// carries both, with the revision the human ruled on, and keeps them
+/// after the head moved and after a re-import left the finding out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn distill_carries_findings_with_the_human_waive_and_its_note() {
+    let _guard = SERIAL.lock().await;
+    let repo_tmp = fixture_repo();
+    let dir = repo_tmp.path();
+    let (_daemon, base) = boot_with_repo("r", dir, ReviewSection::default()).await;
+    let client = reqwest::Client::new();
+    let id = create_review(&client, &base, "r").await;
+
+    // No findings yet: an empty list and honest zeros, never absent keys.
+    let (_, empty) = distill(&client, &base, id).await;
+    assert_eq!(empty["findings"], serde_json::json!([]));
+    assert_eq!(empty["findings_total"], 0);
+    assert_eq!(empty["findings_omitted"], 0);
+
+    let finding = |slug: &str, severity: &str, line: i64| {
+        serde_json::json!({
+            "slug": slug,
+            "severity": severity,
+            "category": "Style",
+            "location": { "path": "a.rs", "kind": "single", "lines": [line] },
+            "title": format!("title of {slug}"),
+            "rationale": "Spotted on review.",
+        })
+    };
+    import_findings(
+        &client,
+        &base,
+        id,
+        serde_json::json!([
+            finding("f-open", "blocker", 1),
+            finding("f-waived", "concern", 3)
+        ]),
+    )
+    .await;
+    let resp = client
+        .put(format!(
+            "{base}/api/reviews/{id}/findings/f-waived/disposition"
+        ))
+        .json(&serde_json::json!({
+            "disposition": "waive",
+            "note": "the name is part of a public contract",
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), reqwest::StatusCode::OK);
+
+    let (status, body) = distill(&client, &base, id).await;
+    assert_eq!(status, reqwest::StatusCode::OK, "{body}");
+    let ps1_head = body["patchsets"][0]["tip_sha"].clone();
+    assert_eq!(body["revision"]["ps"], 1);
+    assert_eq!(body["revision"]["head_sha"], ps1_head);
+    assert_eq!(body["findings_total"], 2);
+    assert_eq!(body["findings_omitted"], 0);
+
+    let findings = body["findings"].as_array().unwrap();
+    assert_eq!(findings.len(), 2, "{body}");
+    let waived = &findings[0];
+    assert_eq!(waived["slug"], "f-waived", "a human ruling comes first");
+    assert_eq!(waived["severity"], "concern");
+    assert_eq!(waived["title"], "title of f-waived");
+    assert_eq!(waived["rationale"], "Spotted on review.");
+    assert_eq!(waived["rationale_truncated"], false);
+    assert_eq!(waived["origin"], "import");
+    assert_eq!(waived["location"]["path"], "a.rs");
+    assert_eq!(waived["location"]["lines"], serde_json::json!([3]));
+    assert_eq!(waived["resolution"]["line"], 3);
+    assert_eq!(waived["resolution"]["orphaned"], false);
+    assert_eq!(waived["disposition"]["state"], "waive");
+    assert_eq!(
+        waived["disposition"]["note"],
+        "the name is part of a public contract"
+    );
+    assert_eq!(waived["disposition"]["by"], "you");
+    assert_eq!(waived["disposition"]["decided_on"]["ps"], 1);
+    assert_eq!(waived["disposition"]["decided_on"]["head_sha"], ps1_head);
+    assert_eq!(waived["anchored_on"]["ps"], 1);
+    assert_eq!(waived["anchored_on"]["head_sha"], ps1_head);
+    assert_eq!(waived["changed_after_disposition"], false);
+    assert!(waived["content_updated_at"].is_null());
+    assert_eq!(findings[1]["slug"], "f-open");
+    assert!(findings[1]["disposition"].is_null());
+
+    let (_, again) = distill(&client, &base, id).await;
+    assert_eq!(strip_generated_at(body), strip_generated_at(again));
+
+    // The head moves (one line inserted above) and the next import leaves
+    // the waived finding out: the ruling and its revision stay. Times are
+    // whole seconds, so the new patchset must be captured in a later one.
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    std::fs::write(
+        dir.join("a.rs"),
+        "// top\nfn one() {}\nfn two() {}\nfn three() {}\n",
+    )
+    .unwrap();
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "-q", "-m", "insert above"]);
+    assert_eq!(snapshot(&client, &base, id).await, 2);
+    import_findings(
+        &client,
+        &base,
+        id,
+        serde_json::json!([finding("f-open", "blocker", 2)]),
+    )
+    .await;
+
+    let (_, moved) = distill(&client, &base, id).await;
+    assert_eq!(moved["revision"]["ps"], 2);
+    assert_ne!(moved["revision"]["head_sha"], ps1_head);
+    let waived = &moved["findings"][0];
+    assert_eq!(waived["slug"], "f-waived");
+    assert_eq!(waived["superseded"], true);
+    assert_eq!(waived["disposition"]["state"], "waive");
+    assert_eq!(waived["location"]["lines"], serde_json::json!([3]));
+    assert_eq!(waived["resolution"]["line"], 4, "carried to the new line");
+    assert_eq!(waived["disposition"]["decided_on"]["ps"], 1);
+    assert_eq!(waived["disposition"]["decided_on"]["head_sha"], ps1_head);
+    assert_eq!(waived["changed_after_disposition"], false);
+
+    // It comes back under the same slug with another claim on another line.
+    // The import keeps the waive and rebinds the anchor to ps2; the document
+    // says the claim changed after the ruling, and still names ps1 for it.
+    let mut changed = finding("f-waived", "blocker", 4);
+    changed["title"] = serde_json::json!("another claim");
+    changed["rationale"] = serde_json::json!("Now it breaks callers.");
+    import_findings(
+        &client,
+        &base,
+        id,
+        serde_json::json!([finding("f-open", "blocker", 2), changed]),
+    )
+    .await;
+    let (_, body) = distill(&client, &base, id).await;
+    let waived = &body["findings"][0];
+    assert_eq!(waived["slug"], "f-waived");
+    assert_eq!(waived["superseded"], false);
+    assert_eq!(waived["title"], "another claim");
+    assert_eq!(waived["rationale"], "Now it breaks callers.");
+    assert_eq!(waived["disposition"]["state"], "waive");
+    assert_eq!(waived["changed_after_disposition"], true);
+    assert!(waived["content_updated_at"].is_i64());
+    assert_eq!(waived["disposition"]["decided_on"]["ps"], 1);
+    assert_eq!(waived["disposition"]["decided_on"]["head_sha"], ps1_head);
+    assert_eq!(waived["anchored_on"]["ps"], 2, "the anchor moved with it");
+    assert_eq!(
+        waived["anchored_on"]["head_sha"],
+        body["revision"]["head_sha"]
+    );
+}
+
 /// Unknown review id → 404.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn distill_unknown_review_is_404() {

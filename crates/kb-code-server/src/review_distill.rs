@@ -4,8 +4,10 @@
 //! — review meta, every patchset, files touched at the latest patchset,
 //! the verdict (with `verdict_ps` + staleness), every comment thread
 //! (open and resolved, re-resolved against the latest patchset via the
-//! same carry-forward ladder [`crate::review_comments`] uses), and every
-//! stored suggestion (with its applied-audit trail). Composed STRICTLY
+//! same carry-forward ladder [`crate::review_comments`] uses), every
+//! finding with its rationale, its human disposition and the revision that
+//! was current at the ruling ([`compose_findings`]), and every stored suggestion (with its
+//! applied-audit trail). Composed STRICTLY
 //! from existing local tables/refs — no new storage, no kb call. A
 //! review evaporates at GC leaving only commits (see `crate::reviews`'s
 //! module doc); this route is how an agent can capture its record BEFORE
@@ -36,14 +38,23 @@ use crate::reviews::{
 };
 use crate::routes::ApiError;
 use crate::state::SharedState;
-use crate::store::{ReviewPatchsetRow, ReviewRow};
+use crate::store::{ReviewFindingRow, ReviewPatchsetRow, ReviewRow};
 use axum::extract::{Path as AxumPath, State};
 use axum::http::{header, StatusCode};
 use axum::response::IntoResponse;
 use axum::Json;
+use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const SCHEMA: &str = "review-distill/1";
+
+/// Most findings one document carries. What does not fit is counted in
+/// `findings_omitted`, never dropped in silence.
+pub const MAX_FINDINGS: usize = 200;
+
+/// Most characters of one finding's rationale. A cut one says so in
+/// `rationale_truncated`; `GET /reviews/{id}/findings` has the full text.
+pub const MAX_RATIONALE_CHARS: usize = 4000;
 
 fn now_unix() -> i64 {
     SystemTime::now()
@@ -87,10 +98,9 @@ fn compose_distill(
     repo_root: &GitCtx,
     latest_ps: &ReviewPatchsetRow,
 ) -> Result<serde_json::Value, ApiError> {
-    let patchsets: Vec<serde_json::Value> = state
-        .store
-        .list_patchsets(review.id)?
-        .into_iter()
+    let patchset_rows = state.store.list_patchsets(review.id)?;
+    let patchsets: Vec<serde_json::Value> = patchset_rows
+        .iter()
         .map(|ps| {
             serde_json::json!({
                 "ps_number": ps.ps_number,
@@ -131,6 +141,13 @@ fn compose_distill(
         .filter(|r| r.parent_id.is_none() && !r.resolved)
         .count();
 
+    // The patchset each finding's anchor is bound to NOW, read before `rows`
+    // moves into the comment groups.
+    let anchored_ps: HashMap<String, i64> = rows
+        .iter()
+        .filter_map(|r| r.ps_number.map(|ps| (r.id.clone(), ps)))
+        .collect();
+
     // V80-M0 — reuse the `files` this fn already fetched above (for
     // `files_out`) rather than a second `git diff` shell-out for the SAME
     // patchset.
@@ -155,6 +172,14 @@ fn compose_distill(
         },
         Some(&changed_paths),
     )?;
+
+    // Superseded rows are read too: a finding the human disputed and the
+    // agent then left out of its re-import keeps the human's reason.
+    let (finding_rows, findings_omitted) = order_and_bound(
+        state.store.list_review_findings(review.id, None, true)?,
+        MAX_FINDINGS,
+    );
+    let findings = compose_findings(&finding_rows, &patchset_rows, &anchored_ps, &comments);
 
     // Flat suggestion list with the FULL applied-audit trail
     // (`applied_head_sha`) — the per-comment `suggestion` block above is
@@ -195,14 +220,271 @@ fn compose_distill(
         },
         "patchsets": patchsets,
         "latest_ps": latest_ps.ps_number,
+        "revision": {
+            "ps": latest_ps.ps_number,
+            "head_sha": latest_ps.tip_sha,
+            "base_sha": latest_ps.base_sha,
+        },
         "files": files_out,
         "verdict": verdict,
         "verdict_stale": verdict_stale,
         "comments": comments,
         "thread_count": thread_count,
         "unresolved_count": unresolved_count,
+        "findings": findings,
+        "findings_total": finding_rows.len() + findings_omitted,
+        "findings_omitted": findings_omitted,
         "suggestions": suggestions,
         "suggestions_applied_count": suggestions_applied_count,
         "generated_at": now_unix(),
     }))
+}
+
+/// The findings in the order the document carries them, cut at `cap`, and
+/// how many the cut left out. Findings a human has ruled on come first, then
+/// live before superseded, then blockers first; the store's own order
+/// (created, id) breaks ties. A cut therefore drops undecided notes before
+/// it drops a human's reason. Pure.
+fn order_and_bound(mut rows: Vec<ReviewFindingRow>, cap: usize) -> (Vec<ReviewFindingRow>, usize) {
+    rows.sort_by_key(|f| {
+        (
+            f.disposition.is_none(),
+            f.superseded,
+            crate::tree::project::severity_rank(&f.severity),
+        )
+    });
+    let omitted = rows.len().saturating_sub(cap);
+    rows.truncate(cap);
+    (rows, omitted)
+}
+
+/// One object per finding. `location` is the claim as it was stored,
+/// `resolution` is where that anchor sits at the latest patchset: the SAME
+/// value the finding's own thread carries in `comments`, so the two can
+/// never disagree (`null` when the thread is missing). The rationale is
+/// carried here because the thread does not have it: a finding's annotation
+/// holds only the title.
+///
+/// `anchored_on` is the patchset the anchor is bound to now. It is NOT where
+/// the finding was first raised: a re-import that moves the location, or a
+/// re-anchor by hand, rebinds it. `disposition.decided_on` is the newest
+/// patchset that existed when the human ruled (see [`patchset_at`]).
+///
+/// `changed_after_disposition`: an import wrote the finding again after the
+/// ruling (new text, severity or location, or back after it was dropped).
+/// An import keeps the disposition, so the human may not have seen the claim
+/// as it reads now. Times are whole seconds; a tie counts as changed.
+fn compose_findings(
+    rows: &[ReviewFindingRow],
+    patchsets: &[ReviewPatchsetRow],
+    anchored_ps: &HashMap<String, i64>,
+    comments: &[serde_json::Value],
+) -> Vec<serde_json::Value> {
+    let head_of: HashMap<i64, &str> = patchsets
+        .iter()
+        .map(|ps| (ps.ps_number, ps.tip_sha.as_str()))
+        .collect();
+    let resolution_of: HashMap<&str, &serde_json::Value> = comments
+        .iter()
+        .filter_map(|g| g["comments"].as_array())
+        .flatten()
+        .filter_map(|c| c["id"].as_str().map(|id| (id, &c["resolution"])))
+        .collect();
+    rows.iter()
+        .map(|f| {
+            let lines: Option<serde_json::Value> = f
+                .location_lines
+                .as_deref()
+                .and_then(|s| serde_json::from_str(s).ok());
+            let disposition = f.disposition.as_deref().map(|state| {
+                serde_json::json!({
+                    "state": state,
+                    "note": f.disposition_note,
+                    "by": f.disposition_by,
+                    "at": f.disposition_at,
+                    "decided_on": f
+                        .disposition_at
+                        .and_then(|at| patchset_at(patchsets, at))
+                        .map(|ps| serde_json::json!({
+                            "ps": ps.ps_number,
+                            "head_sha": ps.tip_sha,
+                        })),
+                })
+            });
+            let anchored_on = anchored_ps
+                .get(&f.annotation_id)
+                .map(|ps| serde_json::json!({ "ps": ps, "head_sha": head_of.get(ps) }));
+            let (rationale, rationale_truncated) = bounded_rationale(&f.rationale);
+            serde_json::json!({
+                "slug": f.slug,
+                "severity": f.severity,
+                "category": f.category,
+                "title": f.title,
+                "rationale": rationale,
+                "rationale_truncated": rationale_truncated,
+                "location": {
+                    "kind": f.location_kind,
+                    "path": f.location_path,
+                    "lines": lines,
+                    "removed": f.location_removed,
+                },
+                "resolution": resolution_of.get(f.annotation_id.as_str()),
+                "origin": f.origin,
+                "disposition": disposition,
+                "content_updated_at": f.content_updated_at,
+                "changed_after_disposition": changed_after_disposition(f),
+                "anchored_on": anchored_on,
+                "superseded": f.superseded,
+                "superseded_reason": f.superseded_reason,
+                "annotation_id": f.annotation_id,
+            })
+        })
+        .collect()
+}
+
+/// The newest patchset captured at or before `at`: the one that was current
+/// then. `None` when no patchset that old is left. Pure.
+fn patchset_at(patchsets: &[ReviewPatchsetRow], at: i64) -> Option<&ReviewPatchsetRow> {
+    patchsets
+        .iter()
+        .filter(|ps| ps.captured_at <= at)
+        .max_by_key(|ps| ps.ps_number)
+}
+
+/// See `changed_after_disposition` in [`compose_findings`]. Pure.
+fn changed_after_disposition(f: &ReviewFindingRow) -> bool {
+    match (&f.disposition, f.disposition_at, f.content_updated_at) {
+        (Some(_), Some(ruled), Some(written)) => written >= ruled,
+        _ => false,
+    }
+}
+
+/// `text` cut at [`MAX_RATIONALE_CHARS`] characters, and whether it was cut.
+fn bounded_rationale(text: &str) -> (&str, bool) {
+    match text.char_indices().nth(MAX_RATIONALE_CHARS) {
+        Some((end, _)) => (&text[..end], true),
+        None => (text, false),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(
+        id: i64,
+        severity: &str,
+        disposition: Option<&str>,
+        superseded: bool,
+    ) -> ReviewFindingRow {
+        ReviewFindingRow {
+            id,
+            review_id: 1,
+            annotation_id: format!("ann_{id}"),
+            slug: format!("f-{id}"),
+            severity: severity.to_string(),
+            category: "correctness".to_string(),
+            location_kind: "single".to_string(),
+            location_path: "a.rs".to_string(),
+            location_lines: Some("[1]".to_string()),
+            location_removed: false,
+            title: format!("finding {id}"),
+            rationale: "why".to_string(),
+            recommendation: None,
+            evidence_lang: None,
+            evidence_source: None,
+            origin: "import".to_string(),
+            author: None,
+            disposition: disposition.map(str::to_string),
+            disposition_note: None,
+            disposition_by: None,
+            disposition_at: None,
+            content_updated_at: None,
+            published_state: "unpublished".to_string(),
+            published_at: None,
+            published_url: None,
+            superseded,
+            superseded_at: None,
+            superseded_reason: None,
+            import_batch_id: "batch_1".to_string(),
+            created_at: 0,
+            updated_at: 0,
+            act: "issue".to_string(),
+            blocking: false,
+            cites_json: None,
+            fingerprint: None,
+            superseded_by: None,
+            reanchor_json: None,
+        }
+    }
+
+    #[test]
+    fn a_cut_drops_undecided_findings_before_a_human_ruling_and_counts_them() {
+        let rows = vec![
+            row(1, "ok", None, false),
+            row(2, "blocker", None, true),
+            row(3, "blocker", None, false),
+            row(4, "ok", Some("dispute"), true),
+            row(5, "concern", Some("waive"), false),
+            row(6, "blocker", None, false),
+        ];
+        let slugs = |rows: &[ReviewFindingRow]| -> Vec<String> {
+            rows.iter().map(|f| f.slug.clone()).collect()
+        };
+        let (all, omitted) = order_and_bound(rows.clone(), 200);
+        assert_eq!(slugs(&all), ["f-5", "f-4", "f-3", "f-6", "f-1", "f-2"]);
+        assert_eq!(omitted, 0);
+
+        let (kept, omitted) = order_and_bound(rows, 2);
+        assert_eq!(slugs(&kept), ["f-5", "f-4"]);
+        assert_eq!(omitted, 4);
+    }
+
+    #[test]
+    fn a_ruling_names_the_patchset_that_was_current_and_flags_a_later_import() {
+        let ps = |ps_number: i64, captured_at: i64| ReviewPatchsetRow {
+            id: ps_number,
+            review_id: 1,
+            ps_number,
+            tip_sha: format!("head{ps_number}"),
+            base_sha: "base".to_string(),
+            captured_at,
+        };
+        let patchsets = [ps(1, 100), ps(2, 200), ps(3, 300)];
+        let mut f = row(1, "concern", Some("waive"), false);
+        f.disposition_at = Some(250);
+        f.content_updated_at = Some(240);
+        // A re-import on ps3 rebound the anchor; the ruling was still on ps2.
+        let anchored = HashMap::from([(f.annotation_id.clone(), 3)]);
+        let one = |f: &ReviewFindingRow| {
+            compose_findings(std::slice::from_ref(f), &patchsets, &anchored, &[]).remove(0)
+        };
+        let out = one(&f);
+        assert_eq!(
+            out["disposition"]["decided_on"],
+            serde_json::json!({ "ps": 2, "head_sha": "head2" })
+        );
+        assert_eq!(
+            out["anchored_on"],
+            serde_json::json!({ "ps": 3, "head_sha": "head3" })
+        );
+        assert_eq!(out["changed_after_disposition"], false);
+
+        f.content_updated_at = Some(310);
+        assert_eq!(one(&f)["changed_after_disposition"], true);
+        // Older than every patchset that is left: unknown, never a guess.
+        f.disposition_at = Some(50);
+        assert!(one(&f)["disposition"]["decided_on"].is_null());
+        // No ruling, nothing for an import to outdate.
+        f.disposition = None;
+        assert_eq!(one(&f)["changed_after_disposition"], false);
+    }
+
+    #[test]
+    fn a_long_rationale_is_cut_between_characters_and_says_so() {
+        let fits = "\u{e9}".repeat(MAX_RATIONALE_CHARS);
+        assert_eq!(bounded_rationale(&fits), (fits.as_str(), false));
+        let long = format!("{fits}x");
+        assert_eq!(bounded_rationale(&long), (fits.as_str(), true));
+    }
 }

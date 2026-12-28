@@ -49,8 +49,9 @@ PREFIXES=(
   # the version stamp `kb-code --version` prints
   "crates/kb-buildstamp/"
   "plugins/kb-code/"
-  # code-test parses every kb-code command this skill cites (AH5)
+  # code-test parses every kb-code command these skills cite (AH5)
   "plugins/kb-memory/skills/kb-verify/"
+  "plugins/kb-memory/skills/kb-distill/"
   "web-code/"
   "web/"
   "ui/"

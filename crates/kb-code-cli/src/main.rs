@@ -4086,9 +4086,10 @@ enum ReviewCmd {
     /// `kb-code review distill <ID> [--json]` — CT-E7: `GET
     /// /api/reviews/{id}/distill` (`review-distill/1`). One deterministic
     /// JSON dump of the review's full local record (meta, patchsets,
-    /// files, verdict, every comment thread, suggestions incl. applied
-    /// audit) — a pure read, re-distilling the same review at the same
-    /// patchset state yields the same document. kb-code never writes to
+    /// files, verdict, every comment thread, findings with their human
+    /// dispositions, suggestions incl. applied audit) — a pure read,
+    /// re-distilling the same review at the same patchset state yields the
+    /// same document. kb-code never writes to
     /// kb: if the review is worth keeping, pipe `--json` into `kb notes
     /// new` / `kb remember`, citing this review's id + head sha —
     /// deciding that is an AGENT-layer judgment call, never this CLI's.
@@ -17495,8 +17496,8 @@ async fn review_verdict_cmd(
 /// /api/reviews/{id}/distill`. `--json` prints the document verbatim
 /// (the shape an agent pipes into `kb notes new`/`kb remember`); human
 /// mode prints a compact summary — meta, verdict, thread/suggestion
-/// counts — never the full thread/suggestion bodies (`review comments`
-/// already owns that view).
+/// counts, and each finding a human ruled on with the reason — never the
+/// full thread/suggestion bodies (`review comments` already owns that view).
 async fn review_distill_cmd(daemon: &str, id: i64, json: bool) -> Result<()> {
     let client = http_client(daemon)?;
     let body = get_json(&client, daemon, &format!("/api/reviews/{id}/distill"), &[]).await?;
@@ -17542,7 +17543,63 @@ async fn review_distill_cmd(daemon: &str, id: i64, json: bool) -> Result<()> {
         body["suggestions"].as_array().map(|a| a.len()).unwrap_or(0),
         body["suggestions_applied_count"],
     );
+    for line in distill_finding_lines(&body) {
+        println!("  {line}");
+    }
     Ok(())
+}
+
+/// The findings part of `review distill`'s human output: one count line,
+/// then every finding with a disposition and its note, marked when an
+/// import changed the finding after that decision. Undecided
+/// findings are only counted (`review findings list` prints those). Empty
+/// for a daemon too old to send findings, which is not the same as "0".
+fn distill_finding_lines(body: &serde_json::Value) -> Vec<String> {
+    let Some(findings) = body["findings"].as_array() else {
+        return Vec::new();
+    };
+    let decided: Vec<&serde_json::Value> = findings
+        .iter()
+        .filter(|f| !f["disposition"].is_null())
+        .collect();
+    let omitted = body["findings_omitted"].as_u64().unwrap_or(0);
+    let mut head = format!(
+        "{} findings ({} with a disposition)",
+        body["findings_total"].as_u64().unwrap_or(0),
+        decided.len(),
+    );
+    if omitted > 0 {
+        head.push_str(&format!(", {omitted} not shown"));
+    }
+    let mut out = vec![head];
+    for f in decided {
+        let path = f["location"]["path"].as_str().unwrap_or("?");
+        let at = match f["resolution"]["line"].as_u64() {
+            Some(line) => format!("{path}:{line}"),
+            None => path.to_string(),
+        };
+        let gone = if f["superseded"].as_bool().unwrap_or(false) {
+            "  (superseded)"
+        } else {
+            ""
+        };
+        out.push(format!(
+            "[{}] {} {}  {at}  {}{gone}",
+            f["disposition"]["state"].as_str().unwrap_or("?"),
+            f["severity"].as_str().unwrap_or("?"),
+            f["slug"].as_str().unwrap_or("?"),
+            f["title"].as_str().unwrap_or("?"),
+        ));
+        if let Some(note) = f["disposition"]["note"].as_str() {
+            out.push(format!("    reason: {}", note.replace('\n', " ")));
+        }
+        if f["changed_after_disposition"].as_bool().unwrap_or(false) {
+            out.push(
+                "    changed after this decision: an import wrote the finding again".to_string(),
+            );
+        }
+    }
+    out
 }
 
 // --- PRR-R2: review start-pr / report / artifact, pr {list,show,checks,
@@ -28642,6 +28699,42 @@ mod tests {
             }
             r
         }
+    }
+
+    #[test]
+    fn distill_prints_the_human_ruling_with_its_reason_and_the_cut() {
+        let body = serde_json::json!({
+            "findings_total": 6,
+            "findings_omitted": 3,
+            "findings": [
+                {
+                    "slug": "f-a", "severity": "concern", "title": "T", "superseded": true,
+                    "location": { "path": "a.rs" }, "resolution": { "line": 4 },
+                    "disposition": { "state": "waive", "note": "public\ncontract" },
+                    "changed_after_disposition": false
+                },
+                {
+                    "slug": "f-c", "severity": "ok", "title": "V", "superseded": false,
+                    "location": { "path": "b.rs" }, "resolution": null,
+                    "disposition": { "state": "dispute", "note": "intentional" },
+                    "changed_after_disposition": true
+                },
+                { "slug": "f-b", "severity": "ok", "title": "U", "disposition": null }
+            ]
+        });
+        assert_eq!(
+            distill_finding_lines(&body),
+            [
+                "6 findings (2 with a disposition), 3 not shown",
+                "[waive] concern f-a  a.rs:4  T  (superseded)",
+                "    reason: public contract",
+                "[dispute] ok f-c  b.rs  V",
+                "    reason: intentional",
+                "    changed after this decision: an import wrote the finding again",
+            ]
+        );
+        // A daemon that does not send findings yet is not "0 findings".
+        assert!(distill_finding_lines(&serde_json::json!({})).is_empty());
     }
 
     /// Every `kb-code` command a plugin skill tells an agent to type must

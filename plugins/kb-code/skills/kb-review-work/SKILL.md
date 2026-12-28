@@ -162,10 +162,98 @@ The older verbs (`show`, `comments`, `findings list`, `timeline`,
    orphan into `general_comments` instead (post it with
    `gh pr review {n} --comment -b …`, no line to aim at).
 9. **Close out.** Summarize what changed (replies, fixes, syncs, published) in
-   your final message. If the review reached a natural end,
-   `kb-code review distill <id> --json` and — an explicit judgment call —
-   keep what matters via `kb notes new` / `kb remember` citing the review
-   id + head sha.
+   your final message. If the review reached a natural end, keep its durable
+   judgement (next section). Most reviews leave nothing to keep, and that is
+   a fine result.
+
+## Keep what the human decided
+
+A review's reasons are read once and then lost, so the next agent that edits
+the same file raises the same finding again. Read the whole record in one call:
+
+```bash
+kb-code review distill <id> --json
+```
+
+`findings[]` carries each finding with its `title` and `rationale`, its
+`disposition` (`state`, `note`, `by`, `at`, and `decided_on`: the patchset and
+head sha that were current when the human ruled), its `location` and where that
+line is now (`resolution`). Findings with a disposition come first, superseded
+ones included. `anchored_on` is only where the line is bound now, so never cite
+it as the revision of the decision. When `findings_omitted` is above 0, read
+the rest with `kb-code review findings list <id> --json`. `revision.head_sha`
+is the head the record describes, and `comments[]` has the threads.
+
+**Only two things are worth a memory:**
+
+- a finding the human **waived** or **disputed**, when the note or the thread
+  says WHY and the reason will hold for the next change too;
+- a **rule the human stated** in a disposition note, a thread or the verdict
+  note ("we never do X here, because Y").
+
+Everything else stays in the review: `agree` and `fix-later` (the code or a
+task carries those), a waive with no reason, a reason that is only about this
+PR ("fine for now", "next PR"), an open question, and anything only an agent
+said. Check who spoke: `disposition.by` and the thread's `author` name the
+human or an agent. Never invent a reason the human did not give.
+
+**`changed_after_disposition: true` means stop.** An import wrote the finding
+again after the human ruled, and the old decision stayed on it. The human may
+never have seen the claim as it reads now. Read the thread; if it does not show
+that the reason covers the current claim, ask the human or keep nothing.
+
+**Never one memory per finding.** Several findings waived for one reason are
+ONE memory that names the rule. Expect 0 or 1 per review, 2 at the most.
+
+**Use the reviewed repo's memory.** `kb remember` and `kb recall` choose the
+project from the git checkout they run in, and a review needs no checkout, so
+your session may be in another repo. Run every `kb` command below from a
+checkout of the REVIEWED repo (`cd` there first). `<memory-corpus>` is that
+repo's memory corpus: `memory-<name of the checkout's main folder>` when
+`kb fleet status` lists it, else the global one (`memory`).
+
+No checkout on this machine? Then name the project yourself: `kb recall` takes
+`--project <memory-corpus>` and `kb remember` takes `--kb <memory-corpus>` when
+the repo has its own corpus. When it has none, use `--for-kb <the repo's kb>`
+and `--link <the repo's kb>`. If neither exists, ask the human where it
+belongs; do not let it land in the project you happen to be in.
+
+**Look before you write.** Both arms, as in `/kb-distill` Step 5:
+
+```bash
+kb recall "<the rule in one sentence>" --no-floor --json
+kb search "<path/from/repo/root.rs>" --mode keyword --kb <memory-corpus> --limit 10 --json
+```
+
+Skip hits whose `kb_status` is `forgotten`: search still returns memories that
+were withdrawn. Already said: write nothing. Said, but this review changed it:
+write the new one with `--supersedes <old-id>`. In doubt, write nothing.
+
+**Write it so the next edit finds it:**
+
+```bash
+kb remember "<the rule, and the reason in the human's words>. Applies to \`<path/from/repo/root.rs>\` (<function or area>). Source: kb-code review <id> (<repo>, PR <n>), ps<n> at <head sha>, finding <slug>, <waived or disputed> by the human on <YYYY-MM-DD>." \
+  --title "<the rule as a full sentence>" \
+  --summary "<the rule and the path, in one line>" \
+  --tags review,<repo> --salience 0.7
+```
+
+- Write the path in full, from the repo root, in the body AND in the summary.
+  Name the function too: line numbers go stale, so leave them out.
+- The review id, patchset and head sha are the provenance. Take the last two
+  from `disposition.decided_on`, or leave them out when it is `null`. A review
+  can be deleted later, so the memory must make sense without it.
+- The backslashes keep the shell from running the text between the backticks.
+
+**How an agent that edits the file meets it.** Today, by searching for the
+path: `kb search "<path>" --mode keyword --kb <memory-corpus>`, then checking
+that the hit really names the path, because the search also returns near
+matches, and skipping hits whose `kb_status` is `forgotten`, because those were
+withdrawn. `kb recall` and `kb context` can bring it up when the task is worded
+like the rule, but they rank by importance and age, so a path alone is not
+enough there. `kb refs --by-target <path>` and `kb-code doc-refs` do NOT find
+it: they read citations inside `<code>` elements, and `kb remember` stores
+plain paragraphs.
 
 ## The morning loop
 

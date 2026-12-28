@@ -112,7 +112,8 @@ that row's chips since — unlike the others — it plays no part in
 review's full local record — meta, every patchset, files touched at the
 latest patchset, the verdict (with `verdict_ps` + staleness), every comment
 thread (open and resolved, carry-forward re-resolved against the latest
-patchset), and every stored suggestion (with its applied-audit trail) —
+patchset), every finding with its human disposition, and every stored
+suggestion (with its applied-audit trail) —
 into a single deterministic JSON document. It is a pure read: a review is
 local-only state that evaporates at GC leaving just commits, and
 re-distilling the same review at the same patchset state yields a
@@ -123,6 +124,47 @@ artifact itself (`kb notes new` / `kb remember`), citing the review's id and
 head sha in the note/memory body. There is no auto-push and no new
 daemon-to-daemon write path — the doc↔code bridge's ONE call direction
 (kb-code→kb) stays exactly as narrow as before.
+
+The findings part of the document (`review-distill/1`, additive):
+
+| Key | Meaning |
+|---|---|
+| `revision` | `ps`, `head_sha`, `base_sha` of the latest patchset, the one the document describes |
+| `findings[]` | `slug`, `severity`, `category`, `title`, `rationale` (at most 4000 characters, `rationale_truncated` says when it was cut), `location` (as stored), `resolution` (where the line is at the latest patchset, the same value as in the finding's thread), `origin`, `disposition` (`state`, `note`, `by`, `at`, `decided_on`, or `null`), `content_updated_at`, `changed_after_disposition`, `anchored_on` (`ps`, `head_sha`), `superseded`, `superseded_reason`, `annotation_id` |
+| `findings_total`, `findings_omitted` | how many the review has, and how many the limit of 200 left out |
+
+Findings with a disposition come first, then live before superseded, then
+blockers first, so the limit drops undecided findings before a human's reason.
+Superseded findings are included: a finding the human disputed and the agent
+then dropped keeps its reason. Without `--json` the verb prints the counts and
+each finding that has a disposition, with its reason.
+
+Two revisions and one flag need care:
+
+- `disposition.decided_on` (`ps`, `head_sha`) is the newest patchset that
+  existed when the human ruled, worked out from the times; `null` when that
+  patchset is gone. The human may have had an older one open.
+- `anchored_on` is the patchset the finding's line is bound to now. A
+  re-import that moves the finding, or a re-anchor by hand, changes it, so it
+  is not where the finding was first raised.
+- `changed_after_disposition` is true when an import wrote the finding again
+  after the ruling (new text, severity or location, or back after it was
+  dropped). An import keeps the disposition, so the human may not have seen
+  the claim as it reads now.
+
+**From a review to the next edit.** The `kb-review-work` skill says what an
+agent keeps from this document: a waived or disputed finding with its reason,
+or a rule the human stated, never one memory per finding. A later agent finds
+such a memory by the path it names, with
+`kb search "<path>" --mode keyword --kb <memory-corpus>` (over HTTP,
+`GET /api/search?kb=<memory-corpus>&mode=keyword&q=<path>` on the kb daemon),
+must check that the memory really contains the path, and must skip a hit whose
+`kb_status` is `forgotten`: search still returns withdrawn memories. The memory
+corpus is the one of the reviewed repo, so the agent runs `kb` from that repo's
+checkout or names the corpus. The by-path lookup
+(`kb refs --by-target`, and `GET /api/doc-refs` here) does not see it: kb
+extracts code references from `<code>` elements only, and `kb remember` writes
+its text as plain paragraphs.
 
 ## Verb index
 
