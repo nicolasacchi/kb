@@ -196,6 +196,11 @@ last_is "a tilde is left to kb" "sessions_dir=~/s" "$(meta_of '~/s')"
 last_is "a relative path is made absolute" "sessions_dir=$TMPROOT/rel/s" "$(meta_of rel/s)"
 last_is "a path with a newline is not recorded" "sessions_dir=" "$(meta_of $'/p/a\nb')"
 last_is "nor is an unset one" "sessions_dir=" "$(meta_of '')"
+term_of() { printf '%s\n' "$1" | grep '^term=' | tail -1; }
+m="$(KB_CAPTURE_TERM=ab12cd34ef meta_of /p/own $'/x\nterm=forged0001')"
+[ "$(term_of "$m")" = "term=ab12cd34ef" ] && ok "a newline in the cwd does not forge a terminal" || bad "a newline in the cwd forged a terminal ($(term_of "$m"))"
+m="$(unset KB_CAPTURE_TERM; meta_of /p/own $'/x\nterm=forged0001')"
+[ "$(term_of "$m")" = "term=" ] && ok "nor one where there is none" || bad "nor one where there is none ($(term_of "$m"))"
 last_is "a newline in the cwd does not forge a corpus" "sessions_dir=/p/own" "$(meta_of /p/own $'/x\nsessions_dir=/forged')"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"

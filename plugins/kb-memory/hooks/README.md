@@ -147,6 +147,19 @@ registering anywhere `kb-memory` is already installed. Design:
   only), and `kb sessions by-job <ulid>` then finds the session. Because the
   env is process-wide, an omp process's subagent captures carry the same
   stamp, so by-job returns the parent and its children.
+- **A capture says in which kb terminal its session ran** - the hooks pass
+  `KB_TERM_ID` on in `KB_CAPTURE_TERM`, and `kb sessions capture` writes it as one
+  line of the capture (`<meta name="kb-terminal">`), so that `kb sessions handoff`
+  finds the session by its terminal. It is an environment variable and not a flag
+  because an older `kb` ignores it. It is set for Claude Code and for a codex, omp
+  or opencode hook; not for a backfill (a file or several ids as arguments), whose
+  terminal is another one, and not for grok, which is captured by the job that ran
+  it. A subagent session of omp or opencode gets none either: it runs in the same
+  process and may end last, and the terminal must lead to the session the operator
+  drove. A capture intent (`term`) and a spool item (`term=`) carry the id of their
+  own session. Tests: `tests/test-capture-stop-handover.sh`,
+  `tests/test-capture-adapters-spool.sh`, `tests/test-omp-capture-lifecycle.sh`,
+  `tests/test-sid-key.sh`.
 - **A failed capture is spooled, never embedded raw (v0.44 X6)** -
   `kb-capture.sh` has no bash envelope writer any more. When `kb sessions
   capture` fails (or `kb` is missing) the raw transcript is copied to a private
@@ -1765,7 +1778,7 @@ its default unless the row says otherwise.
 | `KB_HOOK_BUDGET_SECS` | 13 | every shell hook through `kb-hook-lib.sh` | setting | Total wall budget of one hook run; every `kb` call runs under what is left of it. The capture adapters set it from `KB_CAPTURE_BUDGET_SECS` and the harvest from `KB_HARVEST_BUDGET_SECS`. |
 | `KB_HARNESS` | unset | `kb-hook-lib.sh`, `kb-recall.sh`, `kb-wake.sh`, `kb-omp.ts` | internal | Names the harness. Hooks export it for the `kb` they run; recall falls back to `claude` when `CLAUDE_PLUGIN_ROOT` is set. |
 | `KB_SESSION_ID` | unset | `kb-hook-lib.sh`, `kb-recall.sh`, `kb-wake.sh` | internal | The session id hooks export for the `kb` they run; recall and wake read it as the slate session id when the payload has none. |
-| `KB_TERM_ID` | unset | `kb-beat.sh`, `kb-wake.sh`, `kb-omp.ts` | internal | Set by the kb-term launcher in the pane. A beat echoes it as `term` when it is 1 to 32 characters of `a-z0-9`; an omp session with it set starts no dispatch watch child and may report its words in progress. With it set, wake says how to run heavy work one after the other (`kb-term turn`), when the `kb-term` on `PATH` knows that verb, and how to send the operator one line (`kb tell`), when the `kb` does. `kb tell` takes its terminal from it. |
+| `KB_TERM_ID` | unset | `kb-beat.sh`, `kb-wake.sh`, `kb-omp.ts`, `kb-capture.sh`, codex, omp and opencode capture adapters | internal | Set by the kb-term launcher in the pane. A beat echoes it as `term` when it is 1 to 32 characters of `a-z0-9`; an omp session with it set starts no dispatch watch child and may report its words in progress. With it set, wake says how to run heavy work one after the other (`kb-term turn`), when the `kb-term` on `PATH` knows that verb, and how to send the operator one line (`kb tell`), when the `kb` does. `kb tell` takes its terminal from it. The capture hooks save it with the session (`KB_CAPTURE_TERM`). |
 | `KB_HOOKS_DIR` | the extension's own directory | `kb-omp.ts` | test | A directory of shell hooks to use instead, honoured when it holds `kb-recall.sh`. |
 | `KB_SKEW_NOTICE` | on | `kb-wake.sh` | setting | `0` hides the notice that the `kb` CLI is older than these hooks. |
 | `KB_SKEW_SHOWN` | unset | `kb-wake.sh` | internal | `1` when wake already printed its own skew notice, set for the `kb chores --line` call so the chores line drops its CLI-skew item. |
@@ -1809,6 +1822,7 @@ its default unless the row says otherwise.
 | `KB_CAPTURE_BLOCKED_DEBOUNCE_SECS` | 20 | `kb-capture-throttle.sh`, `kb-omp.ts` | setting | Debounce of the capture a blocked beat triggers. |
 | `KB_CAPTURE_BLOCKED_DELAY_SECS` | 1 | `kb-beat.sh` | setting | Delay before the detached blocked-beat capture starts. |
 | `KB_JOB_ULID` | unset | codex, omp and opencode capture adapters | internal | A dispatcher job id, recorded as `job_ulid` on the translated session when it is 1 to 64 characters of letters, digits, `_` and `-`; ignored otherwise. |
+| `KB_CAPTURE_TERM` | unset | `kb-capture.sh`, `kb-hook-lib.sh`, codex, omp and opencode capture adapters | internal | The kb terminal of the session being captured, set for the `kb sessions capture` they run, which saves it in the capture. Empty when `KB_TERM_ID` is not a terminal id, for a backfill and for a subagent. |
 | `KB_HARVEST_BUDGET_SECS` | 20 | `kb-slate-harvest.sh` | setting | Wall budget of one harvest. |
 | `KB_BEAT` | on | all beat hooks | setting | `0`/`false`/`no` turns off every beat. |
 | `KB_BEAT_HEARTBEAT` | on | `kb-beat-throttle.sh`, `kb-beat-pretool.sh`, `kb-beat-permission.sh` | setting | `0`/`false`/`no` turns off the tool heartbeat, the tool-start beat and the permission beat. |

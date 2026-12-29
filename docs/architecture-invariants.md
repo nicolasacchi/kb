@@ -2208,6 +2208,24 @@ excluded from `session_digest`'s `researched:` line (a bare ulid is opaque,
 not topical ranking signal) — a documented digest EXCLUSION, not a change,
 so it did not consume the V0029 reindex budget above.
 
+**The by-terminal lookup (2026-12).** A capture hook passes the kb terminal of
+its session (`KB_TERM_ID`) to `kb sessions capture` in `KB_CAPTURE_TERM`, and the
+capture holds it as ONE envelope line, `<meta name="kb-terminal">`. The indexer
+puts one word made of it (`sessions::term_index_word`) first in the `code` lane,
+never in the digest. `GET /api/sessions/by-terminal/{term}` asks the full-text
+index for that word and lets the envelope head of each session's NEWEST capture
+decide, so a transcript that quotes the word is no answer, and no table or column
+is needed. Rules: only the id is stored, never text, command, prompt or title of
+a terminal; it is a client's hint, so it finds a session and never grants, binds
+or gates anything; `kb sessions capture` reads `KB_CAPTURE_TERM` only, because a
+replay or a backfill has a `KB_TERM_ID` of its own that belongs to another
+session (a spool item and a capture intent carry theirs); a subagent session of
+omp or opencode is captured without the id, because it may end after the session
+the operator drives and the order looks at time only; the route sits behind
+`auth_bearer` like by-job, as a property of the session, and never dials the
+runner. The order is the last activity; `parent_session_id` is shown, never
+sorted by.
+
 **W5 amendment — the harness lane (memo R5/R8, moonshots M5 Phase 1),
 2026-07-29.** `sessions.harness` (V0029, `NOT NULL DEFAULT 'claude'`)
 records which of the CLOSED set `kb_core::sessions::HARNESSES =
@@ -2533,7 +2551,8 @@ state still comes only from beats, except that a terminal's end ends the
 row verified-bound to it (`LiveRegistry::end_for_term`; the pane's process
 is the harness, so it can send no `end` beat; a folder guess, a `stale` list
 entry and an empty list never end one); nothing is persisted (registry
-in-memory, LF-7); there is no second screen interpreter and no
+in-memory, LF-7) but the terminal's id in a session's capture (the by-terminal
+lookup above); there is no second screen interpreter and no
 kb-cli/agent surface. A beat may carry an optional top-level `term`
 (from `$KB_TERM_ID`) and the in-memory registry may hold a
 term-to-session map derived from beats only; beat wire stays `v:1`

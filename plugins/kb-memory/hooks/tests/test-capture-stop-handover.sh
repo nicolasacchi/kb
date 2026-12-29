@@ -59,6 +59,7 @@ while [ $# -gt 0 ]; do
 done
 snap="$(cat "$T")"
 echo "$(basename "$T")" >>"$MOCK_KB_LOG"
+echo "$(basename "$T"):${KB_CAPTURE_TERM-unset}" >>"$MOCK_KB_LOG.term"
 [ -z "${MOCK_KB_SLEEP:-}" ] || sleep "$MOCK_KB_SLEEP"
 [ "${MOCK_KB_RC:-0}" = 0 ] || exit "$MOCK_KB_RC"
 p="$O/$(basename "$T").txt"
@@ -69,6 +70,7 @@ KB
   export MOCK_KB_LOG="$rig/kb.log"
   : >"$MOCK_KB_LOG"
   : >"$MOCK_KB_LOG.end"
+  : >"$MOCK_KB_LOG.term"
   export KB_SESSIONS_DIR="$rig/sessions" KB_CAPTURE_SPOOL="$rig/spool" KB_CAPTURE_LOCKS="$rig/locks"
   export XDG_CACHE_HOME="$rig/cache" CLAUDE_CODE_SESSION_ATTENDED=1
   unset MOCK_KB_SLEEP MOCK_KB_RC KB_CAPTURE_STOP_DETACH KB_CAPTURE_SEGMENT_BYTES KB_CAPTURE_NO_FLOCK
@@ -389,6 +391,35 @@ age_intents
 sweep
 wait_for "the retry lands the unchanged transcript" pub_is v1
 wait_for "and only then is the intent cleared" intents_is 0
+
+echo "== the kb terminal of a session goes with its own capture =="
+terms() { sort "$MOCK_KB_LOG.term" | tr '\n' ' '; }
+setup_rig term-direct
+export CLAUDE_CODE_SESSION_ATTENDED=0
+KB_TERM_ID=ab12cd34ef stop
+KB_TERM_ID="Not an id" stop
+KB_TERM_ID=ab12cd34ef$'\n' stop
+stop
+check "an id is passed on, other text and no terminal are not" \
+  "a.jsonl: a.jsonl: a.jsonl: a.jsonl:ab12cd34ef " "$(terms)"
+
+# Both captures fail, so both intents stay; then a third terminal sweeps them.
+setup_rig term-intent
+export MOCK_KB_RC=1 KB_CAPTURE_SEGMENT_BYTES=1
+KB_TERM_ID=ab12cd34ef stop
+stop_other
+wait_for "both captures failed" workers_gone
+check "both intents stay" "2" "$(intents)"
+check "one names its terminal, the other has no such field" "ab12cd34ef none " \
+  "$(find "$rig/locks" -name '*.intent' -exec jq -r '.term // "none"' {} \; | sort | tr '\n' ' ')"
+unset MOCK_KB_RC
+: >"$MOCK_KB_LOG.term"
+age_intents
+KB_TERM_ID=zz99yy88xx sweep
+wait_for "the sweep of another terminal clears them" intents_is 0
+wait_for "and its worker ends" workers_gone
+check "each session keeps its own terminal, never the sweeper's" \
+  "a.jsonl:ab12cd34ef b.jsonl: " "$(terms)"
 
 echo "== the programs an attended Stop starts =="
 # shellcheck source=lib-exec-count.sh

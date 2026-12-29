@@ -49,6 +49,7 @@ use super::session_bundle::{
     resume_hint, whole_session_id, CaptureCorpus, CaptureTranscript, JoinedTranscript,
 };
 use super::session_processes::Processes;
+use super::session_terminal::session_id_for;
 use super::sessions_unsaved::{last_entry_at, newest_copy, unsaved_dir};
 use crate::http;
 
@@ -154,7 +155,7 @@ fn env_path(name: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-async fn handoff(args: HandoffArgs, bearer: Option<&str>) -> Result<()> {
+async fn handoff(mut args: HandoffArgs, bearer: Option<&str>) -> Result<()> {
     validate_flags(&args)?;
     let home = home_dir()?;
     let invoke_dir = std::env::current_dir()
@@ -204,7 +205,7 @@ async fn handoff(args: HandoffArgs, bearer: Option<&str>) -> Result<()> {
         proc_root: PathBuf::from("/proc"),
     };
 
-    let raw = find_raw(&args.session_id, &lookup)?;
+    let raw = find_source(&mut args.session_id, &lookup).await?;
     let newer = match &raw {
         Some(hit) => newer_copy(hit, &lookup).await,
         None => None,
@@ -415,6 +416,26 @@ fn find_raw(id: &str, lk: &SourceLookup<'_>) -> Result<Option<RawHit>> {
         return pick_single(whole, raw_hits(whole, lk)?);
     }
     pick_single(id, hits)
+}
+
+/// [`find_raw`] for what the operator typed, which may name the terminal of the
+/// session: `named` becomes the session's id then. A session file here with a
+/// bare id wins over a terminal with it, and `--from` names the only place to
+/// look a bare id up in.
+async fn find_source(named: &mut String, lk: &SourceLookup<'_>) -> Result<Option<RawHit>> {
+    let is_address = named.contains('/');
+    if !is_address {
+        let raw = find_raw(named, lk)?;
+        if raw.is_some() || lk.from.is_some() {
+            return Ok(raw);
+        }
+    }
+    let id = session_id_for(named, Some(&lk.daemon), lk.bearer).await?;
+    if !is_address && id == *named {
+        return Ok(None);
+    }
+    *named = id;
+    find_raw(named, lk)
 }
 
 /// What a reader's refusal means to the operator. The reader's own reason can
@@ -2183,6 +2204,51 @@ mod tests {
             }
         });
         base
+    }
+
+    #[tokio::test]
+    async fn a_terminal_names_the_last_session_that_ran_in_it() {
+        let (home, _work, _hit) = home_with(Harness::Omp, OMP_ID);
+        let term = "ab12cd34ef";
+        let sessions = serde_json::json!({
+            "term": term,
+            "sessions": [{ "session_id": OMP_ID }, { "session_id": "older" }],
+        });
+        let mut lk = lookup(home.path(), None);
+        lk.daemon = fake_daemon(vec![
+            ("/api/identity".to_string(), "{}".to_string()),
+            (
+                format!("/api/sessions/by-terminal/{term}"),
+                sessions.to_string(),
+            ),
+        ])
+        .await;
+        for typed in [
+            term.to_string(),
+            format!("https://kb.example.com/terminals/{term}"),
+        ] {
+            let mut named = typed.clone();
+            let raw = find_source(&mut named, &lk).await.unwrap();
+            assert!(matches!(raw, Some(RawHit::Omp(_))), "{typed}");
+            assert_eq!(named, OMP_ID, "{typed}");
+        }
+
+        // A daemon that does not know the terminal: the id stays as typed and is
+        // looked up as a session; the address says what is missing.
+        lk.daemon = fake_daemon(vec![
+            ("/api/identity".to_string(), "{}".to_string()),
+            (
+                format!("/api/sessions/by-terminal/{term}"),
+                r#"{"sessions":[]}"#.to_string(),
+            ),
+        ])
+        .await;
+        let mut named = term.to_string();
+        assert!(find_source(&mut named, &lk).await.unwrap().is_none());
+        assert_eq!(named, term);
+        let mut named = format!("/terminals/{term}");
+        let e = find_source(&mut named, &lk).await.unwrap_err();
+        assert!(e.to_string().contains("no captured session"), "{e}");
     }
 
     #[tokio::test]

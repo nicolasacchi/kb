@@ -138,13 +138,21 @@ fi
 # — it recovers the canonical session id from the transcript's own `sessionId`
 # itself (invariant #11) and only falls back to `--session-id` when that's
 # absent, so this need not be sanitised here.
+# The kb terminal of the session goes to `kb` in KB_CAPTURE_TERM, not as a flag:
+# an older `kb` would refuse a flag it does not know. A capture intent (it has
+# `tries`) can belong to another session than the one whose hook runs now, so its
+# own record counts there and never this environment.
 fields="$(jq -r '
   def s: if . == null or . == false then "" else tostring | gsub("\u001f"; "") end;
-  [ (.transcript_path | s), (.session_id // "session" | s), (.cwd | s),
+  def term: if type == "string" and test("\\A[a-z0-9]{1,32}\\z") then . else "" end;
+  ((if has("tries") then .term else $ENV.KB_TERM_ID end) | term) as $term |
+  [ (.transcript_path | s), (.session_id // "session" | s), (.cwd | s), $term,
     ({session_id: (.session_id // "session"), transcript_path, cwd,
-      sessions_dir: ($ENV.KB_SESSIONS_DIR // ""), tries: 0} | tojson) ] | join("\u001f")' 2>/dev/null)" || true
-tpath="" raw_sid="" cwd="" input=""
-IFS=$'\x1f' read -r -d '' tpath raw_sid cwd input <<<"$fields" || true
+      sessions_dir: ($ENV.KB_SESSIONS_DIR // ""), tries: 0}
+      + (if $term == "" then {} else {term: $term} end) | tojson) ] | join("\u001f")' 2>/dev/null)" || true
+tpath="" raw_sid="" cwd="" term="" input=""
+IFS=$'\x1f' read -r -d '' tpath raw_sid cwd term input <<<"$fields" || true
+export KB_CAPTURE_TERM="$term"
 [ -n "$tpath" ] && [ -f "$tpath" ] || exit 0
 
 # Hand the same payload to a detached, lock-waiting worker. rc 1 = no intent

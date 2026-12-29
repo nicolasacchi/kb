@@ -808,6 +808,45 @@ Fixed rules:
 - **Beats stay on.** kb-term never launches a harness with `--kb-off`, because
   the beats are what tell kb the session's state.
 
+## Finding a session by its terminal
+
+An address like `https://kb.example.com/terminals/<id>` is often all there is
+when the work must go on somewhere else. `kb sessions handoff`, `read`, `show`
+and `brief` take it, or the bare id, where they take a session id:
+
+```bash
+kb sessions handoff https://kb.example.com/terminals/ab12cd34ef --launch
+```
+
+For this the capture of a session holds one more line, the id of its terminal
+(`<meta name="kb-terminal" content="...">`). Nothing else of the terminal is
+stored: no text, no command, no prompt, no title, and no list of terminals. The
+line also stays when the terminal is removed.
+
+- **It is a hint.** The id comes from `KB_TERM_ID` in the environment of the
+  session, which the session can change. It finds a session and decides nothing
+  else: no gate, no binding, no typing into a terminal looks at it. Only its form
+  is checked (1 to 32 of `a-z0-9`).
+- **Several sessions in one terminal.** The last active one is taken, and the
+  others are listed on stderr. Subagent sessions of omp and opencode are not among
+  them: their captures name no terminal. A harness that another one started by a
+  command in the same terminal is one of them, and can be the last active one. It
+  is marked with the session that started it when the capture says so.
+- **One terminal per session.** A session resumed in another terminal is found by
+  that one from its next capture on, and by the old one no longer.
+- **Which captures have it.** Those the hooks of Claude Code, omp, codex and
+  opencode make. A grok session has none: it is captured by the job that ran it.
+  Nor has a capture you start by hand, because the terminal you type in is not
+  the one the session ran in; one that is made again keeps the id it had.
+- **Not found** are a session with no capture yet and one captured before kb kept
+  the id. A daemon older than this keeps the line in the file but does not index
+  it: after its update run `kb reindex` on the sessions corpus, or wait for the
+  next capture of the session.
+- **The gate.** `GET /api/sessions/by-terminal/{term}` has the ordinary gate of the
+  session routes and not the one of the terminals: it reads captures the same
+  caller can list anyway. It never asks the runner, and does not say whether the
+  terminal is there.
+
 ## Binding a terminal to a session
 
 The runner exports `KB_TERM_ID` into the pane, and the `kb-beat.sh` hook adds it
@@ -1256,9 +1295,10 @@ moves it up the order and puts a pin beside its name.
 - **Completed is not history.** A completed terminal is one the runner still
   holds an entry for: its pane is dead (the row says how it exited) or its
   holder does not answer (a **stale** row, which reads "Not answering"). Once it is removed
-  (Remove, Clear completed) it is gone from the page. Nothing is persisted:
-  neither the daemon nor the browser keeps a record of past terminals, so the
-  page is not a history of what ran.
+  (Remove, Clear completed) it is gone from the page. Neither the daemon nor the
+  browser keeps a record of past terminals, so the page is not a history of what
+  ran. One thing stays, and it belongs to the session: its capture says in which
+  terminal it ran ("Finding a session by its terminal" above).
 - **Search terminals and past conversations.** A field over the list (on a phone behind
   an icon in the header) looks for one text in every terminal and in the conversations
   kb has captured: a plain text of 2 to 200 characters, not a pattern, upper and lower
@@ -5058,7 +5098,8 @@ the 10 s window above).
   styles, refreshed no more often than every 2 s, and does not exist on a phone
   or a device without hover. Completed terminals are only
   those the runner still holds, the paused ones and those a restart of the machine
-  took: a removed terminal is gone and no record of it is kept anywhere.
+  took: a removed terminal is gone. All that is left is its id in the captures of
+  the sessions that ran in it.
 - **No local verification.** Every claim on this page that says "verified" rests
   on a GitHub-hosted CI lane named in the next section.
 

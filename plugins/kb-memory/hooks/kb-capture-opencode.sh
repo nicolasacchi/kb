@@ -170,6 +170,11 @@ translate_export() {
 
   tj="$(mktemp)" || return 0
   printf '%s\n' "$jsonl" >"$tj" || { rm -f "$tj"; return 0; }
+  # A session that another one started names no terminal: whoever looks up a
+  # terminal wants the session the operator drove in it.
+  if jq -e '.info.parentID | strings | length > 0' "$src" >/dev/null 2>&1; then
+    export KB_CAPTURE_TERM=""
+  fi
   hook_adapter_land "$sid" "$tj" "$cwd" "$ts" opencode
   rm -f "$tj"
 }
@@ -182,6 +187,7 @@ translate_export() {
   # Standalone copy without the lib: capture only, no spool, never any HTML.
   run_to() { shift; "$@"; }
   hook_deadline_init() { :; }
+  hook_capture_term() { :; }
   hook_adapter_land() {
     command -v kb >/dev/null 2>&1 || { echo "kb-capture-opencode.sh: kb not found - session $1 not captured" >&2; return 0; }
     kb sessions capture --transcript "$2" --session-id "$1" ${4:+--stamp "$4"} \
@@ -215,6 +221,9 @@ if [ "$#" -eq 0 ]; then
   # No args: nothing to do (plugin always passes the session id)
   exit 0
 fi
+
+# The plugin passes one session id. A file, or several ids, is a backfill.
+[ "$#" -eq 1 ] && [ ! -f "$1" ] && hook_capture_term
 
 for arg in "$@"; do
   capture_one "$arg" || true

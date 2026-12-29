@@ -211,6 +211,18 @@ hook_curl() {
   fi
 }
 
+# hook_capture_term - for a capture adapter that a harness hook started: hand the
+# kb terminal it runs in to `kb sessions capture`, in KB_CAPTURE_TERM. Not for a
+# backfill: the terminal it is typed in is not the one those sessions ran in. An
+# older `kb` ignores the variable. The letters are spelled out because a range
+# can match accented letters in some locales.
+hook_capture_term() {
+  local id="${KB_TERM_ID:-}"
+  case "$id" in '' | *[!abcdefghijklmnopqrstuvwxyz0123456789]*) id="" ;; esac
+  [ "${#id}" -le 32 ] || id=""
+  export KB_CAPTURE_TERM="$id"
+}
+
 # --- capture spool (v0.44 X6) ------------------------------------------------
 # When `kb sessions capture` fails, a capture hook must NOT hand-write the raw
 # transcript into the corpus (that path skipped the secrets scrub). It parks the
@@ -494,6 +506,7 @@ HOOK_CAPTURE_CAP_BYTES=50331648
 # whoever replays it. That line is always written, and last, because the replay
 # takes the last one: a newline in another value cannot forge it. Empty = no
 # corpus known (unset, or a path with a line break): the replay's --out.
+# `term` is the kb terminal of the session (KB_CAPTURE_TERM), empty for none.
 # `session_id` stays the first line (hook_spool_count_group reads it there).
 # Dir 0700, files 0600, one item per session (latest snapshot wins, as the
 # corpus file does). Refuses a transcript over the 48MiB capture cap. Returns
@@ -523,6 +536,9 @@ hook_spool_put() {
       [ -n "$cwd" ] && printf 'cwd=%s\n' "$cwd"
       [ -n "$stamp" ] && printf 'stamp=%s\n' "$stamp"
       [ -n "$harness" ] && printf 'harness=%s\n' "$harness"
+      # Always written, after the values that may hold a newline, so that none
+      # of them can stand for it.
+      printf 'term=%s\n' "${KB_CAPTURE_TERM:-}"
       printf 'sessions_dir=%s\n' "$sdir"
     } >"$dir/$key.meta" || { rm -f "$tmp"; exit 1; }
     mv -f "$tmp" "$dir/$key.jsonl"
@@ -995,8 +1011,8 @@ hook_capture_lock_run() {
 # A Stop that hands its capture to the detached worker first writes an INTENT,
 # <capture-locks>/<key>.intent: "this transcript has turns no capture has read
 # yet". It holds the session id, the transcript path, the cwd, the sessions
-# corpus and a try count, never transcript or message text (0600, in the 0700
-# lock directory). The transcript itself is the harness' own file, so nothing
+# corpus, the id of the kb terminal (if any) and a try count, never transcript
+# or message text (0600, in the 0700 lock directory). The transcript itself is the harness' own file, so nothing
 # raw is copied.
 #   * Claimed (renamed to <key>.intent-run.<pid>) only under the capture lock and
 #     BEFORE the transcript is read. So a worker that gets the lock and finds no
@@ -1018,7 +1034,9 @@ hook_intent_base() { # <transcript>
 
 _hook_intent_json() { # <transcript> <raw-session-id> <cwd> <tries>
   jq -cn --arg t "$1" --arg s "$2" --arg c "$3" --argjson n "$4" --arg o "${KB_SESSIONS_DIR:-}" \
-    '{session_id: $s, transcript_path: $t, cwd: $c, sessions_dir: $o, tries: $n}' 2>/dev/null
+    --arg m "${KB_CAPTURE_TERM:-}" \
+    '{session_id: $s, transcript_path: $t, cwd: $c, sessions_dir: $o, tries: $n}
+     + (if $m == "" then {} else {term: $m} end)' 2>/dev/null
 }
 
 _hook_intent_write() { # <file> <json>

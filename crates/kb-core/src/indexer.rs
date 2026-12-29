@@ -2433,6 +2433,17 @@ fn parse_source(
             // only `fields.body`), so this only affects BM25 exact-token
             // reach on `code` (`code` is one of `FTS_COLUMNS`), never vector
             // relevance.
+            // The terminal a session ran in is looked up here too
+            // (`GET /api/sessions/by-terminal/{id}`). It stands first, where the
+            // cap never cuts, and stays out of the digest: it says nothing
+            // about what the session was about.
+            if let Some(term) = crate::sessions::meta_term(&html) {
+                fields.code = format!(
+                    "{}\n{}",
+                    crate::sessions::term_index_word(&term),
+                    fields.code
+                );
+            }
             fields.code = crate::sessions::truncate_code_field(&fields.code);
         }
         session_parse = Some(parse);
@@ -12775,7 +12786,7 @@ done
         let first_prompt = r#"{"type":"user","message":{"role":"user","content":"fix the huge bug"},"promptSource":"typed"}"#;
         let huge_line = "x".repeat(200_000);
         let html = format!(
-            r#"<html><head><meta name="kb-category" content="memory-session"></head>
+            r#"<html><head><meta name="kb-category" content="memory-session"><meta name="kb-terminal" content="ab12cd34ef"></head>
             <body><pre>{first_prompt}
 {{"line":"{huge_line}"}}</pre></body></html>"#
         );
@@ -12816,6 +12827,14 @@ done
         assert!(
             prepared.doc.code.contains("[kb-code: truncated"),
             "an over-cap transcript must leave the truncation marker in `code`"
+        );
+        assert!(
+            prepared.doc.code.starts_with("kbtermab12cd34ef\n"),
+            "the terminal's word must survive the cap"
+        );
+        assert!(
+            !prepared.doc.body.contains("ab12cd34ef"),
+            "and must stay out of the digest"
         );
 
         // Round-trip safety: prepare_doc must never write back to the

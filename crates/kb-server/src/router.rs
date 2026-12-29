@@ -872,6 +872,12 @@ fn operator_router(state: Arc<KbHandles>) -> Router {
         // from W5, ARE) this job ulid. Static prefix, registered before
         // `/{session_id}` for the same reason as `by-commit`/`commit-map`.
         .route("/sessions/by-job/{ulid}", get(routes::sessions::by_job))
+        // Which sessions ran in this kb terminal, from their captures. Not a
+        // terminal-tier route: see the handler.
+        .route(
+            "/sessions/by-terminal/{term}",
+            get(routes::sessions::by_terminal),
+        )
         // W2/R11/C-16 — the by-artifact join: which session (if any) is
         // BEHIND this capture artifact, and whether it's the newest capture.
         // Single-kb (kb is in the path, no fan-out); static prefix registered

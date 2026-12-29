@@ -1320,6 +1320,51 @@ pub(crate) fn meta_project_slug(html: &str) -> Option<String> {
         .then(|| val.to_string())
 }
 
+const TERM_META_OPEN: &str = r#"<meta name="kb-terminal" content=""#;
+
+/// How much of a capture is read for its envelope head. The head is a handful
+/// of short lines, so this is several times what it can be.
+const CAPTURE_ENVELOPE_HEAD_BYTES: u64 = 4096;
+
+/// The envelope line that says in which kb terminal a session ran, or nothing
+/// for an id that is not one. The id is what the session's own environment said
+/// (`KB_TERM_ID`), so it is a hint: it can find a session, never prove one.
+pub fn render_term_meta(term: Option<&str>) -> String {
+    term.filter(|t| crate::filestore::valid_term_id(t))
+        .map(|t| format!("{TERM_META_OPEN}{t}\">\n"))
+        .unwrap_or_default()
+}
+
+/// The terminal id in a capture's envelope head. Only the head is looked at.
+pub fn meta_term(html: &str) -> Option<String> {
+    let head = &html[..html.find("</head>")?];
+    let start = head.find(TERM_META_OPEN)? + TERM_META_OPEN.len();
+    let end = head[start..].find('"')? + start;
+    let val = &head[start..end];
+    crate::filestore::valid_term_id(val).then(|| val.to_string())
+}
+
+/// [`meta_term`] of a stored capture, reading its first few KiB only: a capture
+/// can be tens of MB.
+pub fn capture_file_term(path: &std::path::Path) -> Option<String> {
+    use std::io::Read as _;
+    let mut head = Vec::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(CAPTURE_ENVELOPE_HEAD_BYTES)
+        .read_to_end(&mut head)
+        .ok()?;
+    meta_term(&String::from_utf8_lossy(&head))
+}
+
+/// The one word the `code` lane of a capture carries for its terminal, so that
+/// the full-text index finds the capture without a column or a table of its own.
+/// Glued together, because the analyzer splits at everything but letters and
+/// digits. At most 38 characters: it drops a word of 40 or more.
+pub fn term_index_word(term: &str) -> String {
+    format!("kbterm{term}")
+}
+
 /// S1/V0029 — the deterministic substance ladder (surfaces.md S1), rule-
 /// provable from already-parsed signals only:
 ///
@@ -4276,6 +4321,43 @@ mod tests {
         let a = parse_session_activity(jsonl);
         assert_eq!(a.parent_session_id.as_deref(), Some("P0"));
         assert_eq!(a.root_session_id.as_deref(), Some("R0"));
+    }
+
+    #[test]
+    fn meta_term_reads_the_head_only_and_rejects_other_text() {
+        let doc = |meta: &str, body: &str| {
+            format!("<html><head>{meta}</head><body><pre>{body}</pre></body></html>")
+        };
+        let meta = render_term_meta(Some("ab12cd34ef"));
+        assert_eq!(meta, "<meta name=\"kb-terminal\" content=\"ab12cd34ef\">\n");
+        assert_eq!(meta_term(&doc(&meta, "x")).as_deref(), Some("ab12cd34ef"));
+        // Text of the transcript is not the head, escaped or not.
+        assert_eq!(meta_term(&doc("", &meta)), None);
+        for bad in ["", "AB12", "a-b", "a b", "a\"b", "a".repeat(33).as_str()] {
+            assert_eq!(render_term_meta(Some(bad)), "", "{bad:?}");
+            let forged = format!("{TERM_META_OPEN}{bad}\">");
+            if bad != "a\"b" {
+                assert_eq!(meta_term(&doc(&forged, "x")), None, "{bad:?}");
+            }
+        }
+        assert_eq!(render_term_meta(None), "");
+    }
+
+    #[test]
+    fn capture_file_term_needs_only_the_start_of_the_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("session.html");
+        let meta = render_term_meta(Some("ab12cd34ef"));
+        // The cut at 4 KiB falls inside a two-byte character.
+        let body = "é".repeat(10_000);
+        std::fs::write(&path, format!("<head>{meta}</head><pre>{body}")).unwrap();
+        assert_eq!(capture_file_term(&path).as_deref(), Some("ab12cd34ef"));
+        assert_eq!(capture_file_term(&tmp.path().join("gone.html")), None);
+    }
+
+    #[test]
+    fn the_index_word_of_the_longest_terminal_id_is_kept_by_the_analyzer() {
+        assert!(term_index_word(&"a".repeat(32)).len() < 40);
     }
 
     #[test]

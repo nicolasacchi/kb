@@ -617,7 +617,8 @@ Clear completed). A row shows the terminal's name, a run badge (state mark,
 state word and time in that state), a one-line activity headline and, on
 desktop, a line of facts (model, branch, cost, context use, when it started).
 Completed terminals are only those the runner still holds: once removed a
-terminal is gone, and nothing about past terminals is persisted.
+terminal is gone. Only the captures of its sessions still hold its id
+([kb-term.md](kb-term.md#finding-a-session-by-its-terminal)).
 
 Every terminal surface uses one run-state vocabulary (**needs you, working,
 stalled, idle, starting, ended**), always as a mark plus the word (where a

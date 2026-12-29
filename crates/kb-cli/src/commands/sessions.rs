@@ -984,6 +984,8 @@ pub async fn show(
         }
     }
     let url = require_daemon(daemon, bearer).await?;
+    let session_id: &str =
+        &super::session_terminal::session_id_for(session_id, daemon, bearer).await?;
     let client = http::client_with_timeout_and_bearer(10, bearer)?;
     let all = sections.is_empty();
     let want = |s: &str| all || sections.iter().any(|x| x == s);
@@ -2904,6 +2906,8 @@ pub async fn session_brief(
     json: bool,
 ) -> Result<()> {
     let url = require_daemon(daemon, bearer).await?;
+    let session_id: &str =
+        &super::session_terminal::session_id_for(session_id, daemon, bearer).await?;
     let client = http::client_with_timeout_and_bearer(30, bearer)?;
     let resp = client
         .get(format!("{url}{}", session_brief_path(session_id, budget)))

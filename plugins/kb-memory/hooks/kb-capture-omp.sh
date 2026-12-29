@@ -519,6 +519,7 @@ TRANSLATE='
   # Standalone copy without the lib: capture only, no spool, never any HTML.
   run_to() { shift; "$@"; }
   hook_deadline_init() { :; }
+  hook_capture_term() { :; }
   hook_agent_safe_name() { return 1; }
   hook_spool_put_sidecars() { return 1; }
   hook_capture_lock_dir() { return 1; }
@@ -2139,6 +2140,7 @@ if [ "$#" -gt 0 ]; then
     capture_one "$arg" "" "" 1
   done
 else
+  hook_capture_term
   input="$(cat)"
   tpath="$(printf '%s' "$input" | jq -r '.session_file // .transcript_path // empty' 2>/dev/null)"
   sid="$(printf '%s' "$input" | jq -r '.session_id // empty' 2>/dev/null)"

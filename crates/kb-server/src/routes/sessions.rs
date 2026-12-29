@@ -13640,6 +13640,183 @@ pub async fn by_job(State(state): State<Arc<KbHandles>>, Path(ulid): Path<String
     Json(ByJobResponse { ulid, matches }).into_response()
 }
 
+// --- the sessions of one kb terminal (`by-terminal`) -------------------------
+
+/// How many captures per corpus the word of a terminal may match. A terminal
+/// holds a handful of sessions; the rest of the room is for captures that only
+/// quote the word and are dropped again.
+const BY_TERMINAL_POOL: u32 = 200;
+
+/// One session that ran in the terminal asked for.
+#[derive(Debug, Serialize)]
+pub struct TerminalSession {
+    /// The newest captured part of a long session; any reader of a session id
+    /// takes it.
+    pub session_id: String,
+    pub kb: String,
+    pub artifact_id: String,
+    pub display_name: String,
+    pub harness: String,
+    pub started_at: i64,
+    pub ended_at: i64,
+    /// The session that started this one. Shown, never sorted by (#11).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_session_id: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ByTerminalResponse {
+    pub term: String,
+    /// The last active one first.
+    pub sessions: Vec<TerminalSession>,
+    /// Corpora that could not be asked: without them an empty list is no "no".
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub degraded: Vec<crate::routes::context::DegradedLane>,
+}
+
+/// The order of [`ByTerminalResponse::sessions`]: the last active one first, one
+/// entry per session. The parts of a long session are one session.
+fn rank_terminal_sessions(
+    mut found: Vec<(Option<String>, TerminalSession)>,
+) -> Vec<TerminalSession> {
+    found.sort_by(|(_, a), (_, b)| {
+        b.ended_at
+            .cmp(&a.ended_at)
+            .then_with(|| b.started_at.cmp(&a.started_at))
+            .then_with(|| a.session_id.cmp(&b.session_id))
+    });
+    let mut seen = std::collections::HashSet::new();
+    found
+        .into_iter()
+        .filter(|(whole, s)| seen.insert(whole.clone().unwrap_or_else(|| s.session_id.clone())))
+        .map(|(_, s)| s)
+        .collect()
+}
+
+/// `GET /api/sessions/by-terminal/{term}` — the sessions whose newest capture
+/// says it ran in this kb terminal, the last active one first.
+///
+/// The full-text index names the candidates (`sessions::term_index_word`) and
+/// the head of each capture file decides, so nothing is scanned and a transcript
+/// that merely quotes the word is not an answer.
+///
+/// Behind the ordinary gate, not the terminal tier's: it reads captures, whose
+/// sessions the same caller can list anyway, and it never asks the runner. It
+/// does not say whether the terminal exists, runs or belongs to anybody. The id
+/// in a capture is what the session's own environment said: good for finding a
+/// session, never for deciding what a caller may do.
+pub async fn by_terminal(
+    State(state): State<Arc<KbHandles>>,
+    Path(term): Path<String>,
+) -> Response {
+    if !kb_core::filestore::valid_term_id(&term) {
+        return error_to_problem_json(&kb_core::Error::BadRequest("not a terminal id".into()))
+            .into_response();
+    }
+    let corpora = state
+        .corpora_holding(
+            state.kbs.iter().collect(),
+            kb_core::storage::lance::RowFilter::Transcripts,
+            None,
+        )
+        .await;
+    // Named so the fan-out future type stays under `clippy::type_complexity`.
+    type Found = kb_core::Result<Vec<(Option<String>, TerminalSession)>>;
+    let term_ref = &term;
+    let mut futs: Vec<super::CorpusFut<'_, (String, Found)>> = Vec::new();
+    for &(kb_name, ctx, filter) in &corpora {
+        futs.push(Box::pin(async move {
+            let found = terminal_sessions_of(kb_name.as_str(), ctx, filter, term_ref).await;
+            (kb_name.as_str().to_string(), found)
+        }));
+    }
+    let (mut found, mut degraded) = (Vec::new(), Vec::new());
+    for (kb, answer) in super::buffered_join(futs, state.fanout_cap).await {
+        match answer {
+            Ok(rows) => found.extend(rows),
+            Err(e) => {
+                tracing::warn!(kb = %kb, error = %e, "by_terminal failed");
+                degraded.push(crate::routes::context::degraded_of(
+                    &kb,
+                    "by_terminal",
+                    crate::routes::context::classify_query_error(&e.to_string()),
+                ));
+            }
+        }
+    }
+    Json(ByTerminalResponse {
+        sessions: rank_terminal_sessions(found),
+        term,
+        degraded,
+    })
+    .into_response()
+}
+
+/// The part of [`by_terminal`] for one corpus, each session with the id of the
+/// whole it is a part of.
+async fn terminal_sessions_of(
+    kb: &str,
+    ctx: &crate::state::KbContext,
+    filter: kb_core::storage::lance::RowFilter,
+    term: &str,
+) -> kb_core::Result<Vec<(Option<String>, TerminalSession)>> {
+    ctx.storage.ensure_fts_index().await?;
+    let word = kb_core::sessions::term_index_word(term);
+    let hits: Vec<String> = ctx
+        .storage
+        .bm25_query_in(word, BY_TERMINAL_POOL, false, filter)
+        .await?
+        .into_iter()
+        .map(|d| d.id)
+        .collect();
+    if hits.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut session_ids: Vec<String> = ctx
+        .storage
+        .sessions_get_by_artifact_ids(hits)
+        .await?
+        .into_iter()
+        .map(|r| r.session_id)
+        .collect();
+    session_ids.sort();
+    session_ids.dedup();
+    // The newest capture of each speaks for it (#11).
+    let rows = ctx.storage.sessions_get_many(session_ids).await?;
+    let root = ctx.source_path.clone();
+    let term = term.to_string();
+    let rows = tokio::task::spawn_blocking(move || {
+        rows.into_iter()
+            .filter(|r| {
+                kb_core::sessions::capture_file_term(&root.join(&r.source_relative)).as_deref()
+                    == Some(term.as_str())
+            })
+            .collect::<Vec<_>>()
+    })
+    .await
+    .map_err(|e| kb_core::Error::Internal(anyhow::anyhow!("capture heads: {e}")))?;
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            let whole = row.segment_of.clone();
+            let harness = row.harness.clone();
+            let parent_session_id = row.parent_session_id.clone();
+            let out = SessionOut::from_row(kb, row);
+            let session = TerminalSession {
+                session_id: out.session_id,
+                kb: out.kb,
+                artifact_id: out.artifact_id,
+                display_name: out.display_name,
+                harness,
+                started_at: out.started_at,
+                ended_at: out.ended_at,
+                parent_session_id,
+            };
+            (whole, session)
+        })
+        .collect())
+}
+
 #[cfg_attr(
     feature = "ts-export",
     derive(ts_rs::TS),
@@ -14432,6 +14609,39 @@ mod seg1_tests {
 // ---------------------------------------------------------------------------
 // OL IDEA3 -- the session evidence card on the wire.
 // ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod by_terminal_tests {
+    use super::*;
+
+    fn found(whole: Option<&str>, id: &str, ended_at: i64) -> (Option<String>, TerminalSession) {
+        let session = TerminalSession {
+            session_id: id.into(),
+            kb: "sessions".into(),
+            artifact_id: format!("art-{id}"),
+            display_name: id.into(),
+            harness: "claude".into(),
+            started_at: 0,
+            ended_at,
+            parent_session_id: None,
+        };
+        (whole.map(str::to_string), session)
+    }
+
+    #[test]
+    fn the_last_active_session_is_first_and_a_long_one_is_there_once() {
+        let ranked = rank_terminal_sessions(vec![
+            found(None, "long", 10),
+            found(None, "other", 20),
+            found(Some("long"), "long-p03", 30),
+            found(Some("long"), "long-p02", 25),
+            found(None, "tie-b", 5),
+            found(None, "tie-a", 5),
+        ]);
+        let ids: Vec<&str> = ranked.iter().map(|s| s.session_id.as_str()).collect();
+        assert_eq!(ids, ["long-p03", "other", "tie-a", "tie-b"]);
+    }
+}
 
 #[cfg(test)]
 mod evidence_wire_tests {

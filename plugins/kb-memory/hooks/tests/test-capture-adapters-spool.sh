@@ -65,6 +65,8 @@ cp -r "$SCRIPT_DIR/fixtures/grok-session" "$GSD"
 sed -i "s/Add a --dry-run flag to the fixture export command./Add a flag; my key is $AWS and $GH/" "$GSD/chat_history.jsonl"
 
 ADAPTERS="codex opencode omp grok"
+# The test itself runs in a kb terminal, like a backfill typed in one.
+export KB_TERM_ID=ab12cd34ef
 sid_of() {
   case "$1" in
     codex) echo codex_sess_0001 ;;
@@ -123,6 +125,11 @@ for a in $ADAPTERS; do
     ok "${a}_failed_capture_spools_translated_jsonl_not_corpus"
   else
     bad "${a}_failed_capture_spools_translated_jsonl_not_corpus (corpus files: $(n_files "$D"), item: ${item:-none}, meta: $(cat "${item%.jsonl}.meta" 2>/dev/null | tr '\n' ' '))"
+  fi
+  if grep -qx 'term=' "${item%.jsonl}.meta"; then
+    ok "$a: a backfill does not take the terminal it is typed in"
+  else
+    bad "$a: a backfill does not take the terminal it is typed in (meta: $(tr '\n' ' ' <"${item%.jsonl}.meta"))"
   fi
   if grep -rq "$GH\|$AWS" "$D" 2>/dev/null; then bad "$a: no raw secret in the corpus on failure"; else ok "$a: no raw secret in the corpus on failure"; fi
 
@@ -184,6 +191,35 @@ for a in $ADAPTERS; do
     bad "${a}_first_capture_filename_uses_session_start_stamp (files: $(ls "$D" | tr '\n' ' '), spool: $(spool_item "$SP"))"
   fi
 done
+
+# What a harness hook starts is a session of this terminal: the payload on stdin
+# (codex, omp) or the one session id the opencode plugin passes.
+echo "== a hook's capture takes the terminal of its session =="
+hook_term() { # <adapter> <args...>, payload on stdin -> the spooled term= line
+  local a="$1" sp="$TMPROOT/$1-hook/spool"
+  shift
+  mkdir -p "$TMPROOT/$a-hook/sessions"
+  PATH="$TMPROOT/hookbin:$TMPROOT/failbin:$PATH" KB_SESSIONS_DIR="$TMPROOT/$a-hook/sessions" \
+    KB_CAPTURE_SPOOL="$sp" XDG_CACHE_HOME="$TMPROOT/xdg-hook-$a" \
+    bash "$HOOKS_DIR/kb-capture-$a.sh" "$@" >/dev/null 2>&1
+  grep -h '^term=' "$sp"/*.meta 2>/dev/null
+}
+mkdir -p "$TMPROOT/hookbin"
+printf '#!/usr/bin/env bash\ncat "%s"\n' "$EXPORT" >"$TMPROOT/hookbin/opencode"
+chmod +x "$TMPROOT/hookbin/opencode"
+for a in codex omp opencode; do
+  case "$a" in
+    codex) got="$(printf '{"transcript_path":"%s"}' "$ROLLOUT" | hook_term codex)" ;;
+    omp) got="$(printf '{"session_file":"%s","session_id":"%s"}' "$OMPS" "$(sid_of omp)" | hook_term omp)" ;;
+    opencode) got="$(hook_term opencode ses_oc0001 </dev/null)" ;;
+  esac
+  if [ "$got" = "term=ab12cd34ef" ]; then ok "$a: the hook's capture has the terminal"; else bad "$a: the hook's capture has the terminal (got '$got')"; fi
+done
+rm -rf "$TMPROOT/opencode-hook"
+jq -c '.info.parentID = "ses_oc0000"' "$EXPORT" >"$TMPROOT/oc-child.json"
+printf '#!/usr/bin/env bash\ncat "%s"\n' "$TMPROOT/oc-child.json" >"$TMPROOT/hookbin/opencode"
+got="$(hook_term opencode ses_oc0001 </dev/null)"
+if [ "$got" = "term=" ]; then ok "opencode: a subagent's capture names no terminal"; else bad "opencode: a subagent's capture names no terminal (got '$got')"; fi
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" = 0 ]

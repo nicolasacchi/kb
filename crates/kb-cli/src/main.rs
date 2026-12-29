@@ -3135,6 +3135,9 @@ enum SessionsAction {
     /// (`?turns=<n>`) — `--full`/`--turn`/`--grep` each fetch the whole
     /// transcript instead, since they need to see turns outside the tail.
     Read {
+        /// The session id, or the id or address of a kb terminal it ran
+        /// in (`https://kb.example.com/terminals/<id>`): the last active session
+        /// of that terminal, the others are listed on stderr.
         session_id: String,
         /// Fetch and render the WHOLE transcript instead of the default
         /// tail window (the default asks the server for only
@@ -3307,6 +3310,9 @@ enum SessionsAction {
     /// Show one session's detail (started, message_count, memories
     /// produced, artifacts touched, decisions, effort).
     Show {
+        /// The session id, or the id or address of a kb terminal it ran
+        /// in (`https://kb.example.com/terminals/<id>`): the last active session
+        /// of that terminal, the others are listed on stderr.
         session_id: String,
         #[arg(long)]
         daemon: Option<String>,
@@ -3437,7 +3443,9 @@ enum SessionsAction {
     /// `KB_SESSIONS_DIR`, or the daemon).
     Handoff {
         /// The source session id (full, or a unique prefix of a session file
-        /// that is on this machine).
+        /// that is on this machine), or the id or address of a kb terminal it ran
+        /// in (`https://kb.example.com/terminals/<id>`): the last active session
+        /// of that terminal, the others are listed on stderr.
         session_id: String,
         /// Target harness. Default: the other one than the source, `claude`
         /// for a session of neither.
@@ -3569,7 +3577,9 @@ enum SessionsAction {
     /// object. The id may be a unique prefix (>= 6 chars) the daemon
     /// resolves; an ambiguous prefix prints the candidates and fails.
     Brief {
-        /// The session id (or a unique prefix of at least 6 characters).
+        /// The session id (or a unique prefix of at least 6 characters), or the
+        /// id or address of a kb terminal it ran in
+        /// (`https://kb.example.com/terminals/<id>`).
         session_id: String,
         /// Budget in characters (default 4000; the daemon clamps 500..32000).
         #[arg(long)]

@@ -254,6 +254,7 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | GET | `/api/sessions/by-artifact/{kb}/{artifact_id}` | `routes::sessions::by_artifact` |
 | GET | `/api/sessions/by-commit` | `routes::sessions::by_commit` |
 | GET | `/api/sessions/by-job/{ulid}` | `routes::sessions::by_job` |
+| GET | `/api/sessions/by-terminal/{term}` | `routes::sessions::by_terminal` |
 | GET | `/api/sessions/commit-map` | `routes::sessions::commit_map` |
 | GET | `/api/sessions/folders` | `routes::sessions::folders` |
 | GET | `/api/sessions/funnel` | `routes::sessions::funnel` |

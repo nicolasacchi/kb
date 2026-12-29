@@ -17162,6 +17162,127 @@ async fn by_commit_matches_short_sha_and_sha_full_prefix() {
     assert_eq!(short.status(), 400);
 }
 
+/// [`session_transcript_html`] with the envelope line that names the terminal.
+fn session_transcript_html_in_terminal(
+    session_id: &str,
+    ts: &str,
+    jsonl: &str,
+    term: &str,
+) -> String {
+    let meta = kb_core::sessions::render_term_meta(Some(term));
+    session_transcript_html(session_id, ts, jsonl).replace("</head>", &format!("{meta}</head>"))
+}
+
+/// `GET /api/sessions/by-terminal/{term}` finds the sessions by what the head of
+/// their newest capture says: not one that merely quotes the index word, and not
+/// one whose newer capture names another terminal.
+#[tokio::test]
+async fn by_terminal_finds_the_sessions_of_one_terminal_newest_first() {
+    let term = "ab12cd34ef";
+    let line = |text: &str, at: &str| {
+        format!(
+            "{{\"type\":\"user\",\"promptSource\":\"typed\",\"timestamp\":\"{at}\",\
+             \"message\":{{\"role\":\"user\",\"content\":\"{text}\"}}}}\n"
+        )
+    };
+    let word = kb_core::sessions::term_index_word(term);
+    let global = vec![
+        (
+            "session-20260601T090000Z-sid-term-first.html",
+            session_transcript_html_in_terminal(
+                "sid-term-first",
+                "20260601T090000Z",
+                &line("first", "2026-06-01T09:00:00Z"),
+                term,
+            ),
+        ),
+        (
+            "session-20260601T100000Z-sid-term-last.html",
+            session_transcript_html_in_terminal(
+                "sid-term-last",
+                "20260601T100000Z",
+                &line("last", "2026-06-01T10:00:00Z"),
+                term,
+            ),
+        ),
+        (
+            "session-20260601T110000Z-sid-term-quote.html",
+            session_transcript_html(
+                "sid-term-quote",
+                "20260601T110000Z",
+                &line(&format!("what is {word}"), "2026-06-01T11:00:00Z"),
+            ),
+        ),
+        (
+            "session-20260601T080000Z-sid-term-moved.html",
+            session_transcript_html_in_terminal(
+                "sid-term-moved",
+                "20260601T080000Z",
+                &line("moved", "2026-06-01T08:00:00Z"),
+                term,
+            ),
+        ),
+        (
+            "session-20260601T120000Z-sid-term-moved.html",
+            session_transcript_html_in_terminal(
+                "sid-term-moved",
+                "20260601T120000Z",
+                &line("moved", "2026-06-01T12:00:00Z"),
+                "zz99yy88xx",
+            ),
+        ),
+    ];
+    let (_tmp, addr) = boot_memory_corpora(&global, &[]).await;
+    let client = reqwest::Client::new();
+    for sid in ["sid-term-first", "sid-term-last", "sid-term-quote"] {
+        wait_for_session(&client, addr, sid).await;
+    }
+    let ask = |term: &'static str| {
+        let client = client.clone();
+        async move {
+            let body: serde_json::Value = client
+                .get(url(addr, &format!("/api/sessions/by-terminal/{term}")))
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            let ids: Vec<String> = body["sessions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|s| s["session_id"].as_str().unwrap().to_string())
+                .collect();
+            (body, ids)
+        }
+    };
+    // The newer capture of `sid-term-moved` is the last file indexed for it.
+    common::poll_until("the moved session under its last terminal", || async {
+        (ask("zz99yy88xx").await.1 == ["sid-term-moved"]).then_some(())
+    })
+    .await;
+    let (body, ids) = common::poll_until("both sessions of the terminal", || async {
+        let got = ask("ab12cd34ef").await;
+        (got.1 == ["sid-term-last", "sid-term-first"]).then_some(got)
+    })
+    .await;
+    assert_eq!(ids.len(), 2);
+    assert_eq!(body["term"], term);
+    assert_eq!(body["sessions"][0]["kb"], "globalmem");
+    assert_eq!(body["sessions"][0]["harness"], "claude");
+    assert!(body.get("degraded").is_none(), "{body}");
+
+    // Unknown is an empty 200: the route does not know which terminals exist.
+    assert!(ask("nosuchterm").await.1.is_empty());
+    let bad = client
+        .get(url(addr, "/api/sessions/by-terminal/Not-An-Id"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad.status(), 400);
+}
+
 // ---- MI-W4.6 — provenance thread: per-commit touched-file staleness --
 
 /// A REAL git repo (not the `resolved_commit_fixture` default `"/repo"`

@@ -2476,6 +2476,10 @@ export default function kbMemoryOmp(pi: {
       timeoutMs: Number.isFinite(envMs) && envMs > 0 ? envMs : 120_000,
       owned: true,
       signal,
+      // Whoever looks up a terminal wants the session the operator drove in it. A
+      // subagent shares this process and may have ended last, so its capture
+      // names no terminal.
+      ...(info.isSub ? { env: { KB_TERM_ID: "" } } : {}),
     }).catch(() => {});
     let jobs = capturesRunning.get(info.sid);
     if (!jobs) capturesRunning.set(info.sid, (jobs = new Set()));

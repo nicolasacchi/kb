@@ -69,12 +69,17 @@ use kb_core::vcs::resolve_commits;
 
 use super::import::{
     capture_file_mode, collect_extra_sidecar_sources, collect_sidecars, expand_tilde, sanitize_sid,
-    scrub_capture_lanes, subagents_dir, wrap_envelope_spooled_with_slug,
+    scrub_capture_lanes, subagents_dir, wrap_envelope_spooled_with_origin,
 };
 
 /// The env var kb-capture.sh resolves its target from — mirrored exactly so
 /// the shell wrapper needs no new configuration to shell out to this verb.
 const SESSIONS_DIR_ENV: &str = "KB_SESSIONS_DIR";
+
+/// Where a capture hook puts the id of the kb terminal its session runs in.
+/// Not `KB_TERM_ID` itself: a replay, a backfill or a capture typed by hand
+/// has that one in its environment too, for a session that ran elsewhere.
+const CAPTURE_TERM_ENV: &str = "KB_CAPTURE_TERM";
 
 /// What one capture run did, for `--json` + tests.
 #[derive(Debug, Clone, Serialize)]
@@ -134,6 +139,7 @@ pub async fn run(
         &out_dir,
         allow_oversized,
         stamp.as_deref(),
+        std::env::var(CAPTURE_TERM_ENV).ok().as_deref(),
     )
     .await?;
     if json {
@@ -211,7 +217,7 @@ pub struct ReplaySummary {
 }
 
 /// Replay every spooled item (`<key>.jsonl` + optional `<key>.meta` carrying
-/// `session_id=` / `cwd=` / `stamp=` / `sessions_dir=` lines) through
+/// `session_id=` / `cwd=` / `stamp=` / `term=` / `sessions_dir=` lines) through
 /// [`capture`] — the scrubbing path — and delete each on success. A failure
 /// leaves the item for the next run. An item lands in the corpus it records
 /// (created when missing, as a live capture does); `out_dir` is only for items
@@ -231,6 +237,7 @@ pub async fn replay_spool(spool: &Path, out_dir: &Path) -> Result<ReplaySummary>
     for jsonl in items {
         let meta = jsonl.with_extension("meta");
         let (mut sid, mut cwd, mut stamp, mut own_dir) = (None, None, None, None);
+        let mut term = None;
         if let Ok(m) = std::fs::read_to_string(&meta) {
             for line in m.lines() {
                 match line.split_once('=') {
@@ -240,6 +247,9 @@ pub async fn replay_spool(spool: &Path, out_dir: &Path) -> Result<ReplaySummary>
                     // replayed capture keeps its start time in the filename.
                     // An invalid value is ignored (never fails the replay).
                     Some(("stamp", v)) if valid_compact_stamp(v) => stamp = Some(v.to_string()),
+                    // The terminal of THIS session, never the replayer's own.
+                    // The last line wins, an empty one too.
+                    Some(("term", v)) => term = (!v.is_empty()).then(|| v.to_string()),
                     // The last line wins, an empty one too: the hook writes
                     // this key last, after values that may hold a newline.
                     Some(("sessions_dir", v)) => {
@@ -263,6 +273,7 @@ pub async fn replay_spool(spool: &Path, out_dir: &Path) -> Result<ReplaySummary>
             own_dir.as_deref().unwrap_or(out_dir),
             false,
             stamp.as_deref(),
+            term.as_deref(),
             snap,
         )
         .await
@@ -386,6 +397,7 @@ async fn capture(
         out_dir,
         allow_oversized,
         None,
+        None,
     )
     .await
 }
@@ -393,7 +405,8 @@ async fn capture(
 /// [`capture`] plus `stamp`: the compact UTC timestamp to use as the filename
 /// ts of a NEW file (an adapter passes the session's true start time). Ignored
 /// when an existing capture is reused - the original name's ts is load-bearing
-/// for `started_at` (invariant #11) and is never renamed.
+/// for `started_at` (invariant #11) and is never renamed. `term`: the kb
+/// terminal the session runs in, a hint of the hook.
 async fn capture_with(
     transcript: &Path,
     session_id_hint: Option<&str>,
@@ -401,6 +414,7 @@ async fn capture_with(
     out_dir: &Path,
     allow_oversized: bool,
     stamp: Option<&str>,
+    term: Option<&str>,
 ) -> Result<CaptureSummary> {
     capture_inner(
         transcript,
@@ -409,6 +423,7 @@ async fn capture_with(
         out_dir,
         allow_oversized,
         stamp,
+        term,
         None,
     )
     .await
@@ -498,6 +513,7 @@ pub(crate) fn project_slug_for_cwd(cwd: Option<&Path>) -> Option<String> {
 /// was published AFTER that instant is strictly fresher - the snapshot is
 /// dropped (`skipped_stale`), never written. A direct capture passes `None`:
 /// it is always the newest view of the transcript.
+#[allow(clippy::too_many_arguments)]
 async fn capture_inner(
     transcript: &Path,
     session_id_hint: Option<&str>,
@@ -505,6 +521,7 @@ async fn capture_inner(
     out_dir: &Path,
     allow_oversized: bool,
     stamp: Option<&str>,
+    term: Option<&str>,
     stale_before: Option<std::time::SystemTime>,
 ) -> Result<CaptureSummary> {
     // 2026-08-21 ci-host incident, defect 1: a 292MB raw Codex rollout (77%
@@ -674,7 +691,13 @@ async fn capture_inner(
     // process cwd, so the guard is mandatory (omp headers may carry cwd
     // "unknown"). Empty slug -> no meta.
     let project_slug = project_slug_for_cwd(record_cwd.as_deref());
-    let html = wrap_envelope_spooled_with_slug(
+    // A capture that does not know the terminal (a backfill, a hook older than
+    // this) keeps what an earlier one of the same session wrote.
+    let term = term
+        .filter(|t| kb_core::filestore::valid_term_id(t))
+        .map(str::to_string)
+        .or_else(|| kb_core::sessions::capture_file_term(existing.as_deref()?));
+    let html = wrap_envelope_spooled_with_origin(
         &capture_ts,
         &sid,
         &raw,
@@ -682,6 +705,7 @@ async fn capture_inner(
         &subagents,
         &sidecar_texts,
         project_slug.as_deref(),
+        term.as_deref(),
     );
     // Pure budget math over the sidecar RAW lengths
     // (`kb_core::sessions::sidecar_text_truncates`), NOT a substring scan of
@@ -2097,22 +2121,85 @@ mod tests {
         let out_dir = tmp.path().join("sessions");
         let sid = "ses_stamp_1";
         let t = write(&tmp.path().join("src"), "t.jsonl", &one_line_jsonl(sid));
-        let s = capture_with(&t, None, None, &out_dir, false, Some("20250102T030405Z"))
-            .await
-            .unwrap();
+        let s = capture_with(
+            &t,
+            None,
+            None,
+            &out_dir,
+            false,
+            Some("20250102T030405Z"),
+            None,
+        )
+        .await
+        .unwrap();
         let key = sanitize_sid(sid);
         assert_eq!(
             Path::new(&s.path).file_name().unwrap().to_str().unwrap(),
             format!("session-20250102T030405Z-{key}.html")
         );
-        let s2 = capture_with(&t, None, None, &out_dir, false, Some("20260909T010101Z"))
-            .await
-            .unwrap();
+        let s2 = capture_with(
+            &t,
+            None,
+            None,
+            &out_dir,
+            false,
+            Some("20260909T010101Z"),
+            None,
+        )
+        .await
+        .unwrap();
         assert!(s2.reused_existing);
         assert_eq!(s2.path, s.path, "stamp must not rename a reused file");
         assert!(!valid_compact_stamp("2025-01-02"));
         assert!(!valid_compact_stamp("20251302T030405Z"));
         assert!(valid_compact_stamp("20250102T030405Z"));
+    }
+
+    #[tokio::test]
+    async fn capture_keeps_the_terminal_until_another_one_is_known() {
+        let tmp = tempfile::tempdir().unwrap();
+        let out_dir = tmp.path().join("sessions");
+        let t = write(
+            &tmp.path().join("src"),
+            "t.jsonl",
+            &one_line_jsonl("ses-t1"),
+        );
+        // (what the hook says, what the capture then holds)
+        let steps = [
+            (Some("Not-An-Id"), None),
+            (Some("ab12cd34ef"), Some("ab12cd34ef")),
+            (None, Some("ab12cd34ef")),
+            (Some("zz99yy88xx"), Some("zz99yy88xx")),
+        ];
+        for (said, held) in steps {
+            let s = capture_with(&t, None, None, &out_dir, false, None, said)
+                .await
+                .unwrap();
+            assert_eq!(
+                kb_core::sessions::capture_file_term(Path::new(&s.path)).as_deref(),
+                held,
+                "after {said:?}"
+            );
+        }
+        assert_eq!(count_html(&out_dir), 1);
+    }
+
+    #[tokio::test]
+    async fn replay_spool_takes_the_terminal_from_the_item() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (spool, out_dir) = (tmp.path().join("spool"), tmp.path().join("sessions"));
+        write(&spool, "ses-t2.jsonl", &one_line_jsonl("ses-t2"));
+        write(
+            &spool,
+            "ses-t2.meta",
+            "session_id=ses-t2\ncwd=/x\nterm=forged0001\nterm=ab12cd34ef\nsessions_dir=\n",
+        );
+        let sum = replay_spool(&spool, &out_dir).await.unwrap();
+        assert_eq!((sum.replayed, sum.failed), (1, 0));
+        assert_eq!(
+            kb_core::sessions::capture_file_term(&only_html(&out_dir)).as_deref(),
+            Some("ab12cd34ef")
+        );
     }
 
     #[tokio::test]

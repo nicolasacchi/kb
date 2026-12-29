@@ -92,6 +92,8 @@ pub async fn run(
     daemon: Option<&str>,
     bearer: Option<&str>,
 ) -> Result<()> {
+    let session_id: &str =
+        &super::session_terminal::session_id_for(session_id, daemon, bearer).await?;
     if live {
         return run_live(
             config, session_id, follow, grep, raw, json, no_color, width, daemon, bearer,

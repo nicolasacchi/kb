@@ -69,6 +69,7 @@ pub mod search;
 pub mod session_bundle;
 pub mod session_processes;
 pub mod session_read;
+pub mod session_terminal;
 pub mod sessions;
 pub mod sessions_capture;
 pub mod sessions_handoff;

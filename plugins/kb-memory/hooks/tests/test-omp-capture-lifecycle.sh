@@ -275,6 +275,23 @@ test("a capture that finishes normally is left alone", async () => {
   expect(existsSync(`${dir}/done.pid`)).toBe(true);
 });
 
+test("a subagent's capture names no terminal, the main session's does", async () => {
+  writeFileSync(`${ROOT}/hooks/kb-capture-omp.sh`, `#!/usr/bin/env bash\ncat >/dev/null\necho "term=$KB_TERM_ID" >"$STUB_DIR/term"\n`);
+  process.env.KB_CAPTURE_TIMEOUT_MS = "5000";
+  const before = process.env.KB_TERM_ID;
+  process.env.KB_TERM_ID = "ab12cd34ef";
+  try {
+    for (const [kind, want] of [["sub", "term="], ["main", "term=ab12cd34ef"]]) {
+      const s = stub(`term-${kind}`);
+      await makePi().get("session_shutdown")({}, { ...ctx, agent: { kind, id: "x", name: "n", depth: kind === "sub" ? 1 : 0 } });
+      expect(s.rd("term")).toBe(want);
+    }
+  } finally {
+    if (before === undefined) delete process.env.KB_TERM_ID;
+    else process.env.KB_TERM_ID = before;
+  }
+});
+
 // A capture that runs until the test lets it go (or gives up after 10 s), and
 // that a second request leaves alone, as the real adapter's lock does.
 function heldCapture(name: string) {

@@ -592,10 +592,22 @@ pub(crate) fn wrap_envelope_spooled(
     subagents: &[kb_core::sessions::SubagentDigest],
     sidecar_texts: &[kb_core::sidecar_spool::SidecarSpool],
 ) -> String {
-    wrap_envelope_spooled_with_slug(ts, sid, raw_jsonl, commits, subagents, sidecar_texts, None)
+    wrap_envelope_spooled_with_origin(
+        ts,
+        sid,
+        raw_jsonl,
+        commits,
+        subagents,
+        sidecar_texts,
+        None,
+        None,
+    )
 }
 
-pub(crate) fn wrap_envelope_spooled_with_slug(
+/// [`wrap_envelope_spooled`] plus where the session ran: `slug` is its project,
+/// `term` its kb terminal.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn wrap_envelope_spooled_with_origin(
     ts: &str,
     sid: &str,
     raw_jsonl: &str,
@@ -603,6 +615,7 @@ pub(crate) fn wrap_envelope_spooled_with_slug(
     subagents: &[kb_core::sessions::SubagentDigest],
     sidecar_texts: &[kb_core::sidecar_spool::SidecarSpool],
     slug: Option<&str>,
+    term: Option<&str>,
 ) -> String {
     let esc = html_escape(raw_jsonl);
     let mut tail = String::new();
@@ -630,6 +643,7 @@ pub(crate) fn wrap_envelope_spooled_with_slug(
         .filter(|s| !s.is_empty())
         .map(|s| format!("<meta name=\"kb-project-slug\" content=\"{s}\">\n"))
         .unwrap_or_default();
+    let term_meta = kb_core::sessions::render_term_meta(term);
     format!(
         "<!DOCTYPE html>\n\
          <html lang=\"en\"><head><meta charset=\"utf-8\">\n\
@@ -637,7 +651,7 @@ pub(crate) fn wrap_envelope_spooled_with_slug(
          <meta name=\"kb-category\" content=\"{MEMORY_SESSION_CATEGORY}\">\n\
          <meta name=\"kb-decay\" content=\"fast\">\n\
          <meta name=\"kb-session\" content=\"{sid}\">\n\
-         {slug_meta}</head><body>\n\
+         {slug_meta}{term_meta}</head><body>\n\
          <h1>Session transcript {ts}</h1>\n\
          <pre>{esc}</pre>\n\
          {tail}\
@@ -2440,7 +2454,7 @@ mod tests {
     /// an empty slug behaves exactly like `None`.
     #[test]
     fn envelope_slug_meta_is_additive_and_keeps_first_pre_identical() {
-        let none = wrap_envelope_spooled_with_slug(
+        let none = wrap_envelope_spooled_with_origin(
             "20260301T090000Z",
             "sid-123",
             "a<b>&c",
@@ -2448,8 +2462,9 @@ mod tests {
             &[],
             &[],
             None,
+            None,
         );
-        let some = wrap_envelope_spooled_with_slug(
+        let some = wrap_envelope_spooled_with_origin(
             "20260301T090000Z",
             "sid-123",
             "a<b>&c",
@@ -2457,6 +2472,7 @@ mod tests {
             &[],
             &[],
             Some("my-proj"),
+            None,
         );
         assert!(!none.contains("kb-project-slug"), "None emits no slug meta");
         assert!(
@@ -2486,7 +2502,7 @@ mod tests {
         assert_eq!(pre(&none), pre(&some));
         assert_eq!(pre(&none), "a&lt;b&gt;&amp;c");
         // Empty slug == None byte-for-byte.
-        let empty = wrap_envelope_spooled_with_slug(
+        let empty = wrap_envelope_spooled_with_origin(
             "20260301T090000Z",
             "sid-123",
             "a<b>&c",
@@ -2494,8 +2510,41 @@ mod tests {
             &[],
             &[],
             Some(""),
+            None,
         );
         assert_eq!(empty, none, "empty slug must not emit a meta");
+    }
+
+    #[test]
+    fn wrap_envelope_term_meta_is_one_line_of_the_head_or_absent() {
+        let wrap = |term: Option<&str>| {
+            wrap_envelope_spooled_with_origin(
+                "20260301T090000Z",
+                "sid-123",
+                "a<b>&c",
+                &[],
+                &[],
+                &[],
+                None,
+                term,
+            )
+        };
+        let none = wrap(None);
+        assert!(!none.contains("kb-terminal"));
+        assert_eq!(wrap(Some("not an id")), none);
+        let some = wrap(Some("ab12cd34ef"));
+        assert_eq!(
+            some,
+            none.replace(
+                "</head>",
+                "<meta name=\"kb-terminal\" content=\"ab12cd34ef\">\n</head>"
+            ),
+        );
+        // The transcript is untouched by it.
+        assert_eq!(
+            kb_core::sessions::recover_jsonl_from_capture(&some).as_deref(),
+            Some("a<b>&c")
+        );
     }
 
     /// W0.4 split contract — the SAME `wrap_envelope` call with commits

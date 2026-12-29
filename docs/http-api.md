@@ -4399,6 +4399,24 @@ GET  /api/sessions/by-job/{ulid}            W4/memo R8/ADD-2 — the grokclaude
                                             call) or `child` (the grokclaude
                                             job's own capture, W5). Cross-kb.
                                             CLI: `kb sessions by-job <ulid>`.
+GET  /api/sessions/by-terminal/{term}       The sessions that ran in one kb terminal,
+                                            last active first: `{term, sessions:
+                                            [{session_id, kb, artifact_id, display_name,
+                                            harness, started_at, ended_at,
+                                            parent_session_id?}], degraded?}`. It reads
+                                            the terminal id in the head of each session's
+                                            newest capture, found by the full-text index.
+                                            The id is what the session's own environment
+                                            said (`KB_TERM_ID`): a hint to find a session
+                                            by, never a proof. A long session is listed
+                                            once, as its newest part. No session is an
+                                            empty list, also for a terminal that does not
+                                            exist: the runner is never asked. `degraded`
+                                            names corpora that could not be searched. An
+                                            id that is not 1 to 32 of `a-z0-9` is 400.
+                                            Ordinary auth, not the terminal tier's gate.
+                                            CLI: `kb sessions handoff|read|show|brief`
+                                            with a terminal id or address.
 GET  /api/sessions/ledger                   W6/moonshots M4 — one project's
      [?project=<key>&days=N]                sessions/commits/decisions/
                                             research grouped by UTC calendar
