@@ -1796,7 +1796,6 @@ fn spawn_stale_salt_sweep(store: Arc<store::Store>, state_dir: std::path::PathBu
                 }
             };
             totals.symbols += counts.symbols;
-            totals.highlights += counts.highlights;
             totals.occurrences += counts.occurrences;
             totals.derived_status += counts.derived_status;
             pages += 1;
@@ -1813,7 +1812,6 @@ fn spawn_stale_salt_sweep(store: Arc<store::Store>, state_dir: std::path::PathBu
                 if !totals.is_empty() {
                     tracing::info!(
                         symbols = totals.symbols,
-                        highlights = totals.highlights,
                         occurrences = totals.occurrences,
                         derived_status = totals.derived_status,
                         total = totals.total(),

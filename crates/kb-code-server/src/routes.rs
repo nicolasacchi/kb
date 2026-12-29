@@ -866,9 +866,8 @@ fn scip_status(
     // UNCONDITIONALLY for every repo it was previously inline-called for
     // every repo regardless of SCIP config, one call to `run_blocking`
     // per query. `last_run.is_none()` means nothing was EVER ingested
-    // (`replace_scip_occurrences` is the only writer, always preceded by
-    // a `latest_scip_run` row), so `docs_covered` is provably `0` without
-    // running the query — matching `count_files_by_langs`'s existing
+    // (or the ingest could not stamp its run), so `docs_covered` is `0`
+    // without running the query — matching `count_files_by_langs`'s existing
     // empty-`langs` short-circuit just below. On kb's own repo (109k
     // files, no `[[scip.repos]]` entry, so never ingested) this turned a
     // guaranteed-zero query into a multi-minute correlated scan over a

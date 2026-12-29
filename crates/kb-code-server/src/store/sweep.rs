@@ -3,6 +3,8 @@
 //! Moved out of the store monolith (second split pass). `Store`'s private
 //! connection and the helpers it shares stay in the parent module; this
 //! child can call them. Public paths stay `crate::store`.
+use super::connections::Db;
+use super::packed::PACKED_TABLES;
 use super::*;
 
 /// V70-A3X — a `WITH cur(salt) AS (VALUES (?),(?),...)` CTE fragment
@@ -43,7 +45,7 @@ pub(super) fn current_salt_cte(family: crate::lang::SaltFamily) -> (String, Vec<
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct StaleSaltSweepCounts {
     pub symbols: u64,
-    pub highlights: u64,
+    /// Those of a SCIP index, the only ones in `index.db` that are in use.
     pub occurrences: u64,
     /// V72-H2b — the per-family derivation markers, swept against their
     /// OWN family's salt set (see [`SWEEP_TABLES`]).
@@ -59,7 +61,7 @@ impl StaleSaltSweepCounts {
     }
 
     pub fn total(&self) -> u64 {
-        self.symbols + self.highlights + self.occurrences + self.derived_status
+        self.symbols + self.occurrences + self.derived_status
     }
 }
 
@@ -162,19 +164,22 @@ pub(crate) const BILL_TABLES: &[&str] = &[
     "derived_status",
 ];
 
+/// Those of [`BILL_TABLES`] that are in `index.db`. The others are packed, and
+/// their old tables in `index.db` are left to the version before (`packed`),
+/// except for the rows of a SCIP index: [`packed::sweep_stale_scip`] and
+/// [`packed::delete_scip`]. A version with such rows has one in
+/// `derived_status` too, of the family `scip`.
+pub(super) fn index_tables() -> impl Iterator<Item = &'static str> {
+    let tables = BILL_TABLES.iter().copied();
+    tables.filter(|table| !PACKED_TABLES.contains(table))
+}
+
 pub(super) const SWEEP_TABLES: &[(&str, crate::lang::SaltFamily, Option<&str>)] = &[
     ("symbols", crate::lang::SaltFamily::Symbol, None),
-    ("occurrences", crate::lang::SaltFamily::Symbol, None),
-    ("highlights", crate::lang::SaltFamily::Highlight, None),
     (
         "derived_status",
         crate::lang::SaltFamily::Symbol,
         Some("symbols"),
-    ),
-    (
-        "derived_status",
-        crate::lang::SaltFamily::Highlight,
-        Some("highlights"),
     ),
 ];
 
@@ -240,19 +245,17 @@ impl Store {
         after: &str,
         page: usize,
     ) -> Result<(Vec<String>, Option<String>)> {
-        let firsts: Vec<String> = BILL_TABLES
-            .iter()
-            .map(|table| format!("SELECT MIN(blob_hash) AS blob FROM {table} WHERE blob_hash > ?1"))
-            .collect();
-        let conn = self.read()?;
-        let mut next_blob = conn.prepare(&format!(
-            "SELECT MIN(blob) FROM ({})",
-            firsts.join(" UNION ALL ")
-        ))?;
+        let (conn, packed) = (self.read()?, self.in_derived(Db::read)?);
+        let mut next_here = conn.prepare(&next_blob_sql(index_tables()))?;
+        let next_blob = next_blob_sql(PACKED_TABLES.iter().copied());
+        let mut next_packed = self.in_derived(|_| Ok(packed.prepare(&next_blob)?))?;
         let mut unused = Vec::new();
         let mut at = after.to_string();
         for _ in 0..page {
-            let Some(blob) = next_blob.query_row([&at], |r| r.get::<_, Option<String>>(0))? else {
+            let blob = |r: &rusqlite::Row<'_>| r.get::<_, Option<String>>(0);
+            let here = next_here.query_row([&at], blob)?;
+            let packed = self.in_derived(|_| Ok(next_packed.query_row([&at], blob)?))?;
+            let Some(blob) = here.into_iter().chain(packed).min() else {
                 return Ok((unused, None));
             };
             if !blob_is_used(&conn, &blob)? {
@@ -288,15 +291,28 @@ impl Store {
             if blob_is_used(&tx, blob)? {
                 continue;
             }
-            for table in BILL_TABLES {
+            for table in index_tables() {
                 let sql = format!("DELETE FROM {table} WHERE blob_hash = ?1");
                 done.rows += tx.prepare_cached(&sql)?.execute([blob])?;
             }
+            if self.has_scip.load(Ordering::Acquire) {
+                done.rows += packed::delete_scip(&tx, blob)?;
+            }
+            // Before the commit: until then no file can start to use it.
+            done.rows += self.delete_packed(blob)?;
             done.blobs += 1;
         }
         tx.commit()?;
         Ok(done)
     }
+}
+
+/// The first blob after `?1` that has a row in one of `tables`.
+fn next_blob_sql(tables: impl Iterator<Item = &'static str>) -> String {
+    let firsts: Vec<String> = tables
+        .map(|t| format!("SELECT MIN(blob_hash) AS blob FROM {t} WHERE blob_hash > ?1"))
+        .collect();
+    format!("SELECT MIN(blob) FROM ({})", firsts.join(" UNION ALL "))
 }
 
 fn blob_is_used(conn: &Connection, blob: &str) -> Result<bool> {

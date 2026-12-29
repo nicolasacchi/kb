@@ -1,5 +1,6 @@
 use super::*;
 use crate::highlight::HighlightClass;
+use crate::highlight::Span;
 
 #[test]
 fn symbols_for_repo_joins_files_and_symbols_scoped_per_repo() {
@@ -342,8 +343,7 @@ fn sweep_stale_salt_derived_prunes_only_genuinely_superseded_rows() {
 
     let counts = store.sweep_stale_salt_derived().unwrap();
     assert_eq!(counts.symbols, 1, "exactly the one genuinely-stale row");
-    assert_eq!(counts.highlights, 0);
-    assert_eq!(counts.occurrences, 0);
+    assert_eq!(counts.total(), 1);
 
     assert!(store
         .symbols_for_blob("hashA", "rust@stale-fake")
@@ -454,7 +454,8 @@ fn the_sweep_keeps_each_familys_current_rows_and_prunes_only_its_own_stale_ones(
     store
         .upsert_file(repo_id, "a.rs", "hashA", "rust", 10)
         .unwrap();
-    // Current rows for both families, written the production way.
+    // Current rows for both families, written the production way. The
+    // highlights had been painted under the SYMBOL salt before the split.
     store
         .replace_symbols(
             "hashA",
@@ -462,6 +463,8 @@ fn the_sweep_keeps_each_familys_current_rows_and_prunes_only_its_own_stale_ones(
             &[sample_symbol(0, "cur")],
         )
         .unwrap();
+    let symbol_salt = crate::lang::RUST.symbol_salt;
+    store.put_highlights("hashA", symbol_salt, &[]).unwrap();
     store
         .put_highlights(
             "hashA",
@@ -473,25 +476,13 @@ fn the_sweep_keeps_each_familys_current_rows_and_prunes_only_its_own_stale_ones(
             }],
         )
         .unwrap();
-    // A PRE-SPLIT highlight row: painted under the SYMBOL salt, which
-    // is exactly what every mirror on disk carries at the moment this
-    // unit deploys. Direct INSERT, bypassing the write-side purge, the
-    // same way the V70-A3X test simulates old damage.
-    store
-        .lock()
-        .execute(
-            "INSERT INTO highlights (blob_hash, salt, spans) VALUES ('hashA', ?1, X'5B5D')",
-            params![crate::lang::RUST.symbol_salt],
-        )
-        .unwrap();
-
-    let counts = store.sweep_stale_salt_derived().unwrap();
-    assert_eq!(
-        counts.highlights, 1,
+    assert!(
+        !store.has_highlights("hashA", symbol_salt).unwrap(),
         "the pre-split highlight row is stale FOR ITS FAMILY and goes"
     );
-    assert_eq!(counts.symbols, 0, "no symbol row was ever stale here");
-    assert_eq!(counts.derived_status, 0);
+
+    let counts = store.sweep_stale_salt_derived().unwrap();
+    assert_eq!(counts.total(), 0, "no symbol row was ever stale here");
 
     // The survivors, by family.
     assert_eq!(
@@ -645,7 +636,7 @@ fn occurrences_insert_has_and_lookup_round_trip() {
     let (_tmp, store) = open_temp();
     assert!(!store.has_occurrences("blobA", "rust@1").unwrap());
     assert_eq!(
-        store.occurrences_for_blob("blobA", "rust@1").unwrap(),
+        *store.occurrences_for_blob("blobA", "rust@1").unwrap(),
         vec![]
     );
 
@@ -656,7 +647,10 @@ fn occurrences_insert_has_and_lookup_round_trip() {
     ];
     store.replace_occurrences("blobA", "rust@1", &occs).unwrap();
     assert!(store.has_occurrences("blobA", "rust@1").unwrap());
-    assert_eq!(store.occurrences_for_blob("blobA", "rust@1").unwrap(), occs);
+    assert_eq!(
+        *store.occurrences_for_blob("blobA", "rust@1").unwrap(),
+        occs
+    );
 
     // Different salt is a separate cache slot, same convention as symbols.
     assert!(!store.has_occurrences("blobA", "rust@2").unwrap());
@@ -667,7 +661,7 @@ fn occurrences_insert_has_and_lookup_round_trip() {
         .replace_occurrences("blobA", "rust@1", &occs2)
         .unwrap();
     assert_eq!(
-        store.occurrences_for_blob("blobA", "rust@1").unwrap(),
+        *store.occurrences_for_blob("blobA", "rust@1").unwrap(),
         occs2
     );
 }
@@ -935,9 +929,16 @@ fn every_table_with_a_blob_hash_is_cleaned_or_has_a_reason_not_to_be() {
     assert_eq!(found, known);
 }
 
+fn database_of<'a>(store: &'a Store, table: &str) -> &'a super::connections::Db {
+    match super::packed::PACKED_TABLES.contains(&table) {
+        true => &store.packed,
+        false => &store.index,
+    }
+}
+
 /// One row for `blob` in `table`, with a filler in every column that needs one.
 fn insert_blob_row(store: &Store, table: &str, blob: &str) {
-    let conn = store.lock();
+    let conn = database_of(store, table).lock();
     let mut stmt = conn
         .prepare(
             "SELECT name, type FROM pragma_table_info(?1)
@@ -967,7 +968,7 @@ fn insert_blob_row(store: &Store, table: &str, blob: &str) {
 }
 
 fn blobs_in(store: &Store, table: &str) -> Vec<String> {
-    let conn = store.lock();
+    let conn = database_of(store, table).lock();
     let mut stmt = conn
         .prepare(&format!("SELECT blob_hash FROM {table} ORDER BY 1"))
         .unwrap();

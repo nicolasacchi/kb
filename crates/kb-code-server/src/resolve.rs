@@ -10,10 +10,9 @@
 //!
 //! # Locating the identifier at the position
 //!
-//! When the file's blob has occurrence rows (`store::Store::
-//! has_occurrences` — one of `lang::TOKEN_LEVEL_LANG_IDS`'s languages, OR
-//! ANY language a `scip ingest` has covered — `has_occurrences` doesn't
-//! distinguish source), [`store::Store::occurrence_at`] looks up the exact
+//! When the file's blob has occurrence rows (one of
+//! `lang::TOKEN_LEVEL_LANG_IDS`'s languages, OR ANY language a
+//! `scip ingest` has covered), [`store::Store::occurrence_at`] looks up the exact
 //! occurrence covering `(line, col)`. Two sub-cases:
 //! - a hit → `ident`/`role` come straight from that occurrence. S1: when a
 //!   `'ts'` row and a `'scip'` row both cover the position, the `scip` one
@@ -345,18 +344,11 @@ pub(crate) fn resolve_in(
     let lang_info = crate::lang::detect(path, Some(&read.bytes));
     let salt = lang_info.map(|l| l.symbol_salt);
 
-    let has_occurrences = match salt {
-        Some(salt) => store.has_occurrences(&read.blob_hash, salt)?,
-        None => false,
-    };
-
     // Keep the full occurrence row when present — the locals arm needs
     // `local_def_ordinal` from it.
-    let hit_occurrence = if has_occurrences {
-        let salt = salt.unwrap();
-        store.occurrence_at(&read.blob_hash, salt, line, col)?
-    } else {
-        None
+    let hit_occurrence = match salt {
+        Some(salt) => store.occurrence_at(&read.blob_hash, salt, line, col)?,
+        None => None,
     };
 
     let (ident, role) = if let Some(ref o) = hit_occurrence {
@@ -1512,8 +1504,7 @@ mod tests {
         // A blob whose ONLY occurrence rows are `scip` (as if a language
         // `occurrences.rs` doesn't cover was still `scip ingest`-ed) — the
         // fallback-vs-lookup branch must still take the occurrence-lookup
-        // path (`has_occurrences` is source-agnostic), not the plain
-        // word-scan.
+        // path, not the plain word-scan.
         let tmp = tempfile::tempdir().unwrap();
         let store = Store::open(&tmp.path().join("index.db")).unwrap();
         let (root, repo, repo_id) = fixture_repo(&store, "fixture");

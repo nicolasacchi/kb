@@ -266,10 +266,8 @@ pub(crate) fn usages_core(
     let salt = lang_info.map(|l| l.symbol_salt);
 
     let hit = match salt {
-        Some(s) if store.has_occurrences(&read.blob_hash, s)? => {
-            store.occurrence_at(&read.blob_hash, s, line, col)?
-        }
-        _ => None,
+        Some(s) => store.occurrence_at(&read.blob_hash, s, line, col)?,
+        None => None,
     };
     let ident = if let Some(ref o) = hit {
         o.name.clone()
@@ -328,14 +326,14 @@ pub(crate) fn usages_core(
                 hit_occ.local_def_ordinal
             };
             if let Some(dord) = def_ord {
-                for occ in store.occurrences_for_blob(&read.blob_hash, s)? {
+                for occ in store.occurrences_for_blob(&read.blob_hash, s)?.iter() {
                     if occ.role == "ref" && occ.name == ident && occ.local_def_ordinal == Some(dord)
                     {
                         push_usage(
                             &mut exact,
                             &mut seen,
                             path,
-                            &occ,
+                            occ,
                             content,
                             lang_info.map(|l| l.id),
                             &read.bytes,
@@ -348,7 +346,7 @@ pub(crate) fn usages_core(
                             &mut exact,
                             &mut seen,
                             path,
-                            &occ,
+                            occ,
                             content,
                             lang_info.map(|l| l.id),
                             &read.bytes,
@@ -363,14 +361,14 @@ pub(crate) fn usages_core(
         // name in-repo) — only when at least one scip def exists.
         let scip_defs = store.scip_def_occurrences_by_name(&read.blob_hash, s, &ident)?;
         if !scip_defs.is_empty() {
-            for occ in store.occurrences_for_blob(&read.blob_hash, s)? {
+            for occ in store.occurrences_for_blob(&read.blob_hash, s)?.iter() {
                 if occ.source == crate::occurrences::SOURCE_SCIP && occ.name == ident {
                     let k = if occ.role == "def" { "def" } else { "ref" };
                     push_usage(
                         &mut exact,
                         &mut seen,
                         path,
-                        &occ,
+                        occ,
                         content,
                         lang_info.map(|l| l.id),
                         &read.bytes,
@@ -732,10 +730,8 @@ pub fn usages_counts_at(
     let lang_info = crate::lang::detect(path, Some(&read.bytes));
     let salt = lang_info.map(|l| l.symbol_salt);
     let hit = match salt {
-        Some(s) if store.has_occurrences(&read.blob_hash, s)? => {
-            store.occurrence_at(&read.blob_hash, s, line, col)?
-        }
-        _ => None,
+        Some(s) => store.occurrence_at(&read.blob_hash, s, line, col)?,
+        None => None,
     };
     let name = if let Some(ref o) = hit {
         o.name.clone()
@@ -809,7 +805,7 @@ pub fn usages_counts_for_names(
             let c = out.get_mut(name).unwrap();
             let mut seen: HashSet<(u32, u32)> = HashSet::new();
             if let Some(dord) = def_ord {
-                for occ in &blob_occs {
+                for occ in blob_occs.iter() {
                     if occ.name != *name {
                         continue;
                     }
@@ -825,7 +821,7 @@ pub fn usages_counts_for_names(
                 o.source == crate::occurrences::SOURCE_SCIP && o.name == *name && o.role == "def"
             });
             if has_scip {
-                for occ in &blob_occs {
+                for occ in blob_occs.iter() {
                     if occ.source == crate::occurrences::SOURCE_SCIP
                         && occ.name == *name
                         && seen.insert((occ.line, occ.col_start))
@@ -984,6 +980,50 @@ mod tests {
             crate::lang::test_parse_count()
         };
         assert_eq!(parses_with(1), parses_with(20));
+    }
+
+    /// Both sources can name the same position. It counts once, as what
+    /// tree-sitter takes it for, whichever was written first.
+    #[test]
+    fn a_position_of_both_sources_counts_as_what_tree_sitter_found() {
+        let src = "fn widget() {}\nfn user() { widget(); }\n";
+        let blob = crate::ingest::git_blob_hash(src.as_bytes());
+        let salt = crate::lang::RUST.symbol_salt;
+        let said = crate::store::ScipOccurrenceIn {
+            name: "widget".to_string(),
+            role: "def".to_string(),
+            line: 2,
+            col_start: 12,
+            col_end: 18,
+        };
+        for scip_first in [true, false] {
+            let tmp = tempfile::tempdir().unwrap();
+            let store = Store::open(&tmp.path().join("index.db")).unwrap();
+            let (root, _, repo_id) = fixture_repo(&store, "fixture");
+            let ingest = || {
+                let said = std::slice::from_ref(&said);
+                store.replace_scip_occurrences(&blob, salt, said).unwrap();
+            };
+            if scip_first {
+                ingest();
+            }
+            indexed(&store, root.path(), repo_id, "a.rs", src);
+            if !scip_first {
+                ingest();
+            }
+            let names = ["widget".to_string()];
+            let files = store.list_files(repo_id).unwrap();
+            let rows = store.occurrences_by_names(&files, &names).unwrap();
+            let sources: Vec<(u32, &str)> = rows
+                .iter()
+                .map(|(_, o)| (o.line, o.source.as_str()))
+                .collect();
+            assert_eq!(sources, [(1, "ts"), (2, "ts"), (2, "scip")]);
+            let names = [("widget".to_string(), None)];
+            let counts =
+                usages_counts_for_names(&store, repo_id, "a.rs", &names, None, &blob).unwrap();
+            assert_eq!(counts["widget"].likely, 1);
+        }
     }
 
     #[test]

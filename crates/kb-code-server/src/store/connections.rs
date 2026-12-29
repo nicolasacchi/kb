@@ -1,4 +1,4 @@
-//! Who has a connection to the index, and for how long.
+//! Who has a connection to a database of the store, and for how long.
 //!
 //! One connection writes, behind a mutex. Every read has a read-only one to
 //! itself, so a slow read holds up nobody: with the index on a disk and not
@@ -136,7 +136,26 @@ impl Drop for Watch {
     }
 }
 
-impl Store {
+/// One database: the connection that writes it, and those that read it.
+pub(super) struct Db {
+    writer: Mutex<Connection>,
+    path: PathBuf,
+    readers: Readers,
+}
+
+impl Db {
+    pub(super) fn new(writer: Connection, path: &Path) -> Self {
+        Self {
+            writer: Mutex::new(writer),
+            path: path.to_path_buf(),
+            readers: Readers::default(),
+        }
+    }
+
+    pub(super) fn path(&self) -> &Path {
+        &self.path
+    }
+
     /// The connection for what writes. A read on it waits for every write and
     /// makes the writes wait: use [`Self::read`].
     ///
@@ -147,7 +166,7 @@ impl Store {
     #[track_caller]
     pub(super) fn lock(&self) -> Writing<'_> {
         let at = Location::caller();
-        let conn = self.conn.lock();
+        let conn = self.writer.lock();
         let _watch = Watch::new(at, true);
         Writing { conn, _watch }
     }
@@ -165,6 +184,24 @@ impl Store {
         Ok(reading)
     }
 
+    fn hold_all(&self) -> (Vec<Result<Reading<'_>>>, Writing<'_>) {
+        ((0..READERS).map(|_| self.read()).collect(), self.lock())
+    }
+}
+
+impl Store {
+    /// [`Db::lock`] of `index.db`.
+    #[track_caller]
+    pub(super) fn lock(&self) -> Writing<'_> {
+        self.index.lock()
+    }
+
+    /// [`Db::read`] of `index.db`.
+    #[track_caller]
+    pub(super) fn read(&self) -> Result<Reading<'_>> {
+        self.index.read()
+    }
+
     /// TEST-ONLY (compiled unconditionally so INTEGRATION tests — a separate
     /// crate, where `#[cfg(test)]` items are invisible — can reach it): hold
     /// every connection of the store for `dur`, so that each call waits.
@@ -172,8 +209,7 @@ impl Store {
     /// module doc's 2026-08-31 incident note).
     #[doc(hidden)]
     pub fn hold_lock_for_test(&self, dur: Duration) {
-        let _readers: Vec<_> = (0..READERS).map(|_| self.read()).collect();
-        let _writer = self.lock();
+        let _held = (self.index.hold_all(), self.packed.hold_all());
         std::thread::sleep(dur);
     }
 }
@@ -233,7 +269,7 @@ mod connections_tests {
         drop(reading);
         // The same connection again: the read before has ended on it.
         assert_eq!(repos(&store.read().unwrap()), 1);
-        assert_eq!(store.readers.pool.lock().open, 1);
+        assert_eq!(store.index.readers.pool.lock().open, 1);
     }
 
     #[test]
@@ -254,6 +290,6 @@ mod connections_tests {
         assert_eq!(early, Err(mpsc::RecvTimeoutError::Timeout));
         all.pop();
         assert_eq!(answer.recv_timeout(Duration::from_secs(30)), Ok(None));
-        assert_eq!(store.readers.pool.lock().open, READERS);
+        assert_eq!(store.index.readers.pool.lock().open, READERS);
     }
 }

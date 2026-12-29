@@ -4005,7 +4005,9 @@ are disjoint by construction (`+q` vs `+h`), which is what lets the store
 keep asking "is this row's salt in the CURRENT set" per FAMILY with no join
 back through `files.lang`. The V70-A3X stale-salt sweep runs one pass per
 `(table, family)` pair (`store::SWEEP_TABLES`), so a family is stale only
-when ITS OWN salt moved; the V72-B0 completion marker folds BOTH sets into
+when ITS OWN salt moved (`highlights` and `occurrences` are now in
+`derived.db`, where a write replaces the old salt; of `occurrences` only the
+rows of a SCIP index are swept); the V72-B0 completion marker folds BOTH sets into
 its fingerprint, so a highlight-only bump re-arms it. **No migration was
 needed for the split** — two salt strings live in the same `salt` TEXT
 column their family's table already had.
@@ -5793,6 +5795,29 @@ After a restart `file_count` and `symbol_count` are those of the previous
 start (`<state>/kb-code/repo-counts.json`) until the walk of the repo ends:
 counting them in an index that is not in the page cache can take minutes.
 
+### `derived.db`
+
+Where names occur in a file, as tree-sitter finds them, and how the file is
+coloured is in `<state>/kb-code/derived.db`, compressed, one row per file
+version. Everything else is in `index.db`: also annotations, reviews and all
+other data that exists nowhere else, and what `kb-code scip ingest` wrote. A
+backup of `index.db` is enough. `derived.db` starts empty when it is missing,
+was written by a version with another format, or is damaged (the log then has a
+warning), and the walk at the start fills it again. When it is locked, may not
+be opened, or the disk is full, the daemon does not start and names the file.
+Damage that shows only later is an error of the request or the walk, in the
+answer or the log, that names `derived.db`: then stop the daemon and delete
+`derived.db`, `derived.db-wal` and `derived.db-shm`.
+
+The first start with this file extracts both for all files once. Until a file
+has its turn, and for old versions of files, which no walk visits, the answer
+comes from what earlier versions of the daemon put into the tables
+`occurrences` and `highlights` of `index.db`. Nothing is added to that, and it
+is kept on purpose, also by the cleanup below: after a rollback the previous
+version of the daemon finds it there and extracts what is newer. The exception
+is a file that changed since the update and then got a SCIP index: the previous
+version has only the names of that index for it, until the file changes again.
+
 ### Cleanup of unused derived data
 
 The blob-keyed tables keep the rows of a file version after the file changed
@@ -5805,15 +5830,17 @@ starts ten minutes after the daemon, then one runs every six hours. It works
 in short transactions with pauses, so searches go on. If git does not answer
 for a repo the daemon loaded, that pass deletes nothing. A repo that was missing
 when the daemon started is not asked. Once its rows are deleted, an old version
-opened at a commit has no highlighting and no outline. When a version became
-unused is kept in `<state>/kb-code/unused-blobs.tsv`; deleting that file only
-starts the 14 days over.
+opened at a commit has no outline, and no highlighting unless `index.db` still
+has it from before there was a `derived.db`. When a version became unused is
+kept in `<state>/kb-code/unused-blobs.tsv`; deleting that file only starts the
+14 days over.
 
 SQLite reuses the freed pages, so the database stops growing but does not get
 smaller. To shrink the file, stop the daemon, run `kb-code backup`, which
 writes a compact copy, delete `index.db-wal` and `index.db-shm`, and put the
 copy in the place of `index.db`. Do not take the copy while the daemon runs:
-what it writes afterwards would be lost.
+what it writes afterwards would be lost. `derived.db` needs no copy: delete it
+with its `-wal` and `-shm`, and the next start fills it again.
 
 ### `@ref` frames (D14)
 

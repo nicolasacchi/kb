@@ -363,8 +363,10 @@ itself as unstamped instead of passing for a release.
     `files.lang`; `current_salt_cte` therefore TAKES a family, and passing
     the wrong one to a read hides every current row of the other family —
     passing it to the SWEEP deletes them. `store::SWEEP_TABLES` is the
-    declaration that keeps the two apart (one pass per `(table, family)`,
-    plus the `family` column predicate on the one table holding both), and
+    declaration that keeps the two apart (highlights and what tree-sitter
+    found of the occurrences are not in it: a write to `derived.db` leaves
+    no other salt of the language behind, and their old tables in `index.db`
+    are not cleaned; the `scip` rows there have `packed::sweep_stale_scip`), and
     `lib::salt_set_fingerprint` folds BOTH sets, so a highlight-only bump
     re-arms the V72-B0 marker rather than landing under a `done` one. No
     migration was needed for the split itself: two strings in the same
@@ -379,9 +381,17 @@ itself as unstamped instead of passing for a release.
     blob re-parsed on every visit forever (ERB, SCSS, a comment-only Rust
     file, a heading-less Markdown file — V72-H1 reported the ERB case and
     read it as being about ERB). Any FUTURE pass whose honest output can be
-    empty owes itself a marker rather than a `has_*` count; `occurrences`,
+    empty owes itself a marker rather than a `has_*` count;
     `import_specs`, `call_sites` and `type_relations` still carry the old
-    shape and are a NAMED, unfixed instance of the same defect. (ii) *Price
+    shape and are a NAMED, unfixed instance of the same defect. Highlights
+    and occurrences are one packed row per version in `derived.db`
+    (`store/packed.rs`), and that row IS their marker: no `derived_status`
+    row, no migration, no backup, and `packed::FORMAT` + 1 when the row
+    changes its shape. Only what can be extracted again may go in there:
+    the rows of a SCIP index stay in `index.db`'s `occurrences`
+    (`source = 'scip'`), and reads merge the two. For the cleanup of
+    unused versions each of them also has a `derived_status` row of the
+    family `scip`, which is no gate. (ii) *Price
     a bump before you ship it.* `kb-code reextract --bill` /
     `GET /api/reextract/bill` measure what a salt change costs on the
     configured mirror — exact census, timed sample, extrapolation labelled
@@ -408,11 +418,12 @@ itself as unstamped instead of passing for a release.
     enforces it, with `PERMANENTLY_SKIPPED_VERSIONS` as the debt ledger
     for 33 — a list that may never grow.
     The original rule, unchanged in substance: `replace_symbols`,
-    `replace_occurrences` and `put_highlights` all do this on WRITE; the
-    matching READS (`symbols_for_repo`, the three occurrence
-    `*_in_repo` queries) restrict to the blob's CURRENT salt, falling back
-    to "everything" only when no row for that blob is current yet (which
-    is what keeps ad hoc `"rust@1"`-style test fixtures byte-identical). A
+    `replace_occurrences`, `replace_scip_occurrences` (its own `source`
+    only) and `put_highlights` all do this on WRITE; the matching READS
+    (`symbols_for_repo`, `occurrences_by_names`) restrict to the blob's
+    CURRENT salt, falling back to "everything" only when no row for that
+    blob is current yet (which is what keeps ad hoc `"rust@1"`-style test
+    fixtures byte-identical). A
     grammar/query bump (a `symbol_salt`/`highlight_salt` change) that
     writes without purging the old salt first leaves duplicate,
     contradictory rows for the same blob under two salts, permanently.

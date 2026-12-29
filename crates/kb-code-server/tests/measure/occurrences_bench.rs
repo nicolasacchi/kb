@@ -129,10 +129,12 @@ fn index_file_symbols_only(store: &Store, repo_id: i64, path: &str, bytes: &[u8]
 }
 
 fn occurrences_row_count(db_path: &Path) -> u64 {
-    let conn = rusqlite::Connection::open(db_path).unwrap();
-    // rusqlite 0.40 dropped `FromSql for u64`; COUNT(*) is never negative.
+    let conn = rusqlite::Connection::open(db_path.with_file_name("derived.db")).unwrap();
+    // rusqlite 0.40 dropped `FromSql for u64`; a count is never negative.
     let n: i64 = conn
-        .query_row("SELECT COUNT(*) FROM occurrences", [], |r| r.get(0))
+        .query_row("SELECT COALESCE(SUM(rows), 0) FROM occurrences", [], |r| {
+            r.get(0)
+        })
         .unwrap();
     n as u64
 }

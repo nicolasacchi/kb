@@ -1590,6 +1590,44 @@ mod tests {
             .unwrap());
     }
 
+    /// A SCIP index can be ingested before the walk has extracted a file.
+    #[test]
+    fn index_file_derives_occurrences_also_after_a_scip_ingest() {
+        let (_tmp, store) = open_store();
+        let repo_id = store.upsert_repo("r", "/tmp/r").unwrap();
+        let salt = lang::RUST.symbol_salt;
+        let said = crate::store::ScipOccurrenceIn {
+            name: "from_scip".to_string(),
+            role: "ref".to_string(),
+            line: 1,
+            col_start: 0,
+            col_end: 2,
+        };
+        store
+            .replace_scip_occurrences("hashA", salt, &[said])
+            .unwrap();
+        assert!(!store.has_occurrences("hashA", salt).unwrap());
+        index_file(
+            &store,
+            repo_id,
+            "src/lib.rs",
+            RUST_SRC,
+            "hashA",
+            true,
+            false,
+            &kw(),
+        )
+        .unwrap();
+
+        let found = crate::occurrences::extract_occurrences("rust", RUST_SRC).unwrap();
+        let rows = store.occurrences_for_blob("hashA", salt).unwrap();
+        assert_eq!(rows[..found.len()], found);
+        let last = &rows[found.len()..];
+        assert_eq!(last.len(), 1);
+        assert_eq!(last[0].name, "from_scip");
+        assert_eq!(last[0].ordinal, found.len() as u32);
+    }
+
     // --- B5a: `[occurrences]` config gate -----------------------------------
 
     #[test]

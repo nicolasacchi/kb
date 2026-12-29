@@ -1,8 +1,10 @@
-//! Blob-keyed symbols, imports, calls, occurrences, highlights, chunks, and the stale-salt sweep.
+//! Blob-keyed symbols, imports, calls, chunks, and the stale-salt sweep. What
+//! is packed, occurrences and highlights, is in [`super::packed`].
 //!
 //! Moved out of the store monolith. `Store`'s private connection and
 //! the helpers it shares stay in the parent module; this child can
 //! call them. Public paths stay `crate::store`.
+use super::packed::PACKED_TABLES;
 use super::*;
 
 impl Store {
@@ -37,7 +39,16 @@ impl Store {
         let slots = blobs.iter().map(|_| "?").collect::<Vec<_>>().join(",");
         let mut counts: Vec<(&'static str, u64)> = Vec::new();
         for table in BILL_TABLES {
-            let sql = format!("SELECT COUNT(*) FROM {table} WHERE blob_hash IN ({slots})");
+            if PACKED_TABLES.contains(table) {
+                counts.push((table, self.packed_census(table, &blobs)?));
+                continue;
+            }
+            // A new salt does not make a SCIP index again.
+            let also = match *table {
+                "derived_status" => "AND family != 'scip'",
+                _ => "",
+            };
+            let sql = format!("SELECT COUNT(*) FROM {table} WHERE blob_hash IN ({slots}) {also}");
             let n: i64 =
                 conn.query_row(&sql, rusqlite::params_from_iter(blobs.iter()), |r| r.get(0))?;
             counts.push((table, n as u64));
@@ -52,160 +63,6 @@ impl Store {
             blobs: blobs.len(),
             next,
         })
-    }
-
-    // --- derived_status: the per-family "extracted" marker (V72-H2b) -----
-    //
-    // The cache-hit gates used to be ROW-COUNT questions, which cannot tell
-    // "not derived yet" from "derived, and zero rows was the honest
-    // answer" — so every zero-symbol file re-parsed on every visit (an ERB
-    // template, an SCSS file, a comment-only Rust file). These four fns are
-    // the fix: the marker's EXISTENCE is the gate, `rows` is bookkeeping
-    // for the re-extract bill and never consulted by one.
-
-    /// `true` if `(blob_hash, family, salt)` has been derived — the gate
-    /// `ingest::index_file` uses, deliberately independent of how many rows
-    /// the derivation produced.
-    pub fn is_derived(
-        &self,
-        blob_hash: &str,
-        family: crate::lang::SaltFamily,
-        salt: &str,
-    ) -> Result<bool> {
-        let n: i64 = self.read()?.query_row(
-            "SELECT COUNT(*) FROM derived_status \
-             WHERE blob_hash = ?1 AND family = ?2 AND salt = ?3",
-            params![blob_hash, family.as_str(), salt],
-            |r| r.get(0),
-        )?;
-        Ok(n > 0)
-    }
-
-    /// `true` iff BOTH `(blob_hash, Symbol, symbol_salt)` and
-    /// `(blob_hash, Highlight, highlight_salt)` are derived — one lock
-    /// acquisition for both `SELECT COUNT` queries, so the two checks the
-    /// V77-P1 boot/live-edit fast paths make before skipping a read cannot
-    /// observe two different instants of the store between them (the
-    /// residual TOCTOU is narrower, not gone: a concurrent writer could
-    /// still invalidate one marker in the gap between this fn returning
-    /// `true` and the caller acting on it — see `ingest::walk_dir`'s and
-    /// `sink::handle_upsert`'s own doc comments on the skip decision for
-    /// why that residual window is accepted rather than closed with a
-    /// second lock spanning the caller's own `continue`/`return`).
-    pub fn is_derived_pair(
-        &self,
-        blob_hash: &str,
-        symbol_salt: &str,
-        highlight_salt: &str,
-    ) -> Result<bool> {
-        let conn = self.read()?;
-        let symbol_n: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM derived_status \
-             WHERE blob_hash = ?1 AND family = ?2 AND salt = ?3",
-            params![
-                blob_hash,
-                crate::lang::SaltFamily::Symbol.as_str(),
-                symbol_salt
-            ],
-            |r| r.get(0),
-        )?;
-        if symbol_n == 0 {
-            return Ok(false);
-        }
-        let highlight_n: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM derived_status \
-             WHERE blob_hash = ?1 AND family = ?2 AND salt = ?3",
-            params![
-                blob_hash,
-                crate::lang::SaltFamily::Highlight.as_str(),
-                highlight_salt
-            ],
-            |r| r.get(0),
-        )?;
-        Ok(highlight_n > 0)
-    }
-
-    /// V77-P3 (Task 0) — every LIVE `derived_status` row (i.e. keyed by one
-    /// of TODAY's registered salts, in EITHER family) as
-    /// `(blob_hash, family, salt)`. ONE query that reads the whole table — the
-    /// boot walk's preload for
-    /// `ingest::DerivedPreload` (see that struct's doc for why the boot
-    /// walk wants this instead of one `is_derived_pair` round trip per
-    /// unchanged file). Not repo-scoped: `derived_status` is
-    /// content-addressed and shared across every configured repo (ADR-2),
-    /// so there is no `repo_id` to filter by.
-    pub fn derived_status_for_current_salts(&self) -> Result<Vec<(String, String, String)>> {
-        let symbol_salts = crate::lang::current_salts(crate::lang::SaltFamily::Symbol);
-        let highlight_salts = crate::lang::current_salts(crate::lang::SaltFamily::Highlight);
-        let symbol_values = symbol_salts
-            .iter()
-            .map(|_| "(?)")
-            .collect::<Vec<_>>()
-            .join(",");
-        let highlight_values = highlight_salts
-            .iter()
-            .map(|_| "(?)")
-            .collect::<Vec<_>>()
-            .join(",");
-        let symbol_family = crate::lang::SaltFamily::Symbol.as_str();
-        let highlight_family = crate::lang::SaltFamily::Highlight.as_str();
-        let sql = format!(
-            "WITH cur_symbol(salt) AS (VALUES {symbol_values}), \
-                  cur_highlight(salt) AS (VALUES {highlight_values}) \
-             SELECT blob_hash, family, salt FROM derived_status \
-             WHERE (family = '{symbol_family}' AND salt IN (SELECT salt FROM cur_symbol)) \
-                OR (family = '{highlight_family}' AND salt IN (SELECT salt FROM cur_highlight))"
-        );
-        let mut bind: Vec<&str> = symbol_salts;
-        bind.extend(highlight_salts.iter().copied());
-        let conn = self.read()?;
-        let mut stmt = conn.prepare(&sql)?;
-        let rows = stmt
-            .query_map(rusqlite::params_from_iter(bind.iter()), |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-            })?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        Ok(rows)
-    }
-
-    /// The recorded row count for a derivation, or `None` when there is no
-    /// marker. `Some(0)` and `None` are DIFFERENT answers and the whole
-    /// reason this table exists.
-    pub fn derived_rows(
-        &self,
-        blob_hash: &str,
-        family: crate::lang::SaltFamily,
-        salt: &str,
-    ) -> Result<Option<i64>> {
-        Ok(self
-            .lock()
-            .query_row(
-                "SELECT rows FROM derived_status \
-                 WHERE blob_hash = ?1 AND family = ?2 AND salt = ?3",
-                params![blob_hash, family.as_str(), salt],
-                |r| r.get(0),
-            )
-            .optional()?)
-    }
-
-    /// Record a derivation outside a derived-table write — the direct door
-    /// for tests and for a future pass that derives nothing at all. The
-    /// production writers ([`Store::replace_symbols`],
-    /// [`Store::put_highlights`]) mark inside their OWN transaction via
-    /// [`mark_derived_in`], so the marker and the rows it describes can
-    /// never land apart.
-    pub fn mark_derived(
-        &self,
-        blob_hash: &str,
-        family: crate::lang::SaltFamily,
-        salt: &str,
-        rows: usize,
-    ) -> Result<()> {
-        let mut conn = self.lock();
-        let tx = conn.transaction()?;
-        mark_derived_in(&tx, blob_hash, family, salt, rows)?;
-        tx.commit()?;
-        Ok(())
     }
 
     // --- symbols (blob-keyed) -------------------------------------------
@@ -1171,67 +1028,12 @@ impl Store {
             .collect())
     }
 
-    /// The occurrences in `files` whose name is one of `names`, whatever
-    /// their role, ordered by name, path and position.
-    ///
-    /// A file shows the rows of its language's current salt, and all it has
-    /// when it has none under that one: the rule of [`current_salt_cte`]. It
-    /// is applied file by file because `idx_occurrences_name` starts with
-    /// blob and salt. As one join with an `OR` over the salts, sqlite read
-    /// every occurrence of every file to find a name.
-    pub fn occurrences_by_names(
-        &self,
-        files: &[FileRow],
-        names: &[String],
-    ) -> Result<Vec<(String, crate::occurrences::Occurrence)>> {
-        if files.is_empty() || names.is_empty() {
-            return Ok(Vec::new());
-        }
-        const ROW: &str = "SELECT ordinal, name, role, line, col_start, col_end, source,
-                                  local_def_ordinal
-                           FROM occurrences WHERE blob_hash = ?";
-        let names_in = format!(
-            "name IN ({})",
-            names.iter().map(|_| "?").collect::<Vec<_>>().join(",")
-        );
-        let conn = self.read()?;
-        let mut under_salt = conn.prepare(&format!("{ROW} AND salt = ? AND {names_in}"))?;
-        let mut under_any = conn.prepare(&format!("{ROW} AND {names_in}"))?;
-        let mut has_salt = conn.prepare(
-            "SELECT EXISTS (SELECT 1 FROM occurrences WHERE blob_hash = ? AND salt = ?)",
-        )?;
-        let mut out = Vec::new();
-        for file in files {
-            let salt = crate::lang::for_id(&file.lang).map_or("", |l| l.symbol_salt);
-            let blob = &file.blob_hash;
-            let before = out.len();
-            let key = [blob.as_str(), salt];
-            let current = key.into_iter().chain(names.iter().map(String::as_str));
-            let mut rows = under_salt.query(rusqlite::params_from_iter(current))?;
-            while let Some(r) = rows.next()? {
-                out.push((file.path.clone(), occurrence_row_from_offset(r, 0)?));
-            }
-            if out.len() > before || has_salt.query_row(params![blob, salt], |r| r.get(0))? {
-                continue;
-            }
-            let any = [blob.as_str()]
-                .into_iter()
-                .chain(names.iter().map(String::as_str));
-            let mut rows = under_any.query(rusqlite::params_from_iter(any))?;
-            while let Some(r) = rows.next()? {
-                out.push((file.path.clone(), occurrence_row_from_offset(r, 0)?));
-            }
-        }
-        out.sort_by(|(pa, a), (pb, b)| {
-            (&a.name, pa, a.line, a.col_start).cmp(&(&b.name, pb, b.line, b.col_start))
-        });
-        Ok(out)
-    }
-
     // --- stale-salt sweep (V70-A3X) ---------------------------------------
 
-    /// Boot-time hygiene sweep: deletes `symbols`/`highlights`/`occurrences`
-    /// rows that are BOTH (a) reachable from a live `files` row
+    /// Boot-time hygiene sweep: deletes `symbols`/`derived_status` rows, and
+    /// the `occurrences` rows of a SCIP index (by a condition of their own,
+    /// [`packed::sweep_stale_scip`]), that are BOTH (a) reachable from a live
+    /// `files` row
     /// (`blob_hash IN (SELECT blob_hash FROM files)` — an orphaned blob's
     /// rows are ADR-2's own deliberate "never pruned on file delete"
     /// territory, left to `derived_gc`, see `delete_file`'s doc) AND (b)
@@ -1254,8 +1056,8 @@ impl Store {
             let (counts, next) =
                 self.sweep_stale_salt_page(cursor.as_deref(), STALE_SALT_SWEEP_PAGE)?;
             totals.symbols += counts.symbols;
-            totals.highlights += counts.highlights;
             totals.occurrences += counts.occurrences;
+            totals.derived_status += counts.derived_status;
             match next {
                 Some(c) => cursor = Some(c),
                 None => return Ok(totals),
@@ -1314,17 +1116,12 @@ impl Store {
             let n = sweep_stale_salt_table(&tx, &cte, &salts, &blobs, table, *family_value)?;
             match *table {
                 "symbols" => counts.symbols += n,
-                "highlights" => counts.highlights += n,
-                "occurrences" => counts.occurrences += n,
                 _ => counts.derived_status += n,
             }
         }
-        let StaleSaltSweepCounts {
-            symbols,
-            highlights,
-            occurrences,
-            derived_status,
-        } = counts;
+        if self.has_scip.load(Ordering::Acquire) {
+            counts.occurrences = packed::sweep_stale_scip(&tx, &blobs)?;
+        }
         tx.commit()?;
         // A SHORT page means `files` held nothing after it — stop rather
         // than pay one more empty round trip.
@@ -1333,318 +1130,7 @@ impl Store {
         } else {
             blobs.last().cloned()
         };
-        Ok((
-            StaleSaltSweepCounts {
-                symbols,
-                highlights,
-                occurrences,
-                derived_status,
-            },
-            next,
-        ))
-    }
-
-    // --- highlights (blob-keyed) -----------------------------------------
-
-    pub fn has_highlights(&self, blob_hash: &str, salt: &str) -> Result<bool> {
-        self.has_rows("highlights", blob_hash, salt)
-    }
-
-    /// Upsert the packed highlight spans for `(blob_hash, salt)`. Encoding:
-    /// JSON (`serde_json`) of `Vec<highlight::Span>` — see `highlight.rs`'s
-    /// module doc for why JSON was picked over a bespoke binary format for
-    /// this Wave. Stored in an opaque `BLOB` column, so the encoding can
-    /// change later without a schema migration.
-    ///
-    /// V70-A3X: unlike `symbols`/`occurrences`, `highlights_for_blob` is
-    /// always an EXACT `(blob_hash, salt)` lookup (no un-salted repo-wide
-    /// join exists for highlights, so a stale-salt row here was never
-    /// VISIBLY duplicated) — but it still accumulated as dead weight
-    /// forever, since the `ON CONFLICT(blob_hash, salt)` upsert only ever
-    /// touches the EXACT incoming salt's row. Purge every OTHER salt of
-    /// this same language for the blob first (mirrors `replace_symbols`'s
-    /// fix), same hygiene, in the same transaction as the upsert.
-    pub fn put_highlights(&self, blob_hash: &str, salt: &str, spans: &[Span]) -> Result<()> {
-        let bytes = serde_json::to_vec(spans)?;
-        let mut conn = self.lock();
-        let tx = conn.transaction()?;
-        tx.execute(
-            "DELETE FROM highlights WHERE blob_hash = ?1 AND salt LIKE ?2 AND salt != ?3",
-            params![blob_hash, lang_prefix_pattern(salt), salt],
-        )?;
-        tx.execute(
-            "INSERT INTO highlights (blob_hash, salt, spans) VALUES (?1, ?2, ?3)
-             ON CONFLICT(blob_hash, salt) DO UPDATE SET spans = excluded.spans",
-            params![blob_hash, salt, bytes],
-        )?;
-        // V72-H2b — the HIGHLIGHT family's marker, same transaction, same
-        // reason as `replace_symbols`'s. `salt` here is a
-        // `LangInfo::highlight_salt`; passing a symbol salt would key the
-        // marker under a string the highlight gate never asks about.
-        mark_derived_in(
-            &tx,
-            blob_hash,
-            crate::lang::SaltFamily::Highlight,
-            salt,
-            spans.len(),
-        )?;
-        tx.commit()?;
-        Ok(())
-    }
-
-    pub fn highlights_for_blob(&self, blob_hash: &str, salt: &str) -> Result<Option<Vec<Span>>> {
-        let bytes: Option<Vec<u8>> = self
-            .lock()
-            .query_row(
-                "SELECT spans FROM highlights WHERE blob_hash = ?1 AND salt = ?2",
-                params![blob_hash, salt],
-                |r| r.get(0),
-            )
-            .optional()?;
-        match bytes {
-            Some(b) => Ok(Some(serde_json::from_slice(&b)?)),
-            None => Ok(None),
-        }
-    }
-
-    // --- occurrences (blob-keyed, B2) --------------------------------------
-    //
-    // Same ADR-2 keying as symbols/highlights, but a SEPARATE presence check
-    // (`has_occurrences`, not `has_symbols`) — see occurrences.rs's module
-    // doc's "Cache key" section for why the two passes are independently
-    // retry-able rather than sharing one flag.
-
-    /// `true` if `(blob_hash, salt)` already has derived occurrence rows —
-    /// `ingest::index_file`'s cache-hit check for the occurrences pass,
-    /// deliberately independent of [`Store::has_symbols`].
-    pub fn has_occurrences(&self, blob_hash: &str, salt: &str) -> Result<bool> {
-        self.has_rows("occurrences", blob_hash, salt)
-    }
-
-    /// Replace the full TREE-SITTER (`source = 'ts'`) occurrence set for
-    /// `(blob_hash, salt)` — same delete-then-re-insert-in-one-transaction
-    /// shape as `replace_symbols`. Scoped to `source = 'ts'` in BOTH the
-    /// DELETE and the INSERT (S1): a blob can carry `'scip'` rows from
-    /// [`Store::replace_scip_occurrences`] alongside its `'ts'` ones, and a
-    /// re-derive of the tree-sitter pass must never touch those — see
-    /// migration `V0010__occurrences_source.sql`'s doc on why the two
-    /// sources share one dense ordinal space without colliding.
-    ///
-    /// V70-A3X: the DELETE purges every STALE salt of this blob's language
-    /// (`salt LIKE`, [`lang_prefix_pattern`]) rather than only the exact
-    /// incoming `salt` — same fix, same rationale, as `replace_symbols`.
-    pub fn replace_occurrences(
-        &self,
-        blob_hash: &str,
-        salt: &str,
-        occurrences: &[crate::occurrences::Occurrence],
-    ) -> Result<()> {
-        let mut conn = self.lock();
-        let tx = conn.transaction()?;
-        tx.execute(
-            "DELETE FROM occurrences WHERE blob_hash = ?1 AND salt LIKE ?2 AND source = 'ts'",
-            params![blob_hash, lang_prefix_pattern(salt)],
-        )?;
-        {
-            let mut stmt = tx.prepare(
-                "INSERT INTO occurrences
-                    (blob_hash, salt, ordinal, name, role, line, col_start, col_end, source,
-                     local_def_ordinal)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-            )?;
-            for occ in occurrences {
-                stmt.execute(params![
-                    blob_hash,
-                    salt,
-                    occ.ordinal,
-                    occ.name,
-                    occ.role,
-                    occ.line,
-                    occ.col_start,
-                    occ.col_end,
-                    occ.source,
-                    occ.local_def_ordinal.map(|n| n as i64),
-                ])?;
-            }
-        }
-        tx.commit()?;
-        Ok(())
-    }
-
-    pub fn occurrences_for_blob(
-        &self,
-        blob_hash: &str,
-        salt: &str,
-    ) -> Result<Vec<crate::occurrences::Occurrence>> {
-        let conn = self.read()?;
-        // PF-K1 — called once per call site inside `hierarchy::
-        // is_dynamic_call`'s per-caller-group loop; `prepare_cached`
-        // (identical SQL every call) skips the re-plan on every site.
-        let mut stmt = conn.prepare_cached(
-            "SELECT ordinal, name, role, line, col_start, col_end, source, local_def_ordinal
-             FROM occurrences WHERE blob_hash = ?1 AND salt = ?2 ORDER BY ordinal",
-        )?;
-        let rows = stmt
-            .query_map(params![blob_hash, salt], occurrence_row_from)?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        Ok(rows)
-    }
-
-    /// Look up one occurrence by its ordinal within `(blob_hash, salt)` —
-    /// V3.G1 locals arm: a reference row's `local_def_ordinal` points here.
-    pub fn occurrence_by_ordinal(
-        &self,
-        blob_hash: &str,
-        salt: &str,
-        ordinal: u32,
-    ) -> Result<Option<crate::occurrences::Occurrence>> {
-        self.read()?
-            .query_row(
-                "SELECT ordinal, name, role, line, col_start, col_end, source, local_def_ordinal
-                 FROM occurrences
-                 WHERE blob_hash = ?1 AND salt = ?2 AND ordinal = ?3
-                 LIMIT 1",
-                params![blob_hash, salt, ordinal],
-                occurrence_row_from,
-            )
-            .optional()
-            .map_err(Into::into)
-    }
-
-    /// The occurrence covering 1-based `line` / 0-based `col` (i.e.
-    /// `col_start <= col < col_end`) in one blob, if any — `resolve.rs`'s
-    /// position lookup. `None` when this blob has no occurrences rows at all
-    /// (an old blob under a stale salt, or a language `occurrences.rs`
-    /// doesn't cover yet) OR the position simply doesn't land on any
-    /// identifier — the caller (`resolve::resolve_position`) distinguishes
-    /// the two via [`Store::has_occurrences`] and falls back to a plain
-    /// word-at-position scan in the former case.
-    ///
-    /// S1: when a `'ts'` row and a `'scip'` row both cover the SAME span
-    /// (the common case once a repo has been `scip ingest`-ed), the `scip`
-    /// row wins (`ORDER BY (source = 'scip') DESC` — SQLite evaluates a
-    /// boolean expression to `1`/`0`, so this sorts `scip` rows first) —
-    /// this is the whole of "scip rows also make the position lookup itself
-    /// exact" (`resolve.rs`'s module doc): no separate code path, just a
-    /// tie-break favoring the more precise source.
-    pub fn occurrence_at(
-        &self,
-        blob_hash: &str,
-        salt: &str,
-        line: u32,
-        col: u32,
-    ) -> Result<Option<crate::occurrences::Occurrence>> {
-        self.read()?
-            .query_row(
-                "SELECT ordinal, name, role, line, col_start, col_end, source, local_def_ordinal
-                 FROM occurrences
-                 WHERE blob_hash = ?1 AND salt = ?2 AND line = ?3
-                   AND col_start <= ?4 AND col_end > ?4
-                 ORDER BY (source = 'scip') DESC, ordinal
-                 LIMIT 1",
-                params![blob_hash, salt, line, col],
-                occurrence_row_from,
-            )
-            .optional()
-            .map_err(Into::into)
-    }
-
-    /// Every TREE-SITTER (`source = 'ts'`) `role = "def"` occurrence named
-    /// `name` in one blob — the "file-local" candidate ranking tier
-    /// `resolve.rs` prefers over a symbols-table name match (see that
-    /// module's doc). Scoped to `source = 'ts'` (S1) so a blob's `'scip'`
-    /// def rows are ranked at their OWN, higher-precision tier instead (see
-    /// [`Store::scip_def_occurrences_by_name`]) rather than double-counted
-    /// at both.
-    pub fn def_occurrences_by_name(
-        &self,
-        blob_hash: &str,
-        salt: &str,
-        name: &str,
-    ) -> Result<Vec<crate::occurrences::Occurrence>> {
-        let conn = self.read()?;
-        let mut stmt = conn.prepare(
-            "SELECT ordinal, name, role, line, col_start, col_end, source, local_def_ordinal
-             FROM occurrences
-             WHERE blob_hash = ?1 AND salt = ?2 AND name = ?3 AND role = 'def' AND source = 'ts'
-             ORDER BY ordinal",
-        )?;
-        let rows = stmt
-            .query_map(params![blob_hash, salt, name], occurrence_row_from)?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        Ok(rows)
-    }
-
-    // --- occurrences (scip-sourced, S1) -------------------------------------
-
-    /// Every `source = 'scip'` `role = 'def'` occurrence named `name` in one
-    /// blob — `resolve.rs`'s `"scip-exact"` tier, ranked ABOVE file-local.
-    pub fn scip_def_occurrences_by_name(
-        &self,
-        blob_hash: &str,
-        salt: &str,
-        name: &str,
-    ) -> Result<Vec<crate::occurrences::Occurrence>> {
-        let conn = self.read()?;
-        let mut stmt = conn.prepare(
-            "SELECT ordinal, name, role, line, col_start, col_end, source, local_def_ordinal
-             FROM occurrences
-             WHERE blob_hash = ?1 AND salt = ?2 AND name = ?3 AND role = 'def' AND source = 'scip'
-             ORDER BY ordinal",
-        )?;
-        let rows = stmt
-            .query_map(params![blob_hash, salt, name], occurrence_row_from)?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        Ok(rows)
-    }
-
-    /// Replace the full SCIP (`source = 'scip'`) occurrence set for
-    /// `(blob_hash, salt)` — `crate::scip`'s ingest route, called once per
-    /// accepted document. Scoped to `source = 'scip'` in the DELETE (mirrors
-    /// `replace_occurrences`'s own `'ts'` scoping — never touches that
-    /// blob's tree-sitter rows), and continues the ordinal sequence from
-    /// whatever's already there (ANY source) rather than restarting at 0 —
-    /// see migration `V0010__occurrences_source.sql`'s doc on why the
-    /// `(blob_hash, salt, ordinal)` primary key is shared, unwidened, across
-    /// both sources.
-    pub fn replace_scip_occurrences(
-        &self,
-        blob_hash: &str,
-        salt: &str,
-        occurrences: &[ScipOccurrenceIn],
-    ) -> Result<()> {
-        let mut conn = self.lock();
-        let tx = conn.transaction()?;
-        tx.execute(
-            "DELETE FROM occurrences WHERE blob_hash = ?1 AND salt = ?2 AND source = 'scip'",
-            params![blob_hash, salt],
-        )?;
-        let next_ordinal: i64 = tx.query_row(
-            "SELECT COALESCE(MAX(ordinal), -1) + 1 FROM occurrences WHERE blob_hash = ?1 AND salt = ?2",
-            params![blob_hash, salt],
-            |r| r.get(0),
-        )?;
-        {
-            let mut stmt = tx.prepare(
-                "INSERT INTO occurrences
-                    (blob_hash, salt, ordinal, name, role, line, col_start, col_end, source)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'scip')",
-            )?;
-            for (i, occ) in occurrences.iter().enumerate() {
-                stmt.execute(params![
-                    blob_hash,
-                    salt,
-                    next_ordinal + i as i64,
-                    occ.name,
-                    occ.role,
-                    occ.line,
-                    occ.col_start,
-                    occ.col_end,
-                ])?;
-            }
-        }
-        tx.commit()?;
-        Ok(())
+        Ok((counts, next))
     }
 
     // --- chunk_status (W2.3 semantic lane) --------------------------------
@@ -1773,28 +1259,6 @@ impl Store {
             .collect::<std::result::Result<Vec<_>, _>>()?;
         Ok(rows)
     }
-
-    /// `COUNT(DISTINCT path)` among `repo_id`'s CURRENT `files` rows whose
-    /// blob carries at least one `source = 'scip'` occurrence row —
-    /// `ScipStatus::docs_covered`: "how many of this repo's files actually
-    /// carry exact-tier SCIP positions right now." Joins on
-    /// `files.blob_hash` (ADR-2 keying — `occurrences` has no
-    /// `repo_id`/`path` column of its own), so a blob shared by two paths
-    /// counts once per path, matching `count_files_by_langs`'s per-path
-    /// unit.
-    pub fn count_scip_covered_files(&self, repo_id: i64) -> Result<u64> {
-        let conn = self.read()?;
-        let n: i64 = conn.query_row(
-            "SELECT COUNT(DISTINCT f.path) FROM files f
-             WHERE f.repo_id = ?1 AND EXISTS (
-                 SELECT 1 FROM occurrences o
-                 WHERE o.blob_hash = f.blob_hash AND o.source = 'scip'
-             )",
-            params![repo_id],
-            |r| r.get(0),
-        )?;
-        Ok(n as u64)
-    }
 }
 
 /// V71-G0 — one kbc-seq/1 projection row, resolved out of whichever table
@@ -1869,27 +1333,6 @@ fn symbols_where(
         })?
         .collect::<std::result::Result<Vec<_>, _>>()?;
     Ok(rows)
-}
-
-fn occurrence_row_from(r: &rusqlite::Row<'_>) -> rusqlite::Result<crate::occurrences::Occurrence> {
-    occurrence_row_from_offset(r, 0)
-}
-
-fn occurrence_row_from_offset(
-    r: &rusqlite::Row<'_>,
-    offset: usize,
-) -> rusqlite::Result<crate::occurrences::Occurrence> {
-    let local_def_ordinal: Option<i64> = r.get(offset + 7)?;
-    Ok(crate::occurrences::Occurrence {
-        ordinal: r.get(offset)?,
-        name: r.get(offset + 1)?,
-        role: r.get(offset + 2)?,
-        line: r.get(offset + 3)?,
-        col_start: r.get(offset + 4)?,
-        col_end: r.get(offset + 5)?,
-        source: r.get(offset + 6)?,
-        local_def_ordinal: local_def_ordinal.map(|n| n as u32),
-    })
 }
 
 /// One SCIP-derived occurrence row `crate::scip`'s ingest route hands to

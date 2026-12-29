@@ -171,7 +171,7 @@ pub const ROLES: &[&str] = &[
 /// the three new members read better as `constant-builtin` than
 /// `constant_builtin` in a CSS class and a custom property.
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum HighlightClass {
     Keyword,

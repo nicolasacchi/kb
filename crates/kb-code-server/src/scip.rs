@@ -41,9 +41,11 @@
 //!
 //! # Ordinal space
 //!
-//! `store::Store::replace_scip_occurrences` continues the shared
-//! `(blob_hash, salt, ordinal)` space rather than restarting at 0 — see
-//! that method's own doc and migration `V0010__occurrences_source.sql`.
+//! `store::Store::replace_scip_occurrences` writes to `index.db`, not to
+//! `derived.db`: these rows cannot be extracted again (`store/packed.rs`). In
+//! the table they continue the `(blob_hash, salt, ordinal)` space of what is
+//! there — see migration `V0010__occurrences_source.sql`; a read numbers them
+//! after what tree-sitter found.
 //!
 //! # Staleness surfacing (PRR-N12, N1)
 //!

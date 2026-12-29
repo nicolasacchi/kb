@@ -61,7 +61,6 @@ pub(in crate::store) use std::path::{Path, PathBuf};
 pub(in crate::store) use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 pub(in crate::store) use crate::extract::Symbol;
-pub(in crate::store) use crate::highlight::Span;
 pub(in crate::store) use crate::transcripts::indexer::IndexedTurn;
 
 // Method groups AND the row types, constants and row-mapping helpers they
@@ -83,6 +82,7 @@ mod files;
 mod findings;
 mod lanes;
 mod mutations;
+mod packed;
 mod rails;
 mod reading;
 mod recipes;
@@ -279,6 +279,16 @@ pub enum StoreError {
     /// refusal.
     #[error("{0}")]
     BackupRequired(String),
+    /// An error of `derived.db`, with its name: [`StoreError::Sqlite`] would
+    /// make one look for it in `index.db`. Damage found when it is opened is
+    /// none, it then starts over empty ([`packed`]).
+    #[error("kb-code store: {path:?}: {source}")]
+    Derived {
+        path: PathBuf,
+        source: rusqlite::Error,
+    },
+    #[error("kb-code store: a row of {0} in derived.db is damaged")]
+    DamagedRow(String),
     #[error("kb-code store encoding error: {0}")]
     Encoding(#[from] serde_json::Error),
     /// Phase E3 — a `reading_sets` `(repo_id, name)` UNIQUE-constraint
@@ -337,9 +347,13 @@ pub struct FileRow {
 }
 
 pub struct Store {
-    conn: Mutex<Connection>,
-    path: PathBuf,
-    readers: connections::Readers,
+    index: connections::Db,
+    /// `derived.db`, see [`packed`].
+    packed: connections::Db,
+    last_occurrences: packed::Last,
+    /// Whether `index.db` can have rows of a SCIP index, see
+    /// [`packed::scip_ingested`]. An ingest turns it on, nothing turns it off.
+    has_scip: AtomicBool,
     /// W2.1 — bumped on every mutating call (`upsert_file`/`delete_file`/
     /// `replace_symbols`), for whoever keeps an answer about any repo
     /// (`git_status`, `rails`, `recipe`). The search lanes' in-memory per-repo
@@ -567,10 +581,12 @@ impl Store {
             );
         }
 
+        let has_scip = packed::scip_ingested(&conn)?;
         Ok(Self {
-            conn: Mutex::new(conn),
-            path: path.to_path_buf(),
-            readers: Default::default(),
+            index: connections::Db::new(conn, path),
+            packed: packed::open(&path.with_file_name(packed::FILE))?,
+            last_occurrences: Default::default(),
+            has_scip: AtomicBool::new(has_scip),
             generation: AtomicU64::new(0),
             changes: Default::default(),
             opens_generation: AtomicU64::new(0),
@@ -611,7 +627,7 @@ impl Store {
 
     /// The path of `name` in the directory of the database.
     pub(crate) fn beside(&self, name: &str) -> PathBuf {
-        self.path.with_file_name(name)
+        self.index.path().with_file_name(name)
     }
 
     /// TEST-ONLY (compiled unconditionally so INTEGRATION tests can reach
