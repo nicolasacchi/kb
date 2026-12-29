@@ -4632,10 +4632,14 @@ GET  /api/sessions/by-job/{ulid}            W4/memo R8/ADD-2 — the grokclaude
                                             job's own capture, W5). Cross-kb.
                                             CLI: `kb sessions by-job <ulid>`.
 GET  /api/sessions/by-terminal/{term}       The sessions that ran in one kb terminal,
-                                            last active first: `{term, sessions:
+                                            last active first and one-shot runs last:
+                                            `{term, sessions:
                                             [{session_id, kb, artifact_id, display_name,
                                             harness, started_at, ended_at,
-                                            parent_session_id?}], degraded?}`. It reads
+                                            parent_session_id?, one_shot?}], degraded?}`.
+                                            `one_shot` marks a run of `claude -p`,
+                                            `codex exec` or `omp -p`, read from the
+                                            stored transcript. It reads
                                             the terminal id in the head of each session's
                                             newest capture, found by the full-text index.
                                             The id is what the session's own environment

@@ -17253,6 +17253,20 @@ async fn by_terminal_finds_the_sessions_of_one_terminal_newest_first() {
                 term,
             ),
         ),
+        // The newest of all, but a `claude -p` started by another one.
+        (
+            "session-20260601T130000Z-sid-term-helper.html",
+            session_transcript_html_in_terminal(
+                "sid-term-helper",
+                "20260601T130000Z",
+                &line("helper", "2026-06-01T13:00:00Z").replacen(
+                    '{',
+                    "{\"entrypoint\":\"sdk-cli\",",
+                    1,
+                ),
+                term,
+            ),
+        ),
         (
             "session-20260601T120000Z-sid-term-moved.html",
             session_transcript_html_in_terminal(
@@ -17265,7 +17279,12 @@ async fn by_terminal_finds_the_sessions_of_one_terminal_newest_first() {
     ];
     let (_tmp, addr) = boot_memory_corpora(&global, &[]).await;
     let client = reqwest::Client::new();
-    for sid in ["sid-term-first", "sid-term-last", "sid-term-quote"] {
+    for sid in [
+        "sid-term-first",
+        "sid-term-last",
+        "sid-term-quote",
+        "sid-term-helper",
+    ] {
         wait_for_session(&client, addr, sid).await;
     }
     let ask = |term: &'static str| {
@@ -17293,12 +17312,16 @@ async fn by_terminal_finds_the_sessions_of_one_terminal_newest_first() {
         (ask("zz99yy88xx").await.1 == ["sid-term-moved"]).then_some(())
     })
     .await;
-    let (body, ids) = common::poll_until("both sessions of the terminal", || async {
+    let (body, ids) = common::poll_until("the sessions of the terminal", || async {
         let got = ask("ab12cd34ef").await;
-        (got.1 == ["sid-term-last", "sid-term-first"]).then_some(got)
+        (got.1 == ["sid-term-last", "sid-term-first", "sid-term-helper"]).then_some(got)
     })
     .await;
-    assert_eq!(ids.len(), 2);
+    // The one-shot run is the newest and still last, and only it is marked.
+    assert_eq!(ids.len(), 3);
+    assert_eq!(body["sessions"][2]["one_shot"], true, "{body}");
+    assert!(body["sessions"][0].get("one_shot").is_none(), "{body}");
+    assert!(body["sessions"][1].get("one_shot").is_none(), "{body}");
     assert_eq!(body["term"], term);
     assert_eq!(body["sessions"][0]["kb"], "globalmem");
     assert_eq!(body["sessions"][0]["harness"], "claude");

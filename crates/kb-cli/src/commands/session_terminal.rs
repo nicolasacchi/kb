@@ -9,7 +9,8 @@
 //!
 //! What a capture says about its terminal is a hint from the session's own
 //! environment. So a session that has the id wins over a terminal with it, and
-//! the choice among several is always said (on stderr).
+//! the choice among several is always said (on stderr). The daemon puts one-shot
+//! runs last: they inherit the terminal of the agent that started them.
 
 use anyhow::{anyhow, bail, Result};
 use kb_core::filestore::valid_term_id;
@@ -131,18 +132,26 @@ fn choice_note(term: &str, sessions: &[serde_json::Value]) -> String {
     let row = |s: &serde_json::Value| {
         let text = |key: &str| s[key].as_str().unwrap_or("-").to_string();
         format!(
-            "{}  {}  {}{}",
+            "{}  {}  {}{}{}",
             text("session_id"),
             text("harness"),
             super::sessions::truncate(&text("display_name"), 60),
             s["parent_session_id"]
                 .as_str()
-                .map_or(String::new(), |p| format!("  (started by {p})"))
+                .map_or(String::new(), |p| format!("  (started by {p})")),
+            if s["one_shot"].as_bool() == Some(true) {
+                "  (one-shot run)"
+            } else {
+                ""
+            }
         )
     };
     let mut note = format!("note: terminal {term} ran {}", row(&sessions[0]));
     if sessions.len() > 1 {
-        note.push_str("\nnote: this is the last active one of it; the others, by session id:");
+        note.push_str(
+            "\nnote: this is the last active one of it, one-shot runs last; \
+             the others, by session id:",
+        );
         for s in &sessions[1..] {
             note.push_str(&format!("\n  {}", row(s)));
         }
@@ -257,9 +266,11 @@ mod tests {
         assert_eq!(
             choice_note("ab12", all),
             "note: terminal ab12 ran s-2  omp  second\n\
-             note: this is the last active one of it; the others, by session id:\n  \
+             note: this is the last active one of it, one-shot runs last; the others, by session id:\n  \
              s-1  claude  first  (started by s-0)"
         );
+        let helper = serde_json::json!({"session_id": "s-3", "one_shot": true});
+        assert!(choice_note("ab12", &[helper]).ends_with("(one-shot run)"));
     }
 
     #[test]

@@ -113,7 +113,7 @@ const ctx: any = {
   sessionManager: { getSessionId: () => SID, getCwd: () => process.env.KB_TEST_CWD, getSessionFile: () => FILE },
 };
 
-function makePi() {
+function makePi(appendEntry: (type: string, data: any) => void = () => {}) {
   const chain: any = {};
   chain.optional = () => chain;
   chain.describe = () => chain;
@@ -130,7 +130,7 @@ function makePi() {
     registerCommand: () => {},
     registerFlag: () => {},
     getFlag: () => undefined,
-    appendEntry: () => {},
+    appendEntry,
     sendMessage: () => {},
     sendUserMessage: () => {},
   });
@@ -291,6 +291,30 @@ test("a subagent's capture names no terminal, the main session's does", async ()
     else process.env.KB_TERM_ID = before;
   }
 });
+
+test("a session is marked one-shot only while every run of it had no UI", async () => {
+  const reply = { type: "message", message: { role: "assistant" } };
+  const run = (oneShot: boolean) => ({ type: "custom", customType: "kb.run", data: { v: 1, oneShot } });
+  // [what the session holds when a process starts a turn, its UI, the mark]
+  const cases: [any[], boolean, boolean][] = [
+    [[], false, true],
+    [[], true, false],
+    [[run(true), reply], false, true],
+    [[run(false), reply], false, false],
+    [[reply], false, false], // driven before this mark existed
+    [[run(true), reply], true, false],
+    [[run(true), reply, run(false)], false, false],
+  ];
+  for (const [i, [entries, hasUI, want]] of cases.entries()) {
+    const marks: any[] = [];
+    const handlers = makePi((type: string, data: any) => { if (type === "kb.run") marks.push(data.oneShot); });
+    const sm = { ...ctx.sessionManager, getSessionId: () => `omp-run-${i}`, getEntries: () => entries };
+    const turn = { ...ctx, hasUI, sessionManager: sm };
+    await handlers.get("before_agent_start")({ prompt: "p" }, turn);
+    await handlers.get("before_agent_start")({ prompt: "q" }, turn);
+    expect([i, marks]).toEqual([i, [want]]);
+  }
+}, 30_000);
 
 // A capture that runs until the test lets it go (or gives up after 10 s), and
 // that a second request leaves alone, as the real adapter's lock does.

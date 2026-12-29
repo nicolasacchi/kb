@@ -830,9 +830,20 @@ line also stays when the terminal is removed.
   is checked (1 to 32 of `a-z0-9`).
 - **Several sessions in one terminal.** The last active one is taken, and the
   others are listed on stderr. Subagent sessions of omp and opencode are not among
-  them: their captures name no terminal. A harness that another one started by a
-  command in the same terminal is one of them, and can be the last active one. It
-  is marked with the session that started it when the capture says so.
+  them: their captures name no terminal.
+- **One-shot runs.** An agent in a terminal often starts `claude -p`,
+  `codex exec` or `omp -p` there, and these inherit the terminal id. They are put
+  behind every other session of the terminal and marked `(one-shot run)`. One
+  that is alone there is still found. kb reads this from the stored transcript:
+  Claude Code's `entrypoint` (`sdk-cli`, and `sdk-ts` or `sdk-py` for the SDK),
+  codex's `originator` (`codex_exec`), and for omp an entry the kb extension
+  writes into the session when omp runs without a UI. An omp run from before that
+  entry, and a one-shot run of opencode, look like any other session. A Claude
+  Code or omp session that was driven and also continued by a one-shot command is
+  not one-shot. Of codex, kb knows only the originator the session was created
+  with: a session `codex exec` started stays one-shot also after somebody resumed
+  it and worked in it. Before the driven session has
+  its first capture, the run is all kb knows of the terminal.
 - **One terminal per session.** A session resumed in another terminal is found by
   that one from its next capture on, and by the old one no longer.
 - **Which captures have it.** Those the hooks of Claude Code, omp, codex and

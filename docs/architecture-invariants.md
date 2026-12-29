@@ -2237,8 +2237,12 @@ session (a spool item and a capture intent carry theirs); a subagent session of
 omp or opencode is captured without the id, because it may end after the session
 the operator drives and the order looks at time only; the route sits behind
 `auth_bearer` like by-job, as a property of the session, and never dials the
-runner. The order is the last activity; `parent_session_id` is shown, never
-sorted by.
+runner. The order is the last activity, with one-shot runs (`claude -p`,
+`codex exec`, `omp -p`; `sessions::transcript_is_one_shot`, read from the stored
+transcript) behind all others: they inherit the id of the agent that started
+them. They keep the id, because a run a person started as the terminal's only
+program looks the same and must still be found. `parent_session_id` is shown,
+never sorted by.
 
 **W5 amendment — the harness lane (memo R5/R8, moonshots M5 Phase 1),
 2026-07-29.** `sessions.harness` (V0029, `NOT NULL DEFAULT 'claude'`)

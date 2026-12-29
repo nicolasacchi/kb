@@ -161,6 +161,10 @@ registering anywhere `kb-memory` is already installed. Design:
   own session. Tests: `tests/test-capture-stop-handover.sh`,
   `tests/test-capture-adapters-spool.sh`, `tests/test-omp-capture-lifecycle.sh`,
   `tests/test-sid-key.sh`.
+  A one-shot run (`claude -p`, `codex exec`, `omp -p`) keeps the terminal and is
+  put behind the other sessions at lookup. Claude Code and codex say so in their
+  own transcripts; for omp, `kb-omp.ts` writes a `kb.run` entry into the session
+  and the adapter reads it.
 - **A failed capture is spooled, never embedded raw (v0.44 X6)** -
   `kb-capture.sh` has no bash envelope writer any more. When `kb sessions
   capture` fails (or `kb` is missing) the raw transcript is copied to a private

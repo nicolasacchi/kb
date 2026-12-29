@@ -765,6 +765,8 @@ async function sweepUnsaved(dir: string, nowMs: number): Promise<void> {
 
 /** EXACT customType — a downstream capture-phase reader is built against it. */
 const RECALL_LEDGER_TYPE = "kb.recall";
+/** How a process ran this session; kb-capture-omp.sh reads it. */
+const RUN_TYPE = "kb.run";
 
 type RunOptions = {
   /** Object payloads are JSON-encoded for the shell hooks' stdin contract. */
@@ -4299,12 +4301,35 @@ export default function kbMemoryOmp(pi: {
   pi.on("session_switch", onSessionSwapped);
   pi.on("session_branch", onSessionSwapped);
 
+  /**
+   * Once per process and session, write into the session whether it is (still)
+   * of one-shot runs only: no UI (`omp -p`), and either nobody answered in it
+   * before or all it says so far is one-shot. It is in the session file, so a
+   * driven session continued by `omp -p` stays driven in every later capture.
+   */
+  const runMarked = new Set<string>();
+  function markRun(sid: string, ctx: any) {
+    if (runMarked.has(sid)) return;
+    runMarked.add(sid);
+    try {
+      const entries: any[] = ctx.sessionManager.getEntries?.() ?? [];
+      const runs = entries.filter((e) => e?.type === "custom" && e.customType === RUN_TYPE);
+      const oneShot =
+        ctx?.hasUI === false &&
+        (runs.length
+          ? runs.every((e) => e.data?.oneShot === true)
+          : !entries.some((e) => e?.type === "message" && e.message?.role === "assistant"));
+      pi.appendEntry?.(RUN_TYPE, { v: 1, oneShot });
+    } catch {}
+  }
+
   pi.on("before_agent_start", async (event, ctx) => {
     subs.seen(ctx, false);
     if (!HOOKS || !event?.prompt || kbOff()) return;
     const info = await sessionInfo(ctx);
     if (info.isSub) return; // sub's transcript still lands through the capture lane
     if (!info.sid) return;
+    markRun(info.sid, ctx);
     prompts.set(info.sid, (prompts.get(info.sid) ?? 0) + 1);
 
     // A turn that starts under an open plan review leaves the row blocked.

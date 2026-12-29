@@ -13703,12 +13703,16 @@ pub struct TerminalSession {
     /// The session that started this one. Shown, never sorted by (#11).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parent_session_id: Option<String>,
+    /// A one-shot run (`claude -p`, `codex exec`, `omp -p`), not a session
+    /// somebody was at.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub one_shot: bool,
 }
 
 #[derive(Debug, Serialize)]
 pub struct ByTerminalResponse {
     pub term: String,
-    /// The last active one first.
+    /// One-shot runs last, else the last active one first.
     pub sessions: Vec<TerminalSession>,
     /// Corpora that could not be asked: without them an empty list is no "no".
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -13716,7 +13720,9 @@ pub struct ByTerminalResponse {
 }
 
 /// The order of [`ByTerminalResponse::sessions`]: the last active one first, one
-/// entry per session. The parts of a long session are one session.
+/// entry per session, and one-shot runs behind all others: an agent starts them
+/// in the terminal of the session somebody drives, and they inherit its id. The
+/// parts of a long session are one session, one-shot only if all of them are.
 fn rank_terminal_sessions(
     mut found: Vec<(Option<String>, TerminalSession)>,
 ) -> Vec<TerminalSession> {
@@ -13726,16 +13732,27 @@ fn rank_terminal_sessions(
             .then_with(|| b.started_at.cmp(&a.started_at))
             .then_with(|| a.session_id.cmp(&b.session_id))
     });
-    let mut seen = std::collections::HashSet::new();
-    found
-        .into_iter()
-        .filter(|(whole, s)| seen.insert(whole.clone().unwrap_or_else(|| s.session_id.clone())))
-        .map(|(_, s)| s)
-        .collect()
+    let mut at = HashMap::new();
+    let mut sessions: Vec<TerminalSession> = Vec::new();
+    for (whole, s) in found {
+        match at.entry(whole.unwrap_or_else(|| s.session_id.clone())) {
+            std::collections::hash_map::Entry::Vacant(e) => {
+                e.insert(sessions.len());
+                sessions.push(s);
+            }
+            std::collections::hash_map::Entry::Occupied(e) => {
+                sessions[*e.get()].one_shot &= s.one_shot;
+            }
+        }
+    }
+    // Stable, so the order by time holds on each side.
+    sessions.sort_by_key(|s| s.one_shot);
+    sessions
 }
 
 /// `GET /api/sessions/by-terminal/{term}` — the sessions whose newest capture
-/// says it ran in this kb terminal, the last active one first.
+/// says it ran in this kb terminal, the last active one first and one-shot runs
+/// last.
 ///
 /// The full-text index names the candidates (`sessions::term_index_word`) and
 /// the head of each capture file decides, so nothing is scanned and a transcript
@@ -13828,9 +13845,10 @@ async fn terminal_sessions_of(
     let term = term.to_string();
     let rows = tokio::task::spawn_blocking(move || {
         rows.into_iter()
-            .filter(|r| {
-                kb_core::sessions::capture_file_term(&root.join(&r.source_relative)).as_deref()
-                    == Some(term.as_str())
+            .filter_map(|r| {
+                let file = root.join(&r.source_relative);
+                (kb_core::sessions::capture_file_term(&file).as_deref() == Some(term.as_str()))
+                    .then(|| (kb_core::sessions::capture_file_one_shot(&file), r))
             })
             .collect::<Vec<_>>()
     })
@@ -13838,7 +13856,7 @@ async fn terminal_sessions_of(
     .map_err(|e| kb_core::Error::Internal(anyhow::anyhow!("capture heads: {e}")))?;
     Ok(rows
         .into_iter()
-        .map(|row| {
+        .map(|(one_shot, row)| {
             let whole = row.segment_of.clone();
             let harness = row.harness.clone();
             let parent_session_id = row.parent_session_id.clone();
@@ -13852,6 +13870,7 @@ async fn terminal_sessions_of(
                 started_at: out.started_at,
                 ended_at: out.ended_at,
                 parent_session_id,
+                one_shot,
             };
             (whole, session)
         })
@@ -14665,6 +14684,7 @@ mod by_terminal_tests {
             started_at: 0,
             ended_at,
             parent_session_id: None,
+            one_shot: id.starts_with("helper"),
         };
         (whole.map(str::to_string), session)
     }
@@ -14681,6 +14701,32 @@ mod by_terminal_tests {
         ]);
         let ids: Vec<&str> = ranked.iter().map(|s| s.session_id.as_str()).collect();
         assert_eq!(ids, ["long-p03", "other", "tie-a", "tie-b"]);
+    }
+
+    #[test]
+    fn a_one_shot_run_is_behind_the_session_that_was_driven() {
+        let ids = |f: Vec<(Option<String>, TerminalSession)>| -> Vec<String> {
+            let ranked = rank_terminal_sessions(f);
+            ranked.into_iter().map(|s| s.session_id).collect()
+        };
+        assert_eq!(
+            ids(vec![
+                found(None, "helper-a", 30),
+                found(None, "driven", 10),
+                found(None, "helper-b", 40),
+            ]),
+            ["driven", "helper-b", "helper-a"]
+        );
+        // Alone it is found, and a whole with a driven part is not one-shot.
+        assert_eq!(ids(vec![found(None, "helper-a", 30)]), ["helper-a"]);
+        assert_eq!(
+            ids(vec![
+                found(Some("w"), "helper-p02", 30),
+                found(Some("w"), "p01", 20),
+                found(None, "driven", 10),
+            ]),
+            ["helper-p02", "driven"]
+        );
     }
 }
 

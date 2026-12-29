@@ -1360,6 +1360,46 @@ pub fn capture_file_term(path: &std::path::Path) -> Option<String> {
     meta_term(&String::from_utf8_lossy(&head))
 }
 
+/// Whether one transcript line says how its run was started: `true` for a
+/// one-shot run. Claude Code writes `entrypoint` on its records (`cli` for a
+/// person at it, `sdk-cli` for `claude -p`, `sdk-ts` and `sdk-py` for the SDK),
+/// also for a run an agent starts inside its own session. The codex adapter
+/// keeps codex's `originator` (`codex_exec` for `codex exec`; it is written when
+/// the session is created), and the omp adapter writes `one_shot` for a session
+/// only an omp without a UI (`omp -p`) ran.
+fn line_one_shot(line: &str) -> Option<bool> {
+    if !line.contains("\"entrypoint\"") && !line.contains("\"adapter-meta\"") {
+        return None;
+    }
+    let v: serde_json::Value = serde_json::from_str(line).ok()?;
+    if let Some(entry) = v.get("entrypoint").and_then(|e| e.as_str()) {
+        return Some(entry.starts_with("sdk-"));
+    }
+    (v.get("type")?.as_str()? == "adapter-meta")
+        .then(|| v["originator"] == "codex_exec" || v["one_shot"] == true)
+}
+
+/// Whether a transcript is of one-shot runs only, as far as it says: one that
+/// does not say is not.
+pub fn transcript_is_one_shot(jsonl: &str) -> bool {
+    let mut said = false;
+    for one_shot in jsonl.lines().filter_map(line_one_shot) {
+        if !one_shot {
+            return false;
+        }
+        said = true;
+    }
+    said
+}
+
+/// [`transcript_is_one_shot`] of a stored capture. It reads the whole file.
+pub fn capture_file_one_shot(path: &std::path::Path) -> bool {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|html| recover_jsonl_from_capture(&html))
+        .is_some_and(|jsonl| transcript_is_one_shot(&jsonl))
+}
+
 /// The one word the `code` lane of a capture carries for its terminal, so that
 /// the full-text index finds the capture without a column or a table of its own.
 /// Glued together, because the analyzer splits at everything but letters and
@@ -4356,6 +4396,43 @@ mod tests {
         std::fs::write(&path, format!("<head>{meta}</head><pre>{body}")).unwrap();
         assert_eq!(capture_file_term(&path).as_deref(), Some("ab12cd34ef"));
         assert_eq!(capture_file_term(&tmp.path().join("gone.html")), None);
+    }
+
+    #[test]
+    fn a_one_shot_run_is_known_by_what_the_transcript_says() {
+        for one_shot in [
+            r#"{"type":"user","entrypoint":"sdk-cli"}"#,
+            r#"{"type":"user","entrypoint":"sdk-py"}"#,
+            r#"{"type":"adapter-meta","harness":"codex","originator":"codex_exec"}"#,
+            r#"{"type":"adapter-meta","harness":"omp","one_shot":true}"#,
+        ] {
+            assert!(transcript_is_one_shot(one_shot), "{one_shot}");
+        }
+        for other in [
+            r#"{"type":"user","entrypoint":"cli"}"#,
+            r#"{"type":"adapter-meta","harness":"codex","originator":"codex-tui"}"#,
+            r#"{"type":"adapter-meta","harness":"omp"}"#,
+            // Quoted by a message, not said by the record.
+            r#"{"type":"user","message":{"content":"\"entrypoint\":\"sdk-cli\""}}"#,
+            // A one-shot run that a person went on with.
+            "{\"entrypoint\":\"sdk-cli\"}\n{\"entrypoint\":\"cli\"}",
+            "",
+        ] {
+            assert!(!transcript_is_one_shot(other), "{other}");
+        }
+    }
+
+    #[test]
+    fn a_stored_capture_says_whether_it_is_a_one_shot_run() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("session.html");
+        std::fs::write(
+            &path,
+            "<head></head><pre>{&quot;x&quot;:1}\n{\"entrypoint\":\"sdk-cli\"}</pre>",
+        )
+        .unwrap();
+        assert!(capture_file_one_shot(&path));
+        assert!(!capture_file_one_shot(&tmp.path().join("gone.html")));
     }
 
     #[test]

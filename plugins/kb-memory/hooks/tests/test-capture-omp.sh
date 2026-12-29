@@ -381,6 +381,30 @@ else
   bad "invalid KB_JOB_ULID still carries job_ulid: $job3_first"
 fi
 echo
+echo "== A1b: adapter-meta one_shot from the session's kb.run entries =="
+# marks of the runs in order, then what adapter-meta must say
+for case in ":false" "true:true" "true true:true" "false:false" "true false:false"; do
+  marks="${case%:*}"
+  want="${case#*:}"
+  n=$((${n:-0} + 1))
+  out_dir="$TMPROOT/sessions-oneshot$n"
+  marked="$TMPROOT/oneshot$n.jsonl"
+  mkdir -p "$out_dir"
+  cp "$SESSION" "$marked"
+  for mark in $marks; do
+    last="$(jq -rs '[.[] | select(.type != "title") | .id] | last' "$marked")"
+    jq -cn --arg p "$last" --argjson m "$mark" --arg id "run$RANDOM" \
+      '{type:"custom", customType:"kb.run", data:{v:1, oneShot:$m}, id:$id, parentId:$p}' >>"$marked"
+  done
+  KB_SESSIONS_DIR="$out_dir" "$CAPTURE" "$marked" >/dev/null 2>&1
+  meta="$(awk '/<pre>/{sub(/.*<pre>/,""); print; exit}' "$(find "$out_dir" -name "session-*-$SAFE_SID.html" | head -1)" 2>/dev/null)"
+  if printf '%s' "$meta" | jq -e "(.one_shot == true) == $want" >/dev/null 2>&1; then
+    ok "runs marked '$marks' give one_shot=$want"
+  else
+    bad "runs marked '$marks' should give one_shot=$want: $meta"
+  fi
+done
+echo
 echo "== A2: session lineage from the shared fixture =="
 # Generate a synthetic tree from session_lineage_cases.json; each file's
 # header carries id/parentSession so cap_lineage folds the same (parent,

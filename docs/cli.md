@@ -618,12 +618,21 @@ kb memory dupes --exact [--apply] [--kb NAME] [--daemon URL] [--json]
                                     memory type, global flag, linked kbs,
                                     tags, failed mark, decay and salience are
                                     equal too. Each set keeps
-                                    one: first a pinned, superseding or
-                                    openly commented (or flagged) copy, then
-                                    most recalls, latest recall, newest,
-                                    smallest id. No pinned, superseding or
-                                    commented copy is ever forgotten, and
+                                    one: first a pinned or openly commented
+                                    (or flagged) copy, then a superseding
+                                    one, most recalls, latest recall,
+                                    newest, smallest id. No pinned or
+                                    commented copy is ever forgotten, a
+                                    superseding one only when a kept copy
+                                    supersedes the same memory, and
                                     superseded memories are left alone.
+                                    A 429 from the daemon is waited out
+                                    (Retry-After, at most 300 s in a run,
+                                    said once on stderr). --apply reads the
+                                    review of each memory right before it
+                                    forgets it, so a large run may not finish:
+                                    it says what it forgot, and running again
+                                    goes on from there.
                                     Copies across corpora are only listed.
                                     --kb limits what is touched. A memory the
                                     daemon redacts for this caller is not
@@ -1427,7 +1436,7 @@ kb sessions recover <id> [--chain | --saved-copy] [--out FILE]
 kb sessions read <id> [--json] [--live] [--follow]
                                     [--full|--tail N] [--turn A..B] [--grep PAT]
                                     Interpreted terminal transcript reader (header + turns + footer). Also [--context N] [--raw] [--width N] [--no-color]. `--live`/`--follow` read the harness's transcript file directly (`[sessions] live_transcripts_dir`), no daemon needed; `--follow` polls it every 750 ms and implies `--live`; exit 2 when the session is not live
-                                    INSTEAD OF AN ID, `read`, `show`, `brief` and `handoff` take the id or the address of a kb terminal the session ran in (`https://kb.example.com/terminals/<id>`). The daemon the command talks to is asked, never the host in the address. The last active session of that terminal is taken; stderr names it and lists the others. A session that has the id itself wins. Known only for sessions whose hooks saved the terminal with a capture: not before the first capture, not for one captured by an older kb, not for grok; a session resumed in another terminal is found by that one from its next capture on
+                                    INSTEAD OF AN ID, `read`, `show`, `brief` and `handoff` take the id or the address of a kb terminal the session ran in (`https://kb.example.com/terminals/<id>`). The daemon the command talks to is asked, never the host in the address. The last active session of that terminal is taken, one-shot runs (`claude -p`, `codex exec`, `omp -p`) only when there is no other; stderr names it and lists the others. A session that has the id itself wins. Known only for sessions whose hooks saved the terminal with a capture: not before the first capture, not for one captured by an older kb, not for grok; a session resumed in another terminal is found by that one from its next capture on
 kb sessions card <id> [--json] [--daemon URL]
                                     A3 — the daemon-rendered session card (`kb-session-card/1`). Prints the daemon's `text` verbatim; the CLI NEVER renders card lanes of its own (the slate-digest precedent). `--json` prints the whole card object. No daemon → a clear error; a missing session → the not-found error other `kb sessions` verbs use. A session heard only from live beats (no capture yet) prints a short live-only card whose `text` says `capture: pending`, never empty lanes as facts (`--json` carries `capture_pending: true`)
 kb sessions brief <id|prefix> [--budget N] [--json] [--daemon URL]

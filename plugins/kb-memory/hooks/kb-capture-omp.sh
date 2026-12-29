@@ -325,6 +325,9 @@ TRANSLATE='
     harness: "omp", cwd: $cwd, title: $stitle, session_file: $file,
     timestamp: ($hdr.timestamp // "unknown")}
    + (if ju != "" then {job_ulid: ju} else {} end)
+   + ([$es[] | select(.type == "custom" and .customType == "kb.run")
+       | (.data | objects | .oneShot) == true]
+      | if length > 0 and all then {one_shot: true} else {} end)
    + (if $ttitle != "" then {aiTitle: $ttitle} else {} end)
    + ($ARGS.named.lineage // {})),
   ($live[] |

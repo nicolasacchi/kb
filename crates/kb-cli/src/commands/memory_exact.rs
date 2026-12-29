@@ -5,16 +5,76 @@
 //! text of the memories that share a title. A memory is only ever forgotten
 //! through the ordinary `DELETE …/artifacts/{id}` without `?purge`, so it
 //! stays on disk. Nothing here ranks anything.
+//!
+//! A daemon may limit how often a caller asks. So the open comments of a corpus
+//! are read in one request, and a 429 is waited out as long as `Retry-After`
+//! says, up to [`WAIT_BUDGET_SECS`] in one run.
 
 use super::memory::{memory_scoped_kbs, require_daemon};
 use crate::http;
 use anyhow::{anyhow, Context, Result};
 use serde_json::{json, Value};
 use std::cmp::Reverse;
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, HashSet};
+use std::time::Duration;
 
 /// The census route's own page cap.
 const CENSUS_PAGE: usize = 200;
+
+/// The longest a run waits for the daemon's rate limit, all waits together.
+const WAIT_BUDGET_SECS: u64 = 300;
+/// The wait for a 429 that does not say how long.
+const WAIT_UNSAID_SECS: u64 = 10;
+
+/// The waiting a run may still do, and whether it has said that it waits.
+struct Patience {
+    left: u64,
+    said: bool,
+}
+
+impl Patience {
+    fn new() -> Self {
+        Self {
+            left: WAIT_BUDGET_SECS,
+            said: false,
+        }
+    }
+
+    /// Send, and send again after each 429 the budget can wait out. A refused
+    /// request has done nothing, so this is safe for a delete too. A 429 past
+    /// the budget comes back as it is.
+    async fn send(
+        &mut self,
+        request: reqwest::RequestBuilder,
+    ) -> reqwest::Result<reqwest::Response> {
+        loop {
+            let Some(again) = request.try_clone() else {
+                return request.send().await;
+            };
+            let resp = again.send().await?;
+            if resp.status() != reqwest::StatusCode::TOO_MANY_REQUESTS {
+                return Ok(resp);
+            }
+            let secs = resp
+                .headers()
+                .get(reqwest::header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok()?.trim().parse::<u64>().ok())
+                .unwrap_or(WAIT_UNSAID_SECS)
+                .max(1);
+            if secs > self.left {
+                eprintln!("the daemon still limits requests after all the waiting one run may do");
+                return Ok(resp);
+            }
+            self.left -= secs;
+            if !self.said {
+                eprintln!("the daemon limits requests: waiting {secs}s, then going on");
+                self.said = true;
+            }
+            tokio::time::sleep(Duration::from_secs(secs)).await;
+        }
+    }
+}
 
 /// One live memory: its census row and the text read for it.
 #[derive(Debug, Clone, Default)]
@@ -29,7 +89,9 @@ struct Memory {
     /// not in the body.
     summary: Option<String>,
     pinned: bool,
-    supersedes: bool,
+    /// The memory this one replaced. It stays hidden only while a live memory
+    /// names it.
+    supersedes: Option<String>,
     commented: bool,
     recalls: u64,
     last_recalled_at: i64,
@@ -72,7 +134,7 @@ impl Memory {
             settings,
             summary: None,
             pinned: row["pinned"].as_bool().unwrap_or(false),
-            supersedes: row["supersedes"].as_str().is_some(),
+            supersedes: row["supersedes"].as_str().map(str::to_string),
             commented: false,
             recalls: row["recall_count"].as_u64().unwrap_or(0),
             last_recalled_at: row["last_recalled_at"].as_i64().unwrap_or(0),
@@ -81,17 +143,25 @@ impl Memory {
         }
     }
 
-    /// Why this memory is never forgotten, when it is not.
-    fn protected(&self) -> Option<&'static str> {
+    /// Why this memory is never forgotten, whatever else is kept.
+    fn guarded(&self) -> Option<&'static str> {
         if self.pinned {
             Some("pinned")
-        } else if self.supersedes {
-            Some("supersedes another memory")
         } else if self.commented {
             Some("has an open comment or flag")
         } else {
             None
         }
+    }
+
+    /// Why this memory stays beside `kept`, when it does. A copy that replaced
+    /// an older memory is needed only while no kept copy replaced the same one:
+    /// forgetting the last of them would bring the older memory back.
+    fn protected<'a>(&self, mut kept: impl Iterator<Item = &'a Memory>) -> Option<&'static str> {
+        self.guarded().or_else(|| {
+            (self.supersedes.is_some() && !kept.any(|k| k.supersedes == self.supersedes))
+                .then_some("supersedes another memory")
+        })
     }
 
     fn named(&self) -> Value {
@@ -131,8 +201,8 @@ fn candidates(rows: &[(String, Value)], only_kb: Option<&str>) -> Vec<Memory> {
 struct Set {
     keep: Memory,
     forget: Vec<Memory>,
-    /// Copies that stay beside `keep` because they are protected.
-    also_kept: Vec<Memory>,
+    /// Copies that stay beside `keep` because they are protected, and why.
+    also_kept: Vec<(Memory, &'static str)>,
 }
 
 #[derive(Debug, Default)]
@@ -144,8 +214,9 @@ struct Plan {
     differ: Vec<Vec<Memory>>,
 }
 
-/// Pure. `members` carry their body and summary. The copy kept is the first by: protected,
-/// most recalls, latest recall, newest, smallest id.
+/// Pure. `members` carry their body and summary. The copy kept is the first by: pinned
+/// or commented, supersedes another memory, most recalls, latest recall, newest,
+/// smallest id.
 fn plan(members: Vec<Memory>, only_kb: Option<&str>) -> Plan {
     let in_scope = |g: &[Memory]| only_kb.is_none_or(|k| g.iter().any(|m| m.kb == k));
     let mut by_text: BTreeMap<(String, String), Vec<Memory>> = BTreeMap::new();
@@ -188,7 +259,8 @@ fn plan(members: Vec<Memory>, only_kb: Option<&str>) -> Plan {
                 }
                 same.sort_by_cached_key(|m| {
                     (
-                        m.protected().is_none(),
+                        m.guarded().is_none(),
+                        m.supersedes.is_none(),
                         Reverse(m.recalls),
                         Reverse(m.last_recalled_at),
                         Reverse(m.created),
@@ -196,7 +268,15 @@ fn plan(members: Vec<Memory>, only_kb: Option<&str>) -> Plan {
                     )
                 });
                 let keep = same.remove(0);
-                let (also_kept, forget) = same.into_iter().partition(|m| m.protected().is_some());
+                let mut also_kept: Vec<(Memory, &'static str)> = Vec::new();
+                let mut forget = Vec::new();
+                for m in same {
+                    let kept = std::iter::once(&keep).chain(also_kept.iter().map(|(k, _)| k));
+                    match m.protected(kept) {
+                        Some(why) => also_kept.push((m, why)),
+                        None => forget.push(m),
+                    }
+                }
                 out.sets.push(Set {
                     keep,
                     forget,
@@ -229,10 +309,13 @@ fn kb_url(base: &str, kb: &str, rest: &str, id: &str) -> String {
     )
 }
 
-async fn get_ok(client: &reqwest::Client, url: &str) -> Result<reqwest::Response> {
-    let resp = client
-        .get(url)
-        .send()
+async fn get_ok(
+    client: &reqwest::Client,
+    patience: &mut Patience,
+    url: &str,
+) -> Result<reqwest::Response> {
+    let resp = patience
+        .send(client.get(url))
         .await
         .with_context(|| format!("GET {url}"))?;
     let status = resp.status();
@@ -247,6 +330,7 @@ async fn get_ok(client: &reqwest::Client, url: &str) -> Result<reqwest::Response
 /// ends the run: its memories may supersede some in the others.
 async fn census_rows(
     client: &reqwest::Client,
+    patience: &mut Patience,
     base: &str,
     kbs: &[String],
 ) -> Result<Vec<(String, Value)>> {
@@ -258,7 +342,7 @@ async fn census_rows(
                 "{base}/api/memory/census?kb={}&offset={offset}&limit={CENSUS_PAGE}",
                 http::encode_path_segment(kb)
             );
-            let body: Value = get_ok(client, &url).await?.json().await?;
+            let body: Value = get_ok(client, patience, &url).await?.json().await?;
             let page = body["rows"]
                 .as_array()
                 .ok_or_else(|| anyhow!("GET {url}: expected rows"))?;
@@ -284,9 +368,14 @@ enum Read {
     Forgotten,
 }
 
-async fn read_text(client: &reqwest::Client, base: &str, m: &Memory) -> Result<Read> {
+async fn read_text(
+    client: &reqwest::Client,
+    patience: &mut Patience,
+    base: &str,
+    m: &Memory,
+) -> Result<Read> {
     let url = kb_url(base, &m.kb, "artifact", &m.id);
-    let resp = get_ok(client, &url).await?;
+    let resp = get_ok(client, patience, &url).await?;
     match resp.headers().get("x-kb-masked").map(|v| v.as_bytes()) {
         Some(b"0") => {}
         Some(_) => return Ok(Read::Masked),
@@ -309,20 +398,61 @@ async fn read_text(client: &reqwest::Client, base: &str, m: &Memory) -> Result<R
     })
 }
 
-/// Whether the memory has an open comment, which is also how a flag is stored.
-async fn has_open_comment(client: &reqwest::Client, base: &str, m: &Memory) -> Result<bool> {
-    let url = kb_url(base, &m.kb, "review", &m.id);
-    let file: Value = get_ok(client, &url).await?.json().await?;
-    Ok(file["comments"]
+/// The ids of the corpus's documents with an open comment, which is also how a
+/// flag is stored. One request for the whole corpus: the route for one document
+/// is rate limited. Private notes are in neither.
+async fn open_comments(
+    client: &reqwest::Client,
+    patience: &mut Patience,
+    base: &str,
+    kb: &str,
+) -> Result<HashSet<String>> {
+    let url = format!(
+        "{base}/api/kb/{}/reviews?status=open",
+        http::encode_path_segment(kb)
+    );
+    let body: Value = get_ok(client, patience, &url).await?.json().await?;
+    Ok(body["comments"]
         .as_array()
-        .is_some_and(|c| c.iter().any(|c| c["status"].as_str() == Some("open"))))
+        .ok_or_else(|| anyhow!("GET {url}: expected comments"))?
+        .iter()
+        .filter_map(|c| c["artifact_id"].as_str().map(str::to_string))
+        .collect())
 }
 
-async fn forget(client: &reqwest::Client, base: &str, m: &Memory) -> Result<()> {
+/// The list leaves out a review file it cannot read, so right before a memory is
+/// forgotten its own file is asked for: an error there, or an open comment,
+/// ends the run.
+async fn still_uncommented(
+    client: &reqwest::Client,
+    patience: &mut Patience,
+    base: &str,
+    m: &Memory,
+) -> Result<()> {
+    let url = kb_url(base, &m.kb, "review", &m.id);
+    let file: Value = get_ok(client, patience, &url).await?.json().await?;
+    let open = file["comments"]
+        .as_array()
+        .is_some_and(|c| c.iter().any(|c| c["status"].as_str() == Some("open")));
+    if open {
+        return Err(anyhow!(
+            "{} {} has an open comment now and is kept; run again",
+            m.kb,
+            m.id
+        ));
+    }
+    Ok(())
+}
+
+async fn forget(
+    client: &reqwest::Client,
+    patience: &mut Patience,
+    base: &str,
+    m: &Memory,
+) -> Result<()> {
     let url = kb_url(base, &m.kb, "artifacts", &m.id);
-    let resp = client
-        .delete(&url)
-        .send()
+    let resp = patience
+        .send(client.delete(&url))
         .await
         .with_context(|| format!("DELETE {url}"))?;
     let status = resp.status();
@@ -340,7 +470,7 @@ fn to_json(plan: &Plan, masked: usize, applied: bool) -> Value {
         "sets": plan.sets.iter().map(|s| json!({
             "keep": s.keep.named(),
             "forget": named(&s.forget),
-            "also_kept": named(&s.also_kept),
+            "also_kept": s.also_kept.iter().map(|(m, _)| m.named()).collect::<Vec<_>>(),
         })).collect::<Vec<_>>(),
         "cross_corpus": plan.cross_corpus.iter().map(|g| named(g)).collect::<Vec<_>>(),
         "settings_differ": plan.differ.iter().map(|g| named(g)).collect::<Vec<_>>(),
@@ -353,9 +483,9 @@ fn render(plan: &Plan, masked: usize, applied: bool) -> String {
     let mut out = String::new();
     for set in &plan.sets {
         out.push_str(&line("keep  ", &set.keep));
-        for m in &set.also_kept {
+        for (m, why) in &set.also_kept {
             out.push_str(&line("keep  ", m));
-            out.push_str(&format!("         ({})\n", m.protected().unwrap_or("")));
+            out.push_str(&format!("         ({why})\n"));
         }
         for m in &set.forget {
             out.push_str(&line(if applied { "forgot" } else { "forget" }, m));
@@ -409,16 +539,24 @@ pub async fn run(
         }
     }
     let client = http::client_with_timeout_and_bearer(30, bearer)?;
-    let rows = census_rows(&client, base, &kbs).await?;
+    let mut patience = Patience::new();
+    let rows = census_rows(&client, &mut patience, base, &kbs).await?;
 
     let mut members = Vec::new();
     let mut masked = 0;
+    let mut commented: BTreeMap<String, HashSet<String>> = BTreeMap::new();
     for mut m in candidates(&rows, kb) {
-        match read_text(&client, base, &m).await? {
+        match read_text(&client, &mut patience, base, &m).await? {
             Read::Text { body, summary } => {
                 m.body = body;
                 m.summary = summary;
-                m.commented = has_open_comment(&client, base, &m).await?;
+                let ids = match commented.entry(m.kb.clone()) {
+                    Entry::Occupied(e) => e.into_mut(),
+                    Entry::Vacant(e) => {
+                        e.insert(open_comments(&client, &mut patience, base, &m.kb).await?)
+                    }
+                };
+                m.commented = ids.contains(&m.id);
                 members.push(m);
             }
             Read::Masked => masked += 1,
@@ -430,7 +568,13 @@ pub async fn run(
     if apply {
         let mut done: Vec<&Memory> = Vec::new();
         for m in plan.sets.iter().flat_map(|s| &s.forget) {
-            if let Err(e) = forget(&client, base, m).await {
+            // Checked one at a time, not all first: that route is rate limited,
+            // and a plan too large for one run's waiting must still shrink.
+            let step = async {
+                still_uncommented(&client, &mut patience, base, m).await?;
+                forget(&client, &mut patience, base, m).await
+            };
+            if let Err(e) = step.await {
                 // The report is not printed, so say here what did change.
                 for d in &done {
                     eprintln!("forgot {} {} — {}", d.kb, d.id, d.title);
@@ -470,6 +614,53 @@ mod tests {
         ms.iter().map(|m| m.id.as_str()).collect()
     }
 
+    fn also_kept(s: &Set) -> Vec<&str> {
+        s.also_kept.iter().map(|(m, _)| m.id.as_str()).collect()
+    }
+
+    /// A daemon that answers each request with the next of `statuses`.
+    fn stub(statuses: Vec<&'static str>) -> String {
+        use std::io::{BufRead, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for (stream, status) in listener.incoming().zip(statuses) {
+                let Ok(mut stream) = stream else { return };
+                let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                while reader.read_line(&mut line).unwrap_or(0) > 2 {
+                    line.clear();
+                }
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nretry-after: 1\r\ncontent-length: 0\r\n\
+                     connection: close\r\n\r\n"
+                );
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    #[tokio::test]
+    async fn a_rate_limited_delete_is_waited_out_within_the_budget() {
+        let client = reqwest::Client::new();
+        let m = mem("a", "1");
+
+        let url = stub(vec!["429 Too Many Requests", "200 OK"]);
+        let mut patience = Patience::new();
+        forget(&client, &mut patience, &url, &m).await.unwrap();
+        assert_eq!(patience.left, WAIT_BUDGET_SECS - 1);
+        assert!(patience.said);
+
+        let url = stub(vec!["429 Too Many Requests"]);
+        let mut patience = Patience {
+            left: 0,
+            said: false,
+        };
+        let e = forget(&client, &mut patience, &url, &m).await.unwrap_err();
+        assert!(e.to_string().contains("429"), "{e}");
+    }
+
     #[test]
     fn a_group_of_three_keeps_one_by_recalls_then_age_then_id() {
         let p = plan(
@@ -504,7 +695,7 @@ mod tests {
                     ..mem("a", "1")
                 },
                 Memory {
-                    supersedes: true,
+                    supersedes: Some("old".into()),
                     ..mem("a", "2")
                 },
                 Memory {
@@ -515,7 +706,63 @@ mod tests {
             None,
         );
         assert_eq!(p.sets[0].keep.id, "1");
-        assert_eq!(ids(&p.sets[0].also_kept), vec!["2"]);
+        assert_eq!(also_kept(&p.sets[0]), vec!["2"]);
+        assert_eq!(ids(&p.sets[0].forget), vec!["3"]);
+    }
+
+    #[test]
+    fn copies_that_replaced_the_same_memory_leave_one_that_did() {
+        let replaced = |id: &str, old: &str| Memory {
+            supersedes: Some(old.into()),
+            ..mem("a", id)
+        };
+        // The most recalled copy goes too: only a copy that replaced the old
+        // memory keeps it hidden.
+        let p = plan(
+            vec![
+                Memory {
+                    recalls: 50,
+                    ..mem("a", "1")
+                },
+                replaced("2", "old"),
+                replaced("3", "old"),
+            ],
+            None,
+        );
+        assert_eq!(p.sets[0].keep.id, "2");
+        assert!(p.sets[0].also_kept.is_empty());
+        assert_eq!(ids(&p.sets[0].forget), vec!["1", "3"]);
+
+        // One of each stays when they replaced different memories.
+        let p = plan(
+            vec![
+                replaced("1", "old"),
+                replaced("2", "older"),
+                replaced("3", "older"),
+            ],
+            None,
+        );
+        assert_eq!(p.sets[0].keep.id, "1");
+        assert_eq!(also_kept(&p.sets[0]), vec!["2"]);
+        assert_eq!(ids(&p.sets[0].forget), vec!["3"]);
+
+        // A pin or a comment holds even beside a copy that replaced the same.
+        let p = plan(
+            vec![
+                Memory {
+                    pinned: true,
+                    ..replaced("1", "old")
+                },
+                Memory {
+                    commented: true,
+                    ..replaced("2", "old")
+                },
+                replaced("3", "old"),
+            ],
+            None,
+        );
+        assert_eq!(p.sets[0].keep.id, "1");
+        assert_eq!(also_kept(&p.sets[0]), vec!["2"]);
         assert_eq!(ids(&p.sets[0].forget), vec!["3"]);
     }
 
