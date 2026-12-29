@@ -8,4 +8,5 @@ mod common;
 
 mod atlas_backfill;
 mod atlas_points_memo;
+mod desk_memo;
 mod facets_memo;

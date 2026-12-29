@@ -2072,6 +2072,28 @@ fn is_sqlite_read(msg: &StorageMsg) -> bool {
         )
 }
 
+/// Whether `msg`, handled on the loop, may change a document row: which rows
+/// there are, or a column [`StorageHandle::docs_in_folder`] answers. Every lance
+/// write counts unless it is named here, so a new one is on the safe side.
+///
+/// A document upsert is not on the loop: [`StorageActor::store_docs`] counts it
+/// when it is done.
+fn writes_doc_rows(msg: &StorageMsg) -> bool {
+    StorageActor::defers_during_maintenance(msg)
+        && !matches!(
+            msg,
+            StorageMsg::UpsertDoc { .. }
+                | StorageMsg::UpsertDocs { .. }
+                // Passages, map coordinates, vectors, and the same rows in
+                // other files.
+                | StorageMsg::UpsertChunks { .. }
+                | StorageMsg::UpdateAtlas { .. }
+                | StorageMsg::ClearEmbeddings { .. }
+                | StorageMsg::CompactAll { .. }
+                | StorageMsg::CompactAllWithRetention { .. }
+        )
+}
+
 /// Answer one [`is_lance_read`] message. Never touches sqlite and never bumps
 /// the index generation.
 async fn serve_lance_read(storage: &Storage, msg: StorageMsg) {
@@ -2446,6 +2468,8 @@ pub enum MessageClass {
     SessionTables,
     /// A listing of the whole corpus.
     Listing,
+    /// The rows under one folder ([`StorageHandle::docs_in_folder`]).
+    FolderListing,
     /// A [`StorageHandle::row_kinds`] miss.
     RowKinds,
     CodeRefs,
@@ -2511,6 +2535,7 @@ impl MessageClass {
             StorageMsg::ListDocs { .. }
             | StorageMsg::ListDocsWithAtlas { .. }
             | StorageMsg::ListLinkNames { .. } => Self::Listing,
+            StorageMsg::ListDocsByPathPrefix { .. } => Self::FolderListing,
             StorageMsg::ListReconcileRows { .. } | StorageMsg::SweepOrphans { .. } => Self::Upkeep,
             StorageMsg::RowKinds { .. } => Self::RowKinds,
             StorageMsg::CodeRefsOf { .. } | StorageMsg::CodeRefsOfMany { .. } => Self::CodeRefs,
@@ -2565,6 +2590,14 @@ impl MessageTap {
 /// ([`StorageHandle::memory_counts_by_session`]).
 type SessionCounts = HashMap<String, u64>;
 
+/// The last [`StorageHandle::docs_in_folder`] read.
+struct FolderRows {
+    /// [`StorageHandle::doc_writes`] before the read.
+    writes: u64,
+    dir: String,
+    rows: Arc<Vec<DocSummary>>,
+}
+
 /// Small facts about one corpus that a handle answers without a message, so a
 /// request can leave out a corpus that has nothing to say. Shared by the actor
 /// and every handle.
@@ -2585,6 +2618,9 @@ struct CorpusFacts {
     /// The last [`StorageHandle::session_projects`] read and a session epoch
     /// it holds for.
     session_projects: Mutex<Option<(u64, Arc<CorpusProjects>)>>,
+    /// See [`StorageHandle::doc_writes`].
+    doc_writes: AtomicU64,
+    folder_rows: Mutex<Option<FolderRows>>,
     tap: Option<Arc<MessageTap>>,
 }
 
@@ -2595,6 +2631,9 @@ impl CorpusFacts {
     /// the write. A document upsert is answered beside reads
     /// ([`StorageActor::store_docs`]), so nothing may be noted for one.
     fn note_write(&self, msg: &StorageMsg) {
+        if writes_doc_rows(msg) {
+            self.doc_writes.fetch_add(1, Ordering::Release);
+        }
         match msg {
             StorageMsg::SessionsUpsert { .. } => {
                 self.has_session_rows.store(true, Ordering::Release);
@@ -3135,6 +3174,10 @@ impl StorageActor {
                 }
             }
         };
+        // Before the reply, and also after a failure: it may have stored rows.
+        // Not before the write, or the kept rows would be no use while a busy
+        // corpus stores documents.
+        self.facts.doc_writes.fetch_add(1, Ordering::Release);
         let outcome = match written {
             // Supervised like a handler (see `process`).
             Ok(res) => std::panic::catch_unwind(AssertUnwindSafe(|| {
@@ -5939,6 +5982,63 @@ impl StorageHandle {
             .await
     }
 
+    /// Grows with every message that may have changed a document row. Unlike
+    /// [`Self::index_generation`] it also moves when only an mtime is healed
+    /// (`TouchMtimes`) and when a write fails, which can leave part of it
+    /// behind, and it does not move for links. Sync load.
+    pub fn doc_writes(&self) -> u64 {
+        self.facts.doc_writes.load(Ordering::Acquire)
+    }
+
+    /// [`Self::list_docs_by_path_prefix`], kept until a document row changes:
+    /// the Desk count is on every page and asks every corpus, most of which
+    /// have an empty folder. One folder is kept, the last one asked for.
+    ///
+    /// The count is read before the rows. A write in between moves it on, so
+    /// the newer rows are then kept under a number nobody asks for again.
+    pub async fn docs_in_folder(&self, dir: String) -> Result<Arc<Vec<DocSummary>>> {
+        let writes = self.doc_writes();
+        {
+            let kept = self
+                .facts
+                .folder_rows
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(kept) = kept.as_ref() {
+                if kept.writes == writes && kept.dir == dir {
+                    return Ok(Arc::clone(&kept.rows));
+                }
+            }
+        }
+        let rows = Arc::new(self.list_docs_by_path_prefix(dir.clone()).await?);
+        *self
+            .facts
+            .folder_rows
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(FolderRows {
+            writes,
+            dir,
+            rows: Arc::clone(&rows),
+        });
+        Ok(rows)
+    }
+
+    /// Drop what [`Self::docs_in_folder`] and [`Self::count_rows`] keep, so a
+    /// test can compare a kept answer with a fresh one.
+    #[doc(hidden)]
+    pub fn forget_kept_rows(&self) {
+        *self
+            .facts
+            .folder_rows
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
+        *self
+            .facts
+            .row_count
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
     /// `(id, path, title)` of every doc, in the order of [`Self::list_docs`]
     /// (see `storage::lance::Storage::list_link_names`).
     pub async fn list_link_names(&self) -> Result<Vec<(String, String, String)>> {
@@ -8238,6 +8338,7 @@ mod tests {
             .await
             .unwrap();
         let before = h.index_generation();
+        assert_eq!(h.docs_in_folder("/tmp/".into()).await.unwrap()[0].id, "old");
         rusqlite::Connection::open(tmp.path().join("index.db"))
             .unwrap()
             .execute_batch("DROP TABLE pinned_memories")
@@ -8258,6 +8359,7 @@ mod tests {
         assert!(moved[0].is_err());
         assert!(h.get_by_id("new".into()).await.unwrap().is_some());
         assert!(h.index_generation() > before);
+        assert_eq!(h.docs_in_folder("/tmp/".into()).await.unwrap()[0].id, "new");
     }
 
     /// A read that panics costs its caller the reply and nobody else anything:
@@ -8684,6 +8786,222 @@ mod tests {
 
         h.delete_by_path("/tmp/t1.html".into()).await.unwrap();
         assert_eq!(h.row_kinds().await.unwrap(), kinds(true, false));
+    }
+
+    /// What is kept about the documents is what a fresh read says, after every
+    /// message that writes a document row, and also after those that do not.
+    #[tokio::test]
+    async fn kept_rows_are_the_fresh_rows_after_every_write() {
+        const DIR: &str = "/tmp/desk/";
+        /// Compares, and leaves the kept answers warm for the next write.
+        /// Answers the rows by title.
+        async fn check(h: &StorageHandle, after: &str) -> Vec<DocSummary> {
+            let sorted = |rows: &[DocSummary]| {
+                let mut rows = rows.to_vec();
+                rows.sort_by(|a, b| (&a.title, &a.id).cmp(&(&b.title, &b.id)));
+                rows
+            };
+            let kept = h.docs_in_folder(DIR.into()).await.unwrap();
+            let count = h.count_rows().await.unwrap();
+            h.forget_kept_rows();
+            let fresh = h.docs_in_folder(DIR.into()).await.unwrap();
+            assert_eq!(sorted(&kept), sorted(&fresh), "rows after {after}");
+            let fresh_count = h.count_rows().await.unwrap();
+            assert_eq!(count, fresh_count, "count after {after}");
+            sorted(&kept)
+        }
+        let titles =
+            |rows: &[DocSummary]| -> Vec<String> { rows.iter().map(|d| d.title.clone()).collect() };
+        let doc = |name: &str| {
+            let id = ArtifactId::from_path(name);
+            let mut doc = Doc::placeholder(id.as_str(), format!("{DIR}{name}.html"));
+            doc.title = name.into();
+            doc
+        };
+
+        let tmp = tempfile::tempdir().unwrap();
+        let lance = tmp.path().join("lance");
+        {
+            let raw = crate::storage::lance::Storage::open(&lance, None)
+                .await
+                .unwrap();
+            let (mut old, mut new) = (doc("dup"), doc("dup"));
+            old.indexed_at_unix = 1;
+            new.indexed_at_unix = 2;
+            raw.plant_raw_rows_for_test(&[old, new]).await;
+        }
+        let sqlite = tmp.path().join("index.db");
+        let tap = MessageTap::attach(&sqlite);
+        let h = StorageActor::spawn(lance, sqlite, None).await.unwrap();
+
+        assert_eq!(titles(&check(&h, "open").await), ["dup", "dup"]);
+        assert_eq!(h.dedupe_docs().await.unwrap(), 1);
+        assert_eq!(titles(&check(&h, "a dedupe").await), ["dup"]);
+
+        h.upsert_doc(doc("a")).await.unwrap();
+        assert_eq!(titles(&check(&h, "an upsert").await), ["a", "dup"]);
+        h.upsert_docs(vec![doc("b"), doc("c"), doc("d")])
+            .await
+            .unwrap();
+        let rows = check(&h, "a batch").await;
+        assert_eq!(titles(&rows), ["a", "b", "c", "d", "dup"]);
+        let mut edited = doc("a");
+        edited.title = "a, edited".into();
+        edited.kb_session = Some("s1".into());
+        h.upsert_doc(edited).await.unwrap();
+        let rows = check(&h, "an edit").await;
+        assert_eq!(rows[0].title, "a, edited");
+        assert_eq!(rows[0].kb_session.as_deref(), Some("s1"));
+
+        // The index generation does not move for this one.
+        let b = ArtifactId::from_path("b");
+        h.touch_mtimes(vec![(b.as_str().into(), 1_700_000_044)])
+            .await
+            .unwrap();
+        let rows = check(&h, "an mtime heal").await;
+        assert_eq!(rows[1].mtime_unix, Some(1_700_000_044));
+
+        let (old_id, new_id) = (b.as_str().to_string(), "b-moved".to_string());
+        let (old_rel, new_rel) = ("desk/b.html".to_string(), "notes/b.html".to_string());
+        let moves_row_id = h
+            .moves_insert_intent(
+                old_id.clone(),
+                new_id.clone(),
+                old_rel.clone(),
+                new_rel.clone(),
+                1_700_000_100,
+            )
+            .await
+            .unwrap();
+        let moved = h
+            .relocate_docs_storage(
+                vec![DocMove {
+                    moves_row_id,
+                    old_id,
+                    new_id,
+                    old_rel,
+                    new_rel,
+                    new_path: "/tmp/notes/b.html".into(),
+                }],
+                1_700_000_101,
+            )
+            .await
+            .unwrap();
+        assert!(moved.iter().all(|m| m.is_ok()), "{moved:?}");
+        let rows = check(&h, "a move").await;
+        assert_eq!(titles(&rows), ["a, edited", "c", "d", "dup"]);
+
+        h.delete_doc(ArtifactId::from_path("dup")).await.unwrap();
+        let rows = check(&h, "a delete by id").await;
+        assert_eq!(titles(&rows), ["a, edited", "c", "d"]);
+        h.delete_by_path("/tmp/desk/c.html".into()).await.unwrap();
+        let rows = check(&h, "a delete by path").await;
+        assert_eq!(titles(&rows), ["a, edited", "d"]);
+        h.cascade_delete_doc(
+            ArtifactId::from_path("d"),
+            "/tmp/desk/d.html".into(),
+            CascadeMode::Full,
+        )
+        .await
+        .unwrap();
+        let rows = check(&h, "a cascade").await;
+        assert_eq!(titles(&rows), ["a, edited"]);
+
+        // None of these changes what is kept, so nothing is read again.
+        let a = rows[0].id.clone();
+        tap.take();
+        h.record_edges(a.clone(), vec![("b-moved".into(), "link".into())])
+            .await
+            .unwrap();
+        h.update_atlas(vec![(a, 0.1, 0.2, 0)]).await.unwrap();
+        h.clear_embeddings().await.unwrap();
+        h.compact_all().await.unwrap();
+        h.docs_in_folder(DIR.into()).await.unwrap();
+        assert!(!tap.take().contains(&MessageClass::FolderListing));
+        let rows = check(&h, "links, map, vectors, compaction").await;
+        assert_eq!(titles(&rows), ["a, edited"]);
+
+        // Another folder is not answered with the rows of this one.
+        let other = h.docs_in_folder("/tmp/notes/".into()).await.unwrap();
+        assert_eq!(titles(&other), ["b"]);
+        let rows = check(&h, "a read of another folder").await;
+        assert_eq!(titles(&rows), ["a, edited"]);
+
+        h.drop_kb_data().await.unwrap();
+        assert!(check(&h, "a drop").await.is_empty());
+        assert_eq!(h.count_rows().await.unwrap(), 0);
+    }
+
+    /// Rows that were read before a write and arrive after it are not kept as
+    /// the rows of now. A write that stored a row and then failed counts too.
+    #[tokio::test]
+    async fn rows_read_before_a_write_are_not_kept_past_it() {
+        const DIR: &str = "/tmp/desk/";
+        /// Answer the one read that waits on the lane.
+        async fn answer(actor: &mut StorageActor) {
+            let read = actor.read_rx.try_recv().expect("a read was asked for");
+            actor.process(read).await;
+            actor.drain_reads().await;
+        }
+        async fn store(actor: &mut StorageActor, doc: Doc) -> Result<()> {
+            let (reply, stored) = oneshot::channel();
+            let upsert = Stamped {
+                enqueued: Instant::now(),
+                msg: StorageMsg::UpsertDoc {
+                    doc: Box::new(doc),
+                    reply,
+                },
+            };
+            actor.store_docs(upsert, &mut 0).await;
+            stored.await.unwrap()
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        // The loop does not run: the test decides what is handled when.
+        let (mut actor, h) = StorageActor::open(
+            tmp.path().join("lance"),
+            tmp.path().join("index.db"),
+            None,
+            Arc::new(PipelineMetrics::disabled()),
+            crate::storage::lance::LanceOptions::unbounded(),
+            None,
+        )
+        .await
+        .unwrap();
+
+        // The rows are read, a document is stored, and only then does the
+        // reader get to keep what it was sent.
+        let mut early = Box::pin(h.docs_in_folder(DIR.into()));
+        assert!(early.as_mut().now_or_never().is_none());
+        answer(&mut actor).await;
+        store(&mut actor, Doc::placeholder("a", "/tmp/desk/a.html"))
+            .await
+            .unwrap();
+        assert!(early.await.unwrap().is_empty());
+
+        let mut next = Box::pin(h.docs_in_folder(DIR.into()));
+        assert!(next.as_mut().now_or_never().is_none(), "old rows were kept");
+        answer(&mut actor).await;
+        assert_eq!(next.await.unwrap().len(), 1);
+        let kept = h.docs_in_folder(DIR.into()).now_or_never();
+        assert_eq!(kept.expect("kept by now").unwrap().len(), 1);
+
+        // A failed upsert that left a row behind: the row is planted, the
+        // failure is a vector of the wrong length.
+        let planted = Doc::placeholder("b", "/tmp/desk/b.html");
+        actor.storage.plant_raw_rows_for_test(&[planted]).await;
+        let generation = h.index_generation();
+        let mut bad = Doc::placeholder("c", "/tmp/desk/c.html");
+        bad.embedding = Some(vec![0.0; 3]);
+        assert!(store(&mut actor, bad).await.is_err());
+        assert_eq!(h.index_generation(), generation);
+
+        let mut after = Box::pin(h.docs_in_folder(DIR.into()));
+        assert!(
+            after.as_mut().now_or_never().is_none(),
+            "old rows were kept"
+        );
+        answer(&mut actor).await;
+        assert_eq!(after.await.unwrap().len(), 2);
     }
 
     /// The counts cost one message per generation, leave transcripts out, and

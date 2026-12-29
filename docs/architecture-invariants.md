@@ -3040,7 +3040,11 @@ actor no message: `row_kinds()` (which row kinds a corpus holds) and
 `memory_counts_by_session()` (documents per origin session, transcripts not
 counted). The actor reads both on its own loop, together with the generation
 they hold for. `count_rows()` is kept the same way, under the generation read
-before the count was asked for.
+before the count was asked for. The rows of one folder (`docs_in_folder()`, the
+Desk) are kept beside them but against `doc_writes()`: the Desk shows
+`mtime_unix`, and `TouchMtimes` changes that without moving the generation. That
+count moves for every lance write except the ones `writes_doc_rows` names, so a
+new write is on the safe side by default.
 
 ### 16. Notes are Markdown artifacts, not a new entity
 

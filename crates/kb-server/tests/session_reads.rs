@@ -13,6 +13,7 @@ use kb_core::paths::KbPaths;
 use kb_core::storage::actor::{MessageClass, MessageTap};
 use kb_core::storage::sqlite::{Db, SessionRow};
 use kb_core::types::KbName;
+use kb_server::KbHandles;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
@@ -27,6 +28,7 @@ struct Daemon {
     addr: SocketAddr,
     paths: KbPaths,
     taps: BTreeMap<&'static str, Arc<MessageTap>>,
+    handles: Arc<KbHandles>,
 }
 
 fn section(path: PathBuf) -> KbSection {
@@ -71,6 +73,10 @@ fn page_title(kb: &str, i: usize) -> String {
 
 /// A daemon whose corpora each hold `PAGES` indexed pages.
 async fn boot() -> Daemon {
+    boot_over(&KBS).await
+}
+
+async fn boot_over(kbs: &[&'static str]) -> Daemon {
     let tmp = tempfile::tempdir().unwrap();
     let daemon_name = format!(
         "reads-{}",
@@ -79,7 +85,7 @@ async fn boot() -> Daemon {
     let paths = KbPaths::rooted_at(tmp.path(), daemon_name.clone());
     let mut kb_map: BTreeMap<KbName, KbSection> = BTreeMap::new();
     let mut taps = BTreeMap::new();
-    for kb in KBS {
+    for &kb in kbs {
         let dir = tmp.path().join(kb);
         std::fs::create_dir_all(&dir).unwrap();
         for i in 0..PAGES {
@@ -105,11 +111,11 @@ async fn boot() -> Daemon {
         kb: kb_map,
         ..Default::default()
     };
-    let (addr, _task) = kb_server::serve_on_random_port_with_paths(cfg, paths.clone())
+    let (addr, _task, handles) = kb_server::serve_on_random_port_with_handles(cfg, paths.clone())
         .await
         .expect("serve");
     common::wait_http_up(addr).await;
-    for kb in KBS {
+    for &kb in kbs {
         common::wait_docs_listed(addr, kb, PAGES).await;
     }
     Daemon {
@@ -117,6 +123,7 @@ async fn boot() -> Daemon {
         addr,
         paths,
         taps,
+        handles,
     }
 }
 
@@ -289,4 +296,99 @@ async fn memory_counts_are_read_once_per_change() {
         (d.memory_count("s-mem").await == 3).then_some(())
     })
     .await;
+}
+
+/// Live-status asks only the corpora that hold sessions, for the captures and
+/// for the root and the name of a session that is running. The rows and their
+/// order are those of a daemon that knows of no session and asks every corpus.
+#[tokio::test]
+async fn live_status_leaves_out_corpora_without_sessions() {
+    // "beta", between the two in name order, holds none.
+    const ALL: [&str; 3] = ["alpha", "beta", "gamma"];
+    let marked = boot_over(&ALL).await;
+    let unmarked = boot_over(&ALL).await;
+
+    let now = chrono::Utc::now().timestamp();
+    let mut captures: Vec<(&str, SessionRow)> = [
+        ("alpha", "s-old", 100),
+        // Two of the same age, one per corpus: the corpus order decides.
+        ("gamma", "s-tie-g", 80),
+        ("alpha", "s-tie-a", 80),
+        ("gamma", "s-new", 60),
+        // This one runs, and only the last corpus knows it.
+        ("gamma", "s-runs", 40),
+    ]
+    .into_iter()
+    .map(|(kb, sid, age)| {
+        let row = SessionRow {
+            artifact_id: format!("capture-{sid}"),
+            session_id: sid.to_string(),
+            title: Some(format!("{sid} in {kb}")),
+            started_at: now - age,
+            ended_at: now - age,
+            source_relative: format!("{sid}.html"),
+            harness: "omp".to_string(),
+            ..Default::default()
+        };
+        (kb, row)
+    })
+    .collect();
+    let runs = &mut captures.last_mut().unwrap().1;
+    runs.root_session_id = Some("s-root".to_string());
+    runs.parent_session_id = Some("s-root".to_string());
+    for (kb, row) in &captures {
+        let name = KbName::new(*kb).unwrap();
+        let storage = &marked.handles.kbs[&name].storage;
+        storage.sessions_upsert(row.clone()).await.unwrap();
+        // Past the storage actor, so no corpus is marked.
+        unmarked.db(kb).sessions_upsert(row).unwrap();
+    }
+
+    let mut answers = Vec::new();
+    for d in [&marked, &unmarked] {
+        let beat = reqwest::Client::new()
+            .post(format!("http://{}/api/sessions/beat", d.addr))
+            .json(&json!({
+                "v": 1, "session_id": "s-runs", "harness": "omp", "event": "start",
+                "at": chrono::Utc::now().to_rfc3339(),
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(beat.status().as_u16(), 200, "{:?}", beat.text().await);
+    }
+    for (d, asks_beta) in [(&marked, false), (&unmarked, true)] {
+        // Polled, because a task of the daemon's own may ask in the meantime.
+        let live = common::poll_until("beta to be asked only when it must", || async {
+            d.drain();
+            let live = d.get("/api/sessions/live-status").await;
+            let beta = d.taps["beta"].take();
+            let asked = beta.contains(&MessageClass::SessionTables);
+            (asked == asks_beta).then_some(live)
+        })
+        .await;
+        let mut rows = live["sessions"].as_array().unwrap().clone();
+        for row in &mut rows {
+            let row = row.as_object_mut().unwrap();
+            // The two daemons were asked, and beaten, at two moments.
+            row.remove("since_secs");
+            if row["source"] == "hook" {
+                row.remove("since_unix");
+            }
+        }
+        answers.push(rows);
+    }
+    assert_eq!(answers[0], answers[1]);
+
+    let sids: Vec<&str> = answers[0]
+        .iter()
+        .map(|r| r["session_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(sids.len(), captures.len(), "{sids:?}");
+    let at = |sid: &str| sids.iter().position(|s| *s == sid).unwrap();
+    assert!(at("s-tie-a") < at("s-tie-g"), "{sids:?}");
+    let runs = &answers[0][at("s-runs")];
+    assert_eq!(runs["source"], "hook", "{runs}");
+    assert_eq!(runs["resume"], "omp -r s-root", "{runs}");
+    assert_eq!(runs["name"], "s-runs in gamma", "{runs}");
 }

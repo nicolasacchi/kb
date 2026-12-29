@@ -31,6 +31,7 @@ use axum::{
 use kb_core::capture::{self, CaptureInput, DESK_DIR};
 use kb_core::extmap::Pipeline;
 use kb_core::paths::doc_rel_path;
+use kb_core::storage::lance::DocSummary;
 use serde::{Deserialize, Serialize};
 use std::path::Path as FsPath;
 use std::sync::Arc;
@@ -424,18 +425,23 @@ async fn collect_kb(
     // Ask for the `handoff/` rows by path. The Desk count is shown on every
     // page and asks every corpus, so a listing of each whole corpus (the
     // sessions one included) after every change is far more than it needs.
+    // A corpus where no document changed since is not asked at all; the read
+    // state and the comments below are, every time.
     // Stored paths are canonical (#27), so the prefix has to be as well.
     let prefix = format!("{DESK_DIR}/");
     let root = kb_core::paths::canonical_abs(&ctx.source_path);
     let dir = format!("{}/", root.join(DESK_DIR).to_string_lossy());
-    let mut handoff = match ctx.storage.list_docs_by_path_prefix(dir).await {
+    let rows = match ctx.storage.docs_in_folder(dir).await {
         Ok(rows) => rows,
         Err(e) => {
             tracing::warn!(kb, error = %e, "desk aggregate handoff listing failed");
             return Vec::new();
         }
     };
-    handoff.retain(|d| doc_rel_path(&d.path, &ctx.source_path).starts_with(&prefix));
+    let handoff: Vec<&DocSummary> = rows
+        .iter()
+        .filter(|d| doc_rel_path(&d.path, &ctx.source_path).starts_with(&prefix))
+        .collect();
     if handoff.is_empty() {
         return Vec::new();
     }
@@ -466,9 +472,9 @@ async fn collect_kb(
             .map(str::to_string);
         items.push(DeskListItem {
             kb: kb.to_string(),
-            id: d.id,
+            id: d.id.clone(),
             source_relative,
-            title: d.title,
+            title: d.title.clone(),
             updated_unix,
             expires_at: None,
             session_id,

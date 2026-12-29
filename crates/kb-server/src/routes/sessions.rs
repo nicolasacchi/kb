@@ -11077,13 +11077,14 @@ pub(crate) async fn live_rows(state: &Arc<KbHandles>, opts: &LiveRowsOpts) -> Ve
         .collect();
 
     // Tier 0: recent captures with NO registry entry. Fanned out over
-    // state.kbs via buffered_join (invariant #28, never a serial await
-    // loop); each per-kb `sessions_active_since` call is already newest-
+    // `session_kbs`, like the root and the name lookups below: all three read
+    // only the `sessions` table. Via buffered_join (invariant #28, never a
+    // serial await loop); each per-kb `sessions_active_since` call is already newest-
     // capture-scoped (invariant #11) and reads only sessions inside the
     // window, however many the corpus holds.
     let known_ids = &known_ids;
     let mut tier0_futs: Vec<super::CorpusFut<'_, Vec<LiveStatusRow>>> = Vec::new();
-    for (kb_name, ctx) in state.kbs.iter().filter(|_| opts.tier0) {
+    for (kb_name, ctx) in state.session_kbs().into_iter().filter(|_| opts.tier0) {
         tier0_futs.push(Box::pin(async move {
             let list = match ctx
                 .storage
@@ -11207,7 +11208,7 @@ pub(crate) async fn live_rows(state: &Arc<KbHandles>, opts: &LiveRowsOpts) -> Ve
         if !hook_ids.is_empty() {
             let hook_ids_ref = &hook_ids;
             let mut futs: Vec<super::CorpusFut<'_, Vec<(String, String)>>> = Vec::new();
-            for (kb_name, ctx) in state.kbs.iter() {
+            for (kb_name, ctx) in state.session_kbs() {
                 futs.push(Box::pin(async move {
                     ctx.storage
                         .sessions_root_of(hook_ids_ref.clone())
@@ -11243,7 +11244,7 @@ pub(crate) async fn live_rows(state: &Arc<KbHandles>, opts: &LiveRowsOpts) -> Ve
         if !hook_ids.is_empty() {
             let hook_ids_ref = &hook_ids;
             let mut futs: Vec<super::CorpusFut<'_, Vec<NameLookup>>> = Vec::new();
-            for (kb_name, ctx) in state.kbs.iter() {
+            for (kb_name, ctx) in state.session_kbs() {
                 futs.push(Box::pin(async move {
                     match ctx.storage.sessions_get_many(hook_ids_ref.clone()).await {
                         Ok(found) => found
