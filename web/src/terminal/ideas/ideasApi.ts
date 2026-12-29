@@ -4,6 +4,7 @@
 
 import { currentDaemonBase } from "../../api/base";
 import type { IdeaAdd } from "../../api/generated/IdeaAdd";
+import type { IdeaHours } from "../../api/generated/IdeaHours";
 import type { IdeaList } from "../../api/generated/IdeaList";
 import type { IdeaQueue } from "../../api/generated/IdeaQueue";
 import type { IdeaQueueSet } from "../../api/generated/IdeaQueueSet";
@@ -11,7 +12,7 @@ import type { IdeaStart } from "../../api/generated/IdeaStart";
 import type { ProjectIdea } from "../../api/generated/ProjectIdea";
 import { TERMINAL_INTENT_HEADER, TERMINAL_INTENT_VALUE, TermsApiError, termsError } from "../../api/terms";
 
-export type { IdeaAdd, IdeaList, IdeaQueue, IdeaQueueSet, ProjectIdea };
+export type { IdeaAdd, IdeaHours, IdeaList, IdeaQueue, IdeaQueueSet, ProjectIdea };
 
 /** The query key; the `ideas.changed` SSE event invalidates it. */
 export const IDEAS_KEY = ["ideas"] as const;

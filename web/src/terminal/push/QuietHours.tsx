@@ -4,34 +4,8 @@
 import type { ReactElement } from "react";
 import type { TermPushQuiet } from "../../api/generated/TermPushQuiet";
 import type { TermPushQuietWrite } from "../../api/generated/TermPushQuietWrite";
+import { HourRange } from "./HourRange";
 import { putQuiet } from "./pushApi";
-import { DAY_MINUTES, STEP_MINUTES, clock } from "./quietHours";
-
-const TIMES = Array.from({ length: DAY_MINUTES / STEP_MINUTES }, (_, i) => i * STEP_MINUTES);
-
-function Time(props: {
-  label: string;
-  testid: string;
-  value: number;
-  /** The other end: the two may not be the same. */
-  not: number;
-  disabled: boolean;
-  onChange: (minutes: number) => void;
-}): ReactElement {
-  const { label, testid, value, not, disabled, onChange } = props;
-  return (
-    <label>
-      {label}{" "}
-      <select data-testid={testid} value={value} disabled={disabled} onChange={(e) => onChange(Number(e.target.value))}>
-        {TIMES.filter((t) => t !== not).map((t) => (
-          <option key={t} value={t}>
-            {clock(t)}
-          </option>
-        ))}
-      </select>
-    </label>
-  );
-}
 
 export default function QuietHours(props: {
   quiet: TermPushQuiet;
@@ -61,22 +35,7 @@ export default function QuietHours(props: {
       {quiet.on ? (
         <>
           <p>
-            <Time
-              label="From"
-              testid="settings-quiet-from"
-              value={quiet.from}
-              not={quiet.to}
-              disabled={busy}
-              onChange={(from) => put({ from })}
-            />{" "}
-            <Time
-              label="to"
-              testid="settings-quiet-to"
-              value={quiet.to}
-              not={quiet.from}
-              disabled={busy}
-              onChange={(to) => put({ to })}
-            />
+            <HourRange testid="settings-quiet" from={quiet.from} to={quiet.to} disabled={busy} onChange={put} />
           </p>
           <p>
             <label>

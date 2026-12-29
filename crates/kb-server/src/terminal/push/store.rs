@@ -222,7 +222,7 @@ pub(crate) fn add(paths: &KbPaths, new: NewDevice, now_unix: i64) -> Result<Stri
     if known.is_none() && doc.devices.len() >= MAX_DEVICES {
         return Err(StoreError::Full);
     }
-    let zone = quiet::known_zone(new.zone);
+    let zone = crate::terminal::hours::known_zone(new.zone);
     let id = match known {
         Some(i) => {
             let device = &mut doc.devices[i];

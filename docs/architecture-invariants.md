@@ -965,6 +965,12 @@ reader search. On the way in, a guest drop whose parsed text carries raw HTML
   An idea is saved as taken before its terminal starts, so none starts twice. A token
   can close an idea, and the next one then has its turn: it was the operator who lined
   that one up.
+  *Addendum (2026-12-28): the hours of the line.* `queue.hours` (`from`, `to`, `zone`)
+  says when the task may start one; they are set by the same terminal-tier route and
+  read by the one clock of the quiet hours (`terminal/hours.rs`). The file is
+  `kb-ideas/3` while they are set, derived from the content at save time: an older
+  daemon would start ideas in the daytime, so it refuses the file instead. Without
+  them it stays `/2`, byte-identical.
   *Addendum (2026-12-27): the rules for new sessions.* `<state>/term-rules.json`
   (`kb-term-rules/1`: one text for every session and one per project, a project by
   the name of its folder) follows the same file and lock rules (`rules_lock`,

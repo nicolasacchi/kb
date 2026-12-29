@@ -1079,6 +1079,26 @@ async fn a_token_writes_and_closes_ideas_and_starts_none() {
     assert_eq!(fake.conns.load(Ordering::SeqCst), 0);
     let (status, _) = ideas(addr, Method::PUT, "/queue", on, false).await;
     assert_eq!(status, 204);
+    let within = |hours: Value| json!({"on": true, "at_once": 1, "harness": "omp", "hours": hours});
+    let night = json!({"from": 1380, "to": 420, "zone": "Europe/Rome"});
+    let (status, _) = ideas(addr, Method::PUT, "/queue", within(night.clone()), true).await;
+    assert_eq!(status, 403);
+    for bad in [
+        json!({"from": 60, "to": 60}),
+        json!({"from": 61, "to": 120}),
+        json!({"from": 60, "to": 1440}),
+        json!({"from": 60, "to": 120, "zone": "Mars/Base"}),
+    ] {
+        let (status, v) = ideas(addr, Method::PUT, "/queue", within(bad), false).await;
+        assert_eq!(status, 400, "{v}");
+        assert_eq!(v["type"], "urn:kb:errors:bad-idea");
+    }
+    let (_, v) = ideas(addr, Method::GET, "", Value::Null, true).await;
+    assert!(v["queue"].get("hours").is_none(), "{v}");
+    let (status, _) = ideas(addr, Method::PUT, "/queue", within(night.clone()), false).await;
+    assert_eq!(status, 204);
+    let (_, v) = ideas(addr, Method::GET, "", Value::Null, true).await;
+    assert_eq!(v["queue"]["hours"], night);
     let (status, v) = ideas(addr, Method::PUT, &format!("/{id}/line"), json!({}), false).await;
     assert_eq!((status, &v["id"]), (200, &one["id"]));
     let (_, v) = ideas(addr, Method::GET, "", Value::Null, true).await;

@@ -27,6 +27,7 @@ pub mod files_read;
 pub mod gate;
 pub mod go_on;
 pub(crate) mod grid_browser;
+mod hours;
 pub(crate) mod idea_queue;
 pub mod ideas;
 pub mod input_turn;

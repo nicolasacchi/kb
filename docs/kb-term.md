@@ -1483,7 +1483,16 @@ the project with the newest one first.
   you; other projects go on. **At most** says how many agents kb keeps at work; one that
   waits for you does not count. Nothing starts while memory is short, or while an agent
   of that tool stands on a limit of its plan. The line says what the next one waits
-  for. A launch that is refused (no room for another terminal) goes to the end, and the
+  for. With **Only at certain hours** it starts them from one time of day to another,
+  from 23:00 to 07:00 for example, when nobody else needs the machine. The times are
+  like those of the [quiet hours](#quiet-hours): in steps of a quarter of an hour, also
+  over midnight, the same every day, summer time followed. They count on the clock of
+  the device they were set on, which stands beside them; untick and tick again to take
+  that of another device. Outside them nothing starts by itself and the line says when it
+  goes on. One that runs when they end is not stopped, and **Start** works at any time.
+  A daemon from before these hours refuses the list while they are set, and leaves the
+  file as it is; take them off before you go back to one.
+  A launch that is refused (no room for another terminal) goes to the end, and the
   next one is tried five minutes later. These sessions have [Go on by
   itself](#go-on-by-itself) turned on, and are told that nobody may be at the screen.
 - **What becomes of it.** A started one names its terminal, and says so when the line

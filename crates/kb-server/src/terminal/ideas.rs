@@ -1,5 +1,5 @@
 //! Ideas for a project: what an agent proposed and nobody started yet
-//! (`kb-ideas/2`, one daemon-owned file).
+//! (`kb-ideas/2`, `/3` while the line has hours, one daemon-owned file).
 //!
 //! An agent writes them (`kb idea add`), so does the page from the points of an
 //! answer, and the operator starts one with a press: in a new session, or by
@@ -26,6 +26,7 @@ use axum::Extension;
 use kb_core::paths::KbPaths;
 use serde::{Deserialize, Serialize};
 
+use super::hours;
 use super::launches::TermLaunch;
 use super::prompts::{
     bad_request, is_minted_id, mint_id, no_store, parse_body, problem, write_private,
@@ -42,6 +43,9 @@ use crate::terminal::gate::gate;
 /// The on-disk schema string. An older one had no line ([`IdeaQueue`]).
 pub const SCHEMA: &str = "kb-ideas/2";
 const SCHEMA_V1: &str = "kb-ideas/1";
+/// The schema string while the line has hours ([`IdeaHours`]). A daemon from before
+/// them would start ideas at any time, so it must refuse the file.
+pub const SCHEMA_V3: &str = "kb-ideas/3";
 /// Longest title, in characters.
 pub const MAX_TITLE_CHARS: usize = 160;
 /// Longest text, in bytes.
@@ -116,8 +120,21 @@ pub struct IdeaStarted {
     pub by_line: bool,
 }
 
+// `from` and `to` are minutes after midnight in steps of 15, on the clock of `zone`
+// (absent: the daemon's own); `from` later than `to` goes over midnight.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IdeaHours {
+    pub from: u16,
+    pub to: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub zone: Option<String>,
+}
+
 // The ideas that kb starts by itself, one after the other: `ids`, the next one
-// first. `at_once`: how many agents it keeps at work.
+// first. `at_once`: how many agents it keeps at work. `hours`: only between them.
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IdeaQueue {
@@ -127,6 +144,9 @@ pub struct IdeaQueue {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub hours: Option<IdeaHours>,
     pub ids: Vec<String>,
 }
 
@@ -137,6 +157,7 @@ impl Default for IdeaQueue {
             at_once: 1,
             harness: "claude".to_string(),
             model: None,
+            hours: None,
             ids: Vec::new(),
         }
     }
@@ -217,7 +238,7 @@ pub struct IdeaPatch {
     pub state: IdeaState,
 }
 
-// `PUT /api/ideas/queue` body: how the line is worked through.
+// `PUT /api/ideas/queue` body, all of it: how the line is worked through.
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -228,6 +249,9 @@ pub struct IdeaQueueSet {
     #[serde(default)]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub model: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub hours: Option<IdeaHours>,
 }
 
 // `PUT …/line` body: at the end of the line, or before all others.
@@ -319,6 +343,15 @@ pub(super) struct Applied {
     pub(super) changed: bool,
 }
 
+/// The schema string this line is written under, derived from it at every write.
+fn schema_for(queue: &IdeaQueue) -> &'static str {
+    if queue.hours.is_some() {
+        SCHEMA_V3
+    } else {
+        SCHEMA
+    }
+}
+
 fn load_doc(paths: &KbPaths) -> Result<Doc, StoreError> {
     let bytes = match std::fs::read(paths.ideas_file()) {
         Ok(b) => b,
@@ -337,7 +370,13 @@ fn load_doc(paths: &KbPaths) -> Result<Doc, StoreError> {
     };
     // The serde error is dropped on purpose: it could quote a text.
     match serde_json::from_slice::<Doc>(&bytes) {
-        Ok(doc) if [SCHEMA, SCHEMA_V1].contains(&doc.schema.as_str()) => Ok(doc),
+        Ok(doc)
+            if [SCHEMA, SCHEMA_V1, SCHEMA_V3].contains(&doc.schema.as_str())
+                && (doc.queue.hours.as_ref())
+                    .is_none_or(|h| hours::check(h.from, h.to).is_ok()) =>
+        {
+            Ok(doc)
+        }
         _ => {
             tracing::warn!("ideas: file refused (corrupt or unknown schema), left untouched");
             Err(StoreError::Corrupt)
@@ -538,7 +577,7 @@ fn apply(paths: &KbPaths, op: Op, now: i64) -> Result<Applied, StoreError> {
             .collect();
         doc.queue.ids.retain(|id| open.contains(id.as_str()));
         doc.rev += 1;
-        doc.schema = SCHEMA.to_string();
+        doc.schema = schema_for(&doc.queue).to_string();
         save_doc(paths, &doc)?;
     }
     Ok(Applied {
@@ -558,11 +597,18 @@ fn check_queue(set: IdeaQueueSet, ids: Vec<String>) -> Result<IdeaQueue, StoreEr
     if !is_model(&set.harness, set.model.as_deref()) {
         return Err(StoreError::Bad("the model is not a name"));
     }
+    if let Some(h) = &set.hours {
+        hours::check(h.from, h.to).map_err(StoreError::Bad)?;
+        if hours::known_zone(h.zone.clone()) != h.zone {
+            return Err(StoreError::Bad("the time zone is not known"));
+        }
+    }
     Ok(IdeaQueue {
         on: set.on,
         at_once: set.at_once,
         harness: set.harness,
         model: set.model,
+        hours: set.hours,
         ids,
     })
 }
@@ -1142,6 +1188,7 @@ mod tests {
                 at_once,
                 harness: harness.into(),
                 model: model.map(str::to_string),
+                hours: None,
             })
         };
         for bad in [
@@ -1170,6 +1217,85 @@ mod tests {
         );
         let queue = load_doc(&paths).unwrap().queue;
         assert!(queue.on && queue.at_once == 2 && queue.ids == [id]);
+    }
+
+    fn night() -> IdeaHours {
+        IdeaHours {
+            from: 23 * 60,
+            to: 7 * 60,
+            zone: Some("Europe/Rome".into()),
+        }
+    }
+
+    fn only_in(hours: Option<IdeaHours>) -> Op {
+        Op::Queue(IdeaQueueSet {
+            on: true,
+            at_once: 2,
+            harness: "omp".into(),
+            model: None,
+            hours,
+        })
+    }
+
+    #[test]
+    fn a_line_without_hours_is_saved_as_before_and_one_with_hours_as_another_schema() {
+        let (_tmp, paths) = fixture();
+        std::fs::create_dir_all(paths.ideas_file().parent().unwrap()).unwrap();
+        let file = |rev: u64, at_once: u8| {
+            format!(
+                r#"{{"schema":"kb-ideas/2","rev":{rev},"ideas":[],"queue":{{"on":true,"at_once":{at_once},"harness":"omp","ids":[]}}}}"#
+            )
+        };
+        let on_disk = || std::fs::read_to_string(paths.ideas_file()).unwrap();
+        std::fs::write(paths.ideas_file(), file(4, 1)).unwrap();
+        apply(&paths, only_in(None), 1).unwrap();
+        assert_eq!(on_disk(), file(5, 2));
+
+        assert!(apply(&paths, only_in(Some(night())), 1).unwrap().changed);
+        assert!(!apply(&paths, only_in(Some(night())), 1).unwrap().changed);
+        let raw = on_disk();
+        assert!(
+            raw.starts_with(r#"{"schema":"kb-ideas/3","rev":6,"#),
+            "{raw}"
+        );
+        assert_eq!(load_doc(&paths).unwrap().queue.hours, Some(night()));
+        // Another change of the file keeps them.
+        added(&paths, idea("demo", "x"));
+        assert!(on_disk().starts_with(r#"{"schema":"kb-ideas/3","rev":7,"#));
+
+        apply(&paths, only_in(None), 1).unwrap();
+        let raw = on_disk();
+        assert!(
+            raw.starts_with(r#"{"schema":"kb-ideas/2","rev":8,"#),
+            "{raw}"
+        );
+        assert!(!raw.contains("hours"));
+    }
+
+    #[test]
+    fn hours_that_are_none_are_refused_in_a_body_and_in_the_file() {
+        let (_tmp, paths) = fixture();
+        let with = |from: u16, to: u16, zone: Option<&str>| IdeaHours {
+            from,
+            to,
+            zone: zone.map(str::to_string),
+        };
+        for bad in [
+            with(1440, 0, None),
+            with(10, 60, None),
+            with(60, 60, None),
+            with(60, 120, Some("Synthetic/Nowhere")),
+        ] {
+            let refused = apply(&paths, only_in(Some(bad)), 1);
+            assert!(matches!(refused, Err(StoreError::Bad(_))));
+        }
+        assert!(!paths.ideas_file().exists());
+        apply(&paths, only_in(Some(with(60, 120, None))), 1).unwrap();
+        let raw = std::fs::read_to_string(paths.ideas_file()).unwrap();
+        let bad = raw.replace(r#""to":120"#, r#""to":60"#);
+        assert_ne!(raw, bad);
+        std::fs::write(paths.ideas_file(), bad).unwrap();
+        assert_eq!(load_doc(&paths).err(), Some(StoreError::Corrupt));
     }
 
     #[test]

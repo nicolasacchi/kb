@@ -153,6 +153,10 @@
   .kb-ideas__add input {
     min-height: var(--touch-min);
   }
+  .kb-ideas__line .kb-ideas__what {
+    align-items: center;
+    min-height: var(--touch-min);
+  }
   /* Beside Start, with Done and Delete under them. */
   .kb-ideas__acts .kb-ideas__pick:not(.kb-ideas__pick--n) {
     flex: 1 1 12rem;

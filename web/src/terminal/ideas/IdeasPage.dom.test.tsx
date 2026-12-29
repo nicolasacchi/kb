@@ -12,6 +12,7 @@ import { __resetToasts, peekToasts } from "../../lib/toast";
 const rows = vi.hoisted(() => ({ list: [] as unknown[] }));
 vi.mock("../hub/useSwitchRows", () => ({ useSwitchRows: () => rows.list }));
 
+import { deviceZone } from "../push/device";
 import { ASK_FOR_IDEAS } from "./ideas";
 import { IdeasPage } from "./IdeasPage";
 
@@ -58,6 +59,7 @@ beforeEach(() => {
       if (method !== "GET") sent.push({ method, url, body });
       if (url.endsWith("/paste")) return Response.json({ entered: true });
       if (method === "GET") return Response.json({ rev: 1, ideas: store, queue, waits });
+      if (url.endsWith("/queue")) queue = { ...(body as unknown as IdeaQueue), ids: queue.ids };
       if (url.endsWith("/start") && refusal !== null) {
         return Response.json({ type: "urn:kb:errors:idea-not-started", title: "Conflict", detail: refusal }, { status: 409 });
       }
@@ -138,12 +140,18 @@ describe("the Ideas page", () => {
     expect(line.getByTestId("ideas-line-state").textContent).toContain("Turned off");
     fireEvent.click(line.getByTestId("ideas-line-on"));
     fireEvent.change(line.getByTestId("ideas-line-most"), { target: { value: "3" } });
+    // The second keeps the first, which the page does not show yet.
+    await waitFor(() =>
+      expect(sent).toEqual([
+        { method: "PUT", url: "/api/ideas/queue", body: { on: true, at_once: 1, harness: "omp" } },
+        { method: "PUT", url: "/api/ideas/queue", body: { on: true, at_once: 3, harness: "omp" } },
+      ]),
+    );
+    sent = [];
     fireEvent.click(line.getByTestId("ideas-line-first"));
     fireEvent.click(line.getAllByTestId("ideas-line-out")[0]);
     await waitFor(() =>
       expect(sent).toEqual([
-        { method: "PUT", url: "/api/ideas/queue", body: { on: true, at_once: 1, harness: "omp" } },
-        { method: "PUT", url: "/api/ideas/queue", body: { on: false, at_once: 3, harness: "omp" } },
         { method: "PUT", url: "/api/ideas/i_000000000001/line", body: { first: true } },
         { method: "DELETE", url: "/api/ideas/i_000000000002/line", body: null },
       ]),
@@ -153,6 +161,43 @@ describe("the Ideas page", () => {
     waits = "Memory is short.";
     await open();
     expect(screen.getByTestId("ideas-line-state").textContent).toBe("The next one waits. Memory is short.");
+  });
+
+  it("starts them only at certain hours: the night first, both times changed on the clock they were set on", async () => {
+    queue = { ...queue, on: true, ids: ["i_000000000001"] };
+    await open();
+    const on = (): HTMLInputElement => screen.getByTestId("ideas-hours-on");
+    expect(on().checked).toBe(false);
+    expect(screen.queryByTestId("ideas-hours-from")).toBeNull();
+    fireEvent.click(on());
+    const how = { on: true, at_once: 1, harness: "omp" };
+    await waitFor(() => expect(sent.map((s) => s.body)).toEqual([{ ...how, hours: { from: 1380, to: 420, zone: deviceZone() } }]));
+    cleanup();
+
+    sent = [];
+    const hours = { from: 1380, to: 420, zone: "Asia/Tokyo" };
+    queue = { ...queue, hours };
+    waits = "Outside its hours: it goes on at 23:00.";
+    await open();
+    expect(on().checked).toBe(true);
+    expect(screen.getByTestId("ideas-line-state").textContent).toBe("The next one waits. Outside its hours: it goes on at 23:00.");
+    expect(screen.getByTestId("ideas-hours-note").textContent).toContain("Asia/Tokyo");
+    const from = screen.getByTestId<HTMLSelectElement>("ideas-hours-from");
+    expect(from.selectedOptions[0].textContent).toBe("23:00");
+    expect([...from.options].map((o) => o.value)).not.toContain("420");
+    fireEvent.change(from, { target: { value: "1320" } });
+    fireEvent.change(screen.getByTestId("ideas-hours-to"), { target: { value: "450" } });
+    // Each keeps those before it, which the page does not show yet.
+    fireEvent.change(screen.getByTestId("ideas-line-most"), { target: { value: "2" } });
+    fireEvent.click(on());
+    await waitFor(() =>
+      expect(sent.map((s) => s.body)).toEqual([
+        { ...how, hours: { ...hours, from: 1320 } },
+        { ...how, hours: { ...hours, from: 1320, to: 450 } },
+        { ...how, at_once: 2, hours: { ...hours, from: 1320, to: 450 } },
+        { ...how, at_once: 2 },
+      ]),
+    );
   });
 
   it("starts the chosen ones each in its own session, and stops at the first refusal", async () => {

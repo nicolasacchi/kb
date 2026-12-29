@@ -10,13 +10,11 @@
 
 use std::collections::{HashMap, HashSet};
 
-use jiff::civil::Date;
-use jiff::tz::{AmbiguousOffset, TimeZone};
-use jiff::{Span, Timestamp};
 use serde::{Deserialize, Serialize};
 
 use super::store::Device;
 use super::{Kind, TermPushQuiet, TermPushQuietWrite};
+use crate::terminal::hours::{self, Hours};
 
 /// Most entries kept for one device; the oldest go.
 pub(crate) const MAX_HELD: usize = 200;
@@ -25,8 +23,6 @@ pub(crate) const MAX_HELD: usize = 200;
 pub(super) const LATE_SECS: i64 = 3 * 3600;
 /// Most names in that message.
 const MAX_NAMES: usize = 3;
-const DAY_MINUTES: u16 = 24 * 60;
-const STEP_MINUTES: u16 = 15;
 
 impl Default for TermPushQuiet {
     /// Off; the hours are what the page offers first.
@@ -42,55 +38,7 @@ impl Default for TermPushQuiet {
 }
 
 pub(super) fn check(new: &TermPushQuietWrite) -> Result<(), &'static str> {
-    let ok = |minutes: u16| minutes < DAY_MINUTES && minutes.is_multiple_of(STEP_MINUTES);
-    if !ok(new.from) || !ok(new.to) {
-        return Err("`from` and `to` are minutes after midnight, in steps of 15, below 1440");
-    }
-    if new.from == new.to {
-        return Err("`from` and `to` must differ");
-    }
-    Ok(())
-}
-
-/// The name as it is kept, when this daemon knows the zone.
-pub(super) fn known_zone(name: Option<String>) -> Option<String> {
-    name.filter(|n| TimeZone::get(n).is_ok())
-}
-
-// ---------------------------------------------------------------------------
-// The hours
-// ---------------------------------------------------------------------------
-
-/// The first moment at which the clock shows this time or, when it skips it,
-/// the end of the gap.
-fn first_at(zone: &TimeZone, day: Date, minutes: u16) -> Option<i64> {
-    let (hour, minute) = (minutes / 60, minutes % 60);
-    let mut at = day.at(hour.try_into().ok()?, minute.try_into().ok()?, 0, 0);
-    // A zone that moved across the date line skipped a whole day.
-    for _ in 0..=2 * DAY_MINUTES / STEP_MINUTES {
-        let shown = zone.to_ambiguous_timestamp(at);
-        if !matches!(shown.offset(), AmbiguousOffset::Gap { .. }) {
-            return Some(shown.earlier().ok()?.as_second());
-        }
-        at = at.checked_add(Span::new().minutes(STEP_MINUTES)).ok()?;
-    }
-    None
-}
-
-/// The end of the hours `now` lies in. They are a span between two moments, not
-/// a look at the clock: the hour that comes twice in autumn begins no second one.
-fn window_end(zone: &TimeZone, from: u16, to: u16, now_unix: i64) -> Option<i64> {
-    let now = Timestamp::from_second(now_unix).ok()?;
-    let today = zone.to_datetime(now).date();
-    [today.yesterday().ok()?, today]
-        .into_iter()
-        .find_map(|day| {
-            let last = if from < to { day } else { day.tomorrow().ok()? };
-            let end = first_at(zone, last, to)?;
-            (first_at(zone, day, from)?..end)
-                .contains(&now_unix)
-                .then_some(end)
-        })
+    hours::check(new.from, new.to)
 }
 
 /// When the quiet hours this device is in end; `None` while it is in none.
@@ -98,10 +46,8 @@ pub(super) fn until(rule: &TermPushQuiet, device: &Device, now_unix: i64) -> Opt
     if !rule.on || device.always {
         return None;
     }
-    let zone = device.zone.as_deref().and_then(|z| TimeZone::get(z).ok());
-    // Registered before zones were kept: the daemon's own clock.
-    let zone = zone.unwrap_or_else(TimeZone::system);
-    window_end(&zone, rule.from, rule.to, now_unix)
+    // One without a zone was registered before zones were kept.
+    Hours::of(device.zone.as_deref(), rule.from, rule.to).end(now_unix)
 }
 
 /// Of the devices that want this kind: those that are told now, and the ids of
@@ -343,6 +289,7 @@ impl Digest {
 mod tests {
     use super::super::store::tests::{AUTH, P256DH};
     use super::*;
+    use crate::terminal::hours::known_zone;
 
     const ROME: &str = "Europe/Rome";
 

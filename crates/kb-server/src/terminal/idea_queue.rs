@@ -14,6 +14,9 @@
 //! - **Not into trouble.** While memory is short, or an agent of the same tool stands
 //!   still on a limit of its plan, nothing starts. Figures of a plan are not looked
 //!   at: they are shown, never acted on.
+//! - **Only in its hours**, when the operator set some ([`super::hours`]). Outside
+//!   them nothing starts; what runs at their end goes on, and a press starts one at
+//!   any time.
 //! - **Once.** An idea is saved as taken before anything starts. A daemon that stops
 //!   halfway starts nothing twice: the next one says that it was interrupted.
 //! - **The launch** is that of `POST /api/terms`: the same checks, the same cap, the
@@ -32,6 +35,7 @@ use kb_core::terminal_pause::wire::TermMemoryState;
 use tokio::sync::Notify;
 use tokio::task::JoinSet;
 
+use super::hours::Hours;
 use super::ideas::{self, Doc, IdeaQueue, IdeaStarted, IdeaState, Op, ProjectIdea};
 use crate::state::KbHandles;
 
@@ -148,8 +152,9 @@ async fn pass(state: &Arc<KbHandles>, runs: &mut JoinSet<()>) -> Option<Duration
     // A file that cannot be read says so to whoever opens the list.
     let doc = ideas::read(state).await.ok()?;
     let waiting = doc.queue.on && doc.line().next().is_some();
+    let now = now_unix();
     let (next, waits) = if waiting {
-        due(state, &doc).await
+        due(state, &doc, now).await
     } else {
         (Vec::new(), None)
     };
@@ -166,12 +171,32 @@ async fn pass(state: &Arc<KbHandles>, runs: &mut JoinSet<()>) -> Option<Duration
         let (owner, how) = (Arc::clone(state), doc.queue.clone());
         runs.spawn(async move { start(&owner, &idea, &how).await });
     }
-    waiting.then_some(LOOK)
+    waiting.then(|| nap(&doc.queue, now))
+}
+
+/// How long until the next look: no longer than until the hours begin.
+fn nap(queue: &IdeaQueue, now: i64) -> Duration {
+    let Some((at, _)) = goes_on(queue, now) else {
+        return LOOK;
+    };
+    let wait = u64::try_from(at - now).unwrap_or_default();
+    Duration::from_secs(wait).clamp(Duration::from_secs(1), LOOK)
+}
+
+/// Outside the hours the operator set: when they begin, and what the clock shows
+/// then.
+fn goes_on(queue: &IdeaQueue, now: i64) -> Option<(i64, String)> {
+    let set = queue.hours.as_ref()?;
+    let hours = Hours::of(set.zone.as_deref(), set.from, set.to);
+    if hours.end(now).is_some() {
+        return None;
+    }
+    let at = hours.next_start(now)?;
+    Some((at, hours.clock(at)?))
 }
 
 /// The ideas that have their turn, and why the first of the others has not.
-async fn due(state: &Arc<KbHandles>, doc: &Doc) -> (Vec<ProjectIdea>, Option<String>) {
-    let now = now_unix();
+async fn due(state: &Arc<KbHandles>, doc: &Doc, now: i64) -> (Vec<ProjectIdea>, Option<String>) {
     if let Some(why) = held(state, doc, now).await {
         return (Vec::new(), Some(why));
     }
@@ -205,6 +230,9 @@ async fn due(state: &Arc<KbHandles>, doc: &Doc) -> (Vec<ProjectIdea>, Option<Str
 async fn held(state: &Arc<KbHandles>, doc: &Doc, now: i64) -> Option<String> {
     if !state.config.read().await.terminal.enabled() {
         return Some("The terminals are turned off.".to_string());
+    }
+    if let Some((_, clock)) = goes_on(&doc.queue, now) {
+        return Some(format!("Outside its hours: it goes on at {clock}."));
     }
     let refused = state.terminals.idea_queue.now().refused.clone();
     if let Some((why, _)) = refused.filter(|(_, again)| now < *again) {
@@ -289,7 +317,7 @@ async fn start(state: &Arc<KbHandles>, idea: &ProjectIdea, how: &IdeaQueue) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::terminal::ideas::{IdeaAdd, IdeaQueueSet};
+    use crate::terminal::ideas::{IdeaAdd, IdeaHours, IdeaQueueSet};
     use crate::terminal::when_done::tests::{beat, rig, Rig, SID, TERM};
 
     async fn does(rig: &Rig, op: Op) {
@@ -313,11 +341,16 @@ mod tests {
     }
 
     async fn turned_on(rig: &Rig, at_once: u8) {
+        turned_on_in(rig, at_once, None).await;
+    }
+
+    async fn turned_on_in(rig: &Rig, at_once: u8, hours: Option<IdeaHours>) {
         let set = IdeaQueueSet {
             on: true,
             at_once,
             harness: "claude".into(),
             model: None,
+            hours,
         };
         does(rig, Op::Queue(set)).await;
     }
@@ -336,8 +369,12 @@ mod tests {
 
     /// The titles that would start now, and why the next one would not.
     async fn turn(rig: &Rig) -> (Vec<String>, String) {
+        turn_at(rig, now_unix()).await
+    }
+
+    async fn turn_at(rig: &Rig, now: i64) -> (Vec<String>, String) {
         let doc = ideas::read(&rig.state).await.unwrap();
-        let (next, waits) = due(&rig.state, &doc).await;
+        let (next, waits) = due(&rig.state, &doc, now).await;
         let titles = next.into_iter().map(|i| i.title).collect();
         (titles, waits.unwrap_or_default())
     }
@@ -439,6 +476,84 @@ mod tests {
         assert!(next.is_empty() && why.contains("limit"), "{why}");
         book.heard(TERM, SID, "prompt", None, now_unix() + 1);
         assert_eq!(turn(&rig).await.0, ["First"]);
+    }
+
+    fn at(rfc3339: &str) -> i64 {
+        chrono::DateTime::parse_from_rfc3339(rfc3339)
+            .unwrap()
+            .timestamp()
+    }
+
+    fn hours(from: i64, to: i64, zone: &str) -> Option<IdeaHours> {
+        let of_day = |minutes: i64| u16::try_from(minutes.rem_euclid(1440)).unwrap();
+        Some(IdeaHours {
+            from: of_day(from),
+            to: of_day(to),
+            zone: Some(zone.into()),
+        })
+    }
+
+    #[tokio::test]
+    async fn outside_the_hours_nothing_starts_and_it_says_when_it_goes_on() {
+        let rig = rig().await;
+        in_line(&rig, "demo", "First").await;
+        turned_on_in(&rig, 1, hours(23 * 60, 7 * 60, "Europe/Rome")).await;
+        let later = "Outside its hours: it goes on at 23:00.";
+        for (now, starts) in [
+            ("2026-12-25T22:59:59+01:00", false),
+            ("2026-12-25T23:00:00+01:00", true),
+            ("2026-12-26T06:59:59+01:00", true),
+            ("2026-12-26T07:00:00+01:00", false),
+        ] {
+            let (next, why) = turn_at(&rig, at(now)).await;
+            assert_eq!(next.len(), usize::from(starts), "{now}");
+            assert_eq!(why, if starts { "" } else { later }, "{now}");
+        }
+    }
+
+    #[test]
+    fn it_wakes_when_the_hours_begin_also_when_the_clock_changes() {
+        let queue = |hours| IdeaQueue {
+            hours,
+            ..IdeaQueue::default()
+        };
+        let secs = |q: &IdeaQueue, now: &str| nap(q, at(now)).as_secs();
+        let look = LOOK.as_secs();
+        assert_eq!(secs(&queue(None), "2026-12-25T12:00:00+01:00"), look);
+        let night = queue(hours(23 * 60, 7 * 60, "Europe/Rome"));
+        assert_eq!(secs(&night, "2026-12-25T12:00:00+01:00"), look);
+        assert_eq!(secs(&night, "2026-12-25T22:59:30+01:00"), 30);
+        assert_eq!(secs(&night, "2026-12-25T23:00:00+01:00"), look);
+        // The clock goes from 02:00 to 03:00: 02:30 is the moment it goes on.
+        let late = queue(hours(2 * 60 + 30, 5 * 60, "Europe/Rome"));
+        assert_eq!(secs(&late, "2026-03-29T01:59:50+01:00"), 10);
+        let (_, clock) = goes_on(&late, at("2026-03-29T01:59:50+01:00")).unwrap();
+        assert_eq!(clock, "03:00");
+    }
+
+    #[tokio::test]
+    async fn a_pass_outside_the_hours_takes_nothing_and_leaves_alone_what_runs() {
+        let rig = rig().await;
+        rig.answers("list", "[]");
+        rig.answers("launch", &format!("{{\"id\":\"{TERM}\"}}"));
+        let runs_on = in_line(&rig, "one", "First").await;
+        let second = in_line(&rig, "two", "Second").await;
+        runs_since(&rig, &runs_on, 3600).await;
+        // Whenever the test runs: hours that begin in 15 to 30 minutes.
+        let quarter = now_unix() / 60 / 15 * 15;
+        turned_on_in(&rig, 2, hours(quarter + 30, quarter + 60, "UTC")).await;
+        let mut runs = JoinSet::new();
+        assert!(pass(&rig.state, &mut runs).await.is_some());
+        assert!(runs.is_empty() && rig.sent().is_empty());
+        let waits = rig.state.terminals.idea_queue.waits();
+        assert!(waits.is_some_and(|w| w.contains("goes on at")));
+        assert_eq!(idea(&rig, &second).await.state, IdeaState::Open);
+        let first = idea(&rig, &runs_on).await;
+        assert_eq!(first.state, IdeaState::Started);
+
+        turned_on_in(&rig, 2, hours(quarter, quarter + 60, "UTC")).await;
+        pass(&rig.state, &mut runs).await;
+        assert_eq!(runs.len(), 1, "now they are open");
     }
 
     #[tokio::test]

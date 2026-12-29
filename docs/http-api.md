@@ -6095,6 +6095,7 @@ GET    /api/ideas[?project=NAME]            what was proposed for each project:
                                             created_unix, state, started?:{term,
                                             unix, unsent?, by_line?}, done_unix?}],
                                             queue:{on, at_once, harness, model?,
+                                            hours?:{from, to, zone?},
                                             ids}, waits?}, the ideas in the
                                             order they were written down. `state` is
                                             `open`, `started` or `done`; `term` is
@@ -6103,7 +6104,8 @@ GET    /api/ideas[?project=NAME]            what was proposed for each project:
                                             agent. `queue.ids` stand in line, the
                                             next one first; `waits` says why none of
                                             them starts now. One 0600 file
-                                            (`kb-ideas/2`), packed by backup
+                                            (`kb-ideas/2`, `/3` while `hours` are
+                                            set), packed by backup
 POST   /api/ideas                           {project, title, body?, cwd?, by?}: 201
                                             and the idea; 200 and the one that is
                                             there when the project has the same title
@@ -6120,7 +6122,9 @@ PUT    /api/ideas/{id}/line                 {first?}: put it in line, behind the
                                             and have a folder: 400 `bad-idea`
                                             [terminal]
 DELETE /api/ideas/{id}/line                 take it out of the line [terminal]
-PUT    /api/ideas/queue                     {on, at_once, harness, model?} (204).
+PUT    /api/ideas/queue                     {on, at_once, harness, model?,
+                                            hours?:{from, to, zone?}} (204): all of
+                                            it, what is left out is taken off.
                                             With `on`, kb starts what stands in line
                                             by itself: one per project until it is
                                             closed and its last turn is over, at most
@@ -6130,7 +6134,13 @@ PUT    /api/ideas/queue                     {on, at_once, harness, model?} (204)
                                             One whose launch is refused goes to the
                                             end of the line; the next is tried five
                                             minutes later. The sessions have "Go on
-                                            by itself" on [terminal]
+                                            by itself" on. With `hours` they start
+                                            only from `from` to `to`: minutes after
+                                            midnight, as for
+                                            `PUT /api/term-push/quiet`, on the clock
+                                            of `zone` (an IANA name; without it the
+                                            daemon's). Bad times or a zone the daemon
+                                            does not know: 400 `bad-idea` [terminal]
 POST   /api/ideas/{id}/start                {harness, model?, cwd?} starts a session of
                                             Claude or omp in `cwd` or the idea's own
                                             folder, with every check and the cap of
