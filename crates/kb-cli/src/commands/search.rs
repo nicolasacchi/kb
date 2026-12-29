@@ -300,8 +300,8 @@ fn category_matches(wanted: Option<&str>, actual: Option<&str>) -> bool {
 fn widened_note(kb_count: usize) -> String {
     format!(
         "note: daemon serves {kb_count} kbs; searching all of them, except session transcripts \
-         (memory-session is excluded by default: pass --kb <your sessions kb> or --category memory-session \
-         for those; pass --kb <name> or --scope one to narrow)"
+         (memory-session is excluded by default: add --category memory-session for those; \
+         pass --kb <name> or --scope one to narrow)"
     )
 }
 #[allow(clippy::too_many_arguments)]

@@ -222,6 +222,10 @@ function SimilarLane({ sid }: { sid: string | undefined }): ReactElement {
                 {s.committed ? <span className="kb-knowrail__chip">committed</span> : null}
                 {s.stale ? <span className="kb-knowrail__chip">stale</span> : null}
               </div>
+              {s.helper_session_id ? (
+                // The excerpt below is the helper's, not this session's.
+                <p className="kb-knowrail__summary">Matched in a sub-agent session: {s.helper_name}</p>
+              ) : null}
               {s.summary ? <p className="kb-knowrail__summary">{s.summary}</p> : null}
               <div className="kb-knowrail__tools">
                 <a

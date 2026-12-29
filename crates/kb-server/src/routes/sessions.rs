@@ -1022,6 +1022,60 @@ fn parse_substance_csv(raw: &str) -> Vec<String> {
 }
 
 #[cfg(test)]
+mod fold_helpers_tests {
+    use super::{fold_helpers, FoldedRow};
+
+    fn ranked(rows: &[(&str, Option<&str>)]) -> Vec<(String, Option<String>)> {
+        rows.iter()
+            .map(|(s, r)| (s.to_string(), r.map(str::to_string)))
+            .collect()
+    }
+
+    fn row(session_id: &str, best: usize, helper: Option<usize>) -> FoldedRow {
+        FoldedRow {
+            session_id: session_id.to_string(),
+            best,
+            helper,
+        }
+    }
+
+    /// Helpers take their root's row, at the place of the best hit, and the
+    /// best helper is the one named.
+    #[test]
+    fn helpers_fold_into_the_root_at_the_best_position() {
+        let got = fold_helpers(&ranked(&[
+            ("other", None),
+            ("kid-a", Some("boss")),
+            ("third", None),
+            ("boss", None),
+            ("kid-b", Some("boss")),
+        ]));
+        assert_eq!(
+            got,
+            vec![
+                row("other", 0, None),
+                row("boss", 1, Some(1)),
+                row("third", 2, None),
+            ]
+        );
+    }
+
+    /// A root ranked above its helper keeps its own place and still names it.
+    #[test]
+    fn a_root_ranked_first_still_names_its_helper() {
+        let got = fold_helpers(&ranked(&[("boss", None), ("kid", Some("boss"))]));
+        assert_eq!(got, vec![row("boss", 0, Some(1))]);
+    }
+
+    /// No root to fold into: every hit stays as it is.
+    #[test]
+    fn hits_without_a_root_are_untouched() {
+        let got = fold_helpers(&ranked(&[("a", None), ("b", None)]));
+        assert_eq!(got, vec![row("a", 0, None), row("b", 1, None)]);
+    }
+}
+
+#[cfg(test)]
 mod harness_csv_tests {
     use super::parse_harness_csv;
 
@@ -5471,6 +5525,10 @@ pub struct RecollectParams {
     /// dropped and named in `degraded` (`error_class: timeout`); absent
     /// means no cap.
     pub deadline_ms: Option<u64>,
+    /// `collapsed` (the default) folds a matching sub-agent session into its
+    /// root session's row; `flat` keeps every session on its own row. Same
+    /// grammar as the sessions list.
+    pub tree: Option<String>,
     /// Never a query parameter: the context pack shares one list between the
     /// lanes it composes.
     #[serde(skip)]
@@ -5520,6 +5578,86 @@ pub struct RecollectSessionOut {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub project: Option<String>,
+    /// The best-matching sub-agent session folded into this row, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub helper_session_id: Option<String>,
+    /// Its display name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub helper_name: Option<String>,
+}
+
+/// One result row after folding: whose row it is, and which of the ranked
+/// hits (by index) give its position and name its helper.
+#[derive(Debug, PartialEq, Eq)]
+struct FoldedRow {
+    session_id: String,
+    best: usize,
+    helper: Option<usize>,
+}
+
+/// Fold helper hits into their root's row. `ranked` is best first, each entry
+/// `(session_id, root to fold into)`. A row takes the place of its best hit,
+/// so the order of rows is the order of the ranking.
+fn fold_helpers(ranked: &[(String, Option<String>)]) -> Vec<FoldedRow> {
+    let mut rows: Vec<FoldedRow> = Vec::new();
+    let mut at: HashMap<&str, usize> = HashMap::new();
+    for (i, (sid, root)) in ranked.iter().enumerate() {
+        let target = root.as_deref().unwrap_or(sid);
+        let slot = match at.get(target) {
+            Some(&slot) => slot,
+            None => {
+                rows.push(FoldedRow {
+                    session_id: target.to_string(),
+                    best: i,
+                    helper: None,
+                });
+                at.insert(target, rows.len() - 1);
+                rows.len() - 1
+            }
+        };
+        if root.is_some() && rows[slot].helper.is_none() {
+            rows[slot].helper = Some(i);
+        }
+    }
+    rows
+}
+
+/// Session rows by canonical id across every corpus that has them (one
+/// IN-query per corpus; first wins).
+async fn session_rows_by_id(
+    state: &KbHandles,
+    ids: &[String],
+) -> std::collections::BTreeMap<String, SessionOut> {
+    let mut futs: Vec<super::CorpusFut<'_, Vec<(String, SessionOut)>>> = Vec::new();
+    for (kb_name, ctx) in state.session_kbs() {
+        futs.push(Box::pin(async move {
+            ctx.storage
+                .sessions_get_many(ids.to_vec())
+                .await
+                .map(|rows| {
+                    rows.into_iter()
+                        .map(|row| {
+                            let so = SessionOut::from_row(kb_name.as_str(), row);
+                            (so.session_id.clone(), so)
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        }));
+    }
+    let mut out = std::collections::BTreeMap::new();
+    // PF-R1 — the operator-configurable `[server] fanout_cap` (default 8,
+    // byte-identical to the old hardcoded `super::FANOUT_CAP`).
+    for (sid, so) in super::buffered_join(futs, state.fanout_cap)
+        .await
+        .into_iter()
+        .flatten()
+    {
+        out.entry(sid).or_insert(so);
+    }
+    out
 }
 
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
@@ -5879,6 +6017,7 @@ pub(crate) async fn recollect_compose(
         .limit
         .unwrap_or(RECOLLECT_DEFAULT_LIMIT)
         .clamp(1, RECOLLECT_MAX_LIMIT) as usize;
+    let tree_collapsed = parse_tree(params.tree.as_deref())?;
 
     let deadline = crate::routes::context::deadline_at(params.deadline_ms);
     if deadline.is_some_and(|d| {
@@ -6142,35 +6281,7 @@ pub(crate) async fn recollect_compose(
 
     // 3. Batch session metadata (one IN-query per corpus; first-wins).
     let ids: Vec<String> = best.keys().cloned().collect();
-    let ids_ref = &ids;
-    let mut meta_futs: Vec<super::CorpusFut<'_, Vec<(String, SessionOut)>>> = Vec::new();
-    for (kb_name, ctx) in state.session_kbs() {
-        meta_futs.push(Box::pin(async move {
-            ctx.storage
-                .sessions_get_many(ids_ref.clone())
-                .await
-                .map(|rows| {
-                    rows.into_iter()
-                        .map(|row| {
-                            let so = SessionOut::from_row(kb_name.as_str(), row);
-                            (so.session_id.clone(), so)
-                        })
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default()
-        }));
-    }
-    let mut meta: std::collections::BTreeMap<String, SessionOut> =
-        std::collections::BTreeMap::new();
-    // PF-R1 — the operator-configurable `[server] fanout_cap` (default 8,
-    // byte-identical to the old hardcoded `super::FANOUT_CAP`).
-    for (sid, so) in super::buffered_join(meta_futs, state.fanout_cap)
-        .await
-        .into_iter()
-        .flatten()
-    {
-        meta.entry(sid).or_insert(so);
-    }
+    let mut meta = session_rows_by_id(&state, &ids).await;
 
     // 4. since/folder filters; build rerank candidates.
     let now_unix = std::time::SystemTime::now()
@@ -6218,45 +6329,92 @@ pub(crate) async fn recollect_compose(
         joined.insert(sid, (hit, so));
     }
     kb_core::sessions::recollect_order(&mut cands, now_unix);
-    cands.truncate(limit);
 
-    // 5. Capped set: commit count + staleness + assemble. Resolve the retained
-    // (hit, so) pairs first, then read every session's commits in one batch.
-    let retained: Vec<(kb_core::sessions::RecollectCandidate, Hit, SessionOut)> = cands
+    // 5. Fold helpers into their root, after ranking so the order is the
+    // ranking's own, and before the cap so a page holds `limit` rows. A hit
+    // whose root has no row stays as it is. So does a helper of the
+    // `similar_to` source: that session is never returned.
+    let root_of = |sid: &str| -> Option<String> {
+        if !tree_collapsed {
+            return None;
+        }
+        let root = joined.get(sid)?.1.root_session_id.as_deref()?;
+        (root != sid && Some(root) != exclude).then(|| root.to_string())
+    };
+    let wanted: Vec<(String, Option<String>)> = cands
+        .iter()
+        .map(|c| (c.session_id.clone(), root_of(&c.session_id)))
+        .collect();
+    let mut missing: Vec<String> = wanted
+        .iter()
+        .filter_map(|(_, root)| root.clone())
+        .filter(|root| !joined.contains_key(root))
+        .collect();
+    missing.sort();
+    missing.dedup();
+    let parents = if missing.is_empty() {
+        std::collections::BTreeMap::new()
+    } else {
+        session_rows_by_id(&state, &missing).await
+    };
+    let ranked: Vec<(String, Option<String>)> = wanted
         .into_iter()
-        .filter_map(|c| {
-            let (hit, so) = joined.remove(&c.session_id)?;
-            Some((c, hit, so))
+        .map(|(sid, root)| {
+            let root = root.filter(|r| joined.contains_key(r) || parents.contains_key(r));
+            (sid, root)
         })
         .collect();
-    let ids: Vec<String> = retained
-        .iter()
-        .map(|(c, _, _)| c.session_id.clone())
-        .collect();
+    let mut rows = fold_helpers(&ranked);
+    rows.truncate(limit);
+
+    // 6. Capped set: commit count + staleness + assemble. Every session's
+    // commits are read in one batch.
+    let ids: Vec<String> = rows.iter().map(|r| r.session_id.clone()).collect();
     let commits_by_session = fetch_commits(&state, &ids).await;
-    let mut sessions = Vec::with_capacity(retained.len());
-    for (c, hit, mut so) in retained {
-        so.name_project(&rule);
-        let commit_count = commits_by_session.get(&c.session_id).map_or(0, Vec::len);
+    let mut sessions = Vec::with_capacity(rows.len());
+    for row in rows {
+        // The hit that ranked the row: its score and matching excerpt.
+        let c = &cands[row.best];
+        let Some((hit, _)) = joined.get(&c.session_id) else {
+            continue;
+        };
+        // The session the row is about, which is the hit's unless folded.
+        let own = joined.get(&row.session_id);
+        let Some(so) = own
+            .map(|(_, so)| so)
+            .or_else(|| parents.get(&row.session_id))
+        else {
+            continue;
+        };
+        let kb = own.map_or_else(|| so.kb.clone(), |(h, _)| h.kb.clone());
+        let helper = row
+            .helper
+            .and_then(|i| joined.get(&cands[i].session_id))
+            .map(|(_, h)| (h.session_id.clone(), h.display_name.clone()));
+        let (helper_session_id, helper_name) = helper.unzip();
+        let project = rule.project_of(so.project_facts()).map(|p| p.id);
+        let commit_count = commits_by_session.get(&so.session_id).map_or(0, Vec::len);
         let age_days = kb_core::sessions::session_age_days(so.started_at, now_unix);
         sessions.push(RecollectSessionOut {
-            session_id: so.session_id,
-            kb: hit.kb,
-            display_name: so.display_name,
+            session_id: so.session_id.clone(),
+            kb,
+            display_name: so.display_name.clone(),
             started_at: so.started_at,
-            score: kb_core::sessions::recollect_score(c.rank, so.started_at, now_unix),
+            score: kb_core::sessions::recollect_score(c.rank, c.started_at, now_unix),
             age_days,
             stale: age_days > kb_core::sessions::RECOLLECT_STALE_AFTER_DAYS,
             error_count: so.error_count,
             commit_count: commit_count as u32,
             committed: commit_count > 0,
-            first_user_prompt: so.first_user_prompt,
-            folder: so.folder,
-            summary: hit.summary,
-            outcome: so.outcome,
-            harness: so.harness,
-            project_key: so.project_key,
-            project: so.project,
+            first_user_prompt: so.first_user_prompt.clone(),
+            folder: so.folder.clone(),
+            summary: hit.summary.clone(),
+            outcome: so.outcome.clone(),
+            harness: so.harness.clone(),
+            project_key: so.project_key.clone(),
+            project,
+            helper_session_id,
+            helper_name,
         });
     }
 

@@ -30,4 +30,12 @@ summary?: string,
  * V0029/R3 — the closure (`SessionOut::outcome` verbatim), for the
  * P10 `closed:` line `kb recollect` prints per hit.
  */
-outcome?: string, harness: string, project_key?: string, project?: string, };
+outcome?: string, harness: string, project_key?: string, project?: string, 
+/**
+ * The best-matching sub-agent session folded into this row, if any.
+ */
+helper_session_id?: string, 
+/**
+ * Its display name.
+ */
+helper_name?: string, };

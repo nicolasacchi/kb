@@ -813,6 +813,8 @@ pub(crate) async fn compose(
             since: None,
             limit: Some(SESSION_POOL),
             deadline_ms: remaining_ms(deadline),
+            // The pack points at the sessions that matched, helpers included.
+            tree: Some("flat".to_string()),
             embed_misses: params.embed_misses.clone(),
         },
     );

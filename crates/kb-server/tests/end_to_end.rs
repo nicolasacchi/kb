@@ -15444,8 +15444,17 @@ async fn boot_kb_with_default_search_category(
     default_search_category: Option<&str>,
     files: &[(&str, String)],
 ) -> (tempfile::TempDir, std::net::SocketAddr) {
+    boot_one_kb("sessconf", default_search_category, files).await
+}
+
+/// As [`boot_kb_with_default_search_category`], with the kb's name chosen.
+async fn boot_one_kb(
+    kb_name: &str,
+    default_search_category: Option<&str>,
+    files: &[(&str, String)],
+) -> (tempfile::TempDir, std::net::SocketAddr) {
     let tmp = tempfile::tempdir().unwrap();
-    let dir = tmp.path().join("sessconf");
+    let dir = tmp.path().join(kb_name);
     std::fs::create_dir_all(&dir).unwrap();
     for (name, html) in files {
         std::fs::write(dir.join(name), html).unwrap();
@@ -15456,7 +15465,7 @@ async fn boot_kb_with_default_search_category(
     );
     let mut kb_map: BTreeMap<KbName, KbSection> = BTreeMap::new();
     kb_map.insert(
-        KbName::new("sessconf").unwrap(),
+        KbName::new(kb_name).unwrap(),
         KbSection {
             path: dir,
             skip_patterns: Vec::new(),
@@ -15588,6 +15597,71 @@ async fn default_search_category_fires_on_absent_category_single_kb() {
     assert!(
         titles.iter().any(|t| t.starts_with("Session transcript")),
         "configured default_search_category must surface the transcript on an absent ?category=: {titles:?}"
+    );
+}
+
+/// R0 — a kb named `sessions` is the sessions corpus with no configuration:
+/// naming it finds its transcripts and its other documents, a federated
+/// search still finds no transcript.
+// invariant:11 episodic-R0
+#[tokio::test]
+async fn a_kb_named_sessions_finds_its_transcripts_by_name_only() {
+    let jsonl = "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"trace the snollygoster leak\"}}\n";
+    let files = vec![
+        (
+            "session-20260701T094500Z-sess-named-001.html",
+            session_transcript_html("sess-named-001", "20260701T094500Z", jsonl),
+        ),
+        (
+            "weekly.html",
+            memory_with_session_html("Weekly snollygoster note", "sess-named-001"),
+        ),
+    ];
+    let client = reqwest::Client::new();
+    let (_tmp, addr) = boot_one_kb("sessions", None, &files).await;
+    for title in [
+        "Session transcript 20260701T094500Z",
+        "Weekly snollygoster note",
+    ] {
+        wait_for_doc(&client, addr, "sessions", |d| d["title"] == title).await;
+    }
+
+    let titles = |query: &'static str| {
+        let client = client.clone();
+        async move {
+            let v: serde_json::Value = client
+                .get(url(addr, query))
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            v["hits"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|h| h["title"].as_str().unwrap_or("").to_string())
+                .collect::<Vec<_>>()
+        }
+    };
+
+    let named = titles("/api/search?q=snollygoster&mode=keyword&kb=sessions&limit=10").await;
+    assert!(
+        named.iter().any(|t| t.starts_with("Session transcript")),
+        "transcript found by naming the corpus: {named:?}"
+    );
+    assert!(
+        named.iter().any(|t| t == "Weekly snollygoster note"),
+        "other documents stay findable: {named:?}"
+    );
+
+    let federated = titles("/api/search?q=snollygoster&mode=keyword&scope=all&limit=10").await;
+    assert!(
+        !federated
+            .iter()
+            .any(|t| t.starts_with("Session transcript")),
+        "federated search stays free of transcripts: {federated:?}"
     );
 }
 
@@ -17669,6 +17743,139 @@ async fn recollect_finds_sessions_by_digest_with_surfaced_signals() {
         !sessions.iter().any(|x| x["session_id"] == "s-docs"),
         "unrelated session excluded: {body}"
     );
+}
+
+/// `recollect` folds a matching sub-agent session into its root's row, also
+/// when the root itself does not match; `tree=flat` keeps every session.
+// invariant:11 recollect-R3
+#[tokio::test]
+async fn recollect_folds_sub_agent_sessions_into_their_root() {
+    // A capture of `sid`; with a `root` it is a sub-agent session of it.
+    let capture = |sid: &str, ts: &str, root: Option<&str>, prompt: &str| {
+        let lineage = root.map_or(String::new(), |r| {
+            format!(
+                "{{\"sessionId\":\"{sid}\",\"type\":\"adapter-meta\",\"harness\":\"omp\",\"parentSessionId\":\"{r}\",\"rootSessionId\":\"{r}\"}}\n"
+            )
+        });
+        let jsonl = format!(
+            "{lineage}{{\"sessionId\":\"{sid}\",\"type\":\"user\",\"promptSource\":\"typed\",\"message\":{{\"role\":\"user\",\"content\":\"{prompt}\"}}}}\n"
+        );
+        session_transcript_html(sid, ts, &jsonl)
+    };
+    let global = vec![
+        (
+            "session-20260601T100000Z-s-root.html",
+            capture(
+                "s-root",
+                "20260601T100000Z",
+                None,
+                "plan the zorbulator gadget rollout",
+            ),
+        ),
+        (
+            "session-20260601T110000Z-s-kid.html",
+            capture(
+                "s-kid",
+                "20260601T110000Z",
+                Some("s-root"),
+                "investigate the quibblesprocket on the zorbulator gadget rollout",
+            ),
+        ),
+        (
+            "session-20260601T120000Z-s-orphan.html",
+            capture(
+                "s-orphan",
+                "20260601T120000Z",
+                Some("s-gone"),
+                "audit the quibblesprocket inventory",
+            ),
+        ),
+    ];
+    let (_tmp, addr) = boot_memory_corpora(&global, &[]).await;
+    let client = reqwest::Client::new();
+    wait_for_session(&client, addr, "s-root").await;
+
+    let recollect = |query: &'static str| {
+        let c = client.clone();
+        let u = url(addr, &format!("/api/sessions/recollect?{query}&limit=10"));
+        async move {
+            c.get(u)
+                .send()
+                .await
+                .unwrap()
+                .json::<serde_json::Value>()
+                .await
+                .unwrap()
+        }
+    };
+    let ids = |body: &serde_json::Value| -> Vec<String> {
+        body["sessions"]
+            .as_array()
+            .expect("sessions array")
+            .iter()
+            .filter_map(|s| s["session_id"].as_str().map(str::to_string))
+            .collect()
+    };
+    let row = |body: &serde_json::Value, sid: &str| -> serde_json::Value {
+        body["sessions"]
+            .as_array()
+            .expect("sessions array")
+            .iter()
+            .find(|s| s["session_id"] == sid)
+            .cloned()
+            .unwrap_or_else(|| panic!("row {sid} present: {body}"))
+    };
+
+    // Children are hidden from the default session list, so wait here.
+    let flat = common::poll_until("both sub-agent sessions recollected", || async {
+        let body = recollect("q=quibblesprocket&tree=flat").await;
+        let got = ids(&body);
+        (got.iter().any(|s| s == "s-kid") && got.iter().any(|s| s == "s-orphan")).then_some(body)
+    })
+    .await;
+    assert!(!ids(&flat).iter().any(|s| s == "s-root"), "{flat}");
+    let kid = row(&flat, "s-kid");
+    assert!(kid.get("helper_session_id").is_none(), "{flat}");
+
+    let folded = recollect("q=quibblesprocket").await;
+    // Same ranking: the root stands where its helper stood.
+    let expected: Vec<String> = ids(&flat)
+        .into_iter()
+        .map(|s| if s == "s-kid" { "s-root".into() } else { s })
+        .collect();
+    assert_eq!(ids(&folded), expected, "{folded}");
+    let root = row(&folded, "s-root");
+    assert_eq!(root["helper_session_id"], "s-kid", "{folded}");
+    assert_eq!(root["helper_name"], kid["display_name"], "{folded}");
+    // The row describes the root; the excerpt is the matching hit's.
+    assert_eq!(
+        root["first_user_prompt"], "plan the zorbulator gadget rollout",
+        "{folded}"
+    );
+    assert_eq!(root["summary"], kid["summary"], "{folded}");
+    // A root with no row leaves the hit as it is.
+    assert!(
+        row(&folded, "s-orphan").get("helper_session_id").is_none(),
+        "{folded}"
+    );
+
+    // The `similar_to` source is never returned, so its helper stays.
+    let similar = recollect("similar_to=s-root").await;
+    assert!(!ids(&similar).iter().any(|s| s == "s-root"), "{similar}");
+    assert!(
+        row(&similar, "s-kid").get("helper_session_id").is_none(),
+        "{similar}"
+    );
+
+    let bad = client
+        .get(url(
+            addr,
+            "/api/sessions/recollect?q=quibblesprocket&tree=nested",
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad.status().as_u16(), 400);
 }
 
 /// R7 — `recollect --similar-to <sid>` queries with the source session's

@@ -2041,6 +2041,17 @@ field configured (`default_search_category_does_not_leak_into_scope_all`
 pins this: a kb WITH the default set still has its memory-session rows
 excluded from a `scope=all` query with no explicit `category`).
 
+**Naming the sessions corpus (SESSFIND).** A single-corpus search of the
+sessions corpus includes transcripts. The corpus is the one with
+`default_search_category = "memory-session"`, or a kb named `sessions` (the
+same test the recall and turn routes use to find the ledger). Without the
+configured default, transcripts are let through next to the corpus's other
+documents rather than narrowing to them. A federated search never does this.
+`recollect` shows a matching sub-agent session as its root's row by default
+(`tree=collapsed`, the list route's grammar). Folding happens after ranking: a
+row takes the place and score of its best hit. The context pack asks for
+`tree=flat`.
+
 **W1 amendment (sessions-rethink, 2026-07-28) — ONE interpretation engine,
 three presenters.** `crates/kb-core/src/sessions/view.rs` (grammar
 `session-view/1`, const `VIEW_GRAMMAR`) is now the ONLY place a captured

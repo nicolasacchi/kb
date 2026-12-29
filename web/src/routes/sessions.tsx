@@ -1361,6 +1361,12 @@ function DeepSearchResults({
                   </span>
                   {h.stale && <span className="kb-ses__row-stale">stale</span>}
                 </span>
+                {h.helper_session_id && (
+                  // The excerpt below is the helper's, not this session's.
+                  <span className="kb-ses__row-preview" data-testid="session-deep-helper">
+                    matched in a sub-agent session: {h.helper_name}
+                  </span>
+                )}
                 {h.summary && (
                   <span className="kb-ses__row-preview">{plainMarkdown(h.summary)}</span>
                 )}

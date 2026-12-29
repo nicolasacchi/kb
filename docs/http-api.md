@@ -4281,7 +4281,7 @@ GET  /api/sessions/by-artifact/{kb}/{aid}   W2/R11 — the canonical
                                             regex `SessionSelfLink`.
 GET  /api/sessions/recollect?q=…            R3 — episodic "has this been done?"
      [&folder=&project=&since=day|week|      semantic search over session
-      month|year&limit=N]                    DIGESTS (not raw JSONL), re-ranked
+      month|year&limit=N&tree=]              DIGESTS (not raw JSONL), re-ranked
                                             relevance × recency; each hit
                                             surfaces staleness/errors/commits
                                             + (V0029) `outcome`/`harness`/
@@ -4295,6 +4295,14 @@ GET  /api/sessions/recollect?q=…            R3 — episodic "has this been don
                                             digest excerpt that matched —
                                             `RecollectSessionOut.summary`,
                                             the R1 rank surface).
+                                            `tree=collapsed` (default) shows a
+                                            matching sub-agent session as its
+                                            root's row, at the place and score
+                                            of the best hit, with
+                                            `helper_session_id`/`helper_name`;
+                                            a hit whose root is unknown stays.
+                                            Filters apply to what matched.
+                                            `tree=flat` keeps every session.
 POST /api/sessions/backfill-project-key     v0.44 X3 — fill NULL
      [?apply=true]                          `sessions.project_key` from the row's
                                             `repo_root`/`cwd`, every kb, through

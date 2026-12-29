@@ -369,10 +369,13 @@ kb search <q> [--mode hybrid|keyword|semantic] [--kb NAME]
                                     note; hits print [kb/category], --json
                                     hits carry "kb"). The federated path
                                     KEEPS R0's default exclusion of
-                                    memory-session transcripts: use --kb
-                                    <sessions kb> or --category
-                                    memory-session for transcript hits (the
-                                    stderr note says so). --kb pins one
+                                    memory-session transcripts: use
+                                    --category memory-session for transcript
+                                    hits (the stderr note says so), or --kb
+                                    naming the sessions corpus (a kb called
+                                    `sessions`, or one whose
+                                    default_search_category is
+                                    memory-session). --kb pins one
                                     corpus; --scope one keeps the strict
                                     form (400 when ambiguous). Behaviour
                                     change: a script that relied on the old
@@ -2462,12 +2465,15 @@ kb why <path> [--daemon URL] [--json]
                                     it. GET /api/why?path=.
 kb recollect [<query>] [--similar-to SESSION_ID] [--folder NAME]
    [--project P] [--since day|week|month|year] [--limit N] [--raw]
-   [--daemon URL] [--json]
+   [--tree collapsed|flat] [--daemon URL] [--json]
                                     R3: "has something like this been done?"
                                     — semantic search over past-session
                                     DIGESTS, surfacing recency/staleness,
                                     errors, and commits per hit. Pull-only;
                                     never asserted as truth (unlike recall).
+                                    A matching sub-agent session is shown as
+                                    its parent session, naming the helper;
+                                    --tree flat shows every session.
 kb resurface [--kb NAME] [--limit N]
    [--explain] [--json] [--daemon URL]
                                     pull-only queue: open comments +

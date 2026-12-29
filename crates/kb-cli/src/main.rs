@@ -86,7 +86,9 @@ enum Cmd {
         /// Filter to an exact `kb-category` (escape hatch for the default exclusion). Search
         /// excludes `memory-session` docs by default — pass
         /// `--category memory-session` to surface captured session
-        /// transcripts, otherwise invisible to `kb search`.
+        /// transcripts. `--kb` naming the sessions corpus (a kb called
+        /// `sessions`, or one configured with that default category) finds
+        /// them too.
         #[arg(long)]
         category: Option<String>,
         /// Skip daemon HTTP and read lance directly (read-only). Implies
@@ -462,6 +464,11 @@ enum Cmd {
         // Provenance: W4/R13/Proposal-3
         #[arg(long)]
         raw: bool,
+        /// `collapsed` (default): a sub-agent session that matched is shown
+        /// as its parent session, naming the helper. `flat`: every session
+        /// on its own row.
+        #[arg(long, value_parser = ["collapsed", "flat"])]
+        tree: Option<String>,
     },
     // Provenance: v0.9 M5
     /// Forget a memory by id. Soft-forgets by default
@@ -5798,6 +5805,7 @@ async fn run(cli: Cli) -> Result<()> {
             daemon,
             json,
             raw,
+            tree,
         } => {
             let bearer = read_bearer();
             commands::sessions::recollect(
@@ -5811,6 +5819,7 @@ async fn run(cli: Cli) -> Result<()> {
                 bearer.as_deref(),
                 json,
                 raw,
+                tree.as_deref(),
             )
             .await
         }

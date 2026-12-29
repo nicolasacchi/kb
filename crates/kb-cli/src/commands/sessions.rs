@@ -89,11 +89,10 @@ pub async fn list(
         return Ok(());
     }
     if rows.is_empty() {
-        if undistilled {
-            println!("no undistilled sessions");
-        } else {
-            println!("no sessions captured yet");
-        }
+        let filtered = [folder, q, project, substance, harness, since]
+            .iter()
+            .any(Option::is_some);
+        println!("{}", empty_list_message(undistilled, filtered));
         return Ok(());
     }
     if undistilled {
@@ -146,6 +145,17 @@ pub async fn list(
         );
     }
     Ok(())
+}
+
+/// What an empty list says. "Nothing captured" is only true when nothing
+/// narrowed the list.
+fn empty_list_message(undistilled: bool, filtered: bool) -> &'static str {
+    match (undistilled, filtered) {
+        (true, false) => "no undistilled sessions",
+        (true, true) => "no undistilled session matches these filters",
+        (false, true) => "no session matches these filters",
+        (false, false) => "no sessions captured yet",
+    }
 }
 
 /// OL IDEA3 -- the list row's trailing `  . {phrase}` (the server's own
@@ -1880,6 +1890,7 @@ pub async fn recollect(
     bearer: Option<&str>,
     json: bool,
     raw: bool,
+    tree: Option<&str>,
 ) -> Result<()> {
     // R7 — exactly one of query / --similar-to (clap already blocks "both").
     let query = query.map(str::trim).filter(|s| !s.is_empty());
@@ -1905,6 +1916,9 @@ pub async fn recollect(
     }
     if let Some(s) = since {
         params.push(("since", s));
+    }
+    if let Some(t) = tree {
+        params.push(("tree", t));
     }
     let body: serde_json::Value = client
         .get(format!("{url}/api/sessions/recollect"))
@@ -1956,6 +1970,14 @@ pub async fn recollect(
             name = truncate(name, 50),
         );
         println!("      {age}d old  {errs} err  {commits} commits{stale_badge}");
+        if let Some(helper) = r["helper_session_id"].as_str() {
+            let helper8: String = helper.chars().take(8).collect();
+            let helper_name = r["helper_name"].as_str().unwrap_or("-");
+            println!(
+                "      matched in helper  {helper8}  {}",
+                truncate(helper_name, 50)
+            );
+        }
         if let Some(p) = r["first_user_prompt"].as_str().filter(|p| !p.is_empty()) {
             println!("      asked  {}", truncate(p, 70));
         }
@@ -3725,5 +3747,24 @@ mod evidence_tests {
         );
         let clean = json!({"evidence": {"verdict": "no_edits", "uncommitted": false}});
         assert!(resume_evidence_lines(&clean).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod empty_list_tests {
+    use super::empty_list_message;
+
+    #[test]
+    fn nothing_captured_is_said_only_for_an_unfiltered_list() {
+        assert_eq!(empty_list_message(false, false), "no sessions captured yet");
+        assert_eq!(
+            empty_list_message(false, true),
+            "no session matches these filters"
+        );
+        assert_eq!(empty_list_message(true, false), "no undistilled sessions");
+        assert_eq!(
+            empty_list_message(true, true),
+            "no undistilled session matches these filters"
+        );
     }
 }

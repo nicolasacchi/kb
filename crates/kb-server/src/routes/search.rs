@@ -181,6 +181,17 @@ struct Filters {
     since_unix: Option<i64>,
     since_field: SinceField,
     session: Option<String>,
+    /// The request names one corpus and it holds captured sessions, so its
+    /// transcripts are results. Never set on a federated read (R0).
+    sessions_corpus: bool,
+}
+
+/// Does this corpus hold captured sessions? `default_search_category =
+/// "memory-session"`, else a kb named `sessions`: the test the recall and
+/// turn routes use to find the ledger.
+fn is_sessions_corpus(kb: &KbName, default_category: Option<&str>) -> bool {
+    default_category == Some(kb_core::sessions::MEMORY_SESSION_CATEGORY)
+        || kb.as_str() == "sessions"
 }
 
 impl Filters {
@@ -211,6 +222,7 @@ impl Filters {
             since_unix: parse_since(p.since.as_deref()),
             since_field,
             session: norm(&p.session),
+            sessions_corpus: false,
         }
     }
 
@@ -228,9 +240,9 @@ impl Filters {
             || self.session.is_some()
     }
 
-    /// The kind of row [`Self::keep`] can let through: transcripts only when the
-    /// caller asked for that category, documents otherwise (R0). Everything
-    /// `keep` checks beyond that only narrows it.
+    /// The kind of row [`Self::keep`] can let through on a federated read:
+    /// transcripts only when the caller asked for that category, documents
+    /// otherwise (R0). Everything `keep` checks beyond that only narrows it.
     fn row_filter(&self) -> RowFilter {
         if self.category.as_deref() == Some(kb_core::sessions::MEMORY_SESSION_CATEGORY) {
             RowFilter::Transcripts
@@ -247,11 +259,13 @@ impl Filters {
         // R0 — session-transcript artifacts are an internal episodic store
         // (browsable via /api/sessions, semantically searchable via
         // `kb recollect`); they are NEVER document-search results. Drop them
-        // unless the caller explicitly asked for them (`?category=memory-session`).
+        // unless the caller explicitly asked for them (`?category=memory-session`)
+        // or named the sessions corpus itself.
         // The kb's own gallery already excludes them at the lance scan; this is
         // the equivalent gate for the relevance-ranked search pool.
         if d.kb_category.as_deref() == Some(kb_core::sessions::MEMORY_SESSION_CATEGORY)
             && self.category.as_deref() != Some(kb_core::sessions::MEMORY_SESSION_CATEGORY)
+            && !self.sessions_corpus
         {
             return false;
         }
@@ -891,6 +905,9 @@ pub async fn get(
             filters.category = Some(default_cat.clone());
         }
     }
+    // Lets transcripts through without narrowing to them, so the corpus's
+    // other documents stay findable.
+    filters.sessions_corpus = is_sessions_corpus(&kb_name, ctx.default_search_category.as_deref());
     let has_filter = filters.any();
     // Q-track — read-state facet + sort menu.
     let read_filter = parse_read(params.read.as_deref());
