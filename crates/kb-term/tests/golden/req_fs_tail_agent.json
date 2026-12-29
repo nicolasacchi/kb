@@ -1,0 +1,1 @@
+{"op":"fs_tail","harness":"claude","session_id":"0a1b2c3d-0000-4000-8000-000000000000","cwd":"/work/proj","from":1024,"inode":4242,"side":{"kind":"agent","run":"wf_00000001-aaa","id":"a00000000000000b1"}}

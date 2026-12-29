@@ -1112,6 +1112,28 @@ pub enum Request {
         /// Byte budget of a backward window (clamped to 16 MiB).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         max_bytes: Option<u64>,
+        /// Read one file beside the transcript instead of the transcript
+        /// itself (AGENTS). Absent from the wire when `None`, so a request
+        /// for the transcript is what it was before the field existed. An
+        /// older runner refuses the unknown field: it can never answer the
+        /// main transcript by mistake.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        side: Option<FsSide>,
+    },
+    /// List the files that a session's agents write beside its transcript
+    /// (AGENTS); the runner answers [`FsAgentsData`]. It finds the transcript
+    /// as `fs_tail` does, looks only for the fixed shapes of
+    /// [`FsAgentFileKind`] and parses none of the files. READ-ONLY. A session
+    /// without agents is an empty list, never an error; one whose transcript
+    /// is not on this host is `not-found`. An older runner answers
+    /// `bad-request` (unknown variant `fs_agents`).
+    FsAgents {
+        /// Harness; `claude` and `omp` are served, any other is `bad-request`.
+        harness: Harness,
+        /// The harness session id (a plain token; never a path).
+        session_id: String,
+        /// The session's working directory, as in `fs_tail`.
+        cwd: String,
     },
     /// Run ONE command line on the host, in a session's launch working
     /// directory, outside the harness (EXEC). The runner starts
@@ -1226,6 +1248,7 @@ pub const RUNNER_OPS: &[&str] = &[
     "turns",
     "turn_act",
     "fs_tail",
+    "fs_agents",
     "exec",
     "typed",
     "stream",
@@ -1236,7 +1259,8 @@ pub const RUNNER_OPS: &[&str] = &[
 /// anything an older runner would refuse: `launch_id` (a `launch` may carry
 /// `id`), `memory`, `ended` and `pause` (the ops of that name), and
 /// `exit_records` (the listing carries `ended` and `unresponsive`), and
-/// `launch_rules` (a `launch` may carry `rules`). An older runner answers
+/// `launch_rules` (a `launch` may carry `rules`), and `agents` (`fs_agents`,
+/// and `fs_tail` may carry `side`). An older runner answers
 /// `ping` without the key, which reads as "none of these".
 pub const RUNNER_CAPABILITIES: &[&str] = &[
     "launch_id",
@@ -1245,6 +1269,7 @@ pub const RUNNER_CAPABILITIES: &[&str] = &[
     "pause",
     "exit_records",
     "launch_rules",
+    "agents",
 ];
 
 /// Longest `rules` of a launch.
@@ -1657,6 +1682,101 @@ pub struct FsTailData {
     pub fragment_dropped: bool,
     /// Complete, newline-terminated JSONL lines (possibly empty).
     pub lines: String,
+}
+
+/// One file beside a transcript, for `fs_tail` (AGENTS). It is made of names
+/// and never of a path: the runner checks each name and builds the path. A name
+/// that is not a plain token (for an omp agent: no separator, no leading dot,
+/// at most 128 bytes) is `bad-request`; a file that is not there is
+/// `not-found`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
+pub enum FsSide {
+    /// The transcript of one agent, read exactly as the main one is.
+    Agent {
+        /// The workflow run it belongs to (Claude); absent for an agent that
+        /// the session started itself, and always for omp.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        run: Option<String>,
+        /// The omp agent whose folder holds the file; absent at the top level,
+        /// and always for Claude.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent: Option<String>,
+        /// The agent's id, as `fs_agents` lists it.
+        id: String,
+    },
+    /// The journal of one workflow run, read as a transcript is.
+    Journal {
+        /// The run.
+        run: String,
+    },
+    /// The file that is written when a workflow run ends. It is ONE JSON
+    /// document and not lines, so `lines` is the whole file, `start_offset` is
+    /// 0, and `from`, `inode` and `max_bytes` are ignored. Over 1 MiB it is
+    /// refused as `too-large`.
+    Run {
+        /// The run.
+        run: String,
+    },
+}
+
+/// What a file of [`FsAgentsData`] is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FsAgentFileKind {
+    /// An agent's transcript. Claude: `<sid>/subagents/agent-<id>.jsonl` and
+    /// `<sid>/subagents/workflows/<run>/agent-<id>.jsonl`. omp:
+    /// `<ts>_<sid>/<id>.jsonl` and `<ts>_<sid>/<parent>/<id>.jsonl`. omp keeps
+    /// other `.jsonl` files there too (`changes.jsonl`): the reader tells them
+    /// apart by their first record.
+    Agent,
+    /// `<sid>/subagents/workflows/<run>/journal.jsonl`.
+    Journal,
+    /// `<sid>/workflows/<run>.json`, there only once the run has ended.
+    Run,
+    /// `<sid>/workflows/scripts/<name>-<run>.js`: listed for its name, which
+    /// is all that names a run still going on. It cannot be read.
+    Script,
+}
+
+/// One file of [`FsAgentsData`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FsAgentFile {
+    /// What it is.
+    pub kind: FsAgentFileKind,
+    /// The workflow run it belongs to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
+    /// The omp agent whose folder holds it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    /// `agent`: the agent's id. `script`: the workflow's name. Absent for the
+    /// other two, which `run` names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// Size in bytes.
+    pub size: u64,
+    /// Modification time, unix milliseconds.
+    pub mtime_ms: i64,
+    /// The file's inode: with `size` it tells whether a read is still current.
+    pub inode: u64,
+    /// The raw text of Claude's `agent-<id>.meta.json`; absent when there is
+    /// none or it is over 8 KiB. Not parsed and not scrubbed here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meta: Option<String>,
+    /// omp: `<id>.md`, the agent's result, is there.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_output: bool,
+}
+
+/// Success payload of `fs_agents` (AGENTS): the newest files first, from at
+/// most 64 runs and at most 400 files in all.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FsAgentsData {
+    /// The files.
+    pub files: Vec<FsAgentFile>,
+    /// How many files the two caps left out.
+    pub more: u32,
 }
 
 /// Header payload of a successful `fs_get` reply. The envelope line
@@ -2868,6 +2988,7 @@ mod bph_s1_wire_tests {
             "pause",
             "exit_records",
             "launch_rules",
+            "agents",
         ] {
             assert!(RUNNER_CAPABILITIES.contains(&cap), "{cap} missing");
         }

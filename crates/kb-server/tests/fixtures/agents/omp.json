@@ -1,0 +1,106 @@
+{
+  "schema": "kb-agents/1",
+  "available": true,
+  "as_of_unix": 1800000000,
+  "session_id": "0a1b2c3d-0000-4000-8000-000000000000",
+  "open": 1,
+  "partial": false,
+  "more": 0,
+  "runs": [],
+  "direct": [
+    {
+      "id": "Explorer",
+      "label": "Explorer",
+      "agent_type": "explore",
+      "model": "example/model-a",
+      "tries": 1,
+      "earlier_ids": [],
+      "state": "open",
+      "readable": true,
+      "started_unix": 1799999700,
+      "last_write_unix": 1799999992,
+      "tools": 12,
+      "errors": 1,
+      "output_tokens": 2100,
+      "pending": {
+        "count": 1,
+        "name": "bash",
+        "target": "git status",
+        "since_unix": 1799999992
+      },
+      "last_tool": {
+        "name": "bash",
+        "target": "git status",
+        "at_unix": 1799999992
+      }
+    },
+    {
+      "id": "Explorer.Routes",
+      "label": "Explorer.Routes",
+      "agent_type": "explore",
+      "model": "example/model-a",
+      "parent": "Explorer",
+      "tries": 1,
+      "earlier_ids": [],
+      "state": "finished",
+      "readable": true,
+      "started_unix": 1799999750,
+      "ended_unix": 1799999910,
+      "duration_ms": 160000,
+      "last_write_unix": 1799999910,
+      "tools": 9,
+      "errors": 0,
+      "output_tokens": 1500,
+      "last_tool": {
+        "name": "read",
+        "target": "router.rs",
+        "at_unix": 1799999905
+      }
+    },
+    {
+      "id": "Reviewer",
+      "label": "Reviewer",
+      "agent_type": "task",
+      "model": "example/model-b",
+      "tries": 1,
+      "earlier_ids": [],
+      "state": "failed",
+      "why": "error",
+      "readable": true,
+      "started_unix": 1799999720,
+      "ended_unix": 1799999800,
+      "duration_ms": 80000,
+      "last_write_unix": 1799999800,
+      "tools": 3,
+      "errors": 0,
+      "output_tokens": 400,
+      "last_tool": {
+        "name": "grep",
+        "target": "gate_read",
+        "at_unix": 1799999790
+      }
+    },
+    {
+      "id": "Writer",
+      "label": "Writer",
+      "agent_type": "task",
+      "model": "example/model-b",
+      "tries": 1,
+      "earlier_ids": [],
+      "state": "stopped",
+      "readable": true,
+      "started_unix": 1799999730,
+      "ended_unix": 1799999850,
+      "duration_ms": 120000,
+      "last_write_unix": 1799999850,
+      "tools": 5,
+      "errors": 0,
+      "output_tokens": 900,
+      "last_tool": {
+        "name": "edit",
+        "target": "notes.md",
+        "at_unix": 1799999845
+      }
+    }
+  ]
+}

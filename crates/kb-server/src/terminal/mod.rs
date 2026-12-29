@@ -11,6 +11,9 @@
 //! unix-socket client built from the live config; [`wire`] is the
 //! serde mirror of the runner JSON types.
 
+pub mod agents;
+pub(crate) mod agents_facts;
+pub mod agents_read;
 pub(crate) mod ask;
 pub mod binding;
 pub mod command_store;
@@ -137,6 +140,10 @@ pub struct TerminalState {
     /// (`conv_tail_cache`): scrubbed interpretation + the last composed
     /// answer, a 16-slot LRU. In memory only (LF-7); NOT the `/live` cache.
     pub(crate) conv_tail: conv_tail_cache::ConvTailCache,
+    /// AGENTS: per terminal, what the files of the session's agents say, and
+    /// beside it the turns of the few agents somebody reads. In memory only
+    /// (LF-7), bounded; see [`agents_read`].
+    pub(crate) agents: agents_read::AgentsBook,
     /// LIVEWORDS — what the omp session of a terminal somebody looks at is
     /// writing now, scrubbed. In memory only (LF-7), bounded, short-lived; see
     /// [`conv_tail_words`].

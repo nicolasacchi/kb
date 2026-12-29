@@ -1,0 +1,12 @@
+{
+  "schema": "kb-conv-tail/1",
+  "available": false,
+  "reason": "tail-unavailable",
+  "session_id": "0a1b2c3d-0000-4000-8000-000000000000",
+  "turns": [],
+  "capture_newest_turn_id": null,
+  "next_from": 0,
+  "size": 0,
+  "gap": false,
+  "as_of_unix": 1800000000
+}

@@ -2877,6 +2877,21 @@ the operator's content than the scrubbed capture shows; the route sits behind th
 terminal gate as the terminal's own bytes. It is derived per request, stored nowhere, and
 adds no stream.
 
+**What the agents of a session do.** `GET /api/terms/{id}/agents` says, for a Claude or
+omp terminal with a verified binding, which agents the session started, what each one
+works on and how it ended. The host runner lists the files that the harness writes beside
+the session's transcript, and the daemon reads what is new in them. The answer holds
+facts from these files only. "Running" means that no end is recorded; after an hour
+without a write it is called "no end" instead. An agent of a workflow has ended when its
+run has a result of it. One that the session started itself has ended when the harness
+marks it, or when it gave or handed over its answer. One that you interrupted is
+"stopped". How many agents of a run
+stopped on a usage limit is counted on its own.
+The turns of one agent are at `GET /api/terms/{id}/agents/{agent}/tail`, in the same form
+as the live tail and with the same limits on what is scrubbed. An older host runner
+answers `runner-too-old`: update the host `kb-termd`. The files are the harness's own and
+not documented, so a new version of it can make figures disappear.
+
 **The message being written.** omp writes a message to its transcript when it is
 finished, so a long answer used to show nothing for many seconds. While you look at the
 view, kb's omp extension reports the text so far, at most once a second, and the view draws
@@ -4461,7 +4476,7 @@ BPH-S1 adds the runner half of "pause to free memory". Nothing in it changes a
 running terminal until a caller sends `pause`, and the daemon's policy that
 sends it ships off. Every wire addition is additive: an old daemon keeps working
 with a new runner, and a new daemon reads the `capabilities` list of `ping`
-(`launch_id`, `memory`, `ended`, `pause`, `exit_records`, `launch_rules`) before it sends a newer
+(`launch_id`, `memory`, `ended`, `pause`, `exit_records`, `launch_rules`, `agents`) before it sends a newer
 op or field to an older runner.
 
 ### Sidecars on tmpfs

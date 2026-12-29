@@ -138,7 +138,7 @@ any, pins its shape.
      `kb-term-go-on/1` (the terminals that go on by themselves), `kb-term-merges/1` (the merges the operator waits for), `kb-term-push/1` (the devices that get push messages and their quiet hours; a secret), `kb-term/1` (the `kb-term` wire,
      golden-pinned in `crates/kb-term/tests`), and the session read models
      `kb-handoff/1`, `kb-session-brief/1`, `kb-session-card/1`,
-     `kb-session-work/1`, `kb-conversation/1`, `kb-conv-tail/1` and
+     `kb-session-work/1`, `kb-conversation/1`, `kb-conv-tail/1`, `kb-agents/1` and
      `kb-live-touches/1`. None has a schema in `schemas/` yet.
    - kb-code daemon to its own CLI or SPA (same product, released
      together; the CLI is the protocol): `kbc-presence/1`,

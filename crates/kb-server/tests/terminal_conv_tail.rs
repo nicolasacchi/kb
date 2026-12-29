@@ -1130,6 +1130,14 @@ fn the_tail_modules_write_no_file_and_emit_no_event() {
             "conv_tail_words.rs",
             include_str!("../src/terminal/conv_tail_words.rs"),
         ),
+        (
+            "agents_read.rs",
+            include_str!("../src/terminal/agents_read.rs"),
+        ),
+        (
+            "agents_facts.rs",
+            include_str!("../src/terminal/agents_facts.rs"),
+        ),
     ] {
         let code = non_test(src);
         for needle in [

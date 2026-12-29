@@ -79,6 +79,13 @@ const INVENTORY: &[(&str, Class)] = &[
         ),
     ),
     (
+        "AgentLast",
+        Reviewed(
+            "agents panel: how the last message of an agent's transcript leaves it; \
+             display fact, gates nothing",
+        ),
+    ),
+    (
         "EndReason",
         Reviewed(
             "kb-term wire: why a terminal ended; unknown reads as Unknown and gates nothing, \

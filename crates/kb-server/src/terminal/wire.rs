@@ -566,6 +566,22 @@ pub enum RunnerRequest {
         /// Byte budget of a backward window.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         max_bytes: Option<u64>,
+        /// One file beside the transcript instead of the transcript (AGENTS).
+        /// An older runner refuses the unknown field.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        side: Option<FsSide>,
+    },
+    /// List the files that a session's agents write beside its transcript
+    /// (AGENTS); the runner answers [`FsAgentsData`]. No agents is an empty
+    /// list. An older runner answers `bad-request` (unknown variant
+    /// `fs_agents`).
+    FsAgents {
+        /// Harness (the runner serves `claude` and `omp`).
+        harness: Harness,
+        /// The harness session id.
+        session_id: String,
+        /// The session's working directory (may be empty).
+        cwd: String,
     },
     /// Run ONE command line on the host, in a session's launch working
     /// directory, outside the harness (EXEC); the runner answers
@@ -1025,6 +1041,99 @@ impl std::fmt::Debug for FsTailData {
     }
 }
 
+/// One file beside a transcript, for `fs_tail` (AGENTS). Mirrors `kb-term`'s
+/// `FsSide`, which says what each one reads.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
+pub enum FsSide {
+    /// The transcript of one agent.
+    Agent {
+        /// Its workflow run (Claude only).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        run: Option<String>,
+        /// The agent whose folder holds the file (omp only).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent: Option<String>,
+        /// The agent's id, as `fs_agents` lists it.
+        id: String,
+    },
+    /// The journal of one workflow run.
+    Journal {
+        /// The run.
+        run: String,
+    },
+    /// The file written when a workflow run ends: `lines` is the whole JSON
+    /// document, at most 1 MiB.
+    Run {
+        /// The run.
+        run: String,
+    },
+}
+
+/// What a file of [`FsAgentsData`] is. Mirrors `kb-term`'s `FsAgentFileKind`,
+/// which names the path of each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FsAgentFileKind {
+    /// An agent's transcript.
+    Agent,
+    /// The journal of a workflow run.
+    Journal,
+    /// The file written when a workflow run ends.
+    Run,
+    /// A workflow's script, listed for its name only.
+    Script,
+    /// A kind this build does not know: passed over.
+    #[serde(other)]
+    Unknown,
+}
+
+/// One file of [`FsAgentsData`]. Mirrors `kb-term`'s `FsAgentFile`; unknown
+/// fields are tolerated. `meta` is the harness's own text, unscrubbed: it must
+/// go through the secrets scrub before anything of it is kept or sent.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FsAgentFile {
+    pub kind: FsAgentFileKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    pub size: u64,
+    pub mtime_ms: i64,
+    pub inode: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meta: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_output: bool,
+}
+
+// A hand-written Debug: the derived one would print the meta text, and the
+// names an agent or a workflow was given, into any log line or panic message
+// that formats this value.
+impl std::fmt::Debug for FsAgentFile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FsAgentFile")
+            .field("kind", &self.kind)
+            .field("size", &self.size)
+            .field("mtime_ms", &self.mtime_ms)
+            .field("inode", &self.inode)
+            .field("meta_bytes", &self.meta.as_ref().map(String::len))
+            .field("has_output", &self.has_output)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Success payload of `fs_agents` (AGENTS). Mirrors `kb-term`'s
+/// `FsAgentsData`: the newest files first, and how many the runner's caps left
+/// out.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FsAgentsData {
+    pub files: Vec<FsAgentFile>,
+    pub more: u32,
+}
+
 /// Header payload of a successful `fs_get` reply. Mirrors `kb-term`'s
 /// `FsGetData`; unknown fields are tolerated so a newer runner stays
 /// readable.
@@ -1311,6 +1420,26 @@ mod tests {
                 include_str!("../../../kb-term/tests/golden/req_fs_tail_window.json"),
             ),
             (
+                "req_fs_tail_agent",
+                include_str!("../../../kb-term/tests/golden/req_fs_tail_agent.json"),
+            ),
+            (
+                "req_fs_tail_nested",
+                include_str!("../../../kb-term/tests/golden/req_fs_tail_nested.json"),
+            ),
+            (
+                "req_fs_tail_journal",
+                include_str!("../../../kb-term/tests/golden/req_fs_tail_journal.json"),
+            ),
+            (
+                "req_fs_tail_run",
+                include_str!("../../../kb-term/tests/golden/req_fs_tail_run.json"),
+            ),
+            (
+                "req_fs_agents",
+                include_str!("../../../kb-term/tests/golden/req_fs_agents.json"),
+            ),
+            (
                 "req_fs_ls_browse",
                 include_str!("../../../kb-term/tests/golden/req_fs_ls_browse.json"),
             ),
@@ -1580,6 +1709,26 @@ mod tests {
         let dbg = format!("{data:?}");
         assert!(
             !dbg.contains("\"n\"") && dbg.contains("lines_bytes"),
+            "{dbg}"
+        );
+    }
+
+    #[test]
+    fn fs_agents_data_matches_the_runner_golden() {
+        let golden = include_str!("../../../kb-term/tests/golden/fs_agents_data.json").trim_end();
+        let data: FsAgentsData = serde_json::from_str(golden).expect("fs_agents_data golden");
+        assert_eq!(serde_json::to_string(&data).unwrap(), golden);
+        // Additive-reader rule: a newer runner may add a field or a kind.
+        let more = golden.replacen("{\"kind\":\"run\"", "{\"future\":1,\"kind\":\"other\"", 1);
+        let newer: FsAgentsData = serde_json::from_str(&more).expect("a newer runner");
+        assert!(newer
+            .files
+            .iter()
+            .any(|f| f.kind == FsAgentFileKind::Unknown));
+        // The Debug form carries neither the meta text nor a given name.
+        let dbg = format!("{data:?}");
+        assert!(
+            !dbg.contains("judge-wire") && !dbg.contains("Explorer") && dbg.contains("meta_bytes"),
             "{dbg}"
         );
     }

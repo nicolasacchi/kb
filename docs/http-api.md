@@ -3371,6 +3371,177 @@ POST   /api/terms/{id}/exec                 Run ONE command line on the
                                             command's byte length, the
                                             state and the duration.
                                             `Cache-Control: no-store`.
+GET    /api/terms/{id}/agents               What the agents of this terminal's session do: the
+                                            agents of its workflow runs and those the session
+                                            started itself. Claude and omp. Query `?run=<run
+                                            id>` only; any other parameter, or a run id that is
+                                            not a plain token, is 400.
+                                            `gate_read` is the first statement and the session
+                                            is the terminal's verified binding, both as for the
+                                            live tail below: no token callers, no loopback
+                                            bypass, no CLI verb, no session id from the client,
+                                            and a refused or malformed request never dials the
+                                            runner.
+                                            Answers `kb-agents/1`, always 200 with
+                                            `Cache-Control: no-store` for an expected state:
+                                            `{schema, available, reason?, as_of_unix,
+                                            session_id?, open, partial, more, runs, direct}`.
+                                            Times are unix seconds. A field marked `?` is ABSENT
+                                            when it is not known; it is never 0 or a guess
+                                            instead, so say nothing about it.
+                                            `available:false` carries a closed `reason`, no
+                                            agents, and zeros: `unbound` (no verified binding),
+                                            `unsupported-harness` (neither Claude nor omp),
+                                            `not-found` (the host holds no transcript for the
+                                            session), `runner-too-old` (update the host
+                                            `kb-termd`), `unavailable` (the runner is
+                                            unreachable or answered something unexpected). A
+                                            session without agents is `available:true` with two
+                                            empty lists.
+                                            `open` is how many agents run now, over all runs and
+                                            `direct`. `partial:true`: a poll reads a bounded
+                                            number of bytes and some files are still to be read,
+                                            so figures are missing that a later poll fills in.
+                                            `more` is how many of the oldest files were left out
+                                            of the list (at most 64 runs and 400 files are
+                                            looked at): say so, the list is then not complete.
+                                            Agents past the first 1,000 of one run count in it
+                                            too.
+                                            `as_of_unix` is when the files were read; count
+                                            every age from it and not from the browser's clock.
+                                            `runs`, newest first: `{id, name?, task_id?, status,
+                                            phases, started_unix?, ended_unix?, duration_ms?,
+                                            counts?, agents_omitted, agents}`. `name` is the
+                                            workflow's. `task_id` is known once the run has
+                                            ended, and equals the `task_id` of the
+                                            `WorkflowCard` item in the conversation: that joins
+                                            a finished run to its card. `phases` are the titles
+                                            in order: the planned ones once the run has ended,
+                                            before that those seen so far.
+                                            `status` is closed: `open` (no end recorded),
+                                            `completed`, `failed` and `killed` (the harness's
+                                            own word), `ended` (an end is recorded, but it is
+                                            not read yet or its word is not known here),
+                                            `no-end` (no end recorded and nothing written for 60
+                                            minutes: say "no end recorded", never "running"). A
+                                            `completed` run can hold failed agents: look at
+                                            `counts`.
+                                            `counts` `{open, finished, failed, stopped, no_end}`
+                                            counts the run's agents by state, one tried again
+                                            once, and `limit?`: how many of `failed` stopped on
+                                            a usage limit, absent when none did. `stopped` can
+                                            be higher than the rows: an agent that never got an
+                                            id is counted and not listed.
+                                            `agents` holds the rows of every open run,
+                                            of the newest run and of the one asked for with
+                                            `?run=`; any other run has `agents_omitted:true` and
+                                            an empty list. So has an open run that would bring
+                                            the answer over 2,000 rows. A `?run=` that is not in the list
+                                            changes nothing.
+                                            `direct` holds the agents the session started
+                                            itself, each with its `parent` when another agent
+                                            started it. omp has no runs: all its agents are
+                                            here.
+                                            An agent is `{id, label, phase?, agent_type?,
+                                            model?, parent?, tries, earlier_ids, state, why?,
+                                            readable, started_unix?, ended_unix?, duration_ms?,
+                                            last_write_unix?, tools?, errors?, output_tokens?,
+                                            context_tokens?, pending?, last_tool?}`. `label` is
+                                            the name it was given, else its type, else its id.
+                                            `model` is the harness's name for it, short (`opus`)
+                                            until the agent's first answer is read. Texts are
+                                            cut to 120 characters, without control or invisible
+                                            characters.
+                                            `state` is closed: `open` (no end recorded, which is
+                                            all that is known: show it as running), `finished`,
+                                            `failed`, `stopped` (its run was killed, or it was
+                                            aborted, before it had a result), `no-end` (as for a
+                                            run: no end recorded, nothing written for 60
+                                            minutes, not counted as running). There is no state
+                                            for thinking, waiting or stuck, and no total or
+                                            percentage: none of them is on disk.
+                                            `why` is there for `failed` and only then: `limit`
+                                            (a usage limit) or `error` (anything else). The
+                                            error's text is not sent.
+                                            An agent that was tried again is ONE row under its
+                                            newest `id`: `tries` counts the tries, 1 being the
+                                            first, and `earlier_ids` are the ids it had before,
+                                            so an open row can be found again. `tries` can be
+                                            higher than the ids say.
+                                            `last_write_unix` is when its file last changed. A
+                                            long silence is a figure to show ("no news for 5
+                                            min") and never an end: a long command writes
+                                            nothing. `tools` counts its tool calls and `errors`
+                                            those that came back as an error, which is ordinary
+                                            work and no failure.
+                                            `output_tokens` is what it wrote, counted from its
+                                            transcript. `context_tokens` is the harness's own
+                                            figure from the file of an ended run: about the size
+                                            of its context at the end, not what it wrote. An
+                                            agent of an ended run has as a rule only the second.
+                                            Never add the two up, or label one as the other.
+                                            `duration_ms` is the harness's own when it recorded
+                                            one, and then covers earlier tries; else it is the
+                                            end minus the start.
+                                            `pending` `{count, name, target?, since_unix?}` is
+                                            there while tool calls have no result: how many, and
+                                            the oldest of them. `last_tool` `{name, target?,
+                                            at_unix?}` is the call started last, with or without
+                                            a result. `target` is a file's name without its
+                                            folder, a search pattern, a host, or for a command
+                                            its description, else the first line of the command.
+                                            Secrets are removed; paths inside a command are not.
+                                            The table of a finished workflow needs only this
+                                            route: the run with the card's `task_id` (asked for
+                                            again with `?run=` when `agents_omitted`), its
+                                            `name`, `status`, `duration_ms` and `phases`, and
+                                            per agent `label`, `phase`, `state`, `why`, `tries`,
+                                            `model`, `context_tokens` and `duration_ms`.
+                                            `readable:true`: the agent has a transcript, and the
+                                            route below gives its turns.
+                                            Polling: every 3 s while the list is on screen,
+                                            every 10 s for a summary line, 60 s after an
+                                            `available:false`; only while the page is visible,
+                                            and only while the session works or `open` is above
+                                            0 (the session itself is idle while a workflow runs
+                                            in the background). The files are read at most once
+                                            in 2 s per terminal, so asking faster gains nothing.
+                                            Derived per request, facts kept in memory only, no
+                                            SSE event, no history row. Prompts, results and
+                                            errors are never on this route.
+GET    /api/terms/{id}/agents/{agent}/tail  The turns of one agent, read-only, while it works
+                                            and after. `{agent}` is an `id` (or one of the
+                                            `earlier_ids`) of the list above. Query `?run=<run
+                                            id>&cursor=<cursor>` only: `run` is the run the
+                                            agent is listed under, and is left out for an agent
+                                            of `direct`; any other parameter or a malformed name
+                                            is 400.
+                                            Same gate and same binding as the list. The agent
+                                            and run come from the client, so they are accepted
+                                            only as a pair that the list of THIS terminal's
+                                            session holds, read at most 2 s ago. Any other pair
+                                            is 404, whether or not such a file exists, and
+                                            nothing is read for it.
+                                            Answers the live tail's `kb-conv-tail/1` (next
+                                            entry), read by the same rules: `cursor`,
+                                            `unchanged`, `delta`, `provisional` and `stable`
+                                            mean the same, and an answer with neither flag
+                                            replaces what is held. What differs: there is no
+                                            `writing`; no capture is joined, so there is no
+                                            `after`, `capture_newest_turn_id` is null and `gap`
+                                            is false; the turns are the agent's own and may
+                                            carry `sidechain:true` and its `agent_id`, which is
+                                            no reason to hide them here. A long transcript
+                                            starts at its newest turns.
+                                            `available:false` carries the live tail's reasons:
+                                            `unbound`, `unsupported-harness`, `not-found` (the
+                                            file is gone), `tail-unavailable` (which includes a
+                                            runner that predates it; the list says
+                                            `runner-too-old`).
+                                            Poll every 3 s while the turns are on screen and the
+                                            agent's `state` is `open`; ask once more when it
+                                            leaves `open`, then stop. No SSE event, nothing
+                                            stored, never served to a guest.
 GET    /api/terms/{id}/conversation/tail    The terminal tier's live tail of the
                                             Conversation view: what the bound session's
                                             transcript holds beyond the last capture,
@@ -5921,6 +6092,8 @@ GET    /api/terms/{id}/file                 download one file, attachment only [
 GET    /api/terms/{id}/changes              the changed files of the launch cwd vs HEAD or the branch's start, typed states [terminal]
 GET    /api/terms/{id}/diff                 one file's diff vs HEAD (or the branch's start) in the launch cwd, typed states [terminal]
 POST   /api/terms/{id}/exec                 run one command line on the host, off unless `[terminal] exec`, typed states [terminal]
+GET    /api/terms/{id}/agents               the agents of the session: state, open tool call, figures, kb-agents/1 [terminal]
+GET    /api/terms/{id}/agents/{agent}/tail  one agent's turns, live and read-only, kb-conv-tail/1 [terminal]
 GET    /api/terms/{id}/conversation/tail    live tail beyond the last capture, provisional open turn, the message being written, kb-conv-tail/1 [terminal]
 GET    /api/terms/files/kept                list kept files, newest first [terminal]
 GET    /api/terms/{id}/kept/{artifact_id}   download a kept original, attachment only [terminal]

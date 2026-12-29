@@ -86,7 +86,7 @@ use crate::terminal::conv_tail_cache::{
 use crate::terminal::conv_tail_words::Writing;
 use crate::terminal::gate::gate_read;
 use crate::terminal::runner_client::UnixRunner;
-use crate::terminal::wire::{FsTailData, Harness, RunnerReply, RunnerRequest};
+use crate::terminal::wire::{FsSide, FsTailData, Harness, RunnerReply, RunnerRequest};
 
 /// What an old runner's `bad-request` message must contain (serde's
 /// unknown-variant wording for the op name).
@@ -258,6 +258,7 @@ pub(crate) async fn bound_tail(
             harness,
             sid: &sid,
             cwd: &cwd,
+            side: None,
         };
         let r = refresh(&runner, &mut entry, source, after_eff.as_deref()).await;
         entry.mark_read(Instant::now(), chrono::Utc::now().timestamp());
@@ -284,10 +285,10 @@ pub(crate) async fn bound_tail(
 }
 
 /// What one refresh did.
-struct Refreshed {
-    bytes: u64,
-    outcome: &'static str,
-    failure: Option<&'static str>,
+pub(super) struct Refreshed {
+    pub(super) bytes: u64,
+    pub(super) outcome: &'static str,
+    pub(super) failure: Option<&'static str>,
 }
 
 /// The newest turn id of the last landed capture of `sid`, read from the
@@ -328,12 +329,16 @@ async fn call_runner(
 }
 
 /// Which transcript a poll reads: the bound session, as the live row names
-/// it. The runner derives the path from these three; none is a path.
+/// it. The runner derives the path from these three; none is a path. `side`
+/// names one agent's transcript instead (AGENTS). It is always `None` in
+/// [`bound_tail`], which the guest tier shares: only `agents_read` sets it, and
+/// only to an agent that it has listed itself.
 #[derive(Clone, Copy)]
-struct Source<'a> {
-    harness: Harness,
-    sid: &'a str,
-    cwd: &'a str,
+pub(super) struct Source<'a> {
+    pub(super) harness: Harness,
+    pub(super) sid: &'a str,
+    pub(super) cwd: &'a str,
+    pub(super) side: Option<&'a FsSide>,
 }
 
 fn tail_request(
@@ -348,6 +353,7 @@ fn tail_request(
         from: from.map(|f| f.0),
         inode: from.map(|f| f.1),
         max_bytes,
+        side: source.side.cloned(),
     }
 }
 
@@ -369,7 +375,7 @@ async fn ingest_blocking(entry: &mut Entry, lines: String, reset: bool) {
 
 /// Bring `entry` up to date with the transcript: a delta from the last
 /// position when the entry is primed, else a backward-window bootstrap.
-async fn refresh(
+pub(super) async fn refresh(
     runner: &UnixRunner,
     entry: &mut Entry,
     source: Source<'_>,
@@ -502,7 +508,12 @@ mod tests {
     }
 
     fn source(harness: Harness, sid: &'static str, cwd: &'static str) -> Source<'static> {
-        Source { harness, sid, cwd }
+        Source {
+            harness,
+            sid,
+            cwd,
+            side: None,
+        }
     }
 
     #[test]
@@ -516,11 +527,28 @@ mod tests {
         assert_eq!(v["cwd"], "/w");
         assert_eq!(v["from"], 10);
         assert_eq!(v["inode"], 3);
-        assert!(v.get("max_bytes").is_none());
+        assert!(v.get("max_bytes").is_none() && v.get("side").is_none());
         let bare = source(Harness::Claude, "s", "");
         let w = serde_json::to_value(tail_request(bare, None, Some(5))).unwrap();
         assert!(w.get("from").is_none() && w.get("inode").is_none());
         assert_eq!(w["max_bytes"], 5);
+    }
+
+    #[test]
+    fn an_agent_is_asked_for_beside_the_same_session() {
+        let side = FsSide::Agent {
+            run: Some("r1".to_string()),
+            parent: None,
+            id: "a1".to_string(),
+        };
+        let agent = Source {
+            side: Some(&side),
+            ..source(Harness::Claude, "sid-1", "/w")
+        };
+        let v = serde_json::to_value(tail_request(agent, None, Some(5))).unwrap();
+        assert_eq!(v["session_id"], "sid-1");
+        let want = serde_json::json!({"kind": "agent", "run": "r1", "id": "a1"});
+        assert_eq!(v["side"], want);
     }
 
     #[test]

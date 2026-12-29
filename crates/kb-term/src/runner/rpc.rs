@@ -22,6 +22,7 @@
 
 use serde_json::{json, Value};
 
+use crate::runner::agents;
 use crate::runner::changes;
 use crate::runner::diff;
 use crate::runner::discovery;
@@ -725,6 +726,7 @@ async fn dispatch_inner<S: Supervisor>(
             from,
             inode,
             max_bytes,
+            side,
         } => {
             tail::require_served(*harness)?;
             let omp = *harness == crate::wire::Harness::Omp;
@@ -742,12 +744,42 @@ async fn dispatch_inner<S: Supervisor>(
                 from: *from,
                 inode: *inode,
                 max_bytes: *max_bytes,
+                side: side.clone(),
             };
             let data = blocking(move || {
                 if omp {
                     tail::fs_tail_omp(&root, &args)
                 } else {
                     tail::fs_tail(&root, &args)
+                }
+            })
+            .await?;
+            Ok(serde_json::to_value(&data).map_err(|e| RunnerError::Internal(e.to_string()))?)
+        }
+        // AGENTS: the files a session's agents write beside its transcript,
+        // found from that transcript and listed by fixed shapes only. The
+        // walk is blocking, so it runs off the async workers.
+        Request::FsAgents {
+            harness,
+            session_id,
+            cwd,
+        } => {
+            tail::require_served(*harness)?;
+            let omp = *harness == crate::wire::Harness::Omp;
+            let root = if omp {
+                tail::omp_sessions_root()
+            } else {
+                tail::projects_root()
+            };
+            let root = root.ok_or_else(|| {
+                RunnerError::NotFound("no transcript folder on this host".to_string())
+            })?;
+            let (session_id, cwd) = (session_id.clone(), cwd.clone());
+            let data = blocking(move || {
+                if omp {
+                    agents::fs_agents_omp(&root, &session_id, &cwd)
+                } else {
+                    agents::fs_agents(&root, &session_id, &cwd)
                 }
             })
             .await?;
@@ -1021,6 +1053,7 @@ mod ping_tests {
                         "pause",
                         "exit_records",
                         "launch_rules",
+                        "agents",
                     ],
                 })
             ),

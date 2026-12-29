@@ -408,6 +408,7 @@ async fn open_turn(state: &Arc<KbHandles>, term: &str) -> Result<Before, Before>
         from: None,
         inode: None,
         max_bytes: Some(TAIL_BYTES),
+        side: None,
     };
     let data = pause::run(state, &tail).await?;
     let tail: FsTailData = serde_json::from_value(data).map_err(|_| Before::Unknown)?;

@@ -130,7 +130,8 @@ fn op_budget(req: &RunnerRequest, base: Duration) -> Duration {
         | RunnerRequest::FsChanges { .. }
         | RunnerRequest::FsRecent { .. } => Duration::from_secs(30),
         // TAILCORE — up to a 16 MiB window read from a spinning disk.
-        RunnerRequest::FsTail { .. } => Duration::from_secs(30),
+        // AGENTS — or a listing of at most a few hundred files on the same disk.
+        RunnerRequest::FsTail { .. } | RunnerRequest::FsAgents { .. } => Duration::from_secs(30),
         // DISPREBIND — one `list` walk plus a small file read per terminal.
         RunnerRequest::TermSessions {} => Duration::from_secs(30),
         // The runner gives omp 20 s.
@@ -1046,8 +1047,15 @@ mod tests {
             from: None,
             inode: None,
             max_bytes: None,
+            side: None,
         };
         assert_eq!(op_budget(&tail, base), Duration::from_secs(30));
+        let agents = RunnerRequest::FsAgents {
+            harness: super::super::wire::Harness::Claude,
+            session_id: "s1".to_string(),
+            cwd: String::new(),
+        };
+        assert_eq!(op_budget(&agents, base), Duration::from_secs(30));
         assert_eq!(
             op_budget(&RunnerRequest::TermSessions {}, base),
             Duration::from_secs(30)

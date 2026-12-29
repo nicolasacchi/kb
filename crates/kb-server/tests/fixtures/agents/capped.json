@@ -1,0 +1,51 @@
+{
+  "schema": "kb-agents/1",
+  "available": true,
+  "as_of_unix": 1800000000,
+  "session_id": "0a1b2c3d-0000-4000-8000-000000000000",
+  "open": 2,
+  "partial": true,
+  "more": 37,
+  "runs": [
+    {
+      "id": "wf_00000001-aaa",
+      "name": "review-wave",
+      "status": "open",
+      "phases": [
+        "Check"
+      ],
+      "counts": {
+        "open": 2,
+        "finished": 0,
+        "failed": 0,
+        "stopped": 0,
+        "no_end": 0
+      },
+      "agents_omitted": false,
+      "agents": [
+        {
+          "id": "a0000000000000001",
+          "label": "judge-security",
+          "phase": "Check",
+          "agent_type": "workflow-subagent",
+          "model": "opus",
+          "tries": 1,
+          "earlier_ids": [],
+          "state": "open",
+          "readable": true,
+          "last_write_unix": 1799999998
+        },
+        {
+          "id": "a0000000000000002",
+          "label": "a0000000000000002",
+          "tries": 1,
+          "earlier_ids": [],
+          "state": "open",
+          "readable": true,
+          "last_write_unix": 1799999996
+        }
+      ]
+    }
+  ],
+  "direct": []
+}

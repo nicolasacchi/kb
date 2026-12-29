@@ -2328,6 +2328,10 @@ fn every_get_suffix() -> Vec<String> {
     // The list of changed files and one file's diff: the same gate.
     v.push("/abcd1234/changes?base=branch".to_string());
     v.push("/abcd1234/diff?path=a.txt&base=head".to_string());
+    // AGENTS: the list of the session's agents and the turns of one of them.
+    v.push("/abcd1234/agents".to_string());
+    v.push("/abcd1234/agents?run=wf_1".to_string());
+    v.push("/abcd1234/agents/a1/tail?run=wf_1".to_string());
     // BROWSEROOT: a `browse:<n>` root is behind the same gate, and a refused
     // request never dials the runner whatever the root names.
     v.push("/abcd1234/ls?root=browse:0&path=sub".to_string());

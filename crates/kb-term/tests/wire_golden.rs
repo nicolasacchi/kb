@@ -7,10 +7,11 @@ use std::path::{Path, PathBuf};
 use kb_term::wire::{
     decode_binary, decode_text_frame, encode_binary, encode_envelope, is_valid_sha256_hex,
     is_valid_term_id, parse_s2c_body, s2c_body, ClientFrame, ControlMessage, EnvelopeDecoder,
-    ExecData, ExecShell, ExecState, ExistsData, FileData, FsChangesData, FsDiffData, FsGetData,
-    FsLsData, FsRecentData, FsTailData, Harness, MetaData, Profile, Request, Response, ResumeInfo,
-    SearchData, SearchHit, SearchTerm, ServerFrame, SessionInfo, TermMeta, TermSessionEntry,
-    TextFrame, TurnsData, UploadData, UsageLimitsData, WireError, MAX_ENVELOPE_LEN,
+    ExecData, ExecShell, ExecState, ExistsData, FileData, FsAgentsData, FsChangesData, FsDiffData,
+    FsGetData, FsLsData, FsRecentData, FsSide, FsTailData, Harness, MetaData, Profile, Request,
+    Response, ResumeInfo, SearchData, SearchHit, SearchTerm, ServerFrame, SessionInfo, TermMeta,
+    TermSessionEntry, TextFrame, TurnsData, UploadData, UsageLimitsData, WireError,
+    MAX_ENVELOPE_LEN,
 };
 
 fn golden_dir() -> PathBuf {
@@ -103,6 +104,11 @@ fn request_goldens() -> Vec<&'static str> {
         "req_turn_act.json",
         "req_fs_tail.json",
         "req_fs_tail_window.json",
+        "req_fs_tail_agent.json",
+        "req_fs_tail_nested.json",
+        "req_fs_tail_journal.json",
+        "req_fs_tail_run.json",
+        "req_fs_agents.json",
         "req_exec.json",
         "req_exec_timeout.json",
         "req_fs_ls_browse.json",
@@ -467,6 +473,7 @@ fn golden_files_are_complete() {
             "usage_limits_data.json",
             "turns_data.json",
             "fs_tail_data.json",
+            "fs_agents_data.json",
             "exec_data.json",
             "exec_data_timed_out.json",
             "exists_data.json",
@@ -822,6 +829,52 @@ fn fs_tail_request_shape_is_closed() {
     ] {
         let r: Result<Request, _> = serde_json::from_str(bad);
         assert!(r.is_err(), "must be rejected: {bad}");
+    }
+}
+
+#[test]
+fn fs_agents_data_matches_golden() {
+    let bytes = read_golden("fs_agents_data.json");
+    let data: FsAgentsData =
+        serde_json::from_slice(&bytes).expect("deserialize fs_agents_data.json");
+    let out = serde_json::to_vec(&data).expect("serialize fs_agents_data.json");
+    assert_eq!(out, bytes, "fs_agents_data golden");
+}
+
+#[test]
+fn a_side_file_is_named_by_closed_shapes_and_absent_for_the_transcript() {
+    let plain: Request =
+        serde_json::from_slice(&read_golden("req_fs_tail.json")).expect("req_fs_tail");
+    assert!(matches!(plain, Request::FsTail { side: None, .. }));
+    let agent: Request =
+        serde_json::from_slice(&read_golden("req_fs_tail_agent.json")).expect("req_fs_tail_agent");
+    let Request::FsTail { side, .. } = agent else {
+        panic!("expected fs_tail");
+    };
+    assert_eq!(
+        side,
+        Some(FsSide::Agent {
+            run: Some("wf_00000001-aaa".to_string()),
+            parent: None,
+            id: "a00000000000000b1".to_string(),
+        })
+    );
+    for bad in [
+        r#"{}"#,
+        r#"{"kind":"agent"}"#,
+        r#"{"kind":"journal"}"#,
+        r#"{"kind":"run"}"#,
+        r#"{"kind":"run","run":"r1","id":"a1"}"#,
+        r#"{"kind":"script","run":"r1"}"#,
+        r#"{"kind":"agent","id":"a1","path":"/x"}"#,
+    ] {
+        let line = format!(
+            r#"{{"op":"fs_tail","harness":"claude","session_id":"s1","cwd":"/w","side":{bad}}}"#
+        );
+        assert!(
+            serde_json::from_str::<Request>(&line).is_err(),
+            "must be rejected: {bad}"
+        );
     }
 }
 

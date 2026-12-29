@@ -27,6 +27,12 @@
 //! lines of a window and the newest of a delta, so an escape-heavy transcript
 //! can never produce an unreadable reply.
 //!
+//! **Files beside the transcript (AGENTS).** With `side` the same request reads
+//! one agent's transcript, a workflow run's journal or its result file. The
+//! transcript is found first, exactly as above, and the path is then built from
+//! its own folder and the checked names (`runner::agents`), so a side file can
+//! only be one of that session.
+//!
 //! **No content in logs or errors.** The runner never inspects, logs or
 //! echoes a line: every error string here is a fixed phrase.
 
@@ -34,7 +40,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use crate::runner::RunnerError;
-use crate::wire::{FsTailData, Harness};
+use crate::wire::{FsSide, FsTailData, Harness};
 
 /// Largest backward window, in source bytes.
 pub const BACK_MAX_BYTES: u64 = 16 * 1024 * 1024;
@@ -59,6 +65,17 @@ pub struct TailArgs {
     pub from: Option<u64>,
     pub inode: Option<u64>,
     pub max_bytes: Option<u64>,
+    /// One file beside the transcript instead of the transcript (AGENTS).
+    pub side: Option<FsSide>,
+}
+
+/// A transcript that was found: the opened harness folder, the transcript's
+/// path beneath it, and the transcript itself.
+#[cfg(target_os = "linux")]
+pub(crate) struct Located {
+    pub root: std::os::fd::OwnedFd,
+    pub rel: PathBuf,
+    pub fd: std::os::fd::OwnedFd,
 }
 
 /// Only Claude and omp transcripts are served (OMPTAIL).
@@ -217,7 +234,7 @@ pub fn valid_session_id(sid: &str) -> bool {
 
 /// Escaped size of one line as it will sit inside the reply's JSON string
 /// (without the surrounding quotes).
-fn escaped_len(line: &[u8]) -> usize {
+pub(crate) fn escaped_len(line: &[u8]) -> usize {
     let s = String::from_utf8_lossy(line);
     serde_json::to_string(&*s)
         .map(|j| j.len().saturating_sub(2))
@@ -281,25 +298,62 @@ pub fn fs_tail_with(
     args: &TailArgs,
     budget: usize,
 ) -> Result<FsTailData, RunnerError> {
+    let found = locate_claude(projects, &args.session_id, &args.cwd)?;
+    read_located(found, false, args, budget)
+}
+
+/// Read what `args` asks for once the session's transcript is found: the
+/// transcript, or one file beside it.
+#[cfg(target_os = "linux")]
+fn read_located(
+    found: Located,
+    omp: bool,
+    args: &TailArgs,
+    budget: usize,
+) -> Result<FsTailData, RunnerError> {
+    use std::os::fd::AsRawFd;
+
+    use crate::runner::agents::{read_run_file, side_path};
+    use crate::runner::files::sys::open_beneath;
+
+    let Some(side) = &args.side else {
+        return read_transcript(found.fd, args, budget);
+    };
+    let rel = side_path(&found.rel, side, omp)?;
+    let fd = open_beneath(found.root.as_raw_fd(), &rel)?;
+    if matches!(side, FsSide::Run { .. }) {
+        read_run_file(fd)
+    } else {
+        read_transcript(fd, args, budget)
+    }
+}
+
+/// Find a Claude session's transcript beneath `projects`.
+#[cfg(target_os = "linux")]
+pub(crate) fn locate_claude(
+    projects: &Path,
+    session_id: &str,
+    cwd: &str,
+) -> Result<Located, RunnerError> {
     use std::os::fd::AsRawFd;
 
     use crate::runner::files::sys::{open_beneath, open_root};
 
-    if !valid_session_id(&args.session_id) {
+    if !valid_session_id(session_id) {
         return Err(RunnerError::BadRequest(
             "session_id is not a plain token".to_string(),
         ));
     }
     let rootfd = open_root(projects)
         .map_err(|_| RunnerError::NotFound("no transcript folder on this host".to_string()))?;
-    let file_name = format!("{}.jsonl", args.session_id);
+    let file_name = format!("{session_id}.jsonl");
 
     // Exact probe: <slug(cwd)>/<sid>.jsonl.
     let mut found = None;
-    if !args.cwd.is_empty() {
-        let rel = Path::new(&project_slug(&args.cwd)).join(&file_name);
+    if !cwd.is_empty() {
+        let rel = Path::new(&project_slug(cwd)).join(&file_name);
         match open_beneath(rootfd.as_raw_fd(), &rel) {
-            Ok(fd) => found = Some(fd),
+            Ok(fd) => found = Some((rel, fd)),
             Err(RunnerError::NotFound(_)) => {}
             // A refusal (a symlink, an escape) is an answer, never a reason
             // to go looking elsewhere.
@@ -318,15 +372,20 @@ pub fn fs_tail_with(
             if name.is_empty() || name.contains('/') || name == "." || name == ".." {
                 continue;
             }
-            if let Ok(fd) = open_beneath(rootfd.as_raw_fd(), &Path::new(&name).join(&file_name)) {
-                found = Some(fd);
+            let rel = Path::new(&name).join(&file_name);
+            if let Ok(fd) = open_beneath(rootfd.as_raw_fd(), &rel) {
+                found = Some((rel, fd));
                 break;
             }
         }
     }
-    let fd =
+    let (rel, fd) =
         found.ok_or_else(|| RunnerError::NotFound("no transcript for that session".to_string()))?;
-    read_transcript(fd, args, budget)
+    Ok(Located {
+        root: rootfd,
+        rel,
+        fd,
+    })
 }
 
 /// The read once the transcript is open, shared by every served harness:
@@ -520,25 +579,50 @@ pub fn fs_tail_omp_with(
     budget: usize,
     glob_cap: usize,
 ) -> Result<FsTailData, RunnerError> {
+    let found = locate_omp(sessions, home, tmp, &args.session_id, &args.cwd, glob_cap)?;
+    read_located(found, true, args, budget)
+}
+
+/// AGENTS: [`locate_omp`] with this process's own roots and the glob cap.
+#[cfg(target_os = "linux")]
+pub(crate) fn locate_omp_here(
+    sessions: &Path,
+    session_id: &str,
+    cwd: &str,
+) -> Result<Located, RunnerError> {
+    let (home, tmp) = omp_bucket_roots();
+    locate_omp(sessions, &home, &tmp, session_id, cwd, GLOB_CAP)
+}
+
+/// OMPTAIL: find an omp session's transcript beneath `sessions`.
+#[cfg(target_os = "linux")]
+fn locate_omp(
+    sessions: &Path,
+    home: &str,
+    tmp: &str,
+    session_id: &str,
+    cwd: &str,
+    glob_cap: usize,
+) -> Result<Located, RunnerError> {
     use std::os::fd::AsRawFd;
 
     use crate::runner::files::sys::{open_beneath, open_root};
 
-    if !valid_session_id(&args.session_id) {
+    if !valid_session_id(session_id) {
         return Err(RunnerError::BadRequest(
             "session_id is not a plain token".to_string(),
         ));
     }
     let rootfd = open_root(sessions)
         .map_err(|_| RunnerError::NotFound("no transcript folder on this host".to_string()))?;
-    let suffix = format!("_{}.jsonl", args.session_id);
+    let suffix = format!("_{session_id}.jsonl");
 
     // The cwd's own bucket: the newest `<anything>_<sid>.jsonl` in it. The
     // cwd only ever becomes a name here (it is never resolved on disk), so
     // a cwd omp saw through another spelling is left to the scan below.
     let mut found = None;
-    if !args.cwd.is_empty() {
-        let bucket = omp_bucket_name(&args.cwd, &canonical_dir(home), &canonical_dir(tmp));
+    if !cwd.is_empty() {
+        let bucket = omp_bucket_name(cwd, &canonical_dir(home), &canonical_dir(tmp));
         let newest = match newest_match(sessions, &bucket, &suffix) {
             Ok(name) => name,
             Err(RunnerError::NotFound(_)) => None,
@@ -549,7 +633,7 @@ pub fn fs_tail_omp_with(
         if let Some(name) = newest {
             let rel = Path::new(&bucket).join(name);
             match open_beneath(rootfd.as_raw_fd(), &rel) {
-                Ok(fd) => found = Some(fd),
+                Ok(fd) => found = Some((rel, fd)),
                 Err(RunnerError::NotFound(_)) => {}
                 // The same for the transcript itself.
                 Err(e) => return Err(e),
@@ -571,15 +655,20 @@ pub fn fs_tail_omp_with(
             let Ok(Some(name)) = newest_match(sessions, &bucket, &suffix) else {
                 continue;
             };
-            if let Ok(fd) = open_beneath(rootfd.as_raw_fd(), &Path::new(&bucket).join(name)) {
-                found = Some(fd);
+            let rel = Path::new(&bucket).join(name);
+            if let Ok(fd) = open_beneath(rootfd.as_raw_fd(), &rel) {
+                found = Some((rel, fd));
                 break;
             }
         }
     }
-    let fd =
+    let (rel, fd) =
         found.ok_or_else(|| RunnerError::NotFound("no transcript for that session".to_string()))?;
-    read_transcript(fd, args, budget)
+    Ok(Located {
+        root: rootfd,
+        rel,
+        fd,
+    })
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -621,6 +710,7 @@ mod tests {
             from: None,
             inode: None,
             max_bytes: None,
+            side: None,
         }
     }
 

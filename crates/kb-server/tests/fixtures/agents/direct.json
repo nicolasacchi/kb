@@ -1,0 +1,104 @@
+{
+  "schema": "kb-agents/1",
+  "available": true,
+  "as_of_unix": 1800000000,
+  "session_id": "0a1b2c3d-0000-4000-8000-000000000000",
+  "open": 1,
+  "partial": false,
+  "more": 0,
+  "runs": [],
+  "direct": [
+    {
+      "id": "a0000000000000001",
+      "label": "Map the routes",
+      "agent_type": "Explore",
+      "model": "claude-haiku-5-5",
+      "tries": 1,
+      "earlier_ids": [],
+      "state": "open",
+      "readable": true,
+      "started_unix": 1799999800,
+      "last_write_unix": 1799999988,
+      "tools": 15,
+      "errors": 0,
+      "output_tokens": 1800,
+      "last_tool": {
+        "name": "Read",
+        "target": "router.rs",
+        "at_unix": 1799999986
+      }
+    },
+    {
+      "id": "a0000000000000002",
+      "label": "Read one file",
+      "agent_type": "Explore",
+      "model": "claude-haiku-5-5",
+      "parent": "a0000000000000001",
+      "tries": 1,
+      "earlier_ids": [],
+      "state": "finished",
+      "readable": true,
+      "started_unix": 1799999850,
+      "ended_unix": 1799999900,
+      "duration_ms": 50000,
+      "last_write_unix": 1799999900,
+      "tools": 2,
+      "errors": 0,
+      "output_tokens": 240,
+      "last_tool": {
+        "name": "Read",
+        "target": "gate.rs",
+        "at_unix": 1799999890
+      }
+    },
+    {
+      "id": "a0000000000000003",
+      "label": "Check the docs",
+      "agent_type": "general-purpose",
+      "model": "claude-sonnet-5-6",
+      "tries": 1,
+      "earlier_ids": [],
+      "state": "failed",
+      "why": "limit",
+      "readable": true,
+      "started_unix": 1799996000,
+      "ended_unix": 1799996500,
+      "duration_ms": 500000,
+      "last_write_unix": 1799996500,
+      "tools": 20,
+      "errors": 1,
+      "output_tokens": 2600,
+      "last_tool": {
+        "name": "WebFetch",
+        "target": "docs.example.com",
+        "at_unix": 1799996490
+      }
+    },
+    {
+      "id": "a0000000000000004",
+      "label": "Look for callers",
+      "agent_type": "Explore",
+      "model": "claude-haiku-5-5",
+      "tries": 1,
+      "earlier_ids": [],
+      "state": "no-end",
+      "readable": true,
+      "started_unix": 1799991000,
+      "last_write_unix": 1799992000,
+      "tools": 7,
+      "errors": 0,
+      "output_tokens": 600,
+      "pending": {
+        "count": 1,
+        "name": "Bash",
+        "target": "git log -n 20",
+        "since_unix": 1799992000
+      },
+      "last_tool": {
+        "name": "Bash",
+        "target": "git log -n 20",
+        "at_unix": 1799992000
+      }
+    }
+  ]
+}

@@ -509,6 +509,18 @@ a refused or malformed request never dials the runner. Its session comes only
 from the live registry's verified binding (#11), never from the client. The
 posture it carries, and exactly in what sense, is written in #11.
 
+*AGENTS addendum (2026-12-29): two more `gate_read` reads.* `GET
+/api/terms/{id}/agents` (what each agent of the bound session does; runner op
+`fs_agents`) and `GET /api/terms/{id}/agents/{agent}/tail` (the turns of one of
+them; `fs_tail` with a `side`) have the same first statement, no CLI verb and
+`Cache-Control: no-store`, and a refused or malformed request never dials the
+runner. The second is the one read near the tail that takes a name from the
+client. The pair of run and agent must be in the runner's own listing for this
+terminal's verified session, at most 2 s old: any other pair is 404 and no file is
+read for it. `conv_tail::bound_tail`, which the guest tier shares, takes no such name
+and must never get one: agents are not part of what a guest may read. The rest of
+the posture is in #11.
+
 *Plan limits addendum (2026-12-25): one more `gate_read` read.* `GET
 /api/usage-limits` (how much of each plan signed in on the host is used; runner op
 `usage_limits`) is one more `gate_read` route with the same first statement, no
@@ -2682,6 +2694,22 @@ when the message ends or is in the transcript (known by omp's own start time of
 it), at a `turn_end` or `end` beat, on another session in the terminal, after 15 s
 of silence and when nobody looks. It is display only: never a `derive_state`
 input, never merged into a turn.
+*AGENTS amendment (2026-12-29): the files beside the transcript.* While a session
+works, its harness writes one transcript per agent, and Claude Code a journal and a
+result file per workflow run. The terminal tier reads them live, under the rules of the
+tail: VERIFIED binding only, in memory only, no event, no log of a name or a line.
+Transcripts and journals are scrubbed of secrets before they are parsed. The result file
+and an agent's `.meta.json` are parsed first, so EVERY text that is kept of any file must
+go through `agents_facts::clean`, which scrubs it whole before it is cut. In addition: (1) the list
+(`terminal::agents_facts`) holds facts and short names: times, counts, the name of a
+tool and a few words on what it works on. Prompts, results and error texts are never on
+it. (2) A state is what a file says. `open` means that no end is recorded and nothing
+more; there is no word for stuck or waiting, and a missing figure is absent, not 0.
+(3) The runner finds the files in the ONE folder beside the session's transcript, by
+fixed shapes, bounded in number and size, and parses no line. (4) The turns of an agent
+come out of the tail's own `Entry`: no second interpreter. They join no capture. (5) The
+layout belongs to the harness and is not documented: what is not understood is a missing
+fact, never an error. SURFACED, NEVER SCORED, and never a `derive_state` input.
 (9) *CAPFIX 2026-12:* freshness is bounded by capture cadence; refused/failed captures are surfaced (live-status `capture`, doctor, footer). A refused (over the 48 MiB cap, never raised, `--allow-oversized` never passed) or failed capture is a closed, content-free outcome (`ok|refused|failed` + `over_cap|timeout|error`, bytes, epoch) the hook records in a host-local marker for `kb doctor --hooks` and sends as ONE `status.capture` beat on a change; the daemon holds it in memory on the live row, surfaced only (never a `derive_state` input, never scored, never persisted). The mid-turn capture runs detached and single-flight, and Stop and the detached worker share one per-transcript lock around `kb sessions capture`'s read and publish, so the corpus file never goes backwards. In an attended session Stop hands its capture to that worker and returns; a content-free intent file, written before Stop returns, claimed under the lock before the transcript is read and removed only once a capture has landed (or the spool holds the raw copy), is what keeps the turn from being lost. After three killed workers an intent whose transcript still exists is given up only with a failed record. A spooled copy records the corpus it was captured for and is replayed into that one, never into the replayer's. A headless Stop stays synchronous.
 *Addendum TELL (2026-12-27):* the live row's `told` (`{text, at_unix}`, the last line of
 `kb tell`) is a field of the same kind as `request`: memory only, checked at intake and
@@ -3565,6 +3593,12 @@ key holds interpreted, scrubbed turns only. *LIVEWORDS (2026-12-24):* while an
 answer carries the message being written (#11) the same poll runs every second,
 with the whole text so far each time; the text is held beside the turns, never as
 one, and goes when the finished message arrives.
+
+*AGENTS addendum (2026-12-29): the agents poll.* `GET /api/terms/{id}/agents` and the
+turns of one agent are finite-stale polls without an SSE tie, for a view that is open in
+a visible tab: every 3 s while an agent runs, more slowly when none does, and at most
+once a minute after an answer without a list. The server lists the files at most every
+2 s per terminal and reads only what is new, so several readers cost no more than one.
 
 *BPH A2 addendum (2026-12-23): the `["terms"]` rows are decoded at the API edge.* The
 row type is the generated `TermItem` (ts-rs from `routes/terms.rs`, drift-checked in

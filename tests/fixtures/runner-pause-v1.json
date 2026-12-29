@@ -6,7 +6,7 @@
    "name": "ping_reply_new_runner",
    "kind": "reply",
    "op": "ping",
-   "json": {"status": "ok", "data": {"pong": true, "launch_renderers": ["classic", "fullscreen"], "capabilities": ["launch_id", "memory", "ended", "pause", "exit_records", "launch_rules"]}}
+   "json": {"status": "ok", "data": {"pong": true, "launch_renderers": ["classic", "fullscreen"], "capabilities": ["launch_id", "memory", "ended", "pause", "exit_records", "launch_rules", "agents"]}}
   },
   {
    "name": "ping_reply_old_runner",

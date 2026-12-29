@@ -554,6 +554,13 @@ fn operator_router(state: Arc<KbHandles>) -> Router {
             "/terms/{id}/conversation/tail",
             get(terminal::conv_tail::tail),
         )
+        // AGENTS: what the agents of the session do, and the turns of one of
+        // them (terminal tier; `gate_read` runs in each handler).
+        .route("/terms/{id}/agents", get(terminal::agents_read::agents))
+        .route(
+            "/terms/{id}/agents/{agent}/tail",
+            get(terminal::agents_read::agent_tail),
+        )
         // kbt2 FXSAVE — the verbatim original of a kept file (same gate and
         // download shape as `/file`; the path comes only from the artifact id).
         .route(

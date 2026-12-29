@@ -1,9 +1,10 @@
 //! A FAKE unix runner for the terminal tests: it answers `list` with the
-//! terminals it was given and serves `fs_tail` by running the runner's real
-//! reader (`kb_term::runner::tail`) against synthetic transcripts on disk, so
-//! the whole path (binding, runner op, scrub, interpretation, cache, wire) is
-//! exercised without a mount or a host. Shared by the terminal tail tests and
-//! the guest session tests; every payload is synthetic.
+//! terminals it was given and serves `fs_tail` and `fs_agents` by running the
+//! runner's real readers (`kb_term::runner::{tail, agents}`) against synthetic
+//! transcripts on disk, so the whole path (binding, runner op, scrub,
+//! interpretation, cache, wire) is exercised without a mount or a host. Shared
+//! by the terminal tail and agents tests and the guest session tests; every
+//! payload is synthetic.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -19,9 +20,9 @@ pub const PANE_PID: i64 = 4242;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
-    /// Serve `fs_tail` with the runner's real reader.
+    /// Serve both ops with the runner's real readers.
     Real,
-    /// An old runner: the op is an unknown variant.
+    /// An old runner: both ops are unknown variants.
     OldRunner,
     /// The runner refuses with `not-found`.
     NotFound,
@@ -124,6 +125,10 @@ pub fn spawn_fake_with(terms: Vec<serde_json::Value>) -> Fake {
                 r.lock().unwrap().push(v.clone());
                 let reply = match v["op"].as_str().unwrap_or_default() {
                     "list" => list,
+                    "fs_agents" => {
+                        let mode = *m.lock().unwrap();
+                        agents_reply(mode, v, &p)
+                    }
                     "fs_tail" => {
                         let ms = d.load(Ordering::SeqCst) as u64;
                         if ms > 0 {
@@ -138,21 +143,32 @@ pub fn spawn_fake_with(terms: Vec<serde_json::Value>) -> Fake {
                             Mode::NotFound => err_line("not-found", "no transcript for that session"),
                             Mode::Real => match serde_json::from_value::<kb_term::wire::Request>(v) {
                                 Ok(kb_term::wire::Request::FsTail {
+                                    harness,
                                     session_id,
                                     cwd,
                                     from,
                                     inode,
                                     max_bytes,
-                                    ..
+                                    side,
                                 }) => {
+                                    // An omp session's main transcript is served
+                                    // from the same file as a Claude one here.
+                                    let omp = side.is_some()
+                                        && harness == kb_term::wire::Harness::Omp;
                                     let args = kb_term::runner::tail::TailArgs {
                                         session_id,
                                         cwd,
                                         from,
                                         inode,
                                         max_bytes,
+                                        side,
                                     };
-                                    match kb_term::runner::tail::fs_tail(&p, &args) {
+                                    let read = if omp {
+                                        kb_term::runner::tail::fs_tail_omp(&p, &args)
+                                    } else {
+                                        kb_term::runner::tail::fs_tail(&p, &args)
+                                    };
+                                    match read {
                                         Ok(data) => serde_json::json!({"status":"ok","data":data})
                                             .to_string(),
                                         Err(e) => err_line(e.code(), &e.message()),
@@ -178,6 +194,39 @@ pub fn spawn_fake_with(terms: Vec<serde_json::Value>) -> Fake {
         socket: sock,
         projects,
         _dir: dir,
+    }
+}
+
+/// The files of a session's agents, from the runner's real listing.
+fn agents_reply(mode: Mode, v: serde_json::Value, projects: &std::path::Path) -> String {
+    use kb_term::runner::agents;
+    use kb_term::wire::{Harness, Request};
+    match mode {
+        Mode::OldRunner => {
+            return err_line(
+                "bad-request",
+                "bad request: unknown variant `fs_agents`, expected one of `list`, `launch`",
+            )
+        }
+        Mode::NotFound => return err_line("not-found", "no transcript for that session"),
+        Mode::Real => {}
+    }
+    let Ok(Request::FsAgents {
+        harness,
+        session_id,
+        cwd,
+    }) = serde_json::from_value::<Request>(v)
+    else {
+        return err_line("bad-request", "not an fs_agents");
+    };
+    let listed = if harness == Harness::Omp {
+        agents::fs_agents_omp(projects, &session_id, &cwd)
+    } else {
+        agents::fs_agents(projects, &session_id, &cwd)
+    };
+    match listed {
+        Ok(data) => serde_json::json!({"status":"ok","data":data}).to_string(),
+        Err(e) => err_line(e.code(), &e.message()),
     }
 }
 

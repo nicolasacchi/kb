@@ -110,7 +110,7 @@ pub(crate) fn payload_too_large(detail: impl Into<String>) -> Response<Body> {
     ))
 }
 
-fn not_found(detail: impl Into<String>) -> Response<Body> {
+pub(crate) fn not_found(detail: impl Into<String>) -> Response<Body> {
     no_store(Problem::response(
         ERR_TERMINAL_NOT_FOUND,
         StatusCode::NOT_FOUND,

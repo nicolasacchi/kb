@@ -342,6 +342,8 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | GET | `/api/terms/turns` | `terminal::turns::list` |
 | POST | `/api/terms/turns/{id}` | `terminal::turns::act` |
 | PATCH | `/api/terms/{id}` | `routes::terms::set_meta` |
+| GET | `/api/terms/{id}/agents` | `terminal::agents_read::agents` |
+| GET | `/api/terms/{id}/agents/{agent}/tail` | `terminal::agents_read::agent_tail` |
 | GET | `/api/terms/{id}/changes` | `terminal::files_diff::changes` |
 | GET | `/api/terms/{id}/conversation/tail` | `terminal::conv_tail::tail` |
 | GET | `/api/terms/{id}/diff` | `terminal::files_diff::diff` |

@@ -15,6 +15,7 @@
 //! restart re-opens viewers and forgets no guard. The grid owner
 //! lives in the tmux `@kb_owner_grid` option, so it survives restarts.
 
+pub mod agents;
 pub mod anchor;
 pub mod changes;
 pub mod config;

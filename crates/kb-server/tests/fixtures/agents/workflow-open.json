@@ -1,0 +1,247 @@
+{
+  "schema": "kb-agents/1",
+  "available": true,
+  "as_of_unix": 1800000000,
+  "session_id": "0a1b2c3d-0000-4000-8000-000000000000",
+  "open": 5,
+  "partial": false,
+  "more": 0,
+  "runs": [
+    {
+      "id": "wf_00000001-aaa",
+      "name": "review-wave",
+      "status": "open",
+      "phases": [
+        "Study",
+        "Check"
+      ],
+      "started_unix": 1799999160,
+      "counts": {
+        "open": 4,
+        "finished": 2,
+        "failed": 1,
+        "stopped": 0,
+        "no_end": 0,
+        "limit": 1
+      },
+      "agents_omitted": false,
+      "agents": [
+        {
+          "id": "a0000000000000001",
+          "label": "judge-security",
+          "phase": "Check",
+          "agent_type": "workflow-subagent",
+          "model": "claude-opus-5-6",
+          "tries": 1,
+          "earlier_ids": [],
+          "state": "open",
+          "readable": true,
+          "started_unix": 1799999400,
+          "last_write_unix": 1799999960,
+          "tools": 54,
+          "errors": 2,
+          "output_tokens": 6600,
+          "pending": {
+            "count": 1,
+            "name": "Bash",
+            "target": "git grep -n bound_tail",
+            "since_unix": 1799999960
+          },
+          "last_tool": {
+            "name": "Bash",
+            "target": "git grep -n bound_tail",
+            "at_unix": 1799999960
+          }
+        },
+        {
+          "id": "a0000000000000002",
+          "label": "judge-ui",
+          "phase": "Check",
+          "agent_type": "workflow-subagent",
+          "model": "claude-sonnet-5-6",
+          "tries": 1,
+          "earlier_ids": [],
+          "state": "open",
+          "readable": true,
+          "started_unix": 1799999410,
+          "last_write_unix": 1799999875,
+          "tools": 97,
+          "errors": 0,
+          "output_tokens": 9200,
+          "last_tool": {
+            "name": "Read",
+            "target": "ConvView.tsx",
+            "at_unix": 1799999870
+          }
+        },
+        {
+          "id": "a0000000000000003",
+          "label": "judge-wire",
+          "phase": "Check",
+          "agent_type": "workflow-subagent",
+          "model": "claude-opus-5-6",
+          "tries": 1,
+          "earlier_ids": [],
+          "state": "open",
+          "readable": true,
+          "started_unix": 1799999420,
+          "last_write_unix": 1799999940,
+          "tools": 31,
+          "errors": 1,
+          "output_tokens": 4100,
+          "pending": {
+            "count": 3,
+            "name": "Bash",
+            "target": "cargo metadata --no-deps",
+            "since_unix": 1799999939
+          },
+          "last_tool": {
+            "name": "Grep",
+            "target": "fs_tail",
+            "at_unix": 1799999940
+          }
+        },
+        {
+          "id": "a0000000000000005",
+          "label": "judge-docs",
+          "phase": "Check",
+          "agent_type": "workflow-subagent",
+          "model": "claude-sonnet-5-6",
+          "tries": 2,
+          "earlier_ids": [
+            "a0000000000000004"
+          ],
+          "state": "open",
+          "readable": true,
+          "started_unix": 1799999910,
+          "last_write_unix": 1799999995,
+          "tools": 6,
+          "errors": 0,
+          "output_tokens": 800,
+          "last_tool": {
+            "name": "Grep",
+            "target": "kb-agents",
+            "at_unix": 1799999991
+          }
+        },
+        {
+          "id": "a0000000000000006",
+          "label": "facts-omp",
+          "phase": "Study",
+          "agent_type": "workflow-subagent",
+          "model": "claude-sonnet-5-6",
+          "tries": 1,
+          "earlier_ids": [],
+          "state": "failed",
+          "why": "limit",
+          "readable": true,
+          "started_unix": 1799999160,
+          "ended_unix": 1799999700,
+          "duration_ms": 540000,
+          "last_write_unix": 1799999700,
+          "tools": 40,
+          "errors": 3,
+          "output_tokens": 5200,
+          "last_tool": {
+            "name": "Bash",
+            "target": "ls -la",
+            "at_unix": 1799999690
+          }
+        },
+        {
+          "id": "a0000000000000007",
+          "label": "facts-claude",
+          "phase": "Study",
+          "agent_type": "workflow-subagent",
+          "model": "claude-sonnet-5-6",
+          "tries": 1,
+          "earlier_ids": [],
+          "state": "finished",
+          "readable": true,
+          "started_unix": 1799999160,
+          "ended_unix": 1799999380,
+          "duration_ms": 220000,
+          "last_write_unix": 1799999380,
+          "tools": 22,
+          "errors": 0,
+          "output_tokens": 7300,
+          "last_tool": {
+            "name": "StructuredOutput",
+            "at_unix": 1799999379
+          }
+        },
+        {
+          "id": "a0000000000000008",
+          "label": "facts-runner",
+          "phase": "Study",
+          "agent_type": "workflow-subagent",
+          "model": "claude-sonnet-5-6",
+          "tries": 1,
+          "earlier_ids": [],
+          "state": "finished",
+          "readable": true,
+          "started_unix": 1799999160,
+          "ended_unix": 1799999350,
+          "duration_ms": 190000,
+          "last_write_unix": 1799999350,
+          "tools": 18,
+          "errors": 1,
+          "output_tokens": 3900,
+          "last_tool": {
+            "name": "StructuredOutput",
+            "at_unix": 1799999349
+          }
+        }
+      ]
+    },
+    {
+      "id": "wf_00000002-bbb",
+      "name": "first-study",
+      "task_id": "w00000002",
+      "status": "completed",
+      "phases": [
+        "Study"
+      ],
+      "started_unix": 1799991000,
+      "ended_unix": 1799992200,
+      "duration_ms": 1200000,
+      "counts": {
+        "open": 0,
+        "finished": 11,
+        "failed": 0,
+        "stopped": 0,
+        "no_end": 0
+      },
+      "agents_omitted": true,
+      "agents": []
+    }
+  ],
+  "direct": [
+    {
+      "id": "a0000000000000009",
+      "label": "explorer",
+      "agent_type": "Explore",
+      "model": "claude-haiku-5-5",
+      "tries": 1,
+      "earlier_ids": [],
+      "state": "open",
+      "readable": true,
+      "started_unix": 1799999970,
+      "last_write_unix": 1799999997,
+      "tools": 4,
+      "errors": 0,
+      "output_tokens": 310,
+      "pending": {
+        "count": 1,
+        "name": "Grep",
+        "target": "fs_tail",
+        "since_unix": 1799999997
+      },
+      "last_tool": {
+        "name": "Grep",
+        "target": "fs_tail",
+        "at_unix": 1799999997
+      }
+    }
+  ]
+}
