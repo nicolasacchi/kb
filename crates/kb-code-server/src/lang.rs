@@ -588,28 +588,44 @@ pub fn parse(id: &str, source: &[u8]) -> Result<tree_sitter::Tree> {
     })
 }
 
+#[cfg(test)]
+pub(crate) type ParseCounter = Arc<std::sync::atomic::AtomicUsize>;
+
 // Counts real parses. Per thread, so tests running beside each other do not
-// add to each other's count.
+// add to each other's count. The threads of `fanout` count for their caller.
 #[cfg(test)]
 thread_local! {
-    static PARSE_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static PARSE_CALLS: RefCell<ParseCounter> = RefCell::default();
+}
+
+/// What this thread counts its parses in.
+#[cfg(test)]
+pub(crate) fn test_parse_counter() -> ParseCounter {
+    PARSE_CALLS.with_borrow(Arc::clone)
+}
+
+/// From now on this thread counts in `counter`.
+#[cfg(test)]
+pub(crate) fn test_count_parses_in(counter: &ParseCounter) {
+    PARSE_CALLS.set(Arc::clone(counter));
 }
 
 /// Zero this thread's parse count.
 #[cfg(test)]
 pub(crate) fn test_reset_parse_count() {
-    PARSE_CALLS.set(0);
+    test_parse_counter().store(0, std::sync::atomic::Ordering::SeqCst);
 }
 
-/// How many trees this thread has built since [`test_reset_parse_count`].
+/// How many trees this thread, and those it started through `fanout`, have
+/// built since [`test_reset_parse_count`].
 #[cfg(test)]
 pub(crate) fn test_parse_count() -> usize {
-    PARSE_CALLS.get()
+    test_parse_counter().load(std::sync::atomic::Ordering::SeqCst)
 }
 
 fn parse_uncached(id: &str, source: &[u8]) -> Result<tree_sitter::Tree> {
     #[cfg(test)]
-    PARSE_CALLS.set(PARSE_CALLS.get() + 1);
+    test_parse_counter().fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let language = ts_language(id).ok_or_else(|| LangError::Unsupported(id.to_string()))?;
     let mut parser = tree_sitter::Parser::new();
     parser

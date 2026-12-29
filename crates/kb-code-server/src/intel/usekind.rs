@@ -10,11 +10,9 @@
 //! # One parse per FILE, not per row
 //!
 //! [`classify_file`] takes every position in a file at once and walks the
-//! tree once. That is deliberate: `usages.rs`'s existing per-row
-//! `access_at` + `call_arg_count_at` pair re-parses the containing file
-//! twice PER ROW (recon `usages.md` §6.1), and the v2 enrichment must not
-//! multiply that. A row's kind therefore costs one parse per distinct file
-//! in the result page.
+//! tree once. `usages.rs` calls it while it holds the file's
+//! `lang::share_tree` for `access_at` and `call_arg_count_at`, so the kinds
+//! cost no parse of their own.
 //!
 //! # Coverage is honest, not uniform
 //!

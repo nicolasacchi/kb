@@ -60,7 +60,11 @@ pub(crate) fn in_parallel<S>(
 ) {
     let next = AtomicUsize::new(0);
     let done = AtomicBool::new(false);
+    #[cfg(test)]
+    let parses = crate::lang::test_parse_counter();
     let run = || {
+        #[cfg(test)]
+        crate::lang::test_count_parses_in(&parses);
         let mut state = state();
         while !done.load(Ordering::Relaxed) {
             let i = next.fetch_add(1, Ordering::Relaxed);

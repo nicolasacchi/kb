@@ -25,20 +25,25 @@
 //! disagree with `usages_at` (recon `usages.md` §6.3), and one of those
 //! numbers is always wrong.
 //!
+//! What a row shows of its file is worked out last: building the syntax trees
+//! was four fifths of the time for a common name, and most of its rows are
+//! only counted. [`Rows`] says which rows a wire version needs.
+//!
 //! `usages/1`'s wire is FROZEN. `UsageRow`/`UsagesOut` carry no new field;
 //! `oracle::usages_route`'s shape test pins that byte-for-byte.
 
-use crate::intel::{access, arity, cross_file};
+use crate::intel::{access, arity, cross_file, usekind};
 use crate::resolve::{word_at, CLASS_CANDIDATE, CLASS_EXACT, CLASS_LIKELY};
 use crate::routes::{find_repo, read_repo_file, ApiError};
 use crate::state::SharedState;
 use crate::store::{FileRow, Store, StoreBlocking};
+use crate::usages2::UsageKind;
 use axum::extract::{Query, State};
 use axum::http::header;
 use axum::response::IntoResponse;
 use axum::Json;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 pub const USAGES_SCHEMA: &str = "usages/1";
@@ -111,12 +116,71 @@ pub(crate) struct RowDetail {
     /// End column (0-based, exclusive) of the identifier — `usages/1`
     /// carries only the start, so a consumer cannot highlight the span.
     pub col_end: Option<u32>,
+    /// What `usekind` says of this position, `None` in it when it proves
+    /// nothing. The whole is `None` when the ladder did not ask.
+    pub cst_kind: Option<Option<UsageKind>>,
 }
 
 #[derive(Debug, Clone)]
 pub(crate) struct CoreRow {
     pub row: UsageRow,
     pub detail: RowDetail,
+    /// `row.access` and `row.context` still have to be read from the file.
+    unread: bool,
+}
+
+impl CoreRow {
+    pub(crate) fn new(row: UsageRow, detail: RowDetail) -> Self {
+        Self {
+            row,
+            detail,
+            unread: false,
+        }
+    }
+
+    /// The row of an occurrence whose file is not open.
+    fn unread(
+        path: &str,
+        occ: &crate::occurrences::Occurrence,
+        kind: &str,
+        precision: &'static str,
+    ) -> Self {
+        Self {
+            row: make_row(path, occ, "", kind, None),
+            detail: RowDetail {
+                precision,
+                occ_role: Some(occ.role.clone()),
+                rails_kind: None,
+                col_end: Some(occ.col_end),
+                cst_kind: None,
+            },
+            unread: true,
+        }
+    }
+
+    /// Fill in what the text says. The caller holds a `lang::share_tree` on
+    /// `source`, so only the first reference in a file costs a parse.
+    fn read(&mut self, lang: Option<&str>, source: &str, lines: &[&str]) {
+        let (line, col) = (self.row.line, self.row.col);
+        if self.row.kind == "ref" {
+            self.row.access = lang.and_then(|l| access::access_at(l, source.as_bytes(), line, col));
+        }
+        let shown = lines.get(line.saturating_sub(1) as usize);
+        self.row.context = context_of(shown.copied().unwrap_or(""));
+        self.unread = false;
+    }
+}
+
+/// Which rows a caller of [`usages_core`] looks at. The classes, the order
+/// and the number of rows are the same for all of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Rows {
+    /// The first so many of each class. Behind them, `access` and `context`
+    /// stay empty: a common name has thousands of rows that are only counted,
+    /// and reading them means parsing every file that has the name.
+    First(usize),
+    /// All of them, with [`RowDetail::cst_kind`] from the same parse.
+    All,
 }
 
 /// The ladder's own output: sorted, NOT truncated. Both wire versions
@@ -210,7 +274,7 @@ pub async fn usages_route(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn usages_at(
+pub fn usages_at(
     store: &Store,
     repo: &crate::config::RepoEntry,
     repo_id: i64,
@@ -220,13 +284,15 @@ pub(crate) fn usages_at(
     rev: Option<&str>,
     limit: usize,
 ) -> Result<UsagesOut, ApiError> {
-    let core = usages_core(store, repo, repo_id, path, line, col, rev)?;
+    let shown = Rows::First(limit);
+    let core = usages_core(store, repo, repo_id, path, line, col, rev, shown)?;
     Ok(project_v1(core, limit))
 }
 
 /// The classified ladder itself (V3.G2, unchanged in behaviour; V71-E1
 /// widened its RETURN to carry per-row provenance — see [`CoreOut`]).
-/// Sorted, never truncated: capping is each wire version's own job.
+/// Sorted, never truncated: capping is each wire version's own job. `wanted`
+/// says how many rows of each class have their `access` and `context`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn usages_core(
     store: &Store,
@@ -236,6 +302,7 @@ pub(crate) fn usages_core(
     line: u32,
     col: u32,
     rev: Option<&str>,
+    wanted: Rows,
 ) -> Result<CoreOut, ApiError> {
     if line < 1 {
         return Err(ApiError::bad_request("line must be >= 1 (1-based)"));
@@ -403,6 +470,13 @@ pub(crate) fn usages_core(
         let abs = crate::security::paths::contained_abs_path(&repo.path, p).ok()?;
         Some(std::fs::read_to_string(abs).ok()?.into())
     };
+    let text_of = |p: &str| -> Option<Arc<str>> {
+        if p == path {
+            Some(content.into())
+        } else {
+            read_text(p)
+        }
+    };
     let get_text = |p: &str, cache: &mut HashMap<String, Arc<str>>| -> Option<Arc<str>> {
         if let Some(t) = cache.get(p) {
             return Some(t.clone());
@@ -420,16 +494,7 @@ pub(crate) fn usages_core(
         if seen.contains(&(p.clone(), occ.line, occ.col_start)) {
             continue;
         }
-        let text = get_text(p, &mut file_text_cache).unwrap_or_default();
-        let row = CoreRow {
-            row: make_row(p, occ, line_at(&text, occ.line), "def", None),
-            detail: RowDetail {
-                precision: prec,
-                occ_role: Some(occ.role.clone()),
-                rails_kind: None,
-                col_end: Some(occ.col_end),
-            },
-        };
+        let row = CoreRow::unread(p, occ, "def", prec);
         match *class {
             CLASS_LIKELY => likely.push(row),
             CLASS_EXACT => exact.push(row),
@@ -457,20 +522,13 @@ pub(crate) fn usages_core(
         None => None,
     };
 
-    // File by file, several at once: the text is split, parsed and placed
-    // among the imports once, whatever the number of references in it.
+    // File by file, several at once. The class of a reference comes from the
+    // imports, and from the number of arguments only where the imports say
+    // `likely` and the definition has a number to compare with. Only those
+    // files are read here, unless the caller wants every row.
     let by_file: Vec<&[_]> = refs.chunk_by(|a, b| a.0 == b.0).collect();
     let classified = crate::fanout::map_in_parallel(&by_file, |in_file| {
         let p = in_file[0].0.as_str();
-        let text = if p == path {
-            content.into()
-        } else {
-            read_text(p).unwrap_or_default()
-        };
-        let lines: Vec<&str> = text.lines().collect();
-        let lang = crate::lang::detect(p, Some(text.as_bytes())).map(|l| l.id);
-        let _tree = lang.map(|id| crate::lang::share_tree(id, text.as_bytes()));
-
         // Import filter: is the ref's file import-related to the def file?
         // Check both directions + same-dir.
         let targets = import_targets_of(store, repo_id, p)?;
@@ -485,23 +543,42 @@ pub(crate) fn usages_core(
             reverse_reach,
             cross_file::Reach::SameDir | cross_file::Reach::ImportReachable
         );
+        // Without a bound `arity_rejects` rejects no number.
+        let takes = def_symbol
+            .as_ref()
+            .filter(|def| is_likely && (def.param_min.is_some() || def.param_max.is_some()));
 
-        let mut rows: Vec<(&'static str, CoreRow)> = Vec::with_capacity(in_file.len());
-        for (_, occ) in in_file.iter() {
-            // A same-file locals-bound ref is already in exact.
-            if seen.contains(&(p.to_string(), occ.line, occ.col_start)) {
-                continue;
-            }
-            let (line, col) = (occ.line, occ.col_start);
-            let acc = lang.and_then(|l| access::access_at(l, text.as_bytes(), line, col));
+        let open = wanted == Rows::All || takes.is_some();
+        let text = if open { text_of(p) } else { None };
+        let source = text.as_deref().unwrap_or_default();
+        let lines: Vec<&str> = source.lines().collect();
+        let lang = crate::lang::detect(p, Some(source.as_bytes())).map(|l| l.id);
+        let _tree = lang.map(|id| crate::lang::share_tree(id, source.as_bytes()));
+
+        // A same-file locals-bound ref is already in exact.
+        let is_new = |occ: &&crate::occurrences::Occurrence| {
+            !seen.contains(&(p.to_string(), occ.line, occ.col_start))
+        };
+        let fresh: Vec<_> = in_file.iter().map(|(_, occ)| occ).filter(is_new).collect();
+        let mut kinds = vec![None; fresh.len()];
+        if let (Rows::All, Some(_), Some(id)) = (wanted, &text, lang) {
+            let positions: Vec<_> = fresh.iter().map(|o| (o.line, o.col_start)).collect();
+            let found = usekind::classify_file(id, source.as_bytes(), &positions);
+            kinds = found.into_iter().map(Some).collect();
+        }
+
+        let mut rows: Vec<(&'static str, CoreRow)> = Vec::with_capacity(fresh.len());
+        for (occ, cst_kind) in fresh.into_iter().zip(kinds) {
             // Arity: if this ref is a call site, demote when arity rejects
             // the primary def's param range.
-            let args =
-                || lang.and_then(|l| arity::call_arg_count_at(l, text.as_bytes(), line, col));
-            let rejected = is_likely
-                && def_symbol.as_ref().is_some_and(|def| {
-                    args().is_some_and(|n| arity::arity_rejects(n, def.param_min, def.param_max))
-                });
+            let args = || {
+                lang.and_then(|l| {
+                    arity::call_arg_count_at(l, source.as_bytes(), occ.line, occ.col_start)
+                })
+            };
+            let rejected = takes.is_some_and(|def| {
+                args().is_some_and(|n| arity::arity_rejects(n, def.param_min, def.param_max))
+            });
             // V71-E1 — the tier that produced this row, named with the SAME
             // vocabulary `resolve.rs` already uses (`class_for_precision`
             // maps it back to the class). A rejected arity makes it
@@ -512,16 +589,11 @@ pub(crate) fn usages_core(
             } else {
                 (CLASS_CANDIDATE, cross_file::PRECISION_TAGS_APPROX)
             };
-            let shown = lines.get(line.saturating_sub(1) as usize);
-            let row = CoreRow {
-                row: make_row(p, occ, shown.copied().unwrap_or(""), "ref", acc),
-                detail: RowDetail {
-                    precision,
-                    occ_role: Some(occ.role.clone()),
-                    rails_kind: None,
-                    col_end: Some(occ.col_end),
-                },
-            };
+            let mut row = CoreRow::unread(p, occ, "ref", precision);
+            row.detail.cst_kind = cst_kind;
+            if open {
+                row.read(lang, source, &lines);
+            }
             rows.push((class, row));
         }
         Ok::<_, ApiError>(rows)
@@ -571,8 +643,8 @@ pub(crate) fn usages_core(
         }
         let text = get_text(&edge.src_path, &mut file_text_cache).unwrap_or_default();
         let context = context_of(line_at(&text, src_line));
-        let row = CoreRow {
-            row: UsageRow {
+        let row = CoreRow::new(
+            UsageRow {
                 path: edge.src_path.clone(),
                 line: src_line,
                 col: 0,
@@ -580,13 +652,14 @@ pub(crate) fn usages_core(
                 access: None,
                 context,
             },
-            detail: RowDetail {
+            RowDetail {
                 precision: crate::resolve::PRECISION_FRAMEWORK,
                 occ_role: None,
                 rails_kind: Some(edge.kind),
                 col_end: None,
+                cst_kind: None,
             },
-        };
+        );
         match edge.trust {
             crate::frameworks::Trust::Likely => likely.push(row),
             crate::frameworks::Trust::Candidate => candidate.push(row),
@@ -603,6 +676,35 @@ pub(crate) fn usages_core(
                 .then_with(|| a.row.col.cmp(&b.row.col))
         });
     }
+
+    // The order is known, so now it is known which rows are shown. Each file
+    // is read and parsed once for all of its rows.
+    let shown = match wanted {
+        Rows::First(limit) => limit,
+        Rows::All => usize::MAX,
+    };
+    let mut unread: BTreeMap<String, Vec<&mut CoreRow>> = BTreeMap::new();
+    for group in [&mut exact, &mut likely, &mut candidate] {
+        for row in group.iter_mut().take(shown).filter(|r| r.unread) {
+            unread.entry(row.row.path.clone()).or_default().push(row);
+        }
+    }
+    // One thread takes one file, so no lock is ever waited for.
+    let unread: Vec<_> = unread
+        .into_iter()
+        .map(|(p, rows)| (p, parking_lot::Mutex::new(rows)))
+        .collect();
+    crate::fanout::map_in_parallel(&unread, |(p, rows)| {
+        let text = text_of(p);
+        let source = text.as_deref().unwrap_or_default();
+        let lines: Vec<&str> = source.lines().collect();
+        let lang = crate::lang::detect(p, Some(source.as_bytes())).map(|l| l.id);
+        let _tree = lang.map(|id| crate::lang::share_tree(id, source.as_bytes()));
+        for row in rows.lock().iter_mut() {
+            row.read(lang, source, &lines);
+        }
+    });
+    drop(unread);
 
     Ok(CoreOut {
         symbol: UsageSymbol {
@@ -633,15 +735,16 @@ fn push_usage(
         return;
     }
     let acc = lang_id.and_then(|lid| access::access_at(lid, bytes, occ.line, occ.col_start));
-    out.push(CoreRow {
-        row: make_row(path, occ, line_at(content, occ.line), kind, acc),
-        detail: RowDetail {
+    out.push(CoreRow::new(
+        make_row(path, occ, line_at(content, occ.line), kind, acc),
+        RowDetail {
             precision,
             occ_role: Some(occ.role.clone()),
             rails_kind: None,
             col_end: Some(occ.col_end),
+            cst_kind: None,
         },
-    });
+    ));
 }
 
 /// The files of a repo that may hold an occurrence of one of `names`: those
@@ -906,6 +1009,10 @@ pub fn usages_counts_for_names(
 
     Ok(out)
 }
+
+#[cfg(test)]
+#[path = "usages_answers_tests.rs"]
+mod answers;
 
 // PRR-N5 — this crate had no `usages.rs` unit tests before this unit; the
 // two below cover ONLY the new reverse-framework-lookup addition (see the

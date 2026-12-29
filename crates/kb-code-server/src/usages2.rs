@@ -546,7 +546,7 @@ pub async fn usages2_route(
 /// is deliberately NOT part of it — that leg is async, and this entry
 /// point exists to be called from inside a blocking hop.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn usages2_at(
+pub fn usages2_at(
     store: &Store,
     repo: &crate::config::RepoEntry,
     repo_id: i64,
@@ -557,7 +557,9 @@ pub(crate) fn usages2_at(
     scopes: &crate::config::ScopesSection,
     limit: usize,
 ) -> Result<Usages2Out, ApiError> {
-    let core = crate::usages::usages_core(store, repo, repo_id, path, line, col, rev)?;
+    // The totals per kind count every row, so every row is read.
+    let all = crate::usages::Rows::All;
+    let core = crate::usages::usages_core(store, repo, repo_id, path, line, col, rev, all)?;
     enrich(
         store, repo, repo_id, path, line, col, rev, scopes, core, limit,
     )
@@ -697,14 +699,16 @@ fn enrich(
         }
     }
 
-    // --- per-file enrichment (one parse / one symbol load per PATH) ------
+    // --- per-file enrichment (one symbol load per PATH) ------------------
+    // A file is parsed here only for rows whose kind nobody has looked up
+    // yet: those of the queried file that the ladder or the Ruby lane bound.
     let mut positions: BTreeMap<String, Vec<(u32, u32)>> = BTreeMap::new();
     for (_, rows) in groups.iter() {
         for r in rows {
-            positions
-                .entry(r.row.path.clone())
-                .or_default()
-                .push((r.row.line, r.row.col));
+            let in_file = positions.entry(r.row.path.clone()).or_default();
+            if asks_cst(r) && r.detail.cst_kind.is_none() {
+                in_file.push((r.row.line, r.row.col));
+            }
         }
     }
     let test_globs = crate::impact_analysis::test_scope_patterns(scopes);
@@ -808,8 +812,11 @@ pub(crate) fn foreign_globs(scopes: &crate::config::ScopesSection) -> Vec<String
 /// Per-file derivations shared by every row in that file.
 struct FileFacts {
     blob_sha: Option<String>,
+    /// Whether the file could be read. Without its text a row has no kind
+    /// from the CST, also when the ladder had read it.
+    has_text: bool,
     symbols: Vec<crate::extract::Symbol>,
-    /// Parallel to the positions passed in — the CST kind at each.
+    /// The CST kind at each of the positions passed in.
     kinds: HashMap<(u32, u32), UsageKind>,
     /// Line text, for the Rails include/extend/prepend read-back.
     lines: Vec<String>,
@@ -844,10 +851,12 @@ fn file_facts(
     let mut kinds = HashMap::new();
     let mut lines = Vec::new();
     if let (Some(b), Some(l)) = (bytes.as_deref(), lang) {
-        let classified = crate::intel::usekind::classify_file(l.id, b, positions);
-        for (pos, k) in positions.iter().zip(classified) {
-            if let Some(k) = k {
-                kinds.insert(*pos, k);
+        if !positions.is_empty() {
+            let classified = crate::intel::usekind::classify_file(l.id, b, positions);
+            for (pos, k) in positions.iter().zip(classified) {
+                if let Some(k) = k {
+                    kinds.insert(*pos, k);
+                }
             }
         }
         if let Ok(text) = std::str::from_utf8(b) {
@@ -860,6 +869,7 @@ fn file_facts(
     };
     FileFacts {
         blob_sha,
+        has_text: bytes.is_some(),
         symbols,
         kinds,
         lines,
@@ -961,8 +971,8 @@ fn apply_ruby_lane(
             .chars()
             .take(200)
             .collect();
-        moved.push(CoreRow {
-            row: crate::usages::UsageRow {
+        moved.push(CoreRow::new(
+            crate::usages::UsageRow {
                 path: path.to_string(),
                 line: site.line,
                 col: site.col,
@@ -970,13 +980,14 @@ fn apply_ruby_lane(
                 access: None,
                 context,
             },
-            detail: crate::usages::RowDetail {
+            crate::usages::RowDetail {
                 precision,
                 occ_role: Some(if site.is_def { "def" } else { "ref" }.to_string()),
                 rails_kind: None,
                 col_end: Some(site.col + lane.name.chars().count() as u32),
+                cst_kind: None,
             },
-        });
+        ));
     }
     moved.sort_by(|a, b| a.row.line.cmp(&b.row.line).then(a.row.col.cmp(&b.row.col)));
     for (group, rows) in groups.iter_mut() {
@@ -1054,6 +1065,13 @@ fn build_row(
     }
 }
 
+/// Is this row's kind up to the CST? A convention edge and an occurrence role
+/// say theirs without it.
+fn asks_cst(r: &CoreRow) -> bool {
+    let has_role = matches!(r.detail.occ_role.as_deref(), Some("def" | "import"));
+    r.detail.rails_kind.is_none() && !has_role
+}
+
 /// The kind ladder, most-provable first. Nothing here guesses: the last
 /// arm is `unclassified`, which D4 requires to stay a first-class outcome.
 fn resolve_kind(r: &CoreRow, facts: Option<&FileFacts>, line_text: &str) -> UsageKind {
@@ -1065,7 +1083,12 @@ fn resolve_kind(r: &CoreRow, facts: Option<&FileFacts>, line_text: &str) -> Usag
         Some("import") => return UsageKind::Import,
         _ => {}
     }
-    if let Some(k) = facts.and_then(|f| f.kinds.get(&(r.row.line, r.row.col)).copied()) {
+    let at = (r.row.line, r.row.col);
+    let in_file = |f: &FileFacts| f.kinds.get(&at).copied();
+    let from_cst = facts
+        .filter(|f| f.has_text)
+        .and_then(|f| r.detail.cst_kind.unwrap_or_else(|| in_file(f)));
+    if let Some(k) = from_cst {
         return k;
     }
     // The caller's own fallbacks, from data the ladder already had: a

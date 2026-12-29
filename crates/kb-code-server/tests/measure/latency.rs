@@ -551,6 +551,62 @@ fn search_lanes_meet_their_p50_latency_budget_on_a_real_scale_corpus() {
         );
     }
 
+    // --- usages of the most common name ----------------------------------
+    // Almost every file here has a `new`. `usages/1` may parse only the files
+    // whose rows it shows (`usages_answers_tests.rs` counts the parses);
+    // `usages/2` counts the kinds of all rows, so it parses each file once.
+    {
+        let path = "kb-code-server/src/search/files.rs";
+        let text = std::fs::read_to_string(repo_root.join(path)).unwrap();
+        let of_new = |(i, line): (usize, &str)| Some((i as u32 + 1, line.find("fn new(")? as u32));
+        let (line, col) = text.lines().enumerate().find_map(of_new).unwrap();
+        let entry = kb_code_server::config::RepoEntry {
+            name: "lat".into(),
+            path: repo_root.clone(),
+            projects: Vec::new(),
+        };
+        let scopes = kb_code_server::config::ScopesSection::default();
+        // A few are enough: these take seconds, not milliseconds.
+        let (mut v1, mut v2) = (Vec::new(), Vec::new());
+        for _ in 0..3 {
+            let start = Instant::now();
+            let out = kb_code_server::usages::usages_at(
+                &store,
+                &entry,
+                repo_id,
+                path,
+                line,
+                col + 3,
+                None,
+                500,
+            )
+            .unwrap();
+            v1.push(start.elapsed());
+            assert!(out.total_candidate > 500, "`new` is not common here");
+            let start = Instant::now();
+            kb_code_server::usages2::usages2_at(
+                &store,
+                &entry,
+                repo_id,
+                path,
+                line,
+                col + 3,
+                None,
+                &scopes,
+                500,
+            )
+            .unwrap();
+            v2.push(start.elapsed());
+        }
+        let (v1, v2) = (p50(v1), p50(v2));
+        eprintln!("[latency] usages of `new` p50 (n=3): v1 {v1:?}, v2 {v2:?}");
+        assert!(
+            v1 <= budget_ms(1000),
+            "usages/1 of a common name: {v1:?} exceeds 1 s (mult={})",
+            lat_mult()
+        );
+    }
+
     // --- V3.2-B1 hotspots (from counters, never a git walk) warm p50 < 200ms
     {
         let cfg = kb_code_server::config::BehavioralSection {

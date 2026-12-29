@@ -237,6 +237,9 @@ const GIT_SPAWNING_FILES: &[&str] = &[
     // patchset-tree resolution tests); production resolution reads blobs
     // through gix (`git/blob.rs`), spawning nothing.
     "prose_refs/tests.rs",
+    // `#[cfg(test)]` fixture only: fixed arguments, one commit in a temporary
+    // repo, for the question at a rev. `usages.rs` itself spawns nothing.
+    "usages_answers_tests.rs",
 ];
 
 #[test]
