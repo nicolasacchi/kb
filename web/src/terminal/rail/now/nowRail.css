@@ -179,3 +179,7 @@
   font-size: var(--fs-sm);
   font-weight: 600;
 }
+/* AGENTSUI: without agents the item is there and takes no room. */
+.kb-nowrail__agents:empty {
+  display: none;
+}

@@ -3600,6 +3600,19 @@ a visible tab: every 3 s while an agent runs, more slowly when none does, and at
 once a minute after an answer without a list. The server lists the files at most every
 2 s per terminal and reads only what is new, so several readers cost no more than one.
 
+*AGENTSUI addendum (2026-12-29): the agents of a session.* `["term","agents",termId,
+sid]` (`GET /api/terms/{id}/agents`, `web/src/hooks/useTermAgents.ts`) is a no-SSE-tie
+exception: the agents write files on the host and nobody sends an event. For a verified
+binding only, and only while the page is visible and the session works or an agent is
+open: every 10 s for the one line, every 3 s while the list is on screen, and one read
+after the end for the last states. Every 10 s after a read that failed (what was read
+stays; `unavailable` counts as one) and while the answer is `partial`. Every 60 s after
+an answer without a list, for as long as the last list had open agents, and for an idle
+session whose harness reports background agents.
+`[..., "run", run]` is an older run, read when it is opened. `[..., "tail", run, agent]`
+is one agent's turns: while they are on screen, every 3 s until the agent ends and once
+more then; a read that failed is tried again after 10 s. No stream is opened (#24) and nothing is persisted.
+
 *BPH A2 addendum (2026-12-23): the `["terms"]` rows are decoded at the API edge.* The
 row type is the generated `TermItem` (ts-rs from `routes/terms.rs`, drift-checked in
 `web/src/api/drift.ts`), so every runner fact is as nullable in the SPA as on the

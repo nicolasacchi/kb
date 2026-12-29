@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, renderHook, screen, within } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router-dom";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
 const live = vi.hoisted(() => ({ rows: [] as unknown[] }));
@@ -43,6 +44,7 @@ import { useNowBadge } from "./useNowBadge";
 import { TermRailContext } from "../context";
 import { __resetMarks, setMarks } from "../../notify/attention";
 import { board, card as slateCard } from "../board/boardRows.testkit";
+import { stubAgents, wire } from "../../agents/agentsFixture.testutil";
 
 const NOW = 1_700_000_000;
 const SID = "sid-1";
@@ -382,6 +384,64 @@ describe("NowRail", () => {
     const cell = document.querySelector('[data-stat="cost"]');
     expect(cell?.textContent).toContain("$1.25");
     expect(cell?.textContent).toContain("as reported at");
+  });
+});
+
+describe("AGENTSUI: the agents in the Activity section", () => {
+  /** The rail with a query client, which the agents poll needs; every other hook is mocked above. */
+  const mount = (presumed = false) => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    return render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <TermRailContext.Provider value={{ termId: "t1", harness: "claude", sid: SID, ...(presumed ? { presumed } : {}) }}>
+            <NowRail />
+          </TermRailContext.Provider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+  };
+  const settle = () => act(async () => void (await new Promise((r) => setTimeout(r, 30))));
+  const list = (name: string) => ({ ...wire(name), session_id: SID });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("the line takes the place of the agents' number and opens the list", async () => {
+    live.rows = [liveRow({ background: { agent: 5, shell: 1, other: 0 } })];
+    stubAgents({ list: list("workflow-open") });
+    mount();
+    const line = await screen.findByTestId("agents-line");
+    expect(screen.getByTestId("now-sec-activity").contains(line)).toBe(true);
+    expect(screen.getByTestId("now-background").textContent).toBe("Background: 1 shell");
+    fireEvent.click(line);
+    expect(within(await screen.findByTestId("agents-list")).getAllByTestId("agent-row")).toHaveLength(6);
+  });
+
+  it("a captured subagent that the list has is not counted a second time", async () => {
+    const kid = (name: string) => ({
+      session_id: `kid-${name}`, display_name: name, started_at: 1, ended_at: 2, harness: "claude", files_edited_count: 0, tool_calls: 1, error_count: 0,
+    });
+    cardMock.card = fullCard({ children: { available: true, total: 2, items: [kid("a0000000000000004"), kid("scout")] } });
+    stubAgents({ list: list("workflow-open") });
+    mount();
+    await screen.findByTestId("agents-line");
+    expect(screen.getByTestId("now-subagents").textContent).toBe("Subagents: 1");
+  });
+
+  it("a daemon without the route: the number stays as it was", async () => {
+    live.rows = [liveRow({ background: { agent: 2, shell: 0, other: 0 } })];
+    const d = stubAgents({ list: null });
+    mount();
+    await settle();
+    expect(d.asked).toHaveLength(1);
+    expect(screen.queryByTestId("agents")).toBeNull();
+    expect(screen.getByTestId("now-background").textContent).toBe("Background: 2 agent");
+  });
+
+  it("a guessed session is not asked about", async () => {
+    const d = stubAgents({ list: list("workflow-open") });
+    mount(true);
+    await settle();
+    expect(d.asked).toEqual([]);
   });
 });
 

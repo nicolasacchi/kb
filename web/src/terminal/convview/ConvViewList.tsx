@@ -121,6 +121,7 @@ import { edgeTurns, placeDelta, readPlace, type ConvPlace, type ReadingPlace } f
 import type { ReaderMove } from "./readerKeys";
 import { agentName } from "../harnessCaps";
 import { answerText, promptText } from "./convState";
+import { WorkflowAgents, WorkflowEnd } from "../agents/WorkflowTable";
 import { ConvSaveContext } from "./save/saveContext";
 import { ConvProvisionalContext } from "./tailContext";
 import { IN_PROGRESS, IN_PROGRESS_COPY_TITLE } from "./tailText";
@@ -313,6 +314,7 @@ function ItemRow({ turn, item, index, kind, states, itemKey, open, override, onT
         onClick={(e) => onToggle(true, e.currentTarget)}
       >
         <span className="kb-convview__fold-text">{fl.text || kind}</span>
+        {item.item === "WorkflowCard" ? <WorkflowEnd taskId={item.task_id} /> : null}
         <span className="kb-convview__fold-chars">{fl.chars} chars</span>
       </button>
     );
@@ -360,7 +362,12 @@ function ItemRow({ turn, item, index, kind, states, itemKey, open, override, onT
       body = <ConvText text={`${item.subject} (${item.transition})`} ctx={linkCtx} hitKey={hitKey} />;
       break;
     case "WorkflowCard":
-      body = <ConvText text={[item.name, item.description].filter(Boolean).join(": ")} ctx={linkCtx} hitKey={hitKey} />;
+      body = (
+        <>
+          <ConvText text={[item.name, item.description].filter(Boolean).join(": ")} ctx={linkCtx} hitKey={hitKey} />
+          <WorkflowAgents taskId={item.task_id} hitKey={hitKey} />
+        </>
+      );
       break;
     default:
       return null;

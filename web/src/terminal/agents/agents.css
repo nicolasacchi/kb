@@ -1,0 +1,415 @@
+/* AGENTSUI - the Agents line, the list it opens, one agent's turns and the table of a finished workflow. Tokens only.
+ * Inside a Conversation view the colours are the view's (`--kbcv-*`); in the Now tab and in the phone's sheets, which
+ * lie outside it, they are the app's. A row has two lines of a fixed height, so a poll that brings another word or
+ * figure moves nothing. */
+.kb-agents {
+  --kb-ag-ink: var(--kbcv-fg, var(--ink));
+  --kb-ag-dim: var(--kbcv-dim, var(--ink-mute));
+  --kb-ag-err: var(--kbcv-tone-1, var(--err));
+  --kb-ag-ok: var(--kbcv-tone-2, var(--ok));
+  --kb-ag-accent: var(--kbcv-accent, var(--accent));
+  --kb-ag-link: var(--kbcv-tone-4, var(--accent));
+  --kb-ag-hair: var(--kbcv-hair, var(--rule));
+  --kb-ag-tint: var(--kbcv-tint, var(--bg-card-hi));
+  min-width: 0;
+  color: var(--kb-ag-ink);
+  font-family: var(--font-sans, inherit);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-tight);
+}
+
+/* Above the message field: the last thing under the turn list. Open, it takes at most half of the view. */
+.kb-convview__body > .kb-agents {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  max-height: 55%;
+  border-top: 1px solid var(--kb-ag-hair);
+}
+
+.kb-agents__old {
+  margin: 0;
+  padding: var(--pad-1) var(--pad-2);
+  color: var(--kb-ag-dim);
+}
+
+/* ---- the line ---- */
+.kb-agents__head,
+.kb-agents__fold {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: var(--pad-1);
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: var(--ctl-h);
+  padding: var(--pad-1) var(--pad-2);
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-sm);
+  color: var(--kb-ag-dim);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.kb-agents__head:hover,
+.kb-agents__fold:hover {
+  background: var(--kb-ag-tint);
+  color: var(--kb-ag-ink);
+}
+
+:is(.kb-agents__head, .kb-agents__fold, .kb-agents__row, .kb-agents__link, .kb-agents__tablewrap, .kb-agents__iconbtn):focus-visible {
+  outline: 2px solid var(--kb-ag-accent);
+  outline-offset: -2px;
+}
+
+:is(.kb-agents__head, .kb-agents__fold)[aria-expanded="true"] .kb-convview__disc-chev {
+  transform: rotate(90deg);
+}
+
+.kb-agents__title {
+  font-weight: 700;
+}
+
+.kb-agents__parts {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kb-agents__part:is([data-part="limit"], [data-part="failed"]) {
+  color: var(--kb-ag-err);
+}
+
+/* ---- the list ---- */
+.kb-agents__panel {
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0 var(--pad-2) var(--pad-2);
+}
+
+.kb-agents__run {
+  padding-bottom: var(--pad-1);
+}
+
+.kb-agents__runhead,
+.kb-agents__phase,
+.kb-agents__note {
+  margin: 0;
+  padding: var(--pad-1) 0;
+}
+
+.kb-agents__runhead {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--pad-2);
+}
+
+.kb-agents__runname {
+  min-width: 0;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.kb-agents__dim,
+.kb-agents__phase,
+.kb-agents__note {
+  color: var(--kb-ag-dim);
+}
+
+.kb-agents__rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* One line for who and what, one for the figures. */
+.kb-agents__row {
+  display: grid;
+  grid-template-areas:
+    "mark name model doing age"
+    ". figures figures figures figures";
+  grid-template-columns: 16px minmax(0, 18ch) minmax(0, 8ch) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 2px var(--pad-2);
+  box-sizing: border-box;
+  width: 100%;
+  min-height: var(--ctl-h);
+  padding: var(--pad-1) 0;
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-sm);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+
+button.kb-agents__row {
+  cursor: pointer;
+}
+
+button.kb-agents__row:is(:hover, [aria-expanded="true"]) {
+  background: var(--kb-ag-tint);
+}
+
+.kb-agents__row > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kb-agents__mark {
+  grid-area: mark;
+  display: inline-flex;
+  justify-content: center;
+  color: var(--kb-ag-dim);
+}
+
+.kb-agents__item[data-state="open"] .kb-agents__mark,
+.kb-agents__item[data-state="finished"] .kb-agents__mark {
+  color: var(--kb-ag-ok);
+}
+
+.kb-agents__item[data-state="failed"] :is(.kb-agents__mark, .kb-agents__doing) {
+  color: var(--kb-ag-err);
+}
+
+.kb-agents__name {
+  grid-area: name;
+  font-weight: 700;
+}
+
+.kb-agents__model {
+  grid-area: model;
+  color: var(--kb-ag-dim);
+}
+
+.kb-agents__doing {
+  grid-area: doing;
+}
+
+.kb-agents__age {
+  grid-area: age;
+  color: var(--kb-ag-dim);
+}
+
+.kb-agents__figures {
+  grid-area: figures;
+  min-height: calc(1em * var(--lh-tight));
+  color: var(--kb-ag-dim);
+}
+
+.kb-agents__earlier {
+  padding-left: var(--pad-2);
+}
+
+.kb-agents__link {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--pad-1);
+  min-height: var(--ctl-h);
+  color: var(--kb-ag-link);
+  text-underline-offset: 0.15em;
+}
+
+/* The Now tab is narrow: the name and what it does stand under one another. */
+.kb-nowrail__agents .kb-agents__row {
+  grid-template-areas:
+    "mark name model age"
+    ". doing doing doing"
+    ". figures figures figures";
+  grid-template-columns: 16px minmax(0, 1fr) auto auto;
+}
+
+.kb-nowrail__agents .kb-agents__head {
+  padding-inline: 0;
+}
+
+.kb-nowrail__agents .kb-agents__panel {
+  max-height: 60vh;
+  padding-inline: 0;
+}
+
+/* ---- one agent's turns: they scroll inside themselves ---- */
+.kb-agents__turns {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  max-height: min(22rem, 46vh);
+  border: 1px solid var(--kbcv-hair);
+  border-radius: var(--radius-sm);
+  background: var(--kbcv-bg);
+  color: var(--kbcv-fg);
+  font-size: var(--kbcv-font-size);
+  line-height: 1.5;
+}
+
+/* The Conversation view's root lies over a terminal; here it only brings the view's colours along. */
+.kb-convview.kb-agents__turns--skin {
+  position: relative;
+  z-index: auto;
+  overflow: hidden;
+  border-bottom: 1px solid var(--kbcv-hair);
+  animation: none;
+}
+
+.kb-agents__turns > .kb-agents__note {
+  padding: var(--pad-2);
+}
+
+/* ---- phone ---- */
+.kb-agents[data-phone] :is(.kb-agents__head, .kb-agents__fold, .kb-agents__row, .kb-agents__link) {
+  min-height: var(--touch-min);
+}
+
+.kb-convview[data-phone] .kb-convview__body > .kb-agents > .kb-agents__head {
+  padding-inline: var(--kbcv-side);
+}
+
+/* Latest and "New since you looked" float over the list, so they stand above the line too. */
+.kb-convview[data-phone] .kb-convview__body:has(> .kb-agents) .kb-convview__latest--float {
+  bottom: calc(var(--kbcv-footer-h) + var(--touch-min) + var(--pad-2));
+}
+
+.kb-agents__sheet,
+.kb-agents__page {
+  font-size: var(--fs-sm);
+}
+
+.kb-agents__sheethead {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--pad-2);
+}
+
+.kb-agents__iconbtn {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--touch-min);
+  min-height: var(--touch-min);
+  padding: 0;
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-md);
+  color: var(--kb-ag-dim);
+}
+
+/* On the phone a row is the name with its age, then what it does, then the figures. */
+.kb-agents[data-phone] .kb-agents__row {
+  grid-template-areas:
+    "mark name age"
+    ". doing doing"
+    ". figures figures";
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+}
+
+.kb-agents[data-phone] .kb-agents__model {
+  display: none;
+}
+
+/* The page of one agent fills its sheet, and only the turns scroll. */
+.kb-sheet__body:has(> .kb-agents__page) {
+  display: flex;
+  overflow: hidden;
+  padding: 0;
+}
+
+.kb-agents__page {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.kb-agents__pagename {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  padding: var(--pad-1) var(--pad-2) var(--pad-1) 0;
+}
+
+.kb-agents__pagename > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kb-agents__page > .kb-agents__link {
+  padding-inline: var(--pad-2);
+}
+
+.kb-agents__page > .kb-agents__turns {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
+  border-inline: 0;
+  border-radius: 0;
+}
+
+.kb-agents__page .kb-convview__scroll {
+  touch-action: pan-y;
+}
+
+/* ---- a finished workflow on its line in the conversation ---- */
+.kb-agents__end {
+  flex: 0 0 auto;
+  color: var(--kbcv-dim);
+}
+
+.kb-agents__end[data-failed] {
+  color: var(--kbcv-tone-1);
+}
+
+.kb-agents--card .kb-agents__fold {
+  width: auto;
+  max-width: 100%;
+  padding-inline: 0;
+}
+
+.kb-agents__tablewrap {
+  max-width: 100%;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+}
+
+.kb-agents__table {
+  border-collapse: collapse;
+}
+
+.kb-agents__table :is(th, td) {
+  padding: var(--pad-1) var(--pad-2);
+  border-bottom: 1px solid var(--kb-ag-hair);
+  text-align: left;
+  vertical-align: baseline;
+  font-weight: 400;
+}
+
+.kb-agents__table thead th {
+  color: var(--kb-ag-dim);
+}
+
+.kb-agents__table tbody th {
+  min-width: 12ch;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.kb-agents__table .kb-agents__num {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.kb-agents__table tr[data-state="failed"] .kb-agents__state {
+  color: var(--kb-ag-err);
+}

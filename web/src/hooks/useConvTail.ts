@@ -62,7 +62,7 @@ interface Held {
 }
 
 /** The complete answer `r` makes of what was held: closed turns stay, the open ones are replaced. */
-function complete(held: TailResult | undefined, r: TailAnswer): TailAnswer {
+export function completeTail(held: TailResult | undefined, r: TailAnswer): TailAnswer {
   if (held === undefined || r.part === undefined) return r;
   const turns = r.part === "unchanged" ? held.turns : [...held.turns.filter((t) => !t.provisional), ...r.turns];
   return { ...r, turns, part: undefined };
@@ -153,7 +153,7 @@ export function useConvTail(termId: string, sid: string, o: ConvTailOpts): ConvT
         const r = await fetchConvTail(termId, after, fromRef.current, signal, held?.cursor);
         // A poll the final read overtook says nothing about the daemon and must not replace what is held.
         if (signal.aborted) return r;
-        const result = complete(held?.result, r);
+        const result = completeTail(held?.result, r);
         heldRef.current = r.available && r.cursor !== undefined ? { key, cursor: r.cursor, result } : null;
         if (r.available) fromRef.current = r.nextFrom;
         // The quiet minute starts here, before any render can schedule another tick.

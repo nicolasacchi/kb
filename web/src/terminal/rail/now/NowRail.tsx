@@ -21,6 +21,11 @@ import { focusOnOpen } from "../../focusIntent";
 import { PresumedCaption } from "../../BindingChip";
 import { useTermProject } from "../../useTermProject";
 import { openTerminal } from "../../split/splitPage";
+import { AgentsLine, agentsLineParts } from "../../agents/AgentsLine";
+import { agentNames, foldName } from "../../agents/agentsModel";
+import { usePhonePanel } from "../../../hooks/useIsMobile";
+import { useTermAgents, type TermAgents } from "../../../hooks/useTermAgents";
+import { isWorkingRow } from "../../convview/convState";
 import { useTermRail } from "../context";
 import { isOpenAsk, splitAsks } from "../board/boardRows";
 import { AFTER_FIRST_CAPTURE, buildNow, type NeedsView, type NowSection, type SubagentRow } from "./nowModel";
@@ -108,12 +113,24 @@ function Head({
   );
 }
 
+/** AGENTSUI: the live agents of the terminal's verified session, for the Activity section. */
+interface LiveAgents {
+  termId: string;
+  sid: string;
+  phone: boolean;
+  working: boolean;
+  agents: TermAgents;
+  nowMs: number;
+}
+
 function Body({
   s,
+  live,
   onOpen,
   onOpenBoard,
 }: {
   s: NowSection;
+  live: LiveAgents | null;
   onOpen: (e: MouseEvent, termId: string) => void;
   onOpenBoard?: () => void;
 }): ReactElement | null {
@@ -141,7 +158,15 @@ function Body({
       );
     case "activity": {
       const a = s.activity;
-      if (!a.lastTool && !a.background && a.subagents === null) {
+      // The agents line says more than their number does, so it takes the number's place while there is one. A
+      // captured subagent that it lists is not counted a second time.
+      const listed = live !== null && agentsLineParts(live.agents, live.nowMs) !== null;
+      const names = agentNames(listed ? live.agents.answer : null);
+      const rows = names.size === 0 ? a.subagentRows : a.subagentRows.filter((r) => !names.has(foldName(r.label)));
+      const captured = a.subagents === null ? 0 : a.subagents - (a.subagentRows.length - rows.length);
+      const bg = a.background;
+      const counted = bg === null ? 0 : (listed ? 0 : bg.agent) + bg.shell + bg.other;
+      if (!a.lastTool && !bg && a.subagents === null && !listed) {
         return <p className="kb-nowrail__none">Nothing reported yet.</p>;
       }
       return (
@@ -152,17 +177,31 @@ function Body({
               {a.lastTool.since ? ` (${a.lastTool.since})` : ""}
             </li>
           ) : null}
-          {a.background ? (
+          {bg && counted > 0 ? (
             <li data-testid="now-background">
               Background:
-              {a.background.agent > 0 ? ` ${a.background.agent} agent` : ""}
-              {a.background.shell > 0 ? ` ${a.background.shell} shell` : ""}
-              {a.background.other > 0 ? ` ${a.background.other} other` : ""}
+              {bg.agent > 0 && !listed ? ` ${bg.agent} agent` : ""}
+              {bg.shell > 0 ? ` ${bg.shell} shell` : ""}
+              {bg.other > 0 ? ` ${bg.other} other` : ""}
             </li>
           ) : null}
-          {a.subagents !== null ? (
+          {live !== null ? (
+            <li className="kb-nowrail__agents">
+              <AgentsLine
+                key={`${live.termId} ${live.sid}`}
+                termId={live.termId}
+                sid={live.sid}
+                phone={live.phone}
+                working={live.working}
+                agents={live.agents}
+                background={bg?.agent ?? 0}
+                outside
+              />
+            </li>
+          ) : null}
+          {captured > 0 ? (
             <li>
-              <Subagents count={a.subagents} rows={a.subagentRows} hidden={a.subagentsHidden} />
+              <Subagents count={captured} rows={rows} hidden={a.subagentsHidden} />
             </li>
           ) : null}
         </ul>
@@ -279,6 +318,11 @@ export function NowRail(): ReactElement {
   const { board } = useSlateBoard(project ?? "");
   const { terms, isError } = useTerms();
   const marks = useTermAttention();
+  const phone = usePhonePanel();
+  const working = isWorkingRow(row ?? undefined);
+  // The daemon answers for a verified binding only: a guessed session is not asked about.
+  const verified = presumed ? undefined : sid;
+  const agents = useTermAgents(termId, verified, { working, background: row?.background?.agent ?? 0 });
 
   const asks = useMemo(() => (board ? splitAsks(board.sections.ask).forYou.filter(isOpenAsk) : null), [board]);
   const nowUnix = Math.floor(nowMs / 1000);
@@ -331,7 +375,7 @@ export function NowRail(): ReactElement {
                 ) : null
               }
             />
-            <Body s={s} onOpen={open} onOpenBoard={selectTab ? () => selectTab("board") : undefined} />
+            <Body s={s} live={verified ? { termId, sid: verified, phone, working, agents, nowMs } : null} onOpen={open} onOpenBoard={selectTab ? () => selectTab("board") : undefined} />
           </section>
         ),
       )}

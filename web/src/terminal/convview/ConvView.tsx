@@ -42,7 +42,6 @@ import { captureFailureText, freshnessText, LIVE_CAPTURE_HINT } from "../rail/co
 import { ConvFullContext } from "./ConvToolLine";
 import { ConvHighlightContext, copyTextOk, keepFocus, NO_HIGHLIGHT, type ConvHighlight } from "./ConvText";
 import { ConvIcon, ConvPhoneContext } from "./ConvIcon";
-import { ConvSubagents } from "./ConvSubagents";
 import { ConvViewDivider } from "./ConvViewDivider";
 import { ConvViewFind } from "./ConvViewFind";
 import { ConvViewList, type ConvListHandle, type ConvPlace } from "./ConvViewList";
@@ -54,6 +53,8 @@ import { readerFont, stepReaderFont } from "./readerFont";
 import { promptKey, readerMove, type ReaderMove } from "./readerKeys";
 import { toast } from "../../lib/toast";
 import { useDispatchEnabled } from "../../hooks/useDispatch";
+import { AgentsFeed, CapturedSubagents } from "../agents/AgentsFeed";
+import { ConvAgentsLine } from "../agents/ConvAgentsLine";
 import { EMPTY_CTX, type LinkCtx } from "./convLinks";
 import { useConvCodeReader } from "./useConvCodeReader";
 import { STALLED_LABEL, STALLED_TITLE } from "../../lib/liveSessionLanes";
@@ -179,8 +180,11 @@ const KIND_ICON: Record<ChipKind, "User" | "Spark" | "Brain" | "Terminal" | "Wre
   tools: "Wrench",
 };
 
+/** A compact view under this height keeps its room for the text: the Agents line is a 44 px target. */
+const AGENTS_LINE_MIN_PX = 140;
+
 /** The parts of the view that scroll by themselves: a wheel anywhere else over it scrolls the list. */
-const OWN_SCROLLERS = ".kb-convview__scroll, .kb-convfind__panel, .kb-convsub__list";
+const OWN_SCROLLERS = ".kb-convview__scroll, .kb-convfind__panel, .kb-convsub__list, .kb-agents__panel";
 
 /** One icon button of the bar. `aria-disabled`, not `disabled`: a disabled button would let a press take the keyboard. */
 function BarButton(p: {
@@ -889,7 +893,7 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
           ) : null}
           {/* SUBAG: session-level chrome above the list; the compact phone view has no room for it. */}
           {compact ? null : (
-            <ConvSubagents cards={subagents.cards} reader={subagents.reader} sessionId={sid} linkCtx={linkCtx} harness={props.harness} />
+            <CapturedSubagents cards={subagents.cards} reader={subagents.reader} sessionId={sid} linkCtx={linkCtx} harness={props.harness} />
           )}
           {failed ? (
             <div className="kb-convview__card" data-testid="convview-error">
@@ -950,6 +954,16 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
               {gapLine(merged.hidden)}
             </p>
           ) : null}
+          {compact && props.height < AGENTS_LINE_MIN_PX ? null : (
+            <ConvAgentsLine
+              phone={phone}
+              background={live?.background?.agent ?? 0}
+              cards={subagents.cards}
+              reader={subagents.reader}
+              linkCtx={linkCtx}
+              harness={props.harness}
+            />
+          )}
           {phone ? toLine : null}
           {phone ? (
             // PHUICONV: no tail row and no return hint on the phone. Latest floats over the bottom centre
@@ -1047,7 +1061,11 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
   // TURNSLIM: a truncated tool result opens by reading its one turn in the full shape.
   return (
     <>
-      <ConvFullContext.Provider value={turns.loadFull}>{view}</ConvFullContext.Provider>
+      <ConvFullContext.Provider value={turns.loadFull}>
+        <AgentsFeed termId={termId} sid={sid} presumed={props.presumed} working={working} background={live?.background?.agent ?? 0}>
+          {view}
+        </AgentsFeed>
+      </ConvFullContext.Provider>
       {saving !== null ? (
         <SaveAnswerSheet
           answer={saving}
