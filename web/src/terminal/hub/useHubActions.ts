@@ -16,8 +16,10 @@ import { unsavedLoss } from "../../lib/unsaved";
 import { moveReview } from "../changesview/reviewStore";
 import { moveDrafts } from "../drafts";
 import { askFocus, type Press } from "../focusIntent";
+import { withLook } from "../liveLook";
 import { openTerminal, splitPage } from "../split/splitPage";
 import { writeTermPrefs } from "../termEdits";
+import { isKindChosen, nextKind, setTerminalKind } from "../termStyles";
 import { TERMINAL_CAP_TYPE, problemDetail, rowActions } from "./hubActions";
 import { termHarness, type HubRow } from "./termHub";
 import { endedKind } from "../pause/pauseModel";
@@ -105,7 +107,7 @@ export function useHubRowActions(row: HubRow, onPrefs: () => void, opts?: HubRow
         // `duplicate` already means a launchable harness and cwd; this narrows the nullable wire facts.
         if (harness === null || cwd === null) return;
         try {
-          const r = await launchTerm(launchBody(harness, cwd, undefined, row.term.renderer));
+          const r = await launchTerm(withLook(launchBody(harness, cwd, undefined, row.term.renderer)));
           land(r.id, harness, press);
         } catch (e) {
           launchFailure("duplicate", e);
@@ -139,9 +141,12 @@ export function useHubRowActions(row: HubRow, onPrefs: () => void, opts?: HubRow
           if (!ok) return;
         }
         const oldId = row.term.id;
+        // A choice for it goes with it; without one it starts as the setting says, not in the old one's colours.
+        const kind = nextKind(oldId);
+        const chosen = isKindChosen(oldId);
         let newId: string;
         try {
-          const r = await launchTerm(launchBody(harness, cwd, plan.sid, row.term.renderer));
+          const r = await launchTerm(withLook(launchBody(harness, cwd, plan.sid, row.term.renderer), kind));
           newId = r.id;
         } catch (e) {
           launchFailure("restart", e);
@@ -165,6 +170,7 @@ export function useHubRowActions(row: HubRow, onPrefs: () => void, opts?: HubRow
             toast.err(`The new terminal did not get the old one's label and pin: ${refusal(e)}`),
           );
         }
+        if (chosen) setTerminalKind(newId, kind);
         // The panel's unsent text goes with them.
         moveDrafts(oldId, newId);
         moveReview(oldId, newId);

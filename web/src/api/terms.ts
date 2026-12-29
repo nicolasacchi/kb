@@ -21,6 +21,7 @@
 // `api/sse.ts` or the SharedWorker (invariant #24 carve-out).
 
 import { BROWSER_HEADER, browserId } from "../terminal/browserId";
+import { beginLookRead, publishLooks, type Look } from "../terminal/toldLook";
 import { currentDaemonBase } from "./base";
 import { decodeRows, isRecord, num, oneOf, str } from "./decode";
 import type { LiveState } from "./generated/LiveState";
@@ -209,6 +210,10 @@ export interface LaunchBody {
   rules?: false;
   /** The model a fresh session starts on; absent is the tool's own choice. */
   model?: string;
+  /** How this page shows terminals; only for a runner that takes it (`terminal/liveLook.ts` adds both). */
+  look?: Look;
+  /** Only ever `true`: the tool stays on the theme it is set to. */
+  own_theme?: true;
 }
 
 /**
@@ -239,7 +244,9 @@ export async function launchTerm(body: LaunchBody, signal?: AbortSignal): Promis
  * list is refused 403 and no row ever reaches the panel.
  */
 export async function listTerms(signal?: AbortSignal): Promise<TermRow[]> {
-  const { terms, limit, fullscreenHarnesses } = await listTermsEnvelope(signal);
+  const read = beginLookRead();
+  const { terms, limit, fullscreenHarnesses, launchLook } = await listTermsEnvelope(signal);
+  publishLooks(read, launchLook, terms);
   setTermsLimit(limit);
   setFullscreenHarnesses(fullscreenHarnesses);
   return terms;
@@ -252,6 +259,7 @@ function nonNegInt(v: unknown): v is number {
   return typeof v === "number" && Number.isInteger(v) && v >= 0;
 }
 
+const LOOKS: readonly Look[] = ["light", "dark"];
 const LIVE_STATES: readonly LiveState[] = ["working", "stalled", "waiting", "cold", "finished", "presumed_ended"];
 
 /**
@@ -291,6 +299,10 @@ export function decodeTermRow(raw: unknown): TermRow | null {
     session_hint: hint,
   };
   if (raw.renderer === "fullscreen") row.renderer = "fullscreen";
+  // Light or dark, as the program was told, and whether it follows a change. Absent: it was told neither.
+  const look = oneOf(raw.look, LOOKS);
+  if (look !== null) row.look = look;
+  if (raw.look_follows === true) row.look_follows = true;
   const ended = decodeEnded(raw.ended);
   if (ended !== null) row.ended = ended;
   const pausing = decodePausing(raw.pausing);
@@ -340,6 +352,8 @@ export async function listTermsEnvelope(signal?: AbortSignal): Promise<{
   terms: TermRow[];
   limit: TermsLimit | null;
   fullscreenHarnesses: readonly string[];
+  /** The runner takes a look at launch and later. */
+  launchLook: boolean;
   /** Rows left out: the daemon's own count plus the ones this client could not decode. */
   dropped: number;
 }> {
@@ -355,6 +369,7 @@ export async function listTermsEnvelope(signal?: AbortSignal): Promise<{
     live_count?: unknown;
     launch_renderers?: unknown;
     fullscreen_harnesses?: unknown;
+    launch_look?: unknown;
   };
   const limit =
     nonNegInt(body.max_terms) && nonNegInt(body.live_count)
@@ -371,7 +386,7 @@ export async function listTermsEnvelope(signal?: AbortSignal): Promise<{
   const { ok, dropped: clientDropped } = decodeRows(body.terms, decodeTermRow);
   const dropped = clientDropped + (nonNegInt(body.dropped_rows) ? body.dropped_rows : 0);
   reportDroppedRows(dropped);
-  return { terms: ok, limit, fullscreenHarnesses, dropped };
+  return { terms: ok, limit, fullscreenHarnesses, launchLook: body.launch_look === true, dropped };
 }
 
 // The harnesses the runner can launch full screen ride beside the `["terms"]`
@@ -410,6 +425,23 @@ export function getTermsLimit(): TermsLimit | null {
 export function subscribeTermsLimit(l: () => void): () => void {
   limitListeners.add(l);
   return () => limitListeners.delete(l);
+}
+
+/**
+ * Tell a running terminal whether it is shown light or dark: `PUT /api/terms/{id}/look`, same gate as `killTerm`. Its
+ * program hears of a change once. Non-2xx throws `TermsApiError` (409: the runner is too old; 404: gone).
+ */
+export async function setTermLook(termId: string, look: Look): Promise<void> {
+  const res = await fetch(`${currentDaemonBase()}/api/terms/${encodeURIComponent(termId)}/look`, {
+    method: "PUT",
+    headers: {
+      Accept: "application/json",
+      "Content-Type": "application/json",
+      [TERMINAL_INTENT_HEADER]: TERMINAL_INTENT_VALUE,
+    },
+    body: JSON.stringify({ look }),
+  });
+  if (!res.ok) throw await termsError(res);
 }
 
 /** Problem type of a reap-only removal whose holder answered: the terminal is alive, nothing was removed. */

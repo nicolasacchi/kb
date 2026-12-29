@@ -19,3 +19,10 @@
 .kbc-scope[data-kb-term-look="dark"] {
   color-scheme: dark;
 }
+
+/* The line of a program that keeps its colours (KeepsColours.tsx), over the pane together with a message that waits:
+ * that one has the right corner. */
+.kb-whendone--over ~ .kb-keepscolours > .kb-whendone__box {
+  right: auto;
+  left: var(--pad-2);
+}

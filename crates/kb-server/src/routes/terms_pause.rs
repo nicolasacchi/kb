@@ -27,6 +27,7 @@ use crate::state::KbHandles;
 use crate::terminal::binding::is_valid_term_id;
 use crate::terminal::gate::{gate, gate_read, Problem, ERR_TERMINAL_NOT_FOUND};
 use crate::terminal::pause::{self, PauseFail, ResumeFail, RunnerFail, Trigger};
+use crate::terminal::wire::Look;
 
 const ERR_PAUSE_IN_PROGRESS: &str = "urn:kb:errors:pause-in-progress";
 const ERR_NOT_PAUSABLE: &str = "urn:kb:errors:not-pausable";
@@ -38,7 +39,7 @@ const ERR_PAUSE_LEDGER: &str = "urn:kb:errors:pause-ledger";
 const ERR_CONFIRM_WORKING: &str = "urn:kb:errors:confirm-working";
 const ERR_CONFIRM_UNSAVED: &str = "urn:kb:errors:confirm-unsaved";
 
-/// The most a pause body may be (it carries one flag).
+/// The most a pause or resume body may be (each carries two small fields).
 const MAX_BODY_BYTES: usize = 4 * 1024;
 
 fn conflict(urn: &'static str, title: &'static str, detail: String) -> Response<Body> {
@@ -136,6 +137,15 @@ struct PauseBody {
     confirm_working: bool,
     #[serde(default)]
     confirm_unsaved: bool,
+}
+
+// The resume request body, with the meaning both have at launch. A page that
+// says nothing gets the terminal back as it was.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ResumeBody {
+    look: Option<Look>,
+    own_theme: Option<bool>,
 }
 
 // A resumed terminal's reply. `already_running` is the idempotent repeat;
@@ -287,6 +297,7 @@ pub async fn resume_term(
     Extension(identity): Extension<Identity>,
     headers: axum::http::HeaderMap,
     Path(id): Path<String>,
+    body: axum::body::Bytes,
 ) -> Response<Body> {
     if let Err(e) = gate(&state, &headers, &identity).await {
         return e;
@@ -294,7 +305,24 @@ pub async fn resume_term(
     if !is_valid_term_id(&id) {
         return bad_request("invalid terminal id");
     }
-    match pause::do_resume(&state, &id).await {
+    if body.len() > MAX_BODY_BYTES {
+        return bad_request("request body too large");
+    }
+    let parsed: ResumeBody = if body.is_empty() {
+        ResumeBody::default()
+    } else {
+        match serde_json::from_slice(&body) {
+            Ok(b) => b,
+            Err(_) => return bad_request("malformed resume body"),
+        }
+    };
+    // Only what the page itself names: the last look of another page is for
+    // launches nobody asks for, and this terminal has one of its own.
+    let look = match parsed.look {
+        Some(_) => crate::terminal::look::for_launch(&state, parsed.look, parsed.own_theme).await,
+        None => None,
+    };
+    match pause::do_resume(&state, &id, look).await {
         Ok(done) => {
             let tight = state
                 .terminals

@@ -29,6 +29,7 @@ import { useRegisterGridActions } from "./moreActions";
 import { LANDSCAPE_PHONE_QUERY } from "./queries";
 import { useLandscapePhone } from "./useLandscapePhone";
 import { useHoldUntilDone } from "../prompts/whenDone";
+import { KeepsColours } from "../KeepsColours";
 import { WhenDoneBar } from "../prompts/WhenDoneBar";
 import "./drive.css";
 
@@ -258,6 +259,7 @@ export function DriveDock(props: DriveDockProps) {
       </button>
       <ChoiceBar drive={drive} onTyped={onTyped} />
       <WhenDoneBar termId={termId} count={row?.when_done} goOn={row?.go_on} place="foot" />
+      <KeepsColours term={row} place="foot" />
       <div className="kb-drive__guard-slot" ref={setGuardSlot} />
       {directEffective && !longOpen && caption !== null ? (
         // Direct typing has no composer to show a key's answer ("hold Ctrl-C", a refused Enter): the dock does.

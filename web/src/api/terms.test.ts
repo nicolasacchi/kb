@@ -11,12 +11,14 @@ import {
   decodeTermRow,
   patchTerm,
   readTermScreen,
+  setTermLook,
   TERMINAL_INTENT_HEADER,
   TERMINAL_INTENT_VALUE,
   TermsApiError,
   wsUrl,
 } from "./terms";
 import { setDaemonBase } from "./base";
+import { toldLook } from "../terminal/toldLook";
 import { loadTermsGoldens } from "../test/hostileWire";
 
 interface Call {
@@ -253,6 +255,34 @@ describe("terms API", () => {
     mockFetch(() => jsonResponse(200, { terms: [] }));
     await listTerms();
     expect(getFullscreenHarnesses()).toEqual([]);
+  });
+
+  it("LOOKLIVE: a row says the look it was given, and nothing of another shape", () => {
+    expect(decodeTermRow({ id: "a", look: "light", look_follows: true })).toMatchObject({ look: "light", look_follows: true });
+    const row = decodeTermRow({ id: "a", look: "sepia", look_follows: "yes" })!;
+    expect("look" in row || "look_follows" in row).toBe(false);
+  });
+
+  it("LOOKLIVE: listTerms publishes what each program was told, when the runner takes a look", async () => {
+    mockFetch(() => jsonResponse(200, { terms: [{ id: "a", look: "light", look_follows: true }, { id: "b" }], launch_look: true }));
+    await listTerms();
+    expect(toldLook("a")).toMatchObject({ look: "light", follows: true });
+    expect(toldLook("b")).toMatchObject({ look: "dark", follows: false });
+    // One such answer can be a question that failed; two are an older runner.
+    mockFetch(() => jsonResponse(200, { terms: [{ id: "a" }] }));
+    await listTerms();
+    expect(toldLook("a")).toMatchObject({ look: "light", follows: true });
+    await listTerms();
+    expect(toldLook("a")).toBeNull();
+  });
+
+  it("LOOKLIVE: setTermLook PUTs the word with the intent header", async () => {
+    const calls = mockFetch(() => jsonResponse(200, { look: "light", changed: true }));
+    await setTermLook("abc123", "light");
+    expect([calls[0].url, calls[0].init?.method, calls[0].init?.body]).toEqual(["/api/terms/abc123/look", "PUT", '{"look":"light"}']);
+    expect(header(calls[0].init!, "X-Kb-Intent")).toBe("terminal");
+    mockFetch(() => jsonResponse(409, { type: "urn:kb:errors:terminal-runner-too-old", title: "Conflict" }));
+    await expect(setTermLook("abc123", "light")).rejects.toMatchObject({ status: 409 });
   });
 
   it("FSR2: launchTerm sends renderer only when the body has it", async () => {

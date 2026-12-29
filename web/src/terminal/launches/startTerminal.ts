@@ -11,6 +11,7 @@ import { continueBody, isLaunchHarness, launchBody, validateCwd } from "../../li
 import { askFocus, type Press } from "../focusIntent";
 import { firstPromptIssue, firstPromptPresent, firstPromptText } from "../hub/firstPrompt";
 import { stashFirstPrompt } from "../hub/firstPromptStash";
+import { withLook } from "../liveLook";
 import { rememberModel } from "../model/models";
 import type { TermLaunch } from "./launchesApi";
 
@@ -69,7 +70,7 @@ export async function startTerminal(
       : continueBody(target.harness, target.cwd, target.sid);
   if (target.rules === false) body.rules = false;
   if (target.sid === undefined && target.model !== undefined) body.model = target.model;
-  const { id } = await launchTerm(body, signal).finally(done);
+  const { id } = await launchTerm(withLook(body), signal).finally(done);
   if (signal.aborted) return null;
   saveLastTermHarness(target.harness);
   saveRecentTermCwd(target.cwd);

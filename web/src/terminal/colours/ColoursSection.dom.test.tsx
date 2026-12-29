@@ -3,7 +3,7 @@
 
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { TERMINAL_STYLES, resetTermStylesForTest, terminalColours } from "../termStyles";
+import { COLOURS_KEY, TERMINAL_STYLES, resetTermStylesForTest, terminalColours } from "../termStyles";
 import ColoursSection from "./ColoursSection";
 
 beforeEach(() => {
@@ -35,5 +35,17 @@ describe("ColoursSection", () => {
     expect(terminalColours()).toEqual({ mode: "light", light: "catppuccin", dark: "modus" });
     expect((screen.getByRole("radio", { name: /Catppuccin Latte/ }) as HTMLInputElement).checked).toBe(true);
     expect((screen.getByTestId("settings-term-kind") as HTMLSelectElement).value).toBe("light");
+  });
+
+  it("kb chooses light or dark for Claude and omp until that is switched off here", () => {
+    render(<ColoursSection />);
+    const box = screen.getByRole("checkbox", { name: "Let kb choose light or dark for Claude and omp" }) as HTMLInputElement;
+    expect(box.checked).toBe(true);
+    fireEvent.click(box);
+    expect(box.checked).toBe(false);
+    expect(terminalColours().ownTheme).toBe(true);
+    fireEvent.click(box);
+    expect(box.checked).toBe(true);
+    expect(localStorage.getItem(COLOURS_KEY)).toBeNull();
   });
 });

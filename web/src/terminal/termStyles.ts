@@ -8,12 +8,16 @@
 //
 // Everything here is browser-local, like the app's own theme. A change raises the app's own theme event
 // (`THEME_APPLIED_EVENT`): whatever draws a terminal, or a part of one, already re-reads its colours on it.
+//
+// What the program was told comes from the daemon's list (`toldLook.ts`) and is the terminal's kind. Only a
+// program that does not follow a change can be drawn against it, and only when the reader says so here.
 
 import type { ITheme } from "@xterm/xterm";
 import { THEME_APPLIED_EVENT, prefersLight } from "@kb/ui/themes/apply";
 import { KBC_THEMES } from "@kb/ui/themes/registry.gen";
 import { TERMINAL_TOKENS } from "@kb/ui/themes/terminal.gen";
 import { readTheme } from "./theme";
+import { isTelling, subscribeLooks, toldLook, type Told } from "./toldLook";
 
 export type TerminalKind = "light" | "dark";
 export type KindMode = "app" | TerminalKind | "system";
@@ -27,7 +31,12 @@ export interface TerminalColours {
   mode: KindMode;
   light: TerminalStyle;
   dark: TerminalStyle;
+  /** Set: terminals started from this browser leave Claude and omp on the theme they are set to. */
+  ownTheme?: true;
 }
+
+/** What was chosen for one terminal. "setting": drawn as the setting says, whatever its program paints for. */
+type Choice = TerminalKind | "setting";
 
 export const COLOURS_KEY = "kb.term.colours";
 export const LOOKS_KEY = "kb.term.looks";
@@ -43,7 +52,7 @@ const isStyle = (v: unknown): v is TerminalStyle => v === "app" || (TERMINAL_STY
 
 /** Read once, and again after another tab wrote. They also hold what a blocked storage did not take. */
 let colours: TerminalColours | null = null;
-let looks: Map<string, TerminalKind> | null = null;
+let looks: Map<string, Choice> | null = null;
 let following = false;
 
 function readJson(key: string): unknown {
@@ -71,6 +80,11 @@ function changed(): void {
 function follow(): void {
   if (following || typeof window === "undefined") return;
   following = true;
+  subscribeLooks(() => {
+    dropOverruled();
+    changed();
+  });
+  dropOverruled();
   window.addEventListener("storage", (e) => {
     if (e.key !== null && e.key !== COLOURS_KEY && e.key !== LOOKS_KEY) return;
     colours = null;
@@ -95,6 +109,7 @@ export function terminalColours(): TerminalColours {
       // A style this build does not know (a newer one wrote it) is the app's.
       light: isStyle(v.light) ? v.light : DEFAULT_COLOURS.light,
       dark: isStyle(v.dark) ? v.dark : DEFAULT_COLOURS.dark,
+      ...(v.ownTheme === true ? { ownTheme: true as const } : {}),
     };
   }
   return colours;
@@ -103,11 +118,11 @@ export function terminalColours(): TerminalColours {
 export function setTerminalColours(next: Partial<TerminalColours>): void {
   const v = { ...terminalColours(), ...next };
   colours = v;
-  writeJson(COLOURS_KEY, v.mode === "app" && v.light === "app" && v.dark === "app" ? null : v);
+  writeJson(COLOURS_KEY, v.mode === "app" && v.light === "app" && v.dark === "app" && !v.ownTheme ? null : v);
   changed();
 }
 
-function chosenLooks(): Map<string, TerminalKind> {
+function chosenLooks(): Map<string, Choice> {
   follow();
   if (looks === null) {
     const raw = readJson(LOOKS_KEY);
@@ -115,10 +130,28 @@ function chosenLooks(): Map<string, TerminalKind> {
     for (const e of Array.isArray(raw) ? raw.slice(-MAX_LOOKS) : []) {
       if (!Array.isArray(e)) continue;
       const [id, kind] = e as unknown[];
-      if (typeof id === "string" && ID_RE.test(id) && (kind === "light" || kind === "dark")) looks.set(id, kind);
+      if (typeof id === "string" && ID_RE.test(id) && (kind === "light" || kind === "dark" || kind === "setting")) looks.set(id, kind);
     }
   }
   return looks;
+}
+
+function writeLooks(map: Map<string, Choice>): void {
+  writeJson(LOOKS_KEY, map.size === 0 ? null : [...map]);
+}
+
+/**
+ * A program that follows was told another kind than the one chosen here (by another device): the choice is over. Kept,
+ * it would show nowhere and still hold the terminal back at the next change of the theme.
+ */
+function dropOverruled(): void {
+  const map = chosenLooks();
+  const before = map.size;
+  for (const [id, choice] of map) {
+    const told = toldLook(id);
+    if (told !== null && told.follows && told.look !== choice && !isTelling(id)) map.delete(id);
+  }
+  if (map.size !== before) writeLooks(map);
 }
 
 // ------------------------------------------------------------------ light or dark
@@ -133,8 +166,8 @@ function pageTheme(): { id: string | null; family: string | null; kind: Terminal
   return { id: null, family: null, kind: said === "light" || (said === "system" && prefersLight()) ? "light" : "dark" };
 }
 
-/** What the setting says for a terminal nobody chose for. */
-function settingKind(): TerminalKind {
+/** What the setting says for a terminal nobody chose for, and what a new one starts with. */
+export function settingKind(): TerminalKind {
   const { mode } = terminalColours();
   if (mode === "app") return pageTheme().kind;
   if (mode === "system") return prefersLight() ? "light" : "dark";
@@ -142,24 +175,78 @@ function settingKind(): TerminalKind {
 }
 
 /**
- * Whether terminal `termId` is drawn light or dark here. THE one answer: the screen, the box around it,
- * the Conversation view and the More menu all ask this function, so a source that knows better (what the
- * program itself was told) has one place to be added.
+ * What the program in `termId` paints for, or null when that is not known. With the switch off, Claude and omp are on
+ * a theme of their own: the word they were started with says nothing about their colours, so the setting decides.
  */
-export function terminalKind(termId: string): TerminalKind {
-  return chosenLooks().get(termId) ?? settingKind();
+function paintsFor(termId: string): Told | null {
+  const told = toldLook(termId);
+  return told !== null && told.themed && !told.follows && terminalColours().ownTheme ? null : told;
 }
 
-/** Draw this one terminal light or dark, whatever the setting says. The setting's own answer needs no entry: it is followed again. */
+/**
+ * Whether terminal `termId` is drawn light or dark here. THE one answer: the screen, the box around it,
+ * the Conversation view and the More menu all ask this function. A program that follows is always drawn as it was
+ * told. One that does not is drawn as it was told until the reader chose here. Without a word from the daemon (an
+ * older runner, an ended terminal) there is the choice and the setting.
+ */
+export function terminalKind(termId: string): TerminalKind {
+  const choice = chosenLooks().get(termId);
+  const told = paintsFor(termId);
+  if (told !== null && (told.follows || choice === undefined)) return told.look;
+  return choice === undefined || choice === "setting" ? settingKind() : choice;
+}
+
+/** Whether light or dark was chosen for this one terminal: a change of the theme then leaves it alone. */
+export function isKindChosen(termId: string): boolean {
+  const choice = chosenLooks().get(termId);
+  return choice === "light" || choice === "dark";
+}
+
+/**
+ * What the program of `termId` starts with when it is started again: what was chosen for it, else the setting. Not
+ * what the old one was told: it kept that only until now.
+ */
+export function nextKind(termId: string): TerminalKind {
+  const choice = chosenLooks().get(termId);
+  return choice === "light" || choice === "dark" ? choice : settingKind();
+}
+
+/**
+ * The kind the program in `termId` keeps while the setting asks for the other one, or null when there is nothing to
+ * say: it follows, it is of the right kind, or the reader has chosen.
+ */
+export function keptKind(termId: string): TerminalKind | null {
+  const told = paintsFor(termId);
+  if (told === null || told.follows || chosenLooks().has(termId)) return null;
+  return told.look === settingKind() ? null : told.look;
+}
+
+/**
+ * The kind of a terminal that follows, while the setting asks for the other one and nobody chose here: the theme
+ * changed on a page without it, or another device changed the terminal. Nothing changes it by itself, so it is said.
+ */
+export function otherKind(termId: string): TerminalKind | null {
+  const told = toldLook(termId);
+  if (told === null || !told.follows || isTelling(termId) || isKindChosen(termId)) return null;
+  return told.look === settingKind() ? null : told.look;
+}
+
+/**
+ * Draw this one terminal light or dark, whatever the setting says. The setting's own answer needs no entry: it is
+ * followed again. Except for a program that keeps the other kind, where "as the setting says" is a choice too.
+ */
 export function setTerminalKind(termId: string, kind: TerminalKind): void {
   const map = chosenLooks();
   map.delete(termId);
-  if (kind !== settingKind() && ID_RE.test(termId)) map.set(termId, kind);
+  const told = paintsFor(termId);
+  const against = told !== null && !told.follows && told.look !== kind;
+  const choice: Choice | null = kind !== settingKind() ? kind : against ? "setting" : null;
+  if (choice !== null && ID_RE.test(termId)) map.set(termId, choice);
   for (const id of map.keys()) {
     if (map.size <= MAX_LOOKS) break;
     map.delete(id);
   }
-  writeJson(LOOKS_KEY, map.size === 0 ? null : [...map]);
+  writeLooks(map);
   changed();
 }
 

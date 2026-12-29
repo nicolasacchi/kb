@@ -37,6 +37,7 @@ use serde::Deserialize;
 
 use crate::state::KbHandles;
 use crate::terminal::events;
+use crate::terminal::look::LaunchLook;
 use crate::terminal::runner_client::RunnerError;
 use crate::terminal::wire::{Harness, PauseGuards, Renderer, RunnerReply, RunnerRequest};
 
@@ -1053,8 +1054,13 @@ pub(crate) fn is_holder_busy(f: &RunnerFail) -> bool {
 }
 
 /// Resume `id` under the SAME terminal id. Idempotent: a terminal that is
-/// already live answers `already_running`.
-pub(crate) async fn do_resume(state: &Arc<KbHandles>, id: &str) -> Result<ResumeDone, ResumeFail> {
+/// already live answers `already_running`. `look` is what the page asks for;
+/// without one the runner takes what it wrote down for this id.
+pub(crate) async fn do_resume(
+    state: &Arc<KbHandles>,
+    id: &str,
+    look: Option<LaunchLook>,
+) -> Result<ResumeDone, ResumeFail> {
     let ended = opened_view(state)
         .await
         .get(id)
@@ -1113,9 +1119,8 @@ pub(crate) async fn do_resume(state: &Arc<KbHandles>, id: &str) -> Result<Resume
         id: Some(id.to_string()),
         rules,
         model: None,
-        // The runner takes both from what it wrote down for this id.
-        look: None,
-        own_theme: false,
+        look: look.map(|l| l.look),
+        own_theme: look.is_some_and(|l| l.own_theme),
     };
     match run(state, &req).await {
         Ok(_) => {

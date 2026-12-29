@@ -22,6 +22,7 @@ import { StateCard } from "@kb/ui/StateCard";
 import { fetchSessionHandoff } from "../api/sessions";
 import { launchTerm } from "../api/terms";
 import { fullscreenGivesUp, useCanLaunchFullscreen } from "../terminal/hub/useLaunchRenderers";
+import { withLook } from "../terminal/liveLook";
 import type { HandoffOut } from "../api/generated/HandoffOut";
 
 // Same lazy seam as `TerminalSlot`: the panel chunk (xterm) loads only after
@@ -118,7 +119,7 @@ export function HandoffPanel({
     termCtl.current = c;
     setTerm({ kind: "launching", to });
     const renderer = canFullscreen && fullscreen ? { renderer: "fullscreen" as const } : {};
-    launchTerm({ harness: to, cwd, handoff_from: sessionId, ...renderer }, c.signal).then(
+    launchTerm(withLook({ harness: to, cwd, handoff_from: sessionId, ...renderer }), c.signal).then(
       (r) => {
         if (!c.signal.aborted) setTerm({ kind: "open", to, termId: r.id });
       },

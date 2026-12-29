@@ -27,6 +27,8 @@ import { HubRowActions } from "./HubRowActions";
 import { useHubRowActions, type HubRowController } from "./useHubActions";
 import { joinHub, type HubRow } from "./termHub";
 import { loadPrefs, setLabel, togglePin } from "./termPrefs";
+import { resetTermStylesForTest, setTerminalKind } from "../termStyles";
+import { beginLookRead, publishLooks, resetToldLookForTest } from "../toldLook";
 
 const term = (id: string, o: Partial<TermRow> = {}): TermRow => ({
   id,
@@ -347,6 +349,31 @@ describe("Duplicate and Restart", () => {
     fireEvent.click(screen.getByTestId("hub-act-duplicate"));
     await waitFor(() => expect(launches()).toHaveLength(1));
     expect("renderer" in (launches()[0].body as object)).toBe(false);
+  });
+
+  it("LOOKLIVE: Restart starts it as the page shows terminals now, not in the ended one's colours; a choice goes with it", async () => {
+    document.documentElement.setAttribute("data-kbc-theme", "kb-classic-light");
+    try {
+      const ended = (id: string, sid: string) => term(id, { pane_dead: true, session_id: sid });
+      publishLooks(beginLookRead(), true, [ended("t1", "s-1"), ended("t2", "s-2")]);
+      mount(rowOf(ended("t1", "s-1")));
+      openMenu();
+      fireEvent.click(screen.getByTestId("hub-act-restart"));
+      await waitFor(() => expect(launches()).toHaveLength(1));
+      expect(launches()[0].body).toMatchObject({ resume_sid: "s-1", look: "light" });
+      cleanup();
+      setTerminalKind("t2", "dark");
+      mount(rowOf(ended("t2", "s-2")));
+      openMenu();
+      fireEvent.click(screen.getByTestId("hub-act-restart"));
+      await waitFor(() => expect(launches()).toHaveLength(2));
+      expect(launches()[1].body).toMatchObject({ resume_sid: "s-2", look: "dark" });
+    } finally {
+      document.documentElement.removeAttribute("data-kbc-theme");
+      localStorage.clear();
+      resetTermStylesForTest();
+      resetToldLookForTest();
+    }
   });
 
   it("Restart without a session says so and leads to the launcher; for a shell it is disabled", () => {

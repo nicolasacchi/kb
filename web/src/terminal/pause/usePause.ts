@@ -16,6 +16,8 @@ import { TermsApiError, type TermRow } from "../../api/terms";
 import { useConfirmOptional } from "../../components/ConfirmProvider";
 import { toast } from "../../lib/toast";
 import { unsavedLoss } from "../../lib/unsaved";
+import { resumeLook } from "../liveLook";
+import type { Look } from "../toldLook";
 import { holdLoad, type HeldLoad } from "./loadModel";
 import { pauseCopy } from "./pauseCopy";
 import { pauseNeedsConfirm } from "./pauseModel";
@@ -73,12 +75,15 @@ function asResumeError(e: unknown): ResumeError {
   return new ResumeError(0, "other", null, e instanceof Error ? e.message : String(e));
 }
 
-/** Idempotent resume of `id`: the SAME id and URL come back live. A second call while one is in flight no-ops. */
-export async function runResume(qc: QueryClient, id: string): Promise<ResumeResult | null> {
+/**
+ * Idempotent resume of `id`: the SAME id and URL come back live. A second call while one is in flight no-ops. It comes
+ * back in the kind this page draws it in, or in `look`.
+ */
+export async function runResume(qc: QueryClient, id: string, look?: Look): Promise<ResumeResult | null> {
   if (resuming.has(id)) return null;
   resuming.add(id);
   try {
-    const { advisory } = await resumeTerm(id);
+    const { advisory } = await resumeTerm(id, resumeLook(id, look));
     await Promise.all([qc.invalidateQueries({ queryKey: ["terms"] }), qc.invalidateQueries({ queryKey: TERM_MEMORY_KEY })]);
     return { ok: true, advisory };
   } catch (e) {

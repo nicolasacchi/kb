@@ -508,6 +508,59 @@ async fn resume_relaunches_under_the_same_id_with_the_recorded_session() {
     assert_eq!(launch["cwd"], "/work/other");
 }
 
+/// The page that resumes says light or dark, and whether the tool stays on its
+/// own theme. One that says nothing, and a runner from before the look, give the
+/// request as it was: the runner then takes what it wrote down.
+#[tokio::test]
+async fn resume_carries_the_look_of_the_page_that_asks() {
+    let light = "{\"look\":\"light\"}";
+    let own = "{\"look\":\"dark\",\"own_theme\":true}";
+    for (capability, body, status, look, own_theme) in [
+        ("launch_look", "{}", 200, None, None),
+        ("launch_look", light, 200, Some("light"), None),
+        ("launch_look", own, 200, Some("dark"), Some(true)),
+        ("launch_id", light, 200, None, None),
+        ("launch_look", "{\"look\":\"sepia\"}", 400, None, None),
+        ("launch_look", "{\"bg\":\"black\"}", 400, None, None),
+    ] {
+        let paused = golden("paused_memory_survives_reload");
+        let mut replies = HashMap::new();
+        replies.insert("list".to_string(), list_reply(&[]));
+        let pong = serde_json::json!({
+            "status": "ok",
+            "data": {"pong": true, "capabilities": [capability]},
+        });
+        replies.insert("ping".to_string(), pong.to_string());
+        replies.insert("launch".to_string(), runner_row("launch_reply").to_string());
+        let tmp = tempfile::tempdir().unwrap();
+        let fake = spawn_fake(tmp.path(), replies);
+        let ledger = paused["ledger"].as_array().unwrap().clone();
+        let (_t, addr) = boot(&fake, seed_ledger(&ledger)).await;
+        let resp = post(addr, "/api/terms/c0ffee01/resume")
+            .header("content-type", "application/json")
+            .body(body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), status, "{body}");
+        let reqs = fake.reqs.lock().unwrap();
+        let launch = reqs.iter().find(|r| r["op"] == "launch");
+        assert_eq!(launch.is_some(), status == 200, "{body}");
+        if let Some(launch) = launch {
+            assert_eq!(
+                launch.get("look").and_then(|v| v.as_str()),
+                look,
+                "{capability} {body}"
+            );
+            assert_eq!(
+                launch.get("own_theme").and_then(|v| v.as_bool()),
+                own_theme,
+                "{capability} {body}"
+            );
+        }
+    }
+}
+
 /// A holder that still answers is not an error: the terminal is running.
 #[tokio::test]
 async fn resume_is_idempotent_when_the_runner_says_a_holder_answers() {

@@ -4069,7 +4069,11 @@ POST   /api/terms/{id}/pause                Pause the terminal now (BPH-S2, oper
                                             `runner-too-old`. [terminal]
 POST   /api/terms/{id}/resume               Start a paused or ended terminal again
                                             under the SAME id with the harness's
-                                            own resume of its session. Idempotent:
+                                            own resume of its session. Optional
+                                            body `{look?, own_theme?}`, as at
+                                            launch; without a `look` it comes
+                                            back with the one it had.
+                                            Idempotent:
                                             a running terminal answers 200
                                             `already_running: true`. 200 `{id,
                                             already_running, advisory?}` with

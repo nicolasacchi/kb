@@ -32,16 +32,17 @@ import { closeOpenTerminal } from "../enginePool";
 import { byTouch, useFocusIntent } from "../focusIntent";
 import { chipText, trustedOwner } from "../gridOwner";
 import { agentName } from "../harnessCaps";
+import { KeepsColours } from "../KeepsColours";
 import { useSwitchRows } from "../hub/useSwitchRows";
 import type { HubRow } from "../hub/termHub";
 import { withLimitChip } from "../limits/limitsModel";
 import { useLimitChip } from "../limits/useUsageLimits";
+import { chooseKind } from "../liveLook";
 import { useLooking } from "../looked";
 import { ModelSwitchContext } from "../model/context";
 import { END_VERB, MODEL_VERB, SPLIT_GROUP, VERBS_GROUP, VIEW_GROUP, coloursLabel, endLabel, type MoreVerb } from "../moreVerbs";
 import { useCoveredNeeds } from "../needs/useCoveredNeeds";
 import { setOpenAs, useOpenAs } from "../openAs";
-import { setTerminalKind } from "../termStyles";
 import { coloursItem, useTerminalLook } from "../useTerminalLook";
 import { useTermRail } from "../rail/context";
 import { useIsActivePane, useIsOnlyPane } from "../split/paneContext";
@@ -341,6 +342,7 @@ export function ConvPanel(props: ConvPanelProps): ReactElement {
     <div className="kb-drive kb-convpanel__dock" data-testid="kb-drive">
       {blocked && hubRow ? <Ask row={hubRow} harness={harness} onTerminal={showTerminal} /> : null}
       <WhenDoneBar termId={termId} count={row.when_done} goOn={row.go_on} place="foot" />
+      <KeepsColours term={row} place="foot" />
       <Composer
         drive={drive}
         bracketPaste={row.bracket_paste_flag}
@@ -472,7 +474,7 @@ export function ConvPanel(props: ConvPanelProps): ReactElement {
     }),
     item(verb(VIEW_GROUP, "colours"), "kb-term-colours", {
       label: coloursLabel(look.kind),
-      onSelect: () => setTerminalKind(termId, look.kind === "dark" ? "light" : "dark"),
+      onSelect: () => chooseKind(termId, look.kind === "dark" ? "light" : "dark"),
     }),
     // The grid as the list has it; a terminal that does not say has no line.
     ...(grid

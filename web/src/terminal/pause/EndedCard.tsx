@@ -21,6 +21,7 @@ import { isLaunchHarness, launchBody } from "../../lib/termLaunch";
 import { toast } from "../../lib/toast";
 import { resumeRefusal } from "../hub/launchResume";
 import { buildHubUrl } from "../hub/termHub";
+import { withLook } from "../liveLook";
 import { formatBytes, formatIdle, formatWhen, pauseCopy } from "./pauseCopy";
 import { canResume, canStartFresh, endedKind, type EndedKind } from "./pauseModel";
 import { useTerms } from "../useTerms";
@@ -140,7 +141,7 @@ export function EndedCard({ term, name, sessionId, hubHref = buildHubUrl({}), on
     if (busy || harness === "" || freshCwd === "") return;
     setBusy(true);
     try {
-      const r = await launchTerm(launchBody(harness, freshCwd));
+      const r = await launchTerm(withLook(launchBody(harness, freshCwd)));
       void qc.invalidateQueries({ queryKey: ["terms"] });
       navigate(buildHubUrl({ id: r.id }), { state: { launched: { id: r.id, harness } } });
     } catch (err) {

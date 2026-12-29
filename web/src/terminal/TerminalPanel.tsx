@@ -89,8 +89,9 @@ import { inputLabel } from "./input";
 import type { IdLinkCtx } from "./idLinks";
 import { useIdLinkDispatch } from "./useIdLinkGate";
 import { setOpenAs, useOpenAs } from "./openAs";
-import { setTerminalKind } from "./termStyles";
 import { coloursItem, useTerminalLook } from "./useTerminalLook";
+import { chooseKind } from "./liveLook";
+import { KeepsColours } from "./KeepsColours";
 import { useTerms } from "./useTerms";
 import { LIVE_SESSIONS_KEY, useLiveSessions } from "../hooks/useLiveSessions";
 import { cwdBase } from "../components/TermControls";
@@ -918,7 +919,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
       : []),
     row(byId(VIEW_GROUP, "colours"), {
       label: coloursLabel(look.kind),
-      onSelect: () => setTerminalKind(props.termId, look.kind === "dark" ? "light" : "dark"),
+      onSelect: () => chooseKind(props.termId, look.kind === "dark" ? "light" : "dark"),
       attrs: { "data-testid": "kb-term-colours", title: `Draw this terminal in ${look.kind === "dark" ? "light" : "dark"}` },
     }),
     row(byId(VIEW_GROUP, "screenReader"), {
@@ -1254,6 +1255,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
         </div>
       ) : null}
       <WhenDoneBar termId={props.termId} count={termRow?.when_done} goOn={termRow?.go_on} place="over" />
+      <KeepsColours term={termRow} place="over" />
       <div className="kb-term__announce" role="status" aria-live="polite" data-testid="kb-term-announce">
         {announce}
       </div>

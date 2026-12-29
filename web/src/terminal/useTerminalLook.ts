@@ -1,10 +1,11 @@
 // TERMSTYLES - the colours of a terminal, for React: what the box around it wears, and the live setting.
 
-import { useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import { THEME_APPLIED_EVENT } from "@kb/ui/themes/apply";
+import { chooseKind, showsTerminal } from "./liveLook";
 import { coloursLabel } from "./moreVerbs";
 import type { MoreItem } from "./phone/moreItem";
-import { setTerminalKind, terminalColours, terminalKind, terminalThemeId, type TerminalColours, type TerminalKind } from "./termStyles";
+import { terminalColours, terminalKind, terminalThemeId, type TerminalColours, type TerminalKind } from "./termStyles";
 import "./termLook.css";
 
 // The app's theme and the terminal's own settings raise the same event (termStyles.ts).
@@ -24,7 +25,9 @@ export interface TerminalLook {
   attrs: { "data-kb-term-look": TerminalKind; "data-kbc-theme"?: string };
 }
 
+/** For the panel that shows the terminal: it is on screen while this is mounted (`liveLook.ts`). */
 export function useTerminalLook(termId: string): TerminalLook {
+  useEffect(() => showsTerminal(termId), [termId]);
   const kind = useSyncExternalStore(subscribe, () => terminalKind(termId));
   // A string, so an event that changed nothing renders nothing.
   const other = useSyncExternalStore(subscribe, () => {
@@ -40,7 +43,7 @@ export function useTerminalLook(termId: string): TerminalLook {
 
 /** The phone's row for it. The panel that shows the terminal adds it, so every page that opens one has it. */
 export function coloursItem(termId: string, kind: TerminalKind): MoreItem {
-  return { id: "colours", label: coloursLabel(kind), icon: "Contrast", onSelect: () => setTerminalKind(termId, kind === "dark" ? "light" : "dark") };
+  return { id: "colours", label: coloursLabel(kind), icon: "Contrast", onSelect: () => chooseKind(termId, kind === "dark" ? "light" : "dark") };
 }
 
 /** The setting, live. */

@@ -103,8 +103,26 @@ export default function ColoursSection(): ReactElement {
         </label>
       </p>
       <p className="muted">
-        For this browser. One terminal can be drawn the other way: Colours in its More menu. The program in it is not told
-        yet: one that paints its own dark colours reads best in a dark terminal.
+        For this browser. One terminal can be changed alone: Colours in its More menu. When the theme changes here, Claude
+        and omp in the terminals on screen change with it. One you open later keeps its kind and offers the change. A
+        program that cannot follow keeps its colours, and the terminal says so; so does a Claude session continued from
+        Past sessions, until it restarts.
+      </p>
+      <p>
+        <label>
+          <input
+            type="checkbox"
+            data-testid="settings-term-own-theme"
+            checked={!colours.ownTheme}
+            onChange={(e) => setTerminalColours({ ownTheme: e.target.checked ? undefined : true })}
+          />{" "}
+          Let kb choose light or dark for Claude and omp
+        </label>
+      </p>
+      <p className="muted">
+        For terminals you start or resume from here. It holds for that one session and is not written to their own
+        settings. Off, each stays on the theme you set in it, and only the ground of its terminal follows the choice above.
+        Needs a terminal runner that knows light and dark.
       </p>
       <Styles kind="light" value={colours.light} page={page} />
       <Styles kind="dark" value={colours.dark} page={page} />

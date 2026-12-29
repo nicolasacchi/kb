@@ -11,6 +11,7 @@ import { currentDaemonBase } from "./base";
 import { isRecord, oneOf, str } from "./decode";
 import { decodeTermMemory } from "./pauseDecode";
 import { TERMINAL_INTENT_HEADER, TERMINAL_INTENT_VALUE, TermsApiError, termsError } from "./terms";
+import type { Look } from "../terminal/toldLook";
 import type { TermResumeUnavailable } from "./generated/TermResumeUnavailable";
 import type { TermMemoryView } from "./generated/TermMemoryView";
 
@@ -122,13 +123,14 @@ export function resumeErrorFrom(status: number, body: unknown, statusText: strin
 
 /**
  * `POST /api/terms/{id}/resume`: idempotent (an already-resumed id answers 200 with the live row), the SAME id
- * and URL. `advisory` is the daemon's `memory-tight` note, when it sent one.
+ * and URL. `advisory` is the daemon's `memory-tight` note, when it sent one. `look` is how this page shows it; without
+ * one it comes back with the look it had.
  */
-export async function resumeTerm(termId: string, signal?: AbortSignal): Promise<{ advisory: string | null }> {
+export async function resumeTerm(termId: string, look?: { look: Look; own_theme?: true } | null, signal?: AbortSignal): Promise<{ advisory: string | null }> {
   const res = await fetch(`${currentDaemonBase()}/api/terms/${encodeURIComponent(termId)}/resume`, {
     method: "POST",
     headers: { ...JSON_HEADERS, "Content-Type": "application/json" },
-    body: "{}",
+    body: JSON.stringify(look ?? {}),
     signal,
   });
   if (!res.ok) {

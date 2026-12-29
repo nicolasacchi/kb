@@ -1937,14 +1937,42 @@ session page's Terminal section is only a door to it.
 
 ### Terminal colours
 
-A terminal is drawn light or dark, in a style. The two are separate choices, both
-kept in this browser and never sent anywhere.
+A terminal is drawn light or dark, in a style. The two are separate choices. Both are
+kept in this browser; of them only the word `light` or `dark` is sent, so that the
+program can know it (see [Light or dark](#light-or-dark)).
 
 - **Light or dark** (Settings > Terminal > Colours): the same as the app (the
   default), always light, always dark, or what the system says. **Colours: light /
-  dark** in a terminal's More menu draws that one terminal the other way; choosing
+  dark** in a terminal's More menu changes that one terminal; choosing
   what the setting says makes it follow the setting again. The last 64 such choices
   are remembered.
+- **One kind for each terminal.** What its program was told is the terminal's kind on
+  every device, and each device draws it in its own style of that kind. So a phone in
+  a dark theme shows a light terminal light, and both can be read.
+- **When a running terminal changes.** Only when light or dark really changes on a
+  device, by hand or by the system, and only for the terminals on its screen at that
+  moment (or by hand, with **Colours**). Opening a terminal, a reconnect, another
+  device's change and coming back to a tab that slept change nothing, so two devices
+  never turn a terminal back and forth. A terminal that was chosen for in this browser
+  is left alone by its theme, until another device changes that terminal.
+- **A terminal that follows and is of the other kind** (the theme changed on a page
+  without it, or another device changed it) says "This terminal is dark." with
+  **Change to light** and **Keep dark**.
+- **Restart and resume** start the program in the kind chosen for its terminal in
+  this browser, else in the kind of the setting, whatever the old one was told.
+- **A program that cannot follow** (Codex, Grok, OpenCode, any that was started
+  before the runner knew light and dark, and a Claude session continued from Past
+  sessions until its first restart, because the runner cannot tell whether the `kb`
+  on the host passed the theme on) keeps its colours, and the terminal its
+  ground. One line says "This program keeps its dark colours until it restarts." with
+  **Restart in light** (a pause and a resume of the same session, asked first when it
+  is working or not saved), **Show on light anyway** (only the ground changes) and
+  **Keep dark**.
+- **Let kb choose light or dark for Claude and omp** (on). Off, terminals started or
+  resumed from this browser leave both on the theme set in them. kb does not know
+  which one that is, so this browser then draws a Claude or omp that does not follow
+  as the setting says, without the line above. The list does not say that a program
+  is on its own theme: a browser with the switch on still shows the line for it.
 - **Style**, one for light terminals and one for dark ones: the same as the app, or
   kb Classic, GitHub, Catppuccin, Solarized, Flexoki, Gruvbox or Modus. "The same as
   the app" in a terminal of the other kind is the other half of the app's own theme.
@@ -1956,10 +1984,11 @@ kept in this browser and never sent anywhere.
   made for, up to the edge of the panel. Open terminals change at once, also when
   another tab of the browser changed the theme or the style: no reconnect, and the
   scrollback stays.
-- **The program is not told.** A program that chose its colours for a dark terminal
-  goes on painting for one. On a light ground its text is repaired to 4.5:1, its
-  coloured blocks are not. Until it is told, choose for that terminal what the
-  program paints for.
+- **On the other ground.** The text of a program that paints for a dark terminal is
+  repaired to 4.5:1 on a light one, its coloured blocks are not. The same holds for
+  lines that were printed before a change.
+- **With an older runner** no program is told anything: the choice changes only what
+  this browser draws, and the line above is not shown.
 - **What is checked.** For every style, on its own ground: text at 6:1 or better,
   every ANSI colour but black at 4.5:1, the cursor and selected text at 4.5:1, six
   hues that are told apart, and the colours omp and Claude Code bring along
@@ -5149,9 +5178,9 @@ the 10 s window above).
 
 A program in a terminal can ask what its background is, and can ask to be told
 when that changes. A terminal in kb has a **look** for this, `light` or `dark`:
-a caller names it at launch and with `PUT /api/terms/{id}/look` later. The web app
-does not send it yet, so terminals start as before until it does. Only the word
-travels. The colours each word stands for are in one place in the runner
+a caller names it at launch, at a resume and with `PUT /api/terms/{id}/look` later.
+The web app does all three ([Terminal colours](#terminal-colours) says when). Only the
+word travels. The colours each word stands for are in one place in the runner
 (`ResponderCfg` in `crates/kb-term/src/responder.rs`):
 
 | look | text | background |
@@ -5186,7 +5215,8 @@ background it draws.
   adds the setting; an older one ignores it, so such a row does not say
   `look_follows`.
 - **Where it is kept.** `@kb_look` (and `@kb_look_follows`) on the holder, and
-  `look` in `launch.json`, so a paused terminal comes back as it was. The daemon
+  `look` in `launch.json`, so a paused terminal comes back as it was, unless the
+  page that resumes it names another one. The daemon
   remembers what a page said last, in memory, for launches no page asks for
   (timers, ideas, dispatch); after a restart of kb those have no look until a
   page speaks.
