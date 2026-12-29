@@ -67,6 +67,8 @@ export type TabToWorker =
   /// Whether this tab has anything mounted that reads `TICK_EVENT`. A port gets
   /// ticks until it says otherwise.
   | { kind: "ticks"; want: boolean }
+  /// This tab got focus, became visible or came back online: `SseCore.wake()`.
+  | { kind: "wake" }
   /// pagehide(!persisted) — belt-and-braces port cleanup beside the
   /// MessagePort `close` event.
   | { kind: "bye" };

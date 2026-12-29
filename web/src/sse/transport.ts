@@ -98,6 +98,22 @@ function forcedDirect(): boolean {
   return false;
 }
 
+/// The moments a person may just have signed in again, or a retry may newly
+/// work. Returns the unbind.
+function onReturn(wake: () => void): () => void {
+  const onVisibility = () => {
+    if (document.visibilityState === "visible") wake();
+  };
+  window.addEventListener("focus", wake);
+  window.addEventListener("online", wake);
+  document.addEventListener("visibilitychange", onVisibility);
+  return () => {
+    window.removeEventListener("focus", wake);
+    window.removeEventListener("online", wake);
+    document.removeEventListener("visibilitychange", onVisibility);
+  };
+}
+
 export function createTransport(opts: {
   daemons: string[];
   sink: TransportSink;
@@ -162,6 +178,7 @@ function startDirect(daemons: string[], sink: TransportSink): SseTransport {
   const onPagehide = () => {};
   window.addEventListener("pageshow", onPageshow);
   window.addEventListener("pagehide", onPagehide);
+  const offReturn = onReturn(() => core.wake());
 
   return {
     mode: "direct",
@@ -173,6 +190,7 @@ function startDirect(daemons: string[], sink: TransportSink): SseTransport {
     stop: () => {
       window.removeEventListener("pageshow", onPageshow);
       window.removeEventListener("pagehide", onPagehide);
+      offReturn();
       core.stop();
     },
   };
@@ -297,6 +315,13 @@ function startShared(
   };
   window.addEventListener("pagehide", onPagehide);
   window.addEventListener("pageshow", onPageshow);
+  const offReturn = onReturn(() => {
+    try {
+      port?.postMessage({ kind: "wake" } satisfies TabToWorker);
+    } catch {
+      // port gone; the next connect's hello wakes the worker
+    }
+  });
 
   connect();
 
@@ -326,6 +351,7 @@ function startShared(
       mirrorTimers.clear();
       window.removeEventListener("pagehide", onPagehide);
       window.removeEventListener("pageshow", onPageshow);
+      offReturn();
       onPagehide();
       port?.close();
       port = null;

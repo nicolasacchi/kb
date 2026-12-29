@@ -77,6 +77,9 @@ const sink: CoreSink = {
             sink,
           });
           core.setDaemons(msg.daemons);
+        } else {
+          // A new or reloaded page is often the one that just signed in.
+          core.wake();
         }
         port.postMessage({
           kind: "snapshot",
@@ -99,6 +102,10 @@ const sink: CoreSink = {
       case "ticks": {
         if (msg.want) tickless.delete(port);
         else tickless.add(port);
+        break;
+      }
+      case "wake": {
+        core?.wake();
         break;
       }
       case "bye": {

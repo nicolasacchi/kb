@@ -14,7 +14,9 @@
 // Backoff: initial 1s, doubles per transport failure to 30s cap (±25%
 // jitter, applied to the delay actually slept — the doubling sequence
 // itself, and the cap, stay exact so backoff tests can assert on them),
-// resets on a successful (re)connect. Reconnects resume via
+// resets on a successful (re)connect. A LOGIN answer (see CT below) lets the
+// same doubling go on to 5 min: only a person signing in can end it, so hosts
+// call `wake()` when one may just have. Reconnects resume via
 // `?last_event_id=` from the CursorStore; a server `gap` frame (cursor
 // fell out of the ring / daemon restarted) clears the cursor and emits
 // resync — the events in between are unknowable, consumers refetch
@@ -23,14 +25,19 @@
 // CT — a reconnect response that LOOKS auth-shaped (401/403, a redirect
 // to a different origin, or a 2xx that isn't actually an event stream —
 // a forward-auth login page) sets `authSuspect` on the snapshot instead
-// of the generic "reconnecting" story. Retries still run on the same
-// backoff; this only changes what the UI says while they do.
+// of the generic "reconnecting" story. Such an answer also raises the backoff
+// cap (above); every other failure keeps the 30s one. A redirect to another
+// origin that sends no CORS headers rejects the fetch, so it reads as a
+// network error and keeps the short cap.
 
 import { TICK_EVENT, type DaemonSnapshot, type EventEnvelope } from "./protocol";
 import { readSseStream, type SseFrame } from "./stream";
 
 const BACKOFF_INITIAL_MS = 1000;
 const BACKOFF_MAX_MS = 30_000;
+/// The cap while the answer is a login one. A page left open with an expired
+/// session would otherwise ask every few seconds for hours.
+const LOGIN_BACKOFF_MAX_MS = 5 * 60_000;
 /// ±25% jitter on the slept delay — thundering-herd insurance for a fleet
 /// of tabs/daemons that all failed at the same instant (a daemon bounce,
 /// a network blip). The random source (`SseCore`'s `random` option) is
@@ -87,6 +94,9 @@ type DaemonState = {
   abort: AbortController | null;
   reconnectTimer: ReturnType<typeof setTimeout> | null;
   backoff: number;
+  /// The LAST attempt got a login answer. Unlike `authSuspect`, a network
+  /// error clears it: only this one is waited out longer and cut by `wake()`.
+  loginRefused: boolean;
   connected: boolean;
   lastEventAt: number | null;
   /// The id of the newest tick, while nothing newer than it has arrived: where
@@ -106,9 +116,9 @@ type DaemonState = {
 /// unconditional (a real 401/403, or a redirect that lands on a
 /// different origin, is auth-shaped no matter what); the content-type
 /// check is scoped to `res.ok` so an ordinary 5xx (a daemon crash, not a
-/// login page) never gets mislabeled — a ct-suspect flag only ever
-/// changes the banner's COPY, never the retry behaviour, but a wrong
-/// "reload to sign in" on a plain outage would be actively misleading.
+/// login page) never gets mislabeled. The answer picks the banner's words AND
+/// the retry cap (up to 5 min, cut short by `wake()`): widening it to a plain
+/// outage would say "reload to sign in" and slow that outage's reconnect.
 function isAuthSuspect(res: Response, requestUrl: string): boolean {
   if (res.status === 401 || res.status === 403) return true;
   if (res.redirected && !sameOrigin(res.url, requestUrl)) return true;
@@ -169,6 +179,19 @@ export class SseCore {
     }
   }
 
+  /// The page is back in front of a person, or the network returned: try now
+  /// every daemon that is waiting out a login answer. The backoff is not reset,
+  /// so a session that is still expired goes on waiting as long as before.
+  /// Ordinary reconnects (30s at most) are left alone.
+  wake() {
+    for (const state of this.daemons.values()) {
+      if (!state.loginRefused || !state.reconnectTimer) continue;
+      clearTimeout(state.reconnectTimer);
+      state.reconnectTimer = null;
+      void this.pump(state);
+    }
+  }
+
   snapshots(): DaemonSnapshot[] {
     return Array.from(this.daemons.values(), (s) => this.snapshot(s));
   }
@@ -179,6 +202,7 @@ export class SseCore {
       abort: null,
       reconnectTimer: null,
       backoff: BACKOFF_INITIAL_MS,
+      loginRefused: false,
       connected: false,
       lastEventAt: null,
       tickId: null,
@@ -211,6 +235,7 @@ export class SseCore {
     const url =
       `${state.url}/api/events` +
       (lid ? `?last_event_id=${encodeURIComponent(lid)}` : "");
+    let refused = false;
     try {
       // `same-origin`, NOT `omit`: a cookie-auth reverse proxy (prod's
       // traefik+Authelia forward-auth) 401s a cookie-less /api/events, which
@@ -225,6 +250,7 @@ export class SseCore {
         credentials: "same-origin",
       });
       const suspect = isAuthSuspect(res, url);
+      refused = suspect;
       if (suspect !== state.authSuspect) {
         // A failing daemon retries silently (no status delta to report);
         // an auth-shaped flip is surfaced immediately even though this
@@ -254,16 +280,20 @@ export class SseCore {
       state.connected = false;
       this.sink.status(this.snapshot(state));
     }
+    state.loginRefused = refused;
+    const cap = refused ? LOGIN_BACKOFF_MAX_MS : BACKOFF_MAX_MS;
+    // A network error after a long login wait is back under the 30s cap at once.
+    const wait = Math.min(state.backoff, cap);
     // Jitter the SLEPT delay only — `state.backoff` itself keeps doubling
-    // on the exact sequence (1s, 2s, 4s, … capped at 30s) so a caller
+    // on the exact sequence (1s, 2s, 4s, … up to the cap) so a caller
     // inspecting/asserting on it (and the next attempt's OWN jitter
     // range) stays predictable; only the wall-clock wait a fleet of
     // tabs/daemons actually sleeps gets spread, so they don't all retry
     // in lockstep.
     const delay = Math.round(
-      state.backoff * (JITTER_FLOOR + this.random() * JITTER_SPREAD),
+      wait * (JITTER_FLOOR + this.random() * JITTER_SPREAD),
     );
-    state.backoff = Math.min(state.backoff * 2, BACKOFF_MAX_MS);
+    state.backoff = Math.min(wait * 2, cap);
     state.reconnectTimer = setTimeout(() => {
       state.reconnectTimer = null;
       void this.pump(state);

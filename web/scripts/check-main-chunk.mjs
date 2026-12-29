@@ -25,6 +25,7 @@
 // into a no-op.
 import { readFileSync, readdirSync, existsSync } from "node:fs";
 import { dirname, join, normalize } from "node:path";
+import { brotliCompressSync, constants } from "node:zlib";
 
 const DIST = process.argv[2] ?? "dist";
 // `marker` must survive minification; `hint` names what to look at when it is gone.
@@ -67,6 +68,27 @@ function closure(roots) {
 }
 
 const shell = closure(htmlRoots("index.html"));
+
+// FRAMESRETRY - the shell's size has a ceiling: every page loads these files before its first drawing.
+// Brotli at the quality of ui/scripts/precompress.mjs, so the sum is what a browser downloads.
+// A change that needs more raises the limit itself, and says why.
+const MAX_SHELL_BR = { scripts: 320 * 1024, styles: 80 * 1024 };
+const styles = [...readFileSync(join(DIST, "index.html"), "utf8").matchAll(/<link\b[^>]*>/g)]
+  .filter(([tag]) => tag.includes('rel="stylesheet"'))
+  .map(([tag]) => /href="\/?([^"]+\.css)"/.exec(tag)?.[1])
+  .filter((rel) => rel !== undefined);
+for (const [kind, files] of [["scripts", [...shell]], ["styles", styles]]) {
+  const bytes = files.reduce((sum, rel) => {
+    const params = { [constants.BROTLI_PARAM_QUALITY]: 10 };
+    return sum + brotliCompressSync(readFileSync(join(DIST, rel)), { params }).length;
+  }, 0);
+  const told = `shell static ${kind}: ${files.length} files, ${Math.ceil(bytes / 1024)} KiB br (limit ${MAX_SHELL_BR[kind] / 1024})`;
+  if (files.length === 0 || bytes > MAX_SHELL_BR[kind]) {
+    console.error(`::error::check-main-chunk: ${told}`);
+    process.exit(1);
+  }
+  console.log(`check-main-chunk: ${told}`);
+}
 
 const assets = readdirSync(join(DIST, "assets"))
   .filter((f) => f.endsWith(".js"))

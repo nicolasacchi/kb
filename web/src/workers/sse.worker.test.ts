@@ -4,7 +4,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CoreSink } from "../sse/core";
 import { SSE_PROTOCOL_V, TICK_EVENT, type TabToWorker, type WorkerToTab } from "../sse/protocol";
 
-const h = vi.hoisted(() => ({ sink: null as unknown }));
+const h = vi.hoisted(() => ({ sink: null as unknown, wake: vi.fn() }));
 vi.mock("../sse/core", () => ({
   memoryCursorStore: () => ({}),
   SseCore: class {
@@ -12,6 +12,7 @@ vi.mock("../sse/core", () => ({
       h.sink = opts.sink;
     }
     setDaemons() {}
+    wake = h.wake;
     snapshots() {
       return [];
     }
@@ -72,5 +73,22 @@ describe("sse worker fan-out", () => {
     asleep.say({ kind: "ticks", want: true });
     send(TICK_EVENT);
     expect(asleep.types()).toEqual([TICK_EVENT]);
+  });
+});
+
+describe("sse worker wake", () => {
+  it("wakes the core on a wake message and on a later hello, never on the first", async () => {
+    // A fresh worker: the one above already has its core.
+    vi.resetModules();
+    vi.stubGlobal("self", scope);
+    await import("./sse.worker");
+    h.wake.mockClear();
+
+    const first = join();
+    expect(h.wake).not.toHaveBeenCalled();
+    first.say({ kind: "wake" });
+    expect(h.wake).toHaveBeenCalledTimes(1);
+    join();
+    expect(h.wake).toHaveBeenCalledTimes(2);
   });
 });

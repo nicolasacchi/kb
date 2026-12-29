@@ -148,6 +148,17 @@ describe("shared transport", () => {
   });
   const cursor = () => localStorage.getItem("kb:lid:http://d1");
 
+  it("asks the worker to wake on focus, on network return and when visible", () => {
+    const t = start();
+    window.dispatchEvent(new Event("focus"));
+    window.dispatchEvent(new Event("online"));
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(ports[0].kinds()).toEqual(["hello", "wake", "wake", "wake"]);
+    t.stop();
+    window.dispatchEvent(new Event("focus"));
+    expect(ports[0].kinds().filter((k) => k === "wake")).toHaveLength(3);
+  });
+
   it("tells the worker about ticks only when the answer changes, and again on a fresh port", () => {
     const t = start();
     expect(t.mode).toBe("shared");
@@ -240,6 +251,30 @@ describe("direct transport — bfcache restore parity", () => {
     expect(new Set(f.conns.map((c) => c.url.split("?")[0].replace("/api/events", "")))).toEqual(
       new Set(["http://d1", "http://d2"]),
     );
+    t.stop();
+  });
+
+  it("retries a login answer at once when the window gets focus", async () => {
+    let calls = 0;
+    vi.stubGlobal("fetch", (async (input: RequestInfo | URL) => {
+      calls++;
+      return {
+        ok: false,
+        status: 401,
+        body: null,
+        headers: new Headers(),
+        redirected: false,
+        url: String(input),
+      } as unknown as Response;
+    }) as typeof fetch);
+    const t = createTransport({ daemons: ["http://d1"], sink: recorderSink().sink });
+    await settle();
+    expect(calls).toBe(1);
+
+    window.dispatchEvent(new Event("focus"));
+    await settle();
+
+    expect(calls).toBe(2);
     t.stop();
   });
 

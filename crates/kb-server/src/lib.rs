@@ -35,6 +35,7 @@ pub mod usage_counts;
 pub mod web_files;
 
 use anyhow::{Context, Result};
+use axum::serve::{ListenerExt, TapIo};
 use kb_core::{
     config::KbConfig,
     embed::{models_cache_dir, Embedder},
@@ -46,7 +47,7 @@ use kb_core::{
 };
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
 
 pub use router::build_router;
 pub use state::{KbContext, KbHandles};
@@ -674,7 +675,7 @@ pub async fn serve_with_paths(
     // already 200'd but not yet flushed the storage message could
     // lose data.
     let server = axum::serve(
-        listener,
+        nodelay(listener),
         app.clone()
             .into_make_service_with_connect_info::<std::net::SocketAddr>(),
     )
@@ -685,7 +686,7 @@ pub async fn serve_with_paths(
     // shutdown watch means both listeners drain together on stop/reload.
     let server6 = listener6.map(|l6| {
         axum::serve(
-            l6,
+            nodelay(l6),
             app.clone()
                 .into_make_service_with_connect_info::<std::net::SocketAddr>(),
         )
@@ -747,6 +748,18 @@ pub async fn serve_with_paths(
         ServeOutcome::Shutdown
     };
     Ok(outcome)
+}
+
+/// Send small writes at once (TCP_NODELAY). Terminal echo frames are a few
+/// bytes each, and Nagle's algorithm may hold one back until the previous is
+/// acknowledged.
+fn nodelay(listener: TcpListener) -> TapIo<TcpListener, fn(&mut TcpStream)> {
+    fn set(stream: &mut TcpStream) {
+        if let Err(e) = stream.set_nodelay(true) {
+            tracing::debug!(error = %e, "could not set TCP_NODELAY");
+        }
+    }
+    listener.tap_io(set as fn(&mut TcpStream))
 }
 
 /// CE — bind with a short bounded retry. After an in-process restart the
@@ -3181,6 +3194,19 @@ async fn bring_up_kb(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Both listeners go through `nodelay`: an accepted connection sends at once.
+    #[tokio::test]
+    async fn accepted_connections_have_nodelay_set() {
+        let mut listener = nodelay(TcpListener::bind("127.0.0.1:0").await.unwrap());
+        let addr = axum::serve::Listener::local_addr(&listener).unwrap();
+        let (client, (accepted, _)) = tokio::join!(
+            TcpStream::connect(addr),
+            axum::serve::Listener::accept(&mut listener),
+        );
+        client.unwrap();
+        assert!(accepted.nodelay().unwrap());
+    }
 
     /// kb-sibling/1 — the per-kb boot guard, as this daemon experiences it.
     /// `bring_up_kb` opens every kb's `index.db` through

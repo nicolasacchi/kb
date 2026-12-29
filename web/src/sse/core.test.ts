@@ -639,6 +639,98 @@ describe("SseCore — auth-suspect detection (CT)", () => {
     core.stop();
   });
 
+  /// A daemon that answers 401 until `status` is changed; counts the attempts.
+  function loginWall() {
+    const wall = { status: 401, calls: 0 };
+    const fetchImpl = (async (input: RequestInfo | URL) => {
+      wall.calls++;
+      if (wall.status === 0) throw new TypeError("net");
+      return {
+        ok: false,
+        status: wall.status,
+        body: null,
+        headers: new Headers(),
+        redirected: false,
+        url: String(input),
+      } as unknown as Response;
+    }) as typeof fetch;
+    return { wall, fetchImpl };
+  }
+
+  /// Advance to just short of `ms`, then over it: exactly one attempt, at `ms`.
+  async function expectNextAttemptAt(wall: { calls: number }, ms: number) {
+    const before = wall.calls;
+    await vi.advanceTimersByTimeAsync(ms - 1);
+    await settle();
+    expect(wall.calls).toBe(before);
+    await vi.advanceTimersByTimeAsync(1);
+    await settle();
+    expect(wall.calls).toBe(before + 1);
+  }
+
+  it("waits longer after each login answer, up to 5 min", async () => {
+    vi.useFakeTimers();
+    const d = loginWall();
+    const core = new SseCore({
+      cursors: memoryCursorStore(),
+      sink: recorder().sink,
+      fetchImpl: d.fetchImpl,
+      random: () => 0.5,
+    });
+    core.setDaemons([URL_A]);
+    await settle();
+    for (const s of [1, 2, 4, 8, 16, 32, 64, 128, 256, 300, 300]) {
+      await expectNextAttemptAt(d.wall, s * 1000);
+    }
+
+    // Not a login answer any more: back under the ordinary 30s cap. The wait
+    // already running is the long one; the one after it is short.
+    d.wall.status = 0;
+    await expectNextAttemptAt(d.wall, 300_000);
+    await expectNextAttemptAt(d.wall, 30_000);
+    core.stop();
+  });
+
+  it("wake() retries a login wait at once and keeps its length", async () => {
+    vi.useFakeTimers();
+    const d = loginWall();
+    const core = new SseCore({
+      cursors: memoryCursorStore(),
+      sink: recorder().sink,
+      fetchImpl: d.fetchImpl,
+      random: () => 0.5,
+    });
+    core.setDaemons([URL_A]);
+    await settle();
+    await expectNextAttemptAt(d.wall, 1000);
+
+    core.wake();
+    core.wake(); // in flight: nothing more
+    await settle();
+    expect(d.wall.calls).toBe(3);
+    await expectNextAttemptAt(d.wall, 4000);
+    core.stop();
+  });
+
+  it("wake() leaves an ordinary reconnect alone", async () => {
+    vi.useFakeTimers();
+    const d = loginWall();
+    d.wall.status = 500;
+    const core = new SseCore({
+      cursors: memoryCursorStore(),
+      sink: recorder().sink,
+      fetchImpl: d.fetchImpl,
+      random: () => 0.5,
+    });
+    core.setDaemons([URL_A]);
+    await settle();
+    core.wake();
+    await settle();
+    expect(d.wall.calls).toBe(1);
+    await expectNextAttemptAt(d.wall, 1000);
+    core.stop();
+  });
+
   it("surfaces the flag on core.snapshots() too, not just the status sink", async () => {
     const d = fakeDaemon();
     const r = recorder();

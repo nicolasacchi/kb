@@ -3784,6 +3784,13 @@ counter + Drop-guard in `routes/events.rs` — NOT `receiver_count()`,
 which counts internal bus subscribers); e2e:
 `tests/e2e/sse-shared.spec.ts`.
 
+*FRAMESRETRY (2026-12): a login answer is waited out longer.* The core's
+reconnect cap is 30s. It is 5 min while the answer is a login one (401, 403, a
+redirect to another origin that is readable, a 2xx that is no event stream). A
+tab that gets focus, becomes visible or comes back online calls `wake()`
+(message `wake` to the worker; a later `hello` wakes it too), which retries only
+those waits. Every other disconnect keeps the 30s cap and ignores `wake()`.
+
 *KT amendment (2026-11): terminal WebSocket carve-out.* The
 one-SSE-connection-per-browser rule governs `/api/events`. A terminal
 WebSocket belongs to one browser tab and one terminal (one ticket per
