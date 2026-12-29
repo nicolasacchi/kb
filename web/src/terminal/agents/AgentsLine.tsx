@@ -1,11 +1,12 @@
 // AGENTSUI - the one line that says what the session's agents do ("Agents 3 running · 7 finished"), and the list it
 // opens: under the line on the desktop, as a bottom sheet on the phone, where a row then opens that agent's turns on
 // a full page over the list. Back closes the page first (the list under it stays mounted, at its place), then the list.
+// On the terminal page the address says which agent is open (`agentLarge.ts`), on the desktop for one opened larger.
 //
 // Two places have it: above the message field of the Conversation view, and the Now tab. It is there while an agent
 // runs and for ten minutes after the last one ended; an open list stays until it is closed. Nothing is stored.
 
-import { useId, useMemo, useRef, useState, type KeyboardEvent, type ReactElement, type SyntheticEvent } from "react";
+import { useContext, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactElement } from "react";
 import { Icon } from "@kb/ui/icons";
 import { IconBtn } from "@kb/ui/IconBtn";
 import { Sheet, type Detent } from "@kb/ui/Sheet";
@@ -13,9 +14,10 @@ import { useNowTick } from "../../hooks/useNowTick";
 import { useTermAgentRun, type TermAgents } from "../../hooks/useTermAgents";
 import { ConvIcon } from "../convview/ConvIcon";
 import { keepFocus } from "../convview/ConvText";
-import { FullscreenPortal } from "../FullscreenPortal";
+import { AgentLargeContext, useLargeAgent } from "./agentLarge";
+import { AgentLayer, AgentSheet } from "./AgentSheet";
 import { AgentDetail, AgentsList, type AgentsWhere, type OpenAgent } from "./AgentsList";
-import { agentFacts, AgentOrder, clockOf, findAgent, lineParts, shortModel, type LinePart } from "./agentsModel";
+import { AgentOrder, clockOf, findAgent, lineParts, type LinePart } from "./agentsModel";
 import "./agents.css";
 
 export const AGENTS_OLD_RUNNER = "Agents: update kb-term on the host to see what they do.";
@@ -49,6 +51,17 @@ export function AgentsLine(p: AgentsLineProps): ReactElement | null {
     () => ({ termId, sid, phone, skin, linkCtx, harness, cards, reader }),
     [termId, sid, phone, skin, linkCtx, harness, cards, reader],
   );
+  // On the phone the page of an agent is in the address. The row it was opened from keeps its place until it closes.
+  const large = useContext(AgentLargeContext);
+  const addressed = phone && large?.shows(termId) === true;
+  const shown = useLargeAgent(termId) !== null;
+  useEffect(() => {
+    if (addressed && !shown) setOpened(null);
+  }, [addressed, shown]);
+  const onOpen = (next: OpenAgent | null): void => {
+    setOpened(next);
+    if (addressed && next !== null) large?.show({ termId, run: next.run, agent: next.row.agent.id }, null);
+  };
 
   if (parts === null && !open) {
     return p.agents.tooOld && p.background > 0 ? (
@@ -96,17 +109,15 @@ export function AgentsLine(p: AgentsLineProps): ReactElement | null {
       </button>
       {open && !phone ? (
         <div className="kb-agents__panel" id={listId}>
-          <AgentsList where={where} working={p.working} order={order} opened={opened} onOpen={setOpened} />
+          <AgentsList where={where} working={p.working} order={order} opened={opened} onOpen={onOpen} />
         </div>
       ) : null}
       {open && phone ? (
-        <AgentsSheets where={where} working={p.working} order={order} agents={p.agents} opened={opened} onOpen={setOpened} onClose={close} />
+        <AgentsSheets where={where} working={p.working} order={order} agents={p.agents} opened={opened} addressed={addressed} onOpen={onOpen} onClose={close} />
       ) : null}
     </div>
   );
 }
-
-const stop = (e: SyntheticEvent): void => e.stopPropagation();
 
 interface SheetsProps {
   where: AgentsWhere;
@@ -114,43 +125,29 @@ interface SheetsProps {
   order: AgentOrder;
   agents: TermAgents;
   opened: OpenAgent | null;
+  /** The page of an agent is the terminal page's own (`AgentLargePage`): the address names the agent. */
+  addressed: boolean;
   onOpen(next: OpenAgent | null): void;
   onClose(): void;
 }
 
-/**
- * The phone's list and, over it, one agent. They go to the end of the page, but React still hands their events to
- * the view around them, where a tap gives the keyboard to the terminal: they stop here.
- */
-function AgentsSheets({ where, working, order, agents, opened, onOpen, onClose }: SheetsProps): ReactElement {
+/** The phone's list and, over it, one agent. */
+function AgentsSheets({ where, working, order, agents, opened, addressed, onOpen, onClose }: SheetsProps): ReactElement {
   const [detent, setDetent] = useState<Detent>("full");
   const back = (): void => onOpen(null);
   return (
-    <FullscreenPortal>
-      <div
-        className="kb-agents__layer"
-        onKeyDown={stop}
-        onPaste={stop}
-        onPointerDown={stop}
-        onMouseDown={stop}
-        onMouseUp={stop}
-        onClick={stop}
-        onTouchStart={stop}
-        onTouchMove={stop}
-        onTouchEnd={stop}
-      >
-        <Sheet open slim peek="45dvh" full="80dvh" detent={detent} onDetentChange={setDetent} onClose={onClose} title="Agents" titleHidden id="kb-agents-sheet">
-          <div className="kb-agents kb-agents__sheet" data-phone="" data-testid="agents-sheet">
-            <div className="kb-agents__sheethead">
-              <span className="kb-agents__title">Agents</span>
-              <IconBtn className="kb-agents__iconbtn" label="Close agents" testId="agents-close" icon={<Icon.X width={20} height={20} aria-hidden="true" />} onClick={onClose} />
-            </div>
-            <AgentsList where={where} working={working} order={order} opened={opened} onOpen={onOpen} />
+    <AgentLayer>
+      <Sheet open slim peek="45dvh" full="80dvh" detent={detent} onDetentChange={setDetent} onClose={onClose} title="Agents" titleHidden id="kb-agents-sheet">
+        <div className="kb-agents kb-agents__sheet" data-phone="" data-testid="agents-sheet">
+          <div className="kb-agents__sheethead">
+            <span className="kb-agents__title">Agents</span>
+            <IconBtn className="kb-agents__iconbtn" label="Close agents" testId="agents-close" icon={<Icon.X width={20} height={20} aria-hidden="true" />} onClick={onClose} />
           </div>
-        </Sheet>
-        {opened !== null ? <AgentPage key={opened.key} where={where} order={order} agents={agents} opened={opened} onBack={back} /> : null}
-      </div>
-    </FullscreenPortal>
+          <AgentsList where={where} working={working} order={order} opened={opened} onOpen={onOpen} />
+        </div>
+      </Sheet>
+      {opened !== null && !addressed ? <AgentPage key={opened.key} where={where} order={order} agents={agents} opened={opened} onBack={back} /> : null}
+    </AgentLayer>
   );
 }
 
@@ -165,39 +162,10 @@ function AgentPage({ where, order, agents, opened, onBack }: { where: AgentsWher
   const seen = useRef(opened.row);
   if (found !== null) seen.current = found;
   const row = seen.current;
-  const { agent } = row;
   const asOf = answer?.as_of_unix ?? 0;
-  const f = agentFacts(agent, asOf, clockOf(asOf, receivedAt, nowMs));
-  const line = [...(agent.model !== undefined ? [shortModel(agent.model)] : []), f.doing, ...(f.age !== "" ? [f.age] : [])].join(" · ");
   return (
-    <Sheet
-      open
-      slim
-      peek="100dvh"
-      full="100dvh"
-      detent="peek"
-      // One height: a drag down goes back to the list.
-      onDetentChange={(d) => {
-        if (d === "closed") onBack();
-      }}
-      onClose={onBack}
-      title={agent.label}
-      titleHidden
-      id="kb-agent-sheet"
-    >
-      <div className="kb-agents kb-agents__page" data-phone="" data-testid="agent-page" data-state={agent.state}>
-        <div className="kb-agents__sheethead">
-          <IconBtn className="kb-agents__iconbtn" label="Back to the agents" testId="agent-back" icon={<Icon.ArrowLeft width={20} height={20} aria-hidden="true" />} onClick={onBack} />
-          <span className="kb-agents__pagename">
-            <span className="kb-agents__title">{agent.label}</span>
-            <span className="kb-agents__dim" data-testid="agent-page-facts">
-              {line}
-            </span>
-            <span className="kb-agents__dim">{f.figures.join(" · ")}</span>
-          </span>
-        </div>
-        <AgentDetail where={where} row={row} />
-      </div>
-    </Sheet>
+    <AgentSheet agent={row.agent} asOf={asOf} now={clockOf(asOf, receivedAt, nowMs)} onBack={onBack}>
+      <AgentDetail where={where} row={row} />
+    </AgentSheet>
   );
 }

@@ -275,6 +275,7 @@ export const REGISTRY: readonly Binding[] = [
   { keys: "j / k", scope: "terminals", group: "Terminals", label: "Review changes: next / previous change", actionId: "terminals.reviewChange", when: "terminal/changesview/ChangesView.tsx, ?changes=, never while the pane or a text field has focus" },
   { keys: "c", scope: "terminals", group: "Terminals", label: "Review changes: comment on the line, or on the file", actionId: "terminals.reviewComment", when: "terminal/changesview/ChangesView.tsx, ?changes=, never while the pane or a text field has focus" },
   { keys: "x", scope: "terminals", group: "Terminals", label: "Review changes: mark the file as seen", actionId: "terminals.reviewSeen", when: "terminal/changesview/ChangesView.tsx, ?changes=, never while the pane or a text field has focus" },
+  { keys: "Escape", scope: "terminals", group: "Terminals", label: "Close the agent that is open larger", actionId: "terminals.agentClose", when: "terminal/agents/AgentLarge.tsx, ?agent=, never while the pane or a text field has focus" },
   { keys: "Escape", scope: "terminals", group: "Terminals", label: "Review changes: close what is on top", actionId: "terminals.reviewClose", when: "terminal/changesview/ChangesView.tsx, ?changes=, never while the pane or a text field has focus" },
 
   // Marks (W2.6b) — cross-kb bookmarks (`lib/marks.ts`, global — not

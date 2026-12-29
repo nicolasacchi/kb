@@ -37,7 +37,6 @@ import { useConvTail } from "../../hooks/useConvTail";
 import { useConvTurns } from "../../hooks/useConvTurns";
 import { useConvSubagents } from "../../hooks/useConvSubagents";
 import { useLiveSessions } from "../../hooks/useLiveSessions";
-import { useSessionCommits, useSessionFiles } from "../../hooks/useSessionRefs";
 import { captureFailureText, freshnessText, LIVE_CAPTURE_HINT } from "../rail/conversationRows";
 import { ConvFullContext } from "./ConvToolLine";
 import { ConvHighlightContext, copyTextOk, keepFocus, NO_HIGHLIGHT, type ConvHighlight } from "./ConvText";
@@ -52,11 +51,10 @@ import { countByKind, groupTurns, KIND_CHIPS, kindLabel, type ChipKind } from ".
 import { readerFont, stepReaderFont } from "./readerFont";
 import { promptKey, readerMove, type ReaderMove } from "./readerKeys";
 import { toast } from "../../lib/toast";
-import { useDispatchEnabled } from "../../hooks/useDispatch";
 import { AgentsFeed, CapturedSubagents } from "../agents/AgentsFeed";
 import { ConvAgentsLine } from "../agents/ConvAgentsLine";
-import { EMPTY_CTX, type LinkCtx } from "./convLinks";
-import { useConvCodeReader } from "./useConvCodeReader";
+import { useLargeAgent } from "../agents/agentLarge";
+import { useConvLinkCtx } from "./useConvLinkCtx";
 import { STALLED_LABEL, STALLED_TITLE } from "../../lib/liveSessionLanes";
 import {
   askingFooter,
@@ -242,8 +240,6 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
   // CVPERF: the link lists decorate text only; they start once the first window is in hand so the
   // turns request has the connection to itself (a phone on mobile data).
   const refsOn = turns.value !== undefined;
-  const files = useSessionFiles(sid, refsOn);
-  const commits = useSessionCommits(sid, refsOn);
   // SUBAG: the session's subagents, read after the first window like the link lists.
   const subagents = useConvSubagents(sid, refsOn);
   const { rows: liveRows } = useLiveSessions();
@@ -327,27 +323,7 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
   const followRev = useMemo(() => (endRev.current += 1), [merged, newestCaptured, words]);
   const counts = useMemo(() => countByKind(grouped.blocks), [grouped.blocks]);
 
-  const dispatchOn = useDispatchEnabled();
-  // CONVREADER: the declared repo map + code_url of this session's corpus; no kb-code request.
-  const { reader: codeReader, reason: noReaderReason } = useConvCodeReader(sid, commits.data, refsOn);
-  const linkCtx = useMemo<LinkCtx>(() => {
-    const f = files.data;
-    const c = commits.data;
-    // The id kinds (dispatch act, session UUID) need no file or commit list.
-    const ids = { sid, dispatch: { enabled: dispatchOn }, codeReader, noReaderReason };
-    if (!f?.length && !c?.length) return { ...EMPTY_CTX, ...ids };
-    const fileMap: LinkCtx["files"] = new Map();
-    for (const x of f ?? []) fileMap.set(x.path, x);
-    const shas = new Set<string>();
-    const subjects = new Map<string, string>();
-    for (const x of c ?? []) {
-      const sha = x.sha_full ?? x.sha;
-      if (!sha) continue;
-      shas.add(sha);
-      if (x.subject) subjects.set(sha, x.subject);
-    }
-    return { files: fileMap, commits: shas, commitSubjects: subjects, ...ids };
-  }, [files.data, commits.data, sid, dispatchOn, codeReader, noReaderReason]);
+  const linkCtx = useConvLinkCtx(sid, refsOn);
 
   useImperativeHandle(
     ref,
@@ -594,7 +570,9 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
     [termId, props.harness, onFocusTerm, alone],
   );
   const keepPoints = useKeepPoints(live?.cwd, live?.project, props.harness, sid);
-  const reads = collapsed === null;
+  // An agent that is open larger stands over the conversation.
+  const covered = useLargeAgent(termId) !== null;
+  const reads = collapsed === null && !covered;
   useEffect(() => (reads ? () => reportReader(termId, null) : undefined), [reads, termId]);
   useEffect(() => {
     if (!reads) return;

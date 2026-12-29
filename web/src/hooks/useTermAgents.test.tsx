@@ -169,7 +169,7 @@ describe("useTermAgents", () => {
     fake.list = null;
     const { result } = agents({ working: true });
     await advance(BIT);
-    expect(result.current).toEqual({ answer: null, tooOld: false, receivedAt: 0 });
+    expect(result.current).toEqual({ answer: null, tooOld: false, receivedAt: 0, failed: true });
     await advance(59_000);
     expect(fake.lists).toHaveLength(1);
     await advance(1_100);

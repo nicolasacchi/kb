@@ -35,19 +35,21 @@ export interface FakeAgentsDaemon {
   /** The body for `?run=`; null = 404. */
   run: unknown;
   tail: unknown;
+  /** The bodies of other routes, by path. */
+  other: Record<string, unknown>;
   /** Every request, without the origin. */
   asked: string[];
 }
 
-/** Stubs `fetch` with the two routes and nothing else. */
+/** Stubs `fetch` with the two routes and `other`, and nothing else. */
 export function stubAgents(over: Partial<FakeAgentsDaemon> = {}): FakeAgentsDaemon {
-  const d: FakeAgentsDaemon = { list: null, run: null, tail: wire("tail"), asked: [], ...over };
+  const d: FakeAgentsDaemon = { list: null, run: null, tail: wire("tail"), other: {}, asked: [], ...over };
   vi.stubGlobal(
     "fetch",
     vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input).replace(/^https?:\/\/[^/]+/, "");
       d.asked.push(url);
-      const body = /\/tail(\?|$)/.test(url) ? d.tail : /[?&]run=/.test(url) ? d.run : /\/agents$/.test(url) ? d.list : null;
+      const body = /\/tail(\?|$)/.test(url) ? d.tail : /[?&]run=/.test(url) ? d.run : /\/agents$/.test(url) ? d.list : (d.other[url.replace(/\?.*$/, "")] ?? null);
       if (body === null) return new Response("", { status: 404 });
       return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
     }),

@@ -21,6 +21,7 @@ import {
   tokens,
   tryText,
   type AgentGroup,
+  largeFacts,
 } from "./agentsModel";
 
 const open = answer("workflow-open");
@@ -194,6 +195,23 @@ describe("now and earlier", () => {
     expect(names.has("a0000000000000004")).toBe(true);
     expect(names.has("a0000000000000005")).toBe(true);
     expect(agentNames(null).size).toBe(0);
+  });
+});
+
+describe("the head of an agent that is open larger", () => {
+  it("says what it is, how it stands and since when, and what it does", () => {
+    expect(largeFacts(byLabel("judge-security"), NOW, NOW)).toEqual({
+      facts: "Check · opus · running for 10 min · 54 calls · 6.6k tokens",
+      doing: "Bash · git grep -n bound_tail · 40 s",
+    });
+    expect(largeFacts(byLabel("facts-omp"), NOW, NOW)).toEqual({
+      facts: "Study · sonnet · stopped on a usage limit 5 min ago · took 9 min · 40 calls · 5.2k tokens",
+      doing: "last call: Bash ls -la",
+    });
+  });
+  it("leaves out what is not known", () => {
+    expect(largeFacts(mk("a"), NOW, NOW)).toEqual({ facts: "running", doing: "running" });
+    expect(largeFacts(mk("a", { state: "no-end" }), NOW, NOW)).toEqual({ facts: "no end recorded", doing: "" });
   });
 });
 

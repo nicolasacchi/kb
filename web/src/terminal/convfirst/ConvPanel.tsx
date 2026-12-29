@@ -23,6 +23,7 @@ import { cwdBase } from "../../components/TermControls";
 import { useDispatchHolds } from "../../hooks/useDispatch";
 import { usePhonePanel } from "../../hooks/useIsMobile";
 import { useLiveSessions } from "../../hooks/useLiveSessions";
+import { AgentLarge } from "../agents/AgentLarge";
 import { TermAnswer } from "../answer/TermAnswer";
 import { askingOf } from "../answer/answerModel";
 import { focusBack, focusFirstControl, isLeaveKey, phonePanelFocus } from "../barFocus";
@@ -327,6 +328,8 @@ export function ConvPanel(props: ConvPanelProps): ReactElement {
           </ConvRunContext.Provider>
         )}
       </div>
+      {/* On the phone an agent is a page of its own (`TermPane`). */}
+      {phone ? null : <AgentLarge termId={termId} />}
     </div>
   );
 

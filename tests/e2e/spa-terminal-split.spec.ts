@@ -1,6 +1,7 @@
 import { test, expect, type ElementHandle, type Locator, type Page } from "./test";
 import { BASE } from "./helpers";
 import { installFakeTerminal, SID } from "./fixtures/fake-tap.mjs";
+import { agentsAnswer, mockAgents } from "./fixtures/agents-mock";
 import { mockView } from "./fixtures/conv-view-mock";
 import { MORE_CONVERSATION, PANEL, READER, seedReaderMode, typedInto } from "./fixtures/reader";
 import { TERM_MORE_MENU } from "./fixtures/term-more";
@@ -451,6 +452,31 @@ test.describe("Two terminals side by side", () => {
     await expectSameNodes(page, "kb1", left);
     expect(t.tap.kb1).toMatchObject({ sockets: 1, closes: [] });
     await expect.poll(() => t.tap.kb2.closes.length, { message: "Close disconnects" }).toBe(1);
+  });
+
+  test("closing one under an agent that is open larger: Back closes the agent and connects nothing again", async ({ page }) => {
+    const t = await withConversation(page);
+    await mockAgents(page, agentsAnswer("workflow-open"));
+    await openTwo(page);
+    await openConversation(page);
+    const agent = "a0000000000000001";
+    const larger = pane(page, "kb1").getByTestId("agent-large");
+    await pane(page, "kb1").getByTestId("agents-line").click();
+    await pane(page, "kb1").locator(`[data-testid="agent-row"][data-agent="${agent}"]`).getByTestId("agent-larger").click();
+    await expect(page).toHaveURL(url(`kb1?beside=kb2&agent=kb1/wf_00000001-aaa/${agent}`));
+    await expect(larger).toBeVisible();
+    const { sockets } = t.tap.kb2;
+
+    await pane(page, "kb2").getByTestId("kb-term-close").click();
+    await expect(page).toHaveURL(url(`kb1?agent=kb1/wf_00000001-aaa/${agent}`));
+    await expectSides(page, { kb1: null });
+    await expect(larger).toBeVisible();
+    await page.goBack();
+    await expect(page).toHaveURL(url("kb1"));
+    await expect(larger).toHaveCount(0);
+    await expectSides(page, { kb1: null });
+    expect(t.tap.kb1).toMatchObject({ sockets: 1, closes: [] });
+    expect(t.tap.kb2.sockets).toBe(sockets);
   });
 
   test("Swap sides trades the columns and keeps every element and connection", async ({ page }) => {

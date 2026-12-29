@@ -109,6 +109,18 @@ export function agentFacts(a: TermAgent, asOfUnix: number, nowUnix: number): Age
   return { doing, age, figures };
 }
 
+/** The head of an agent that is open larger: what it is and how it stands, and what it does. */
+export function largeFacts(a: TermAgent, asOfUnix: number, nowUnix: number): { facts: string; doing: string } {
+  const f = agentFacts(a, asOfUnix, nowUnix);
+  const open = a.state === "open";
+  const time = open ? (a.started_unix === undefined ? "" : `for ${span(nowUnix - a.started_unix)}`) : f.age;
+  const facts = [a.phase ?? "", a.model === undefined ? "" : shortModel(a.model), [stateText(a), time].filter((x) => x !== "").join(" "), ...f.figures];
+  let doing = "";
+  if (open) doing = [f.doing, f.age].filter((x) => x !== "").join(" · ");
+  else if (a.last_tool !== undefined) doing = `last call: ${a.last_tool.name}${a.last_tool.target ? ` ${a.last_tool.target}` : ""}`;
+  return { facts: facts.filter((x) => x !== "").join(" · "), doing };
+}
+
 const NAMELESS = "workflow";
 export const runName = (r: Pick<TermAgentRun, "name">): string => r.name ?? NAMELESS;
 

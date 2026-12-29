@@ -60,7 +60,7 @@
   color: var(--kb-ag-ink);
 }
 
-:is(.kb-agents__head, .kb-agents__fold, .kb-agents__row, .kb-agents__link, .kb-agents__tablewrap, .kb-agents__iconbtn):focus-visible {
+:is(.kb-agents__head, .kb-agents__fold, .kb-agents__row, .kb-agents__link, .kb-agents__larger, .kb-agents__tablewrap, .kb-agents__iconbtn, .kb-agentlarge__btn, .kb-agentlarge__close):focus-visible {
   outline: 2px solid var(--kb-ag-accent);
   outline-offset: -2px;
 }
@@ -128,6 +128,42 @@
   list-style: none;
 }
 
+.kb-agents__item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+}
+
+.kb-agents__detail {
+  flex: 0 0 100%;
+  min-width: 0;
+}
+
+/* The link that opens the agent in the main area, at the end of its row. */
+.kb-agents__larger {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  min-width: var(--ctl-h);
+  min-height: var(--ctl-h);
+  border-radius: var(--radius-sm);
+  color: var(--kb-ag-dim);
+}
+
+.kb-agents__larger:hover,
+.kb-agents__item[data-larger] .kb-agents__larger {
+  background: var(--kb-ag-tint);
+  color: var(--kb-ag-ink);
+}
+
+/* The one that is open larger, while the list stands beside it. */
+.kb-agents__item[data-larger] > .kb-agents__row {
+  background: var(--kb-ag-tint);
+  box-shadow: inset 2px 0 0 var(--kb-ag-accent);
+}
+
 /* One line for who and what, one for the figures. */
 .kb-agents__row {
   display: grid;
@@ -137,8 +173,9 @@
   grid-template-columns: 16px minmax(0, 18ch) minmax(0, 8ch) minmax(0, 1fr) auto;
   align-items: center;
   gap: 2px var(--pad-2);
+  flex: 1 1 0;
   box-sizing: border-box;
-  width: 100%;
+  min-width: 0;
   min-height: var(--ctl-h);
   padding: var(--pad-1) 0;
   background: transparent;
@@ -345,6 +382,10 @@ button.kb-agents__row:is(:hover, [aria-expanded="true"]) {
   white-space: nowrap;
 }
 
+.kb-agents__page > .kb-agents__says {
+  padding: var(--pad-2);
+}
+
 .kb-agents__page > .kb-agents__link {
   padding-inline: var(--pad-2);
 }
@@ -359,6 +400,154 @@ button.kb-agents__row:is(:hover, [aria-expanded="true"]) {
 
 .kb-agents__page .kb-convview__scroll {
   touch-action: pan-y;
+}
+
+/* ---- one agent larger, over the pane (AgentLarge.tsx) ---- */
+/* Out of the flow, so the terminal under it keeps its box. Before the state card in the pane, which stays on top. */
+.kb-agentlarge {
+  position: absolute;
+  inset: 0;
+  z-index: var(--z-float);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--bg-panel-2);
+}
+
+/* It has the keyboard from the start: the ring belongs to what is in it. */
+.kb-agentlarge:focus {
+  outline: none;
+}
+
+.kb-agentlarge__head {
+  flex: 0 0 auto;
+  padding: var(--pad-1) var(--pad-2);
+  border-bottom: 1px solid var(--kb-ag-hair);
+}
+
+.kb-agentlarge__line {
+  display: flex;
+  align-items: center;
+  gap: var(--pad-2);
+  min-width: 0;
+}
+
+.kb-agentlarge__name {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  color: var(--kb-ag-ink);
+  font: inherit;
+  font-size: var(--fs-sm);
+  font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kb-agentlarge__acts {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: var(--pad-1);
+}
+
+.kb-agentlarge__btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--ctl-h);
+  min-height: var(--ctl-h);
+  padding: 0;
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-sm);
+  color: var(--kb-ag-dim);
+  cursor: pointer;
+}
+
+.kb-agentlarge__btn:hover:not([aria-disabled="true"]) {
+  background: var(--kb-ag-tint);
+  color: var(--kb-ag-ink);
+}
+
+.kb-agentlarge__btn[aria-disabled="true"] {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.kb-agentlarge__facts {
+  min-height: calc(1em * var(--lh-tight));
+  margin: 0;
+  overflow: hidden;
+  color: var(--kb-ag-dim);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kb-agentlarge__doing {
+  color: var(--kb-ag-ink);
+}
+
+.kb-agentlarge__says {
+  padding: var(--pad-2);
+}
+
+.kb-agentlarge > .kb-agents__link {
+  align-self: flex-start;
+  flex: 0 0 auto;
+  padding-inline: var(--pad-2);
+}
+
+.kb-agentlarge__close {
+  min-height: var(--ctl-h);
+  padding: 0 var(--pad-2);
+  background: transparent;
+  border: 1px solid var(--rule-hi);
+  border-radius: var(--radius-sm);
+  color: var(--kb-ag-ink);
+  font: inherit;
+  cursor: pointer;
+}
+
+/* All the height that is left. The room beside the text is what the Conversation view gives its own list. */
+.kb-convview.kb-agents__turns--large {
+  --kbcv-lane: calc(var(--fs-xs) * 7.75);
+  --kbcv-wide: var(--kbcv-lane);
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
+  border: 0;
+  border-radius: 0;
+}
+
+/* One centred column of the width the Conversation view has in full screen. */
+.kb-agents__turns--large > .kb-convview__scroll > * {
+  max-width: calc(100ch + var(--kbcv-gutter) + var(--kbcv-lane));
+  margin-inline: auto;
+}
+
+.kb-agents__turns--large > .kb-agents__latest {
+  position: absolute;
+  bottom: var(--pad-3);
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+@media (pointer: coarse) {
+  .kb-agents__larger,
+  .kb-agentlarge__btn {
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+  }
+}
+
+/* Forced colours drop the tint and the inner shadow. */
+@media (forced-colors: active) {
+  .kb-agents__item[data-larger] > .kb-agents__row {
+    outline: 1px solid Highlight;
+    outline-offset: -1px;
+  }
 }
 
 /* ---- a finished workflow on its line in the conversation ---- */

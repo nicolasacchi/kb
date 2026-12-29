@@ -3611,7 +3611,9 @@ an answer without a list, for as long as the last list had open agents, and for 
 session whose harness reports background agents.
 `[..., "run", run]` is an older run, read when it is opened. `[..., "tail", run, agent]`
 is one agent's turns: while they are on screen, every 3 s until the agent ends and once
-more then; a read that failed is tried again after 10 s. No stream is opened (#24) and nothing is persisted.
+more then; a read that failed is tried again after 10 s. An agent that is open larger
+(`?agent=`) reads the same keys, and the list draws no turns meanwhile, so an agent is
+polled once. No stream is opened (#24) and nothing is persisted.
 
 *BPH A2 addendum (2026-12-23): the `["terms"]` rows are decoded at the API edge.* The
 row type is the generated `TermItem` (ts-rs from `routes/terms.rs`, drift-checked in

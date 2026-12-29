@@ -26,6 +26,11 @@ describe("agents.css", () => {
     expect(block(".kb-agents__row > span")).toContain("white-space: nowrap");
     expect(block(".kb-agents__figures")).toContain("min-height:");
   });
+  it("an agent that is open larger stands out of the flow, so the terminal keeps its box", () => {
+    const large = block(".kb-agentlarge");
+    expect(large).toContain("position: absolute");
+    expect(large).toContain("inset: 0");
+  });
   it("the open list leaves the conversation at least a part of the view, and scrolls by itself", () => {
     expect(block(".kb-convview__body > .kb-agents")).toContain("max-height: 55%");
     expect(block(".kb-agents__panel")).toContain("overflow-y: auto");

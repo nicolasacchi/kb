@@ -13,6 +13,7 @@ import { useIsMobile, usePhonePanel } from "../hooks/useIsMobile";
 import { openTermParam } from "../lib/termId";
 import { TerminalControls, cwdBase } from "../components/TermControls";
 import { TermShell } from "../terminal/TermShell";
+import { AgentLargeContext, useAgentLarge } from "../terminal/agents/agentLarge";
 import { changesOf, closeChanges, openChanges } from "../terminal/changesview/changesUrl";
 import { useTerms } from "../terminal/useTerms";
 import { resolveBinding } from "../terminal/binding";
@@ -191,6 +192,8 @@ export default function TermPageRoute(): ReactElement {
   const font = useTermFont();
   const minPane = useMemo(() => minPanePx({ ...roomLook(), font }), [font]);
 
+  const agentLarge = useAgentLarge((ids ?? []).filter((id) => rowOf(id)?.ended === undefined));
+
   const retry = useCallback((): void => void qc.invalidateQueries({ queryKey: ["terms"] }), [qc]);
   // One function for the life of the page: what it is handed to is not drawn again for every change of address.
   const here = useRef(location);
@@ -240,13 +243,14 @@ export default function TermPageRoute(): ReactElement {
         onEnded={retry}
       />
     ) : undefined;
+  /** No terminal stays: another page takes the place of this one. */
+  const leave = (url: string): void => agentLarge.move({ url, ids: [], state: () => null });
   const close = (id: string, byFinger = false): void => {
     // One of two: the other one stays, alone, with the keyboard. Back does not open again what was closed.
     const rest = otherPane(ids, id);
     if (rest !== null) {
-      if (byFinger) dropFocusIntent();
-      else askFocus(rest);
-      return void navigate(buildHubUrl({ id: rest }), { replace: true, state: keptState(location.state) });
+      const start = (): void => (byFinger ? dropFocusIntent() : askFocus(rest));
+      return agentLarge.move({ url: buildHubUrl({ id: rest }), ids: [rest], state: keptState, start });
     }
     const its = resolveBinding(rowOf(id));
     const sessionId = its.presumed ? undefined : its.sid;
@@ -255,11 +259,11 @@ export default function TermPageRoute(): ReactElement {
     if (narrow) {
       const depth = hubDepth(location.state);
       if (depth > 0) return void navigate(-depth);
-      return void navigate(sessionId ? `/sessions/${encodeURIComponent(sessionId)}` : buildHubUrl({}), { replace: true });
+      return leave(sessionId ? `/sessions/${encodeURIComponent(sessionId)}` : buildHubUrl({}));
     }
-    void navigate(sessionId ? `/sessions/${encodeURIComponent(sessionId)}` : "/sessions", { replace: true });
+    leave(sessionId ? `/sessions/${encodeURIComponent(sessionId)}` : "/sessions");
   };
-  const rewrite = (to: PaneIds): void => void navigate(splitUrl(to), { replace: true, state: keptState(location.state) });
+  const rewrite = (to: PaneIds): void => agentLarge.move({ url: splitUrl(to), ids: to, state: keptState });
   const reviewed = changesOf(location.search);
 
   const page = (
@@ -302,10 +306,8 @@ export default function TermPageRoute(): ReactElement {
               onRemoved={() => {
                 // BPH-S3: the ended card's Remove. The other pane stays, alone; with none, the hub.
                 const rest = otherPane(ids, id);
-                if (rest !== null) {
-                  return void navigate(buildHubUrl({ id: rest }), { replace: true, state: keptState(location.state) });
-                }
-                void navigate(buildHubUrl({}), { replace: true });
+                if (rest !== null) return agentLarge.move({ url: buildHubUrl({ id: rest }), ids: [rest], state: keptState });
+                leave(buildHubUrl({}));
               }}
             />
           )}
@@ -316,7 +318,7 @@ export default function TermPageRoute(): ReactElement {
   // Over the page, not in it: the terminals stay as they are under it, whatever stands in their place.
   return (
     <>
-      {page}
+      <AgentLargeContext.Provider value={agentLarge}>{page}</AgentLargeContext.Provider>
       {reviewed !== null && (ids as readonly string[]).includes(reviewed) ? (
         <Suspense fallback={null}>
           <ChangesView key={reviewed} termId={reviewed} onClose={() => closeChanges(navigate, here.current)} />

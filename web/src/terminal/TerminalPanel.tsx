@@ -99,7 +99,7 @@ import { agentOnAltScreen, CONV_FULLSCREEN_REASON, findScreenNote } from "./harn
 import { EXPAND_BYTES, EXPAND_TITLE, expandState } from "./expandKey";
 import { TermHeader, type BarAct } from "./TermHeader";
 import { FindNote } from "./FindNote";
-import { LEAVE_HINT, focusBack, focusTerminal, inTerminal, isLeaveKey, phonePanelFocus } from "./barFocus";
+import { LEAVE_HINT, focusBack, focusTerminal, inTerminal, isLeaveKey, leaveAgentLarge, phonePanelFocus } from "./barFocus";
 import { TermStateOverlay, announceText, overlayKind } from "./TermStateOverlay";
 import { initialInputDelivered, initialInputText, markInitialInputDelivered } from "./initialInput";
 import type { TerminalPanelProps } from "./TerminalPanel.lazy";
@@ -116,6 +116,8 @@ import { wheelDeltaPx } from "./convview/convState";
 import { useConvViewPanel, type PanelTerm } from "./convview/useConvViewPanel";
 import { useCoveredNeeds } from "./needs/useCoveredNeeds";
 import { useLooking } from "./looked";
+import { AgentLarge } from "./agents/AgentLarge";
+import { useLargeAgent } from "./agents/agentLarge";
 import { useTermRail } from "./rail/context";
 import { useIsActivePane, useIsOnlyPane } from "./split/paneContext";
 import "./terminal.css";
@@ -181,7 +183,8 @@ export function TerminalPanel(props: TerminalPanelProps) {
   // phone the sheet must be up and the screen, not its text (Read mode), on it.
   const rail = useTermRail();
   const screenShows = (state.phase === "live" || state.phase === "ended") && (!isMobile || (detent === "full" && phoneMode === "watch"));
-  useLooking(props.termId, rail.presumed ? undefined : rail.sid, screenShows && !behind);
+  const agentLarge = useLargeAgent(props.termId) !== null;
+  useLooking(props.termId, rail.presumed ? undefined : rail.sid, screenShows && !behind && !agentLarge);
   // A terminal that is shown again is usually back within a moment: until that has passed, what the
   // reader sees (the state card, the title bar's mark, the dimmed text) does not speak of it.
   const quiet = facts.quiet && (state.phase === "connecting" || state.phase === "reconnecting" || state.phase === "sleeping");
@@ -1080,7 +1083,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
       onKeyDown={(e) => {
         if (!isLeaveKey(e) || inTerminal(e.target as Element)) return;
         e.preventDefault();
-        focusTerminal(e.currentTarget);
+        if (!leaveAgentLarge(e.currentTarget, e.target as Element)) focusTerminal(e.currentTarget);
       }}
     >
       <TermHeader
@@ -1277,6 +1280,8 @@ export function TerminalPanel(props: TerminalPanelProps) {
             <ConvView ref={convHandleRef} {...conv.view} />
           </ConvRunContext.Provider>
         ) : null}
+        {/* AGENTLARGE: over the terminal and the Conversation view, which stay as they are. */}
+        <AgentLarge termId={props.termId} />
         <TermStateOverlay
           phase={shownPhase}
           caption={shownCaption}
@@ -1288,7 +1293,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
           compact={false}
         />
       </div>
-      {behind ? (
+      {behind && !agentLarge ? (
         <button
           type="button"
           className="kb-term__btn kb-term__jump"

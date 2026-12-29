@@ -326,6 +326,7 @@ describe("terminals scope (HUBSWITCH)", () => {
       ["j / k", "terminals.reviewChange"],
       ["c", "terminals.reviewComment"],
       ["x", "terminals.reviewSeen"],
+      ["Escape", "terminals.agentClose"],
       ["Escape", "terminals.reviewClose"],
     ]);
     for (const b of rows) {

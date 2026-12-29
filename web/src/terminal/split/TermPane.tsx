@@ -11,6 +11,7 @@ import { usePhonePanel } from "../../hooks/useIsMobile";
 import { useEndTerm } from "../../components/TermControls";
 import { unsavedLoss } from "../../lib/unsaved";
 import type { TermRow } from "../../api/terms";
+import { AgentLargePage } from "../agents/AgentLargePage";
 import { BindingChip } from "../BindingChip";
 import { CommandsButton } from "../commands/palette/CommandsButton";
 import { useOpenView } from "../convfirst/useOpenView";
@@ -30,6 +31,7 @@ import TermSwitcher from "../switcher/TermSwitcher";
 import type { TermBinding } from "../binding";
 import { useTermTitle } from "../useTermTitle";
 import { EndedCard } from "../pause/EndedCard";
+import { useIsOnlyPane } from "./paneContext";
 
 const TerminalPanel = lazy(() => import("../TerminalPanel.lazy"));
 
@@ -119,6 +121,7 @@ export function TermPane({
   onRemoved,
 }: TermPaneProps): ReactElement {
   const phonePanel = usePhonePanel();
+  const alone = useIsOnlyPane();
   // HUBPROMPT: the launch dialog's first prompt, consumed once (an effect, so a
   // dev double-render cannot eat it); a reload or a second visit gets none.
   const [first, setFirst] = useState<string | undefined>(undefined);
@@ -218,6 +221,7 @@ export function TermPane({
       <TermRestartHost row={row} termId={termId} harness={harness}>
         <ModelSwitchContext.Provider value={changeModel}>
           {view}
+          {phonePanel && alone ? <AgentLargePage termId={termId} /> : null}
           {choosing && changeModel ? (
             <ModelDialog
               termId={termId}

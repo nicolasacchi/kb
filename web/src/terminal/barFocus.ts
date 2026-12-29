@@ -82,6 +82,18 @@ export function leaveTerminal(input: Element): boolean {
 }
 
 /**
+ * F6 in a panel whose terminal is under an agent that is open larger: that view has the keyboard in its place. From the
+ * view to the title bar, from anywhere else to the view. False without one.
+ */
+export function leaveAgentLarge(panel: Element, at: Element): boolean {
+  const view = panel.querySelector<HTMLElement>('[data-testid="agent-large"]');
+  if (view === null) return false;
+  if (view.contains(at)) focusFirstControl(panel.querySelector(".kb-term__bar"));
+  else take(view);
+  return true;
+}
+
+/**
  * Give focus back to the control `testId` inside `scope` (the panel), or to its More button when
  * that control is folded or gone. False when neither could take it (a bar with no More, or one
  * that is out of sight while Find has it): the caller decides what is left.

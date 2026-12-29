@@ -6,16 +6,16 @@
 // The list opens at the newest turn and follows while it stands at its end. A long transcript starts at its newest
 // turns; what is before them is not asked for.
 
-import { useMemo, useRef, type CSSProperties, type ReactElement } from "react";
+import { useMemo, useRef, useState, type CSSProperties, type ReactElement, type RefObject } from "react";
 import type { Turn } from "../../api/generated/Turn";
 import type { TermAgentState } from "../../api/generated/TermAgentState";
 import { useAgentTail } from "../../hooks/useTermAgents";
 import { TERM_FONT_FAMILY } from "../fonts";
-import { ConvPhoneContext } from "../convview/ConvIcon";
+import { ConvIcon, ConvPhoneContext } from "../convview/ConvIcon";
 import { ConvRunContext } from "../convview/ConvRun";
 import { ConvHighlightContext, NO_HIGHLIGHT } from "../convview/ConvText";
 import { ConvFullContext } from "../convview/ConvToolLine";
-import { ConvViewList } from "../convview/ConvViewList";
+import { ConvViewList, type ConvListHandle } from "../convview/ConvViewList";
 import { groupTurns } from "../convview/convKinds";
 import { EMPTY_CTX, type LinkCtx } from "../convview/convLinks";
 import { statesFromPrefs } from "../convview/convState";
@@ -48,6 +48,10 @@ export interface AgentTurnsProps {
   skin: boolean;
   linkCtx?: LinkCtx | undefined;
   harness?: string | undefined;
+  /** In the main area (`AgentLarge.tsx`): all the height, a reading width, and a button back to the newest turn. */
+  large?: boolean;
+  /** The list, for a view around it that has the keyboard. */
+  listRef?: RefObject<ConvListHandle | null> | undefined;
 }
 
 const nowhere = (): void => undefined;
@@ -76,6 +80,15 @@ export default function AgentTurns(p: AgentTurnsProps): ReactElement {
   const followRev = useMemo(() => (rev.current += 1), [turns]); // eslint-disable-line react-hooks/exhaustive-deps
   const open = p.state === "open" ? (turns?.find((t) => t.provisional)?.id ?? null) : null;
 
+  const ownList = useRef<ConvListHandle | null>(null);
+  const list = p.listRef ?? ownList;
+  const [atEnd, setAtEnd] = useState(true);
+  const toLatest = (): void => {
+    list.current?.scrollToEnd();
+    // The button goes away with this.
+    list.current?.focus();
+  };
+
   const root = useRef<HTMLDivElement | null>(null);
   const theme = useConvTheme(root);
   const style = useMemo<CSSProperties>(
@@ -95,6 +108,7 @@ export default function AgentTurns(p: AgentTurnsProps): ReactElement {
   else {
     body = (
       <ConvViewList
+        ref={list}
         blocks={grouped.blocks}
         hiddenSubagent={grouped.hiddenSubagentTurns}
         visibleCount={grouped.visibleTurns}
@@ -107,7 +121,7 @@ export default function AgentTurns(p: AgentTurnsProps): ReactElement {
         presumed={false}
         place={null}
         onPlace={nowhere}
-        onAtEnd={nowhere}
+        onAtEnd={p.large === true ? setAtEnd : nowhere}
         foldWork={stored.foldWork}
         followKey={String(followRev)}
         scrollTestId={AGENT_SCROLL_TEST_ID}
@@ -119,7 +133,7 @@ export default function AgentTurns(p: AgentTurnsProps): ReactElement {
   return (
     <div
       ref={root}
-      className={p.skin ? "kb-convview kb-agents__turns kb-agents__turns--skin" : "kb-agents__turns"}
+      className={`${p.skin ? "kb-convview kb-agents__turns kb-agents__turns--skin" : "kb-agents__turns"}${p.large === true ? " kb-agents__turns--large" : ""}`}
       {...(p.phone ? { "data-phone": "" } : {})}
       data-testid="agent-turns"
       data-state={p.state}
@@ -138,6 +152,12 @@ export default function AgentTurns(p: AgentTurnsProps): ReactElement {
           </ConvSaveContext.Provider>
         </ConvRunContext.Provider>
       </ConvPhoneContext.Provider>
+      {p.large === true && !atEnd ? (
+        <button type="button" className="kb-convview__latest kb-agents__latest" data-testid="agent-latest" title="Go to the newest turn" onClick={toLatest}>
+          <ConvIcon name="latest" phone={false} />
+          Latest
+        </button>
+      ) : null}
     </div>
   );
 }

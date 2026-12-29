@@ -23,10 +23,12 @@ const life = vi.hoisted(() => ({
   tell: new Set<() => void>(),
 }));
 vi.mock("../terminal/TerminalPanel.lazy", async () => {
-  const { useEffect, useReducer, useRef } = await import("react");
+  const { useContext, useEffect, useReducer, useRef } = await import("react");
   const { useFocusIntent } = await import("../terminal/focusIntent");
   const { ConvView } = await import("../terminal/convview/ConvView");
   const { useTermRail } = await import("../terminal/rail/context");
+  const { AgentLarge } = await import("../terminal/agents/AgentLarge");
+  const { AgentLargeContext } = await import("../terminal/agents/agentLarge");
   const { useIsOnlyPane } = await import("../terminal/split/paneContext");
   return {
     __esModule: true,
@@ -39,6 +41,7 @@ vi.mock("../terminal/TerminalPanel.lazy", async () => {
     }) {
       const rail = useTermRail();
       const alone = useIsOnlyPane();
+      const large = useContext(AgentLargeContext);
       const input = useRef<HTMLTextAreaElement>(null);
       const [, again] = useReducer((n: number) => n + 1, 0);
       useEffect(() => {
@@ -80,6 +83,8 @@ vi.mock("../terminal/TerminalPanel.lazy", async () => {
             />
           ) : null}
           <button type="button" aria-label={`reconnect ${p.termId}`} />
+          <button type="button" aria-label={`larger ${p.termId}`} onClick={() => large?.show({ termId: p.termId, run: undefined, agent: "x1" }, null)} />
+          <AgentLarge termId={p.termId} />
           <button type="button" aria-label={`close ${p.termId}`} onClick={p.onClose} />
           <button type="button" aria-label={`beside ${p.termId}`} onClick={p.onOpenBeside} />
           {p.onSwapSides ? <button type="button" aria-label={`swap ${p.termId}`} onClick={p.onSwapSides} /> : null}
@@ -103,6 +108,7 @@ import { registerRailTab, resetRailTabs } from "../terminal/rail/registry";
 import { useTermRail } from "../terminal/rail/context";
 import { openTerminal, seenTerminals, splitPage } from "../terminal/split/splitPage";
 import { PROBLEM_TEXT } from "../terminal/split/splitModel";
+import { endedOf } from "../terminal/pause/pauseTestKit";
 
 const row = (id: string, over: object = {}): object => ({
   id,
@@ -740,6 +746,81 @@ describe("opening, closing and swapping", () => {
     await waitFor(() => expect(panels()).toEqual(["a"]));
     expect(screen.getByTestId("split-problem").textContent).toContain(PROBLEM_TEXT.missing);
     expect(life.log).toEqual(["-b"]);
+  });
+});
+
+describe("the page changes under an agent that is open larger", () => {
+  const press = (label: string): void => void fireEvent.click(screen.getByLabelText(label));
+  const back = (): void => act(() => void go(-1));
+  const view = (): HTMLElement | null => screen.queryByTestId("agent-large");
+  const opened = async (path: string, shows: string[]): Promise<HTMLElement> => {
+    await openAt(path, shows);
+    press("larger a");
+    await waitFor(() => expect(view()).not.toBeNull());
+    return view()!;
+  };
+
+  it("the other pane closes: the agent stays, and Back closes the agent and brings no pane back", async () => {
+    const was = await opened("/terminals/a?beside=b", ["a", "b"]);
+    expect(where()).toBe("/terminals/a?beside=b&agent=a//x1");
+    press("close b");
+    await waitFor(() => expect(where()).toBe("/terminals/a?agent=a//x1"));
+    expect(view()).toBe(was);
+    expect(panels()).toEqual(["a"]);
+    back();
+    await waitFor(() => expect(where()).toBe("/terminals/a"));
+    expect(view()).toBeNull();
+    expect(life.log).toEqual(["-b"]);
+    back();
+    await waitFor(() => expect(where()).toBe("/terminals"));
+  });
+
+  it("the panes trade places: Escape closes the agent and they stay where they are", async () => {
+    const was = await opened("/terminals/a?beside=b", ["a", "b"]);
+    press("swap b");
+    await waitFor(() => expect(where()).toBe("/terminals/b?beside=a&agent=a//x1"));
+    expect(view()).toBe(was);
+    fireEvent.keyDown(was, { key: "Escape" });
+    await waitFor(() => expect(where()).toBe("/terminals/b?beside=a"));
+    expect(view()).toBeNull();
+    expect(life.log).toEqual([]);
+    back();
+    await waitFor(() => expect(where()).toBe("/terminals"));
+  });
+
+  it.each([
+    ["one of two", "/terminals/a?beside=b", ["a", "b"], "/terminals/b"],
+    ["the only one", "/terminals/a", ["a"], "/sessions/s-a"],
+  ])("its own terminal closes (%s): the agent goes with it, and Back opens neither", async (_what, path, shows, then) => {
+    await opened(path, shows);
+    press("close a");
+    await waitFor(() => expect(where()).toBe(then));
+    expect(view()).toBeNull();
+    back();
+    await waitFor(() => expect(where()).toBe("/terminals"));
+  });
+
+  it("on an address that came with the agent there is one entry, and it is that one that changes", async () => {
+    await openAt("/terminals/a?beside=b&agent=a//x1", ["a", "b"]);
+    press("close b");
+    await waitFor(() => expect(where()).toBe("/terminals/a?agent=a//x1"));
+    expect(view()).not.toBeNull();
+    back();
+    await waitFor(() => expect(where()).toBe("/terminals"));
+  });
+
+  it("the terminal ends: its card takes the place, and with the terminal the agent comes back", async () => {
+    await opened("/terminals/a?beside=b", ["a", "b"]);
+    const list = async (rows: object[]): Promise<void> => {
+      listRows = rows;
+      await act(async () => void (await qc.invalidateQueries({ queryKey: ["terms"] })));
+    };
+    await list([row("a", { ended: endedOf() }), row("b")]);
+    await screen.findByTestId("pause-card");
+    expect(view()).toBeNull();
+    expect(panels()).toEqual(["b"]);
+    await list([row("a"), row("b")]);
+    await waitFor(() => expect(view()).not.toBeNull());
   });
 });
 

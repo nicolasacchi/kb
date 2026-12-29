@@ -4,9 +4,11 @@
 //
 // Mounted only while the list is on screen, which is what makes the poll fast. A press on a row opens that agent's
 // turns: under the row on the desktop (one at a time, so one more poll at most), on a page of its own on the phone
-// (`onOpen`, the owner's sheet). Every string of an agent is a text node.
+// (`onOpen`, the owner's sheet). On the terminal page each row also has a link that opens the agent in the main area
+// (`AgentLarge.tsx`); while one is open there the list has no turns, so no agent is polled twice. Every string of an agent is a text node.
 
-import { Fragment, lazy, Suspense, useState, type ReactElement, type ReactNode } from "react";
+import { Fragment, lazy, Suspense, useContext, useState, type ReactElement, type ReactNode, type RefObject } from "react";
+import { Link } from "react-router-dom";
 import { Icon } from "@kb/ui/icons";
 import { StateMark } from "@kb/ui/StateMark";
 import type { TermAgent } from "../../api/generated/TermAgent";
@@ -16,8 +18,11 @@ import { useNowTick } from "../../hooks/useNowTick";
 import { useRunAgents, useTermAgents } from "../../hooks/useTermAgents";
 import { ConvIcon } from "../convview/ConvIcon";
 import { keepFocus } from "../convview/ConvText";
+import type { ConvListHandle } from "../convview/ConvViewList";
 import type { LinkCtx } from "../convview/convLinks";
 import type { SidecarReader, SubagentCard } from "../convview/convSubagents";
+import { opensHere } from "../hub/railModel";
+import { AgentLargeContext, isAgent, useLargeAgent, type AgentLargeValue, type AgentRef } from "./agentLarge";
 import { CapturedLink } from "./CapturedLink";
 import {
   agentFacts,
@@ -60,7 +65,7 @@ export interface OpenAgent extends HeldRow, HeldPlace {
   row: AgentRow;
 }
 
-function Mark({ state }: { state: TermAgentState }): ReactElement {
+export function StateGlyph({ state }: { state: TermAgentState }): ReactElement {
   // The words say the state; the mark only makes a row quick to find.
   if (state === "open") return <StateMark state="working" still decorative />;
   if (state === "finished") return <Icon.Check width={12} height={12} aria-hidden="true" focusable={false} />;
@@ -68,8 +73,15 @@ function Mark({ state }: { state: TermAgentState }): ReactElement {
   return <StateMark state={state === "stopped" ? "ended" : "idle"} still decorative />;
 }
 
+export interface AgentDetailProps {
+  where: AgentsWhere;
+  row: AgentRow;
+  large?: boolean;
+  listRef?: RefObject<ConvListHandle | null>;
+}
+
 /** The turns of the open agent, with the link to its captured transcript when there is one. */
-export function AgentDetail({ where, row }: { where: AgentsWhere; row: AgentRow }): ReactElement {
+export function AgentDetail({ where, row, large = false, listRef }: AgentDetailProps): ReactElement {
   const { agent } = row;
   return (
     <>
@@ -87,6 +99,8 @@ export function AgentDetail({ where, row }: { where: AgentsWhere; row: AgentRow 
           skin={where.skin}
           linkCtx={where.linkCtx}
           harness={where.harness}
+          large={large}
+          listRef={listRef}
         />
       </Suspense>
     </>
@@ -98,6 +112,13 @@ interface Shared {
   order: AgentOrder;
   opened: OpenAgent | null;
   onOpen(next: OpenAgent | null): void;
+  /** The row that keeps the place it had when it was opened, here or larger. */
+  held: OpenAgent | null;
+  /** The desktop's larger view; null where there is none (now), and on the phone, where an agent fills the screen anyway. */
+  large: AgentLargeValue | null;
+  /** The agent that is open larger: its turns are there and nowhere here, and a press on another row switches it. */
+  shown: AgentRef | null;
+  onLarger(next: OpenAgent, from: HTMLElement): void;
   /** The part of the list these rows are in. */
   place: AgentPlace;
   asOf: number;
@@ -110,12 +131,14 @@ function Row({ row, s }: { row: AgentRow; s: Shared }): ReactElement {
   const { agent } = row;
   const { phone } = s.where;
   const f = agentFacts(agent, s.asOf, s.now);
-  const open = !phone && s.opened?.key === row.key;
+  const larger = s.shown !== null && isAgent(agent, row.run, s.shown);
+  const open = !phone && s.shown === null && s.opened?.key === row.key;
+  const next: OpenAgent = { key: row.key, run: row.run, place: s.place, state: agent.state, row };
   const figures = agent.parent !== undefined ? [...f.figures, `started by ${s.labelOf(agent.parent)}`] : f.figures;
   const inside = (
     <>
       <span className="kb-agents__mark">
-        <Mark state={agent.state} />
+        <StateGlyph state={agent.state} />
       </span>
       <span className="kb-agents__name" title={agent.label}>
         {agent.label}
@@ -138,21 +161,41 @@ function Row({ row, s }: { row: AgentRow; s: Shared }): ReactElement {
     </>
   );
   return (
-    <li className="kb-agents__item" data-testid="agent-row" data-agent={agent.id} data-state={agent.state}>
+    <li className="kb-agents__item" data-testid="agent-row" data-agent={agent.id} data-state={agent.state} {...(larger ? { "data-larger": "" } : {})}>
       {agent.readable ? (
         <button
           type="button"
           className="kb-agents__row"
           data-testid="agent-open"
-          {...(phone ? { "aria-haspopup": "dialog" as const } : { "aria-expanded": open })}
+          {...(phone ? { "aria-haspopup": "dialog" as const } : s.shown !== null ? { "aria-current": larger } : { "aria-expanded": open })}
           onMouseDown={keepFocus}
-          onClick={() => s.onOpen(open ? null : { key: row.key, run: row.run, place: s.place, state: agent.state, row })}
+          onClick={(e) => {
+            if (s.shown === null) s.onOpen(open ? null : next);
+            else s.onLarger(next, e.currentTarget);
+          }}
         >
           {inside}
         </button>
       ) : (
         <div className="kb-agents__row kb-agents__row--still">{inside}</div>
       )}
+      {agent.readable && s.large !== null ? (
+        // A link, so that it can be opened in a new tab.
+        <Link
+          className="kb-agents__larger"
+          data-testid="agent-larger"
+          to={s.large.href({ termId: s.where.termId, run: row.run, agent: agent.id })}
+          aria-label={`Open ${agent.label} larger`}
+          title="Open larger"
+          onClick={(e) => {
+            if (!opensHere(e) || e.altKey) return;
+            e.preventDefault();
+            s.onLarger(next, e.currentTarget);
+          }}
+        >
+          <Icon.Expand aria-hidden="true" focusable={false} />
+        </Link>
+      ) : null}
       {open ? (
         <div className="kb-agents__detail">
           <AgentDetail where={s.where} row={row} />
@@ -206,7 +249,7 @@ function Groups({ groups, s }: { groups: readonly AgentGroup[]; s: Shared }): Re
 }
 
 const groupsOf = (s: Shared, run: string | undefined, phases: readonly string[], agents: readonly TermAgent[]): AgentGroup[] =>
-  groupAgents(s.order, run, phases, agents, s.opened);
+  groupAgents(s.order, run, phases, agents, s.held);
 
 /** The agents of one run. Those of an older one are asked for only when it is opened, unless the list has them. */
 function RunAgents({ run, s }: { run: TermAgentRun; s: Shared }): ReactElement {
@@ -233,12 +276,22 @@ export interface AgentsListProps {
 export function AgentsList({ where, working, order, opened, onOpen }: AgentsListProps): ReactElement {
   const { answer, receivedAt } = useTermAgents(where.termId, where.sid, { working, list: true });
   const nowMs = useNowTick(5_000);
+  const page = useContext(AgentLargeContext);
+  const shown = useLargeAgent(where.termId);
+  const [kept, setKept] = useState<OpenAgent | null>(null);
   if (answer === null) return <p className="kb-agents__note">The agents cannot be read now.</p>;
   const now = clockOf(answer.as_of_unix, receivedAt, nowMs);
   const labelOf = (id: string): string => answer.direct.find((a) => a.id === id || a.earlier_ids.includes(id))?.label ?? "another agent";
-  const s: Shared = { where, order, opened, onOpen, place: "now", asOf: answer.as_of_unix, now, labelOf };
+  const large = where.phone || page?.shows(where.termId) !== true ? null : page;
+  const mine = large === null ? null : shown;
+  const onLarger = (next: OpenAgent, from: HTMLElement): void => {
+    setKept(next);
+    large?.show({ termId: where.termId, run: next.run, agent: next.row.agent.id }, from);
+  };
+  const held = mine === null ? opened : kept !== null && isAgent(kept.row.agent, kept.run, mine) ? kept : null;
+  const s: Shared = { where, order, opened, onOpen, held, large, shown: mine, onLarger, place: "now", asOf: answer.as_of_unix, now, labelOf };
   const older: Shared = { ...s, place: "earlier" };
-  const { runs, earlierRuns, direct, earlierDirect } = splitAnswer(order, answer, now, opened);
+  const { runs, earlierRuns, direct, earlierDirect } = splitAnswer(order, answer, now, held);
   const nothing = answer.runs.length === 0 && answer.direct.length === 0;
   return (
     <div className="kb-agents__list" data-testid="agents-list">

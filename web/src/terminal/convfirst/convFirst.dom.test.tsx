@@ -147,11 +147,11 @@ async function pass(ms = 20): Promise<void> {
 async function settle(): Promise<void> {
   for (let i = 0; i < 10; i += 1) await pass();
 }
-async function open(): Promise<void> {
+async function open(path = "/terminals/t1"): Promise<void> {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
     <QueryClientProvider client={qc}>
-      <MemoryRouter initialEntries={["/terminals/t1"]}>
+      <MemoryRouter initialEntries={[path]}>
         <Routes>
           <Route path="/terminals/:id" element={<TermPageRoute />} />
           <Route path="*" element={null} />
@@ -330,6 +330,24 @@ describe("agents open as conversations", () => {
     fireEvent.click(screen.getByTestId("answer-1"));
     await settle();
     expect(sent("keys")).toEqual([{ keys: ["1"], prompt: "tok-1" }]);
+    nothingConnected();
+  });
+
+  it("an agent open larger lies over the conversation, not over the composer; F6 and closing go to the composer", async () => {
+    await open("/terminals/t1?agent=t1//a1");
+    const view = screen.getByTestId("agent-large");
+    expect(document.activeElement).toBe(view);
+    expect(view.previousElementSibling!.getAttribute("data-testid")).toBe("convpanel-view");
+    expect(view.previousElementSibling!.hasAttribute("inert")).toBe(true);
+    expect(composer().closest("[inert]")).toBeNull();
+    fireEvent.keyDown(view, { key: "F6" });
+    expect(document.activeElement).toBe(composer());
+    view.focus();
+    fireEvent.keyDown(view, { key: "Escape" });
+    await settle();
+    expect(screen.queryByTestId("agent-large")).toBeNull();
+    expect(conversation()!.closest("[inert]")).toBeNull();
+    expect(document.activeElement).toBe(composer());
     nothingConnected();
   });
 

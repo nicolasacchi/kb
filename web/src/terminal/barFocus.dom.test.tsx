@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from "vitest";
-import { focusBack, focusFirstControl, focusTerminal, inTerminal, isLeaveKey, leaveTerminal, typingInput } from "./barFocus";
+import { focusBack, focusFirstControl, focusTerminal, inTerminal, isLeaveKey, leaveAgentLarge, leaveTerminal, typingInput } from "./barFocus";
 
 afterEach(() => {
   document.body.innerHTML = "";
@@ -25,6 +25,19 @@ describe("isLeaveKey", () => {
     expect(isLeaveKey({ key: "F6" })).toBe(true);
     for (const mod of ["ctrlKey", "altKey", "metaKey", "shiftKey"] as const) expect(isLeaveKey({ key: "F6", [mod]: true })).toBe(false);
     for (const key of ["F5", "F7", "Tab", "Escape", "6", "f6"]) expect(isLeaveKey({ key })).toBe(false);
+  });
+});
+
+describe("F6 with an agent open larger over the terminal", () => {
+  it("goes from the view to the title bar and back to the view; without one it is the terminal's", () => {
+    const p = panel('<button data-testid="a">A</button>');
+    const bar = at(p, "a");
+    expect(leaveAgentLarge(p, bar)).toBe(false);
+    p.insertAdjacentHTML("beforeend", '<div data-testid="agent-large" tabindex="-1"><button data-testid="in">In</button></div>');
+    expect(leaveAgentLarge(p, bar)).toBe(true);
+    expect(focused()).toBe("agent-large");
+    expect(leaveAgentLarge(p, at(p, "in"))).toBe(true);
+    expect(focused()).toBe("a");
   });
 });
 

@@ -49,9 +49,12 @@ export interface TermAgents {
   tooOld: boolean;
   /** When the answer came (epoch ms). */
   receivedAt: number;
+  /** There was an answer or a failure, and still no list: not merely "not read yet". */
+  failed?: boolean;
 }
 
 export const NO_AGENTS: TermAgents = { answer: null, tooOld: false, receivedAt: 0 };
+const UNREAD_AGENTS: TermAgents = { ...NO_AGENTS, failed: true };
 
 export interface TermAgentsOpts {
   /** The session has the turn and works. */
@@ -119,7 +122,7 @@ export function useTermAgents(termId: string, sid: string | undefined, o: TermAg
     return () => window.clearTimeout(h);
   }, [live, last]);
 
-  if (q.data === undefined || q.data === null) return NO_AGENTS;
+  if (q.data === undefined || q.data === null) return q.data === null || q.isError ? UNREAD_AGENTS : NO_AGENTS;
   return { answer: good ? q.data : null, tooOld: q.data.reason === "runner-too-old", receivedAt: q.dataUpdatedAt };
 }
 
