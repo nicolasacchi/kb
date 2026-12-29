@@ -1519,3 +1519,26 @@ async fn every_row_a_permission_card_ends_with_emits_one_frame_naming_the_state(
     assert_eq!(giveup(s.addr, &id, "claude-stale-4").await["state"], "gone");
     expect_frames(&s, &sse, &mut seen, "hook timeout", Some("expired")).await;
 }
+
+#[tokio::test]
+async fn a_card_names_the_subagent_that_asked_and_stays_quiet_without_one() {
+    let s = on().await;
+    let (st, v) = parsed(
+        send(
+            reqwest::Client::new()
+                .post(format!(
+                    "http://{}/api/dispatch/perm?asked_by=judge%20security",
+                    s.addr
+                ))
+                .header("Content-Type", "application/json")
+                .body(bash(SID, "cargo test").to_string()),
+        )
+        .await,
+    );
+    assert_eq!(st, 202, "{v}");
+    let id = v["id"].as_str().unwrap().to_string();
+    assert_eq!(show(s.addr, &id).await["asked_by"], "judge security");
+    // A main-thread call, or an older hook, sends no name at all.
+    let plain = request(s.addr, "claude-perm-2", "cargo test").await;
+    assert!(show(s.addr, &plain).await.get("asked_by").is_none());
+}

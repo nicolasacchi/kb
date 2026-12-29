@@ -30,6 +30,7 @@
 #
 # Wire:  POST ${KB_DAEMON_URL:-http://127.0.0.1:4000}/api/dispatch/perm
 #          {session_id, tool_name, tool_input, wait_secs}  -> 202 {id}
+#          (?asked_by=<name> when a subagent asks)
 #        GET  .../api/dispatch/perm/<id>?session_id=<sid> -> {state, message?}
 #          state: pending | allow | deny | gone
 #        POST .../api/dispatch/perm/<id>/giveup {session_id} -> {state, message?}
@@ -169,7 +170,14 @@ call() {
   return 0
 }
 
-call POST "$base" body || exit 0
+# A subagent asks: the card names it. It rides the query, not the body: an
+# older daemon refuses an unknown body field but ignores a query, so the card
+# still appears there.
+asker="$(printf '%s' "$input" | jq -r '
+  if ((.agent_id // "") == "") or ((.agent_type | type) != "string") then ""
+  else .agent_type | .[0:64] | @uri end' 2>/dev/null)" || asker=""
+
+call POST "$base${asker:+?asked_by=$asker}" body || exit 0
 [ "$CODE" = "202" ] || exit 0
 rid="$(printf '%s' "$RESP" | jq -r '.id // empty' 2>/dev/null)" || rid=""
 [[ "$rid" =~ ^d-[0-9]{1,18}$ ]] || exit 0

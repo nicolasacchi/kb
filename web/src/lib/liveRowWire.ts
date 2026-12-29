@@ -37,11 +37,13 @@ export function rowRequest(row: LiveStatusRow): LiveRequest | undefined {
     ? o.options.map(text).filter((s): s is string => s !== undefined).slice(0, MAX_REQUEST_OPTIONS)
     : [];
   const tool = text(o.tool);
+  const askedBy = text(o.asked_by);
   const summary = text(o.summary);
   const question = text(o.question);
   return {
     kind: o.kind as LiveRequestKind,
     ...(tool ? { tool } : {}),
+    ...(askedBy ? { asked_by: askedBy } : {}),
     ...(summary ? { summary } : {}),
     ...(question ? { question } : {}),
     ...(options.length > 0 ? { options } : {}),

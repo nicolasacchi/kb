@@ -52,10 +52,15 @@ beat_in="$(printf '%s' "$input" | jq -c --argjson content "$content" '
        elif .tool_name == "Bash" then
          ([ $ti.command | strings | split("\n")[] | clean | select(length > 0) ] | .[0] // "")
        else ($ti.file_path | clean) end | .[0:120]) as $summary
+    # A subagent asks: name it. The main thread has no agent_id (a session
+    # started with --agent has agent_type alone, and is not a subagent).
+    | (if $content == 0 or ((.agent_id // "") == "") then ""
+       else (.agent_type | clean | .[0:64]) end) as $asker
     | { session_id, cwd, model, transcript_path, permission_mode, agent_id,
         hook_event_name: "PermissionRequest", tool_name,
         kb_request: ({kind: "permission", tool: .tool_name}
-                     + (if $summary != "" then {summary: $summary} else {} end)) }
+                     + (if $summary != "" then {summary: $summary} else {} end)
+                     + (if $asker != "" then {asked_by: $asker} else {} end)) }
     | with_entries(select(.value != null))
   end' 2>/dev/null)" || beat_in=""
 [ -n "$beat_in" ] || exit 0

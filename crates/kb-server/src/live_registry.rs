@@ -2320,6 +2320,7 @@ mod tests {
         BlockedRequest {
             kind,
             tool: Some("AskUserQuestion".to_string()),
+            asked_by: None,
             summary: None,
             question: Some(q.to_string()),
             options: Some(vec!["pg".to_string(), "sqlite".to_string()]),

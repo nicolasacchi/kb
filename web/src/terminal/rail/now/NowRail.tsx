@@ -7,7 +7,7 @@
 // client tick only re-words "4m ago" labels). The prompt queue is PQUI's: the
 // last section is its empty seam.
 
-import { useMemo, type MouseEvent, type ReactElement } from "react";
+import { Fragment, useMemo, type MouseEvent, type ReactElement } from "react";
 import { useNavigate } from "react-router-dom";
 import { StateCard } from "@kb/ui/StateCard";
 import { useLiveSessions } from "../../../hooks/useLiveSessions";
@@ -31,6 +31,7 @@ import { useTermRail } from "../context";
 import { isOpenAsk, splitAsks } from "../board/boardRows";
 import { AFTER_FIRST_CAPTURE, buildNow, type NeedsView, type NowSection, type SubagentRow } from "./nowModel";
 import { NowPulse } from "./NowPulse";
+import { OmpChecklist } from "./OmpChecklist";
 import { NowQueueSeam } from "./NowQueueSeam";
 import "./nowRail.css";
 
@@ -306,7 +307,7 @@ function Body({
 }
 
 export function NowRail(): ReactElement {
-  const { termId, sid, presumed, selectTab } = useTermRail();
+  const { termId, harness, sid, presumed, selectTab } = useTermRail();
   const navigate = useNavigate();
   const nowMs = useNowTick(30_000);
   const { rows: live } = useLiveSessions();
@@ -359,28 +360,31 @@ export function NowRail(): ReactElement {
         <StateCard kind="empty" size="inline" title="Not linked to a session yet" reason="The prompt queue works from this terminal's folder; the rest appears once a session reports in." />
       ) : null}
       {sid && !presumed ? <NowPulse sid={sid} row={row} card={card} nowUnix={nowUnix} /> : null}
-      {model.sections.map((s) =>
-        s.id === "queue" ? (
-          <NowQueueSeam key="queue" />
-        ) : (
-          <section key={s.id} className="kb-nowrail__section" data-testid={`now-sec-${s.id}`} aria-label={s.title}>
-            <Head
-              id={s.id}
-              title={s.title}
-              fresh={s.fresh}
-              action={
-                // VIS2: the door to the Board is a quiet link on the section's header row.
-                s.id === "asks" && s.open.length > 0 && selectTab ? (
-                  <button type="button" className="kb-nowrail__link" data-testid="now-open-board" onClick={() => selectTab("board")}>
-                    Open in Board
-                  </button>
-                ) : null
-              }
-            />
-            <Body s={s} live={verified ? { termId, sid: verified, phone, working, agents, nowMs } : null} onOpen={open} onOpenBoard={selectTab ? () => selectTab("board") : undefined} />
-          </section>
-        ),
-      )}
+      {model.sections.map((s) => (
+        <Fragment key={s.id}>
+          {s.id === "activity" && harness === "omp" && sid && !presumed ? <OmpChecklist termId={termId} sid={sid} row={row} /> : null}
+          {s.id === "queue" ? (
+            <NowQueueSeam />
+          ) : (
+            <section className="kb-nowrail__section" data-testid={`now-sec-${s.id}`} aria-label={s.title}>
+              <Head
+                id={s.id}
+                title={s.title}
+                fresh={s.fresh}
+                action={
+                  // VIS2: the door to the Board is a quiet link on the section's header row.
+                  s.id === "asks" && s.open.length > 0 && selectTab ? (
+                    <button type="button" className="kb-nowrail__link" data-testid="now-open-board" onClick={() => selectTab("board")}>
+                      Open in Board
+                    </button>
+                  ) : null
+                }
+              />
+              <Body s={s} live={verified ? { termId, sid: verified, phone, working, agents, nowMs } : null} onOpen={open} onOpenBoard={selectTab ? () => selectTab("board") : undefined} />
+            </section>
+          )}
+        </Fragment>
+      ))}
     </div>
   );
 }

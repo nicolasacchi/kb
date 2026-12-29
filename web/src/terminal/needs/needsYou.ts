@@ -17,6 +17,8 @@ export interface NeedsYou {
   text: string;
   options: string[];
   tool?: string;
+  /** ASKTODO: the subagent that asks, when the hook named it. */
+  askedBy?: string;
   source: NeedsSource;
   sinceUnix?: number;
   lastLine?: string;
@@ -43,6 +45,11 @@ const BREAKS_RE = /[\s\u0000-\u001f\u007f-\u009f]+/g;
 /** The pending request in one trimmed line, worded as the terminal's list row words it; undefined when it has no text. */
 export function requestLine(r: BlockedRequest | undefined): string | undefined {
   return nonEmpty(r?.summary?.replace(BREAKS_RE, " ")) ?? nonEmpty(r?.question?.replace(BREAKS_RE, " "));
+}
+
+/** ASKTODO: "Asked by <name> (<tool>)". */
+export function askedByLine(name: string, tool: string | undefined): string {
+  return tool ? `Asked by ${name} (${tool})` : `Asked by ${name}`;
 }
 
 /** The capture's mtime from `capture_gen` (`{mtime_unix}-{turns_total}`); null when unparsable. */
@@ -94,6 +101,8 @@ export function deriveNeeds(
   }
 
   const kind: NeedsKind = request?.kind ?? (tool || reason ? "permission" : "attention");
+  // A captured question (above) is the main thread's: only what follows names a subagent.
+  const who = request?.asked_by ? { askedBy: request.asked_by } : {};
   // (b) the request the block itself carried: known at once, until a capture brings the full question.
   const asked = requestLine(request);
   if (asked) {
@@ -103,11 +112,12 @@ export function deriveNeeds(
       options: request?.options ?? [],
       source: "request",
       ...base,
+      ...who,
       ...(lastLine ? { lastLine } : {}),
     };
   }
   if (reason) {
-    return { kind, text: reason, options: [], source: "beat", ...base, ...(lastLine ? { lastLine } : {}) };
+    return { kind, text: reason, options: [], source: "beat", ...base, ...who, ...(lastLine ? { lastLine } : {}) };
   }
   return {
     kind,
@@ -115,6 +125,7 @@ export function deriveNeeds(
     options: [],
     source: "none",
     ...base,
+    ...who,
     ...(lastLine ? { lastLine } : {}),
   };
 }

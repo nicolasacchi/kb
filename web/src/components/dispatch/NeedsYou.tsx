@@ -23,6 +23,7 @@ import {
 import { KeysCard } from "./KeysCard";
 import { SenderChip } from "./SenderChip";
 import type { KeysEntry } from "../../hooks/useKeysOffers";
+import { askedByLine } from "../../terminal/needs/needsYou";
 
 export interface NeedsYouProps {
   acts: DispatchAct[];
@@ -122,6 +123,11 @@ function PermissionCard({ a, canAct, actions, onAlwaysAllow, ruleMadeFor, now }:
       {a.consent_note && (
         <p className="kb-dispatch__warn" role="note" data-testid="dispatch-needs-note">
           {a.consent_note}
+        </p>
+      )}
+      {a.asked_by && ans && (
+        <p className="kb-dispatch__hint" data-testid="dispatch-perm-asker">
+          {askedByLine(a.asked_by, ans.tool)}
         </p>
       )}
       {ans && (

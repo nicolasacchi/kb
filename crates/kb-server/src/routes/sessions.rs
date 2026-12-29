@@ -12264,6 +12264,7 @@ mod lsc2_tests {
         r.request = Some(BlockedRequest {
             kind: kb_core::sessions::live::RequestKind::Question,
             tool: None,
+            asked_by: None,
             summary: Some(format!("curl {tok}")),
             question: Some("Which?".to_string()),
             options: Some(vec!["a".to_string()]),
@@ -12277,6 +12278,7 @@ mod lsc2_tests {
         ok.request = Some(BlockedRequest {
             kind: kb_core::sessions::live::RequestKind::Question,
             tool: Some("Ask".to_string()),
+            asked_by: None,
             summary: None,
             question: Some(format!("a\nb {}", "q".repeat(400))),
             options: Some((0..9).map(|i| format!("o{i}")).collect()),
@@ -12292,6 +12294,7 @@ mod lsc2_tests {
         bad.request = Some(BlockedRequest {
             kind: kb_core::sessions::live::RequestKind::Permission,
             tool: Some("bad tool".to_string()),
+            asked_by: None,
             summary: None,
             question: None,
             options: None,

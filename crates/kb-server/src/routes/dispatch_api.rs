@@ -236,6 +236,10 @@ pub struct ActFields {
     /// reads, so the target is not fully known and no rule covers the call.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub target_unclear: bool,
+    /// ASKTODO: only for a `pending-operator` permission request made by a
+    /// subagent: its name. Memory only, so gone after a restart.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub asked_by: Option<String>,
     /// DISP41: set on a question row (an `ask` the Claude ask hook recorded):
     /// the recorded questions and their option labels, so the board can offer
     /// one button per option. Display only; the answer goes through
@@ -901,6 +905,7 @@ impl ActFields {
             cwd: None,
             text_redacted: false,
             target_unclear: false,
+            asked_by: None,
             consent_note: ix.consent_note_of(r, &state),
             question: crate::routes::dispatch_question::question_wire(r),
             decided_by_rule: ix.rule_decision_of(r),
@@ -1309,6 +1314,7 @@ fn fill_shown_text(state: &KbHandles, act: &mut ActFields) {
         };
         act.text_redacted = marks.redacted;
         act.target_unclear = marks.unclear;
+        act.asked_by = state.dispatch_start.perms.asked_by(request);
         if marks.redacted {
             notes.push(NOTE_REDACTED_CALL);
         }

@@ -7,4 +7,4 @@ import type { RequestKind } from "./RequestKind";
  * [`derive_state`] input, never ranked, never persisted. Every string went
  * through [`scrub_line`]; a surviving token pattern drops the whole request.
  */
-export type BlockedRequest = { kind: RequestKind, tool?: string, summary?: string, question?: string, options?: Array<string>, };
+export type BlockedRequest = { kind: RequestKind, tool?: string, asked_by?: string, summary?: string, question?: string, options?: Array<string>, };

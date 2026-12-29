@@ -72,6 +72,7 @@ use kb_core::dispatch::{
 };
 use kb_core::invisible::is_format_char;
 use kb_core::session_scrub::{scrub_transcript, ScrubOptions};
+use kb_core::sessions::live::{scrub_line_opt, REQUEST_ASKED_BY_MAX_CHARS};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -392,6 +393,9 @@ struct PermEntry {
     /// proposal reuses it so both rows hash the same source.
     args: String,
     marks: Marks,
+    /// ASKTODO: the subagent that asked, for the card. Memory only: never a
+    /// ledger field, never part of what a rule or a decision matches.
+    asked_by: Option<String>,
 }
 
 impl std::fmt::Debug for PermEntry {
@@ -481,6 +485,11 @@ impl PermStore {
     /// request is over (or after a restart).
     pub(crate) fn marks(&self, id: &str) -> Option<Marks> {
         self.lock().get(id).map(|e| e.marks)
+    }
+
+    /// The subagent that made request `id`, if it was one.
+    pub(crate) fn asked_by(&self, id: &str) -> Option<String> {
+        self.lock().get(id).and_then(|e| e.asked_by.clone())
     }
 
     fn forget(&self, id: &str) {
@@ -636,6 +645,13 @@ pub(crate) fn clean_message(raw: &str) -> String {
     clean.chars().take(MESSAGE_CAP).collect()
 }
 
+/// The asker's name as a card shows it: one scrubbed, capped line, or none.
+fn asker_name(raw: &str) -> Option<String> {
+    // Invisible and direction characters could disguise the card beside Allow.
+    let shown: String = raw.chars().filter(|c| !is_format_char(*c)).collect();
+    scrub_line_opt(&shown, REQUEST_ASKED_BY_MAX_CHARS)
+}
+
 /// The answer to an allow of a call whose card hides a part of it. The keys
 /// fallback (`routes::dispatch_keys`) gives the same one.
 pub(crate) fn redacted_refusal(what: &str) -> Response<Body> {
@@ -733,6 +749,11 @@ struct PermBody {
     /// shows the truncation marker.
     #[serde(default)]
     truncated: bool,
+    /// ASKTODO: from the `asked_by` query parameter, never from the body: an
+    /// older daemon refuses unknown body fields but ignores a query, so a
+    /// newer hook still gets its card there.
+    #[serde(skip)]
+    asked_by: Option<String>,
 }
 
 /// `202` body of a request.
@@ -975,15 +996,17 @@ pub async fn post(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Extension(identity): Extension<Identity>,
     headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Response<Body> {
     if let Err(e) = hook_preflight(&state, peer, &headers, &body, &identity).await {
         return e;
     }
-    let parsed: PermBody = match serde_json::from_slice(&body) {
+    let mut parsed: PermBody = match serde_json::from_slice(&body) {
         Ok(b) => b,
         Err(_) => return bad_request("malformed permission request body"),
     };
+    parsed.asked_by = q.get("asked_by").and_then(|n| asker_name(n));
     post_core(&state, &NoRules, parsed, chrono::Utc::now().timestamp()).await
 }
 
@@ -1176,6 +1199,7 @@ async fn post_core(
             args_len: args.len(),
             args: args.clone(),
             marks,
+            asked_by: req.asked_by,
         },
     );
     if by_rule.is_none() {
@@ -2031,6 +2055,7 @@ mod tests {
                 args_len: 4,
                 args: String::new(),
                 marks: Marks::default(),
+                asked_by: None,
             },
         );
         let entry = format!("{:?}", st.lock().get("d-1").unwrap());
@@ -2056,6 +2081,7 @@ mod tests {
                     args_len: 0,
                     args: String::new(),
                     marks: Marks::default(),
+                    asked_by: None,
                 },
             );
         }
@@ -2123,6 +2149,7 @@ mod tests {
             wait_secs: None,
             harness: None,
             truncated: false,
+            asked_by: None,
         }
     }
 

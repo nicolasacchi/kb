@@ -119,6 +119,10 @@ export interface ConvTailOpts {
   after: string | null;
   /** Several tails on one page: one timer that polls for all of them. Must keep its identity. Absent = a timer of its own. */
   pace?: TailPace;
+  /** A reader apart from the view: its own key, so its own cursor, words and timer. */
+  scope?: string;
+  /** That reader's poll while working, instead of the view's cadence. */
+  pollMs?: number;
 }
 
 export function useConvTail(termId: string, sid: string, o: ConvTailOpts): ConvTailState {
@@ -139,10 +143,10 @@ export function useConvTail(termId: string, sid: string, o: ConvTailOpts): ConvT
 
   const q = useQuery<TailResult>(
     {
-      queryKey: convTailKey(termId, sid, after),
+      queryKey: o.scope === undefined ? convTailKey(termId, sid, after) : [...convTailKey(termId, sid, after), o.scope],
       enabled: on,
       staleTime: TAIL_STALE_MS,
-      refetchInterval: (query) => (pace !== undefined || !base || !o.working ? false : query.state.data?.writing ? TAIL_WRITING_MS : TAIL_POLL_MS),
+      refetchInterval: (query) => (pace !== undefined || !base || !o.working ? false : (o.pollMs ?? (query.state.data?.writing ? TAIL_WRITING_MS : TAIL_POLL_MS))),
       placeholderData: keepPreviousData,
       retry: false,
       // The held turns keep their identity here already; comparing every body again finds nothing.

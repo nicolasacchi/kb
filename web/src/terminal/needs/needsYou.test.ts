@@ -165,3 +165,19 @@ describe("PHONEMIN needsKey / firstLine", () => {
     expect(firstLine(" \n ")).toBe("");
   });
 });
+
+// ASKTODO: the subagent that asks is named in the needs-you block and leads the list row.
+describe("asked by a subagent", () => {
+  const request = { kind: "permission" as const, tool: "Bash", summary: "cargo test", asked_by: "judge-security" };
+
+  it("carries the name, and nothing without one (an older hook or daemon)", () => {
+    expect(deriveNeeds(live({ request }), undefined)).toMatchObject({ askedBy: "judge-security", tool: "Bash" });
+    const plain = deriveNeeds(live({ request: { kind: "permission", tool: "Bash", summary: "cargo test" } }), undefined);
+    expect(plain?.askedBy).toBeUndefined();
+  });
+
+  it("words the terminal's list row", () => {
+    const act = describeActivity(mkTerm("t1"), live({ request }), "needs", SINCE);
+    expect(act.headline).toBe("Asked by judge-security (Bash) · cargo test");
+  });
+});

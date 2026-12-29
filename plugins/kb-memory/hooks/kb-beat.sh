@@ -552,6 +552,7 @@ if [ "$event" = "blocked" ] && { [ "$harness" = "claude" ] || [ "$harness" = "om
            then {tool: $r.tool} else {} end)
         + (if $content == 1 then
             ( (if ($r.summary | clean | length) > 0 then {summary: ($r.summary | clean | .[0:120])} else {} end)
+            + (if ($r.asked_by | clean | length) > 0 then {asked_by: ($r.asked_by | clean | .[0:64])} else {} end)
             + (if ($r.question | clean | length) > 0 then {question: ($r.question | clean | .[0:240])} else {} end)
             + (if ($r.options | type) == "array" then
                 ([ $r.options[] | clean | select(length > 0) | .[0:80] ] | .[0:4]) as $o

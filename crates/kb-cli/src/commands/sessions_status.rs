@@ -999,6 +999,7 @@ mod tests {
         let q = BlockedRequest {
             kind: RequestKind::Question,
             tool: Some("AskUserQuestion".to_string()),
+            asked_by: None,
             summary: Some("ignored when a question exists".to_string()),
             question: Some("Which database?".to_string()),
             options: Some(vec!["pg".to_string(), "sqlite".to_string()]),
@@ -1011,6 +1012,7 @@ mod tests {
         let p = BlockedRequest {
             kind: RequestKind::Permission,
             tool: Some("Bash".to_string()),
+            asked_by: None,
             summary: Some("cargo test".to_string()),
             question: None,
             options: None,
@@ -1020,6 +1022,7 @@ mod tests {
         let bare = BlockedRequest {
             kind: RequestKind::Plan,
             tool: None,
+            asked_by: None,
             summary: None,
             question: None,
             options: Some(Vec::new()),

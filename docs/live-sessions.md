@@ -197,7 +197,11 @@ tool?, summary?, question?, options?}` (summary at most 120 characters, question
 the unblock, so a generic Notification beat does not erase what a tool-specific
 beat said; `tool` beats keep it, and the unblock, `end` or any other event clears
 it. Harnesses that cannot supply the text (Claude permission prompts) send kind
-and tool only. A beat may also carry a top-level `first_prompt` (at most 70
+and tool only. When a Claude subagent asks for a permission, the request also
+has `asked_by` (at most 64 characters): the subagent's `agent_type`, which is its
+agent name and not the label it was launched with. The web terminal and the Now
+band then say "Asked by <name> (<tool>)". An older hook sends none, and an older
+daemon ignores it. It is never part of a device message. A beat may also carry a top-level `first_prompt` (at most 70
 characters, sent once; the first one wins and `end` clears it), and a `status`
 beat may carry a top-level `title`, the harness's own session name.
 

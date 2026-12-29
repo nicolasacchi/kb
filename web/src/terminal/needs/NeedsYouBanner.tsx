@@ -18,7 +18,7 @@ import { useConversation } from "../../hooks/useConversation";
 import { useLiveSessions } from "../../hooks/useLiveSessions";
 import { useSnoozedRows } from "../../hooks/useSnoozedRows";
 import { useTermRail } from "../rail/context";
-import { NEEDS_KIND_LABEL, deriveNeeds, firstLine, needsKey, type NeedsSource, type NeedsYou } from "./needsYou";
+import { NEEDS_KIND_LABEL, askedByLine, deriveNeeds, firstLine, needsKey, type NeedsSource, type NeedsYou } from "./needsYou";
 import "./needsYou.css";
 
 export const FRESH_CAPTURE = "From the last capture";
@@ -45,7 +45,11 @@ function Body({ needs }: { needs: NeedsYou }): ReactElement {
     <div className="kb-needs__main">
       <p className="kb-needs__label">
         <span>{NEEDS_KIND_LABEL[needs.kind]}</span>
-        {needs.tool ? (
+        {needs.askedBy ? (
+          <span className="kb-needs__tool" data-testid="needs-you-asker">
+            {askedByLine(needs.askedBy, needs.tool)}
+          </span>
+        ) : needs.tool ? (
           <span className="kb-needs__tool" data-testid="needs-you-tool">
             {needs.tool}
           </span>
@@ -126,6 +130,7 @@ export function NeedsYouBanner({ onJump }: { onJump: () => void }): ReactElement
         >
           <span data-testid="needs-you-line">
             <span className="kb-needs__line-kind">{NEEDS_KIND_LABEL[needs.kind]}</span>
+            {needs.askedBy ? <span className="kb-needs__line-text"> · {askedByLine(needs.askedBy, needs.tool)}</span> : null}
             {deskLine ? <span className="kb-needs__line-text"> · {deskLine}</span> : null}
           </span>
         </Notice>
@@ -146,6 +151,7 @@ export function NeedsYouBanner({ onJump }: { onJump: () => void }): ReactElement
       <div className="kb-needs__bar">
         <p className="kb-needs__line" data-testid="needs-you-line">
           <span className="kb-needs__line-kind">{NEEDS_KIND_LABEL[needs.kind]}</span>
+          {needs.askedBy ? <span className="kb-needs__line-text"> · {askedByLine(needs.askedBy, needs.tool)}</span> : null}
           {line ? <span className="kb-needs__line-text"> · {line}</span> : null}
         </p>
         <button

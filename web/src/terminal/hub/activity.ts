@@ -8,7 +8,7 @@
 import type { TermRow } from "../../api/terms";
 import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
 import { awaitsAgents, isResuming } from "../../lib/liveSessionLanes";
-import { requestLine } from "../needs/needsYou";
+import { askedByLine, requestLine } from "../needs/needsYou";
 import type { RunState, TermActivity } from "./runState";
 
 // eslint-disable-next-line no-control-regex
@@ -60,11 +60,14 @@ function headlineOf(term: TermRow, live: LiveStatusRow | null, run: RunState, to
     }
     case "needs": {
       const blockedTool = line(live?.blocked_tool);
-      const headline =
+      const what =
         requestLine(live?.request) ??
         (blockedTool !== null ? `Permission needed: ${blockedTool}` : null) ??
         line(live?.detail_reason) ??
         "Waiting for you";
+      // ASKTODO: a subagent's request says who asks first; the request itself follows.
+      const asker = line(live?.request?.asked_by);
+      const headline = asker === null ? what : `${askedByLine(asker, blockedTool ?? live?.request?.tool)} · ${what}`;
       return { headline, source: "request" };
     }
     case "working":

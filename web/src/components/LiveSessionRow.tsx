@@ -31,6 +31,7 @@ import {
   liveHonestyTitle,
 } from "../lib/liveSessionLanes";
 import {
+  askedByLine,
   captureMtime,
   deriveNeeds,
   GENERIC_NEEDS_TEXT,
@@ -48,6 +49,8 @@ export type RequestView = {
   text: string;
   options: string[];
   tool?: string;
+  /** ASKTODO: the subagent that asks. */
+  askedBy?: string;
   source: RequestSource;
   /** Unix seconds of the capture a transcript-sourced request was read from. */
   asOf?: number;
@@ -69,7 +72,7 @@ export function resolveRequest(row: LiveStatusRow, conv: ConversationResult | un
   if (!isRowBlocked(row)) return null;
   const req = rowRequest(row);
   const tool = req?.tool ?? row.blocked_tool;
-  const toolPart = tool ? { tool } : {};
+  const toolPart = { ...(tool ? { tool } : {}), ...(req?.asked_by ? { askedBy: req.asked_by } : {}) };
   const hookText = req?.question ?? req?.summary;
   if (req && hookText) {
     return {
@@ -88,7 +91,7 @@ export function resolveRequest(row: LiveStatusRow, conv: ConversationResult | un
       kind: needs.kind,
       text: needs.text,
       options: needs.options.slice(0, MAX_REQUEST_OPTIONS),
-      ...toolPart,
+      ...(tool ? { tool } : {}),
       source: "transcript",
       ...(asOf !== null ? { asOf } : {}),
       noPromptText: false,
@@ -256,10 +259,16 @@ export default function LiveSessionRow({
             <span className={`kb-nowf__kind kb-nowf__kind--${req.kind}`} data-testid="nowf-kind">
               {req.kind}
             </span>
-            {req.tool && (
-              <span className="kb-nowf__tool" data-testid="nowf-request-tool">
-                {req.kind === "permission" ? `permission: ${req.tool}` : req.tool}
+            {req.askedBy ? (
+              <span className="kb-nowf__tool" data-testid="nowf-request-asker">
+                {askedByLine(req.askedBy, req.tool)}
               </span>
+            ) : (
+              req.tool && (
+                <span className="kb-nowf__tool" data-testid="nowf-request-tool">
+                  {req.kind === "permission" ? `permission: ${req.tool}` : req.tool}
+                </span>
+              )
             )}
           </div>
           <p

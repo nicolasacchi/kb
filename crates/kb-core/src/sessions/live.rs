@@ -322,6 +322,8 @@ pub const REQUEST_SUMMARY_MAX_CHARS: usize = 120;
 pub const REQUEST_QUESTION_MAX_CHARS: usize = 240;
 /// Longest single option, in chars.
 pub const REQUEST_OPTION_MAX_CHARS: usize = 80;
+/// Longest `asked_by` (a subagent's name) a request carries, in chars.
+pub const REQUEST_ASKED_BY_MAX_CHARS: usize = 64;
 /// Most options a request keeps (the rest are dropped).
 pub const REQUEST_OPTIONS_MAX: usize = 4;
 /// Longest live-row name / first-prompt / native title, in chars.
@@ -510,6 +512,11 @@ pub struct BlockedRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub tool: Option<String>,
+    // ASKTODO: the name of the subagent that asks (the harness's
+    // `agent_type`); absent for the main thread and from an older hook.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub asked_by: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub summary: Option<String>,
@@ -533,6 +540,7 @@ impl BlockedRequest {
     fn build(
         kind: RequestKind,
         tool: Option<&str>,
+        asked_by: Option<&str>,
         summary: Option<&str>,
         question: Option<&str>,
         options: &[&str],
@@ -560,6 +568,14 @@ impl BlockedRequest {
                 (LineScrub::Secret, _) => return None,
             },
         };
+        // A name from a repository's agent file: invisible and direction
+        // characters could disguise the line, so none are kept.
+        let asked_by: Option<String> = asked_by.map(|s| {
+            s.chars()
+                .filter(|c| !crate::invisible::is_format_char(*c))
+                .collect()
+        });
+        let asked_by = text(asked_by.as_deref(), REQUEST_ASKED_BY_MAX_CHARS).ok()?;
         let question = text(question, REQUEST_QUESTION_MAX_CHARS).ok()?;
         let mut opts: Vec<String> = Vec::new();
         for o in options {
@@ -574,6 +590,7 @@ impl BlockedRequest {
         Some(Self {
             kind,
             tool,
+            asked_by,
             summary,
             question,
             options: if opts.is_empty() { None } else { Some(opts) },
@@ -594,6 +611,8 @@ impl BlockedRequest {
             }
         };
         let tool = opt_str("tool").ok()?;
+        // ASKTODO: a label, not the request: a wrong type drops only itself.
+        let asked_by = o.get("asked_by").and_then(Value::as_str);
         let summary = opt_str("summary").ok()?;
         let question = opt_str("question").ok()?;
         let options: Vec<&str> = match o.get("options") {
@@ -601,7 +620,7 @@ impl BlockedRequest {
             Some(Value::Array(a)) => a.iter().map(Value::as_str).collect::<Option<Vec<&str>>>()?,
             Some(_) => return None,
         };
-        Self::build(kind, tool, summary, question, &options)
+        Self::build(kind, tool, asked_by, summary, question, &options)
     }
 
     /// Re-run the validators and the scrub over an already-typed request
@@ -617,6 +636,7 @@ impl BlockedRequest {
         let mut again = Self::build(
             self.kind,
             self.tool.as_deref(),
+            self.asked_by.as_deref(),
             self.summary.as_deref(),
             self.question.as_deref(),
             &options,
@@ -626,7 +646,7 @@ impl BlockedRequest {
         Some(again)
     }
 
-    /// A change fingerprint over kind, tool, summary, question and options.
+    /// A change fingerprint over kind, tool, asker, summary, question and options.
     /// Only ever compared for equality inside the daemon; it never reaches a
     /// wire and carries no text.
     pub fn fingerprint(&self) -> u64 {
@@ -2758,6 +2778,7 @@ mod tests {
         let typed = BlockedRequest {
             kind: RequestKind::Question,
             tool: None,
+            asked_by: None,
             summary: Some(format!("x {tok}")),
             question: Some("fine".to_string()),
             options: None,
@@ -2766,6 +2787,29 @@ mod tests {
         assert_eq!(typed.sanitized(), None);
         assert_eq!(scrub_line(&format!("fix {tok}"), 70), LineScrub::Secret);
         assert_eq!(scrub_line_opt(&format!("fix {tok}"), 70), None);
+    }
+
+    #[test]
+    fn a_request_names_the_subagent_that_asks() {
+        use serde_json::json;
+        let ask = |asked_by: Value| {
+            BlockedRequest::from_wire(
+                &json!({"kind": "permission", "tool": "Bash", "asked_by": asked_by}),
+            )
+        };
+        let named = ask(json!("judge\nsecurity")).unwrap();
+        assert_eq!(named.asked_by.as_deref(), Some("judge security"));
+        assert_eq!(named.sanitized().unwrap().asked_by, named.asked_by);
+        let disguised = ask(json!("jud\u{202e}ge\u{200b}")).unwrap();
+        assert_eq!(disguised.asked_by.as_deref(), Some("judge"));
+        let long = ask(json!("n".repeat(200))).unwrap();
+        assert_eq!(
+            long.asked_by.unwrap().chars().count(),
+            REQUEST_ASKED_BY_MAX_CHARS
+        );
+        // An older hook sends none; a wrong type costs only the name.
+        assert_eq!(ask(json!(7)).unwrap().asked_by, None);
+        assert_eq!(ask(Value::Null).unwrap().asked_by, None);
     }
 
     #[test]

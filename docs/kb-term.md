@@ -2116,6 +2116,14 @@ same-harness sessions whose shorts coincide could otherwise be mistaken for one.
 The Now and Board tabs badge only things that need you (a blocked session, open
 asks addressed to you).
 
+**Now: omp's checklist.** For an omp session the Now tab shows one line above
+Activity, such as "3 of 8 · now: <item>", taken from the newest `todo` call of the
+conversation (finished items, all items, the item marked in progress). It reads the
+captured turns and the live tail, which it asks for every 15 seconds while the
+agent works. When the loaded turns hold no `todo` call it looks up to 200 captured
+turns further back; there is no line when none is found, and none for other
+harnesses.
+
 **Now: the pulse.** For a terminal with a verified session the Now tab leads
 with a block of small charts, above the sections named in the table; a presumed
 binding gets none. Every chart is named in words, says how fresh it is, and is

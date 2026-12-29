@@ -158,6 +158,13 @@ if grep -qx 'http://127.0.0.1:4999/api/dispatch/perm' "$D/argv.1" \
   && grep -qx 'http://127.0.0.1:4999/api/dispatch/perm/d-7?session_id=sess-perm-1' "$D/argv.2"; then
   ok "POST /api/dispatch/perm then GET .../perm/<id>?session_id=<sid>"
 else bad "urls (argv1: $(tr '\n' ' ' <"$D/argv.1"))"; fi
+# ASKTODO: a subagent's name rides the query, so the body stays as it was
+run "$(printf '%s' "$GOOD" | jq -c '.agent_id="a1" | .agent_type="judge security"')" FAKE_POLL_SEQ="allow" KB_DAEMON_URL="http://127.0.0.1:4999/"
+if grep -qx 'http://127.0.0.1:4999/api/dispatch/perm?asked_by=judge%20security' "$D/argv.1" \
+  && [ "$(jq -r 'keys | join(",")' "$D/body.1")" = "session_id,tool_input,tool_name,wait_secs" ]; then
+  ok "a subagent is named in the query; the body is unchanged"
+else bad "asked_by query (argv1: $(tr '\n' ' ' <"$D/argv.1"))"; fi
+run "$GOOD" FAKE_POLL_SEQ="pending allow" KB_DAEMON_URL="http://127.0.0.1:4999/"
 if ! grep -q '^Authorization: Bearer' "$D"/headers.1; then ok "no token file: no Authorization header"; else bad "unexpected Authorization header"; fi
 mkdir -p "$XDG_CONFIG_HOME/kb"
 printf 'tok-synthetic-123\n' >"$XDG_CONFIG_HOME/kb/token"

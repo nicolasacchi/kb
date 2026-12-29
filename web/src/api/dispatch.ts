@@ -112,6 +112,8 @@ export interface DispatchAct {
    * one its harness reads. No standing rule covers it.
    */
   target_unclear?: true;
+  /** ASKTODO: only on a `pending-operator` permission request made by a subagent: its name. */
+  asked_by?: string;
   /**
    * DISP41: set on a question row (an `ask` recorded by the Claude ask hook): the recorded questions and their
    * option labels. The operator answers by tapping one label per question.

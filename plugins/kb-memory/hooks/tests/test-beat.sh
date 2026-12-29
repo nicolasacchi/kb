@@ -1744,6 +1744,18 @@ g2_perm "$(pp mcp__srv__do.it '{}')" >/dev/null
 g2_perm "$(pp Edit '{"file_path":"/p/a","new_string":"EDIT-BODY-MARKER"}')" >/dev/null
 case "$(cat "$PLOG")" in *EDIT-BODY-MARKER*) bad "edit body leaked into the beat" ;; *) ok "permission hook: tool_input bodies never travel" ;; esac
 
+# ASKTODO: a subagent's request names it; the main thread's never does
+SUB="$(pp Bash '{"command":"ls"}' | jq -c '.agent_id="a1" | .agent_type="judge-security"')"
+g2_perm "$SUB" >/dev/null
+[ "$(jget "$(cat "$PLOG")" '.detail.request.asked_by // "NONE"')" = "judge-security" ] \
+  && ok "permission hook: a subagent's request carries asked_by" || bad "asked_by (got: $(cat "$PLOG"))"
+g2_perm "$(printf '%s' "$SUB" | jq -c 'del(.agent_id)')" >/dev/null
+[ "$(jget "$(cat "$PLOG")" '.detail.request | has("asked_by")')" = "false" ] \
+  && ok "permission hook: a main-thread request has no asked_by" || bad "main asked_by (got: $(cat "$PLOG"))"
+g2_perm "$SUB" KB_BEAT_CONTENT=0 >/dev/null
+[ "$(jget "$(cat "$PLOG")" '.detail.request | has("asked_by")')" = "false" ] \
+  && ok "permission hook: KB_BEAT_CONTENT=0 sends no asked_by" || bad "content=0 asked_by (got: $(cat "$PLOG"))"
+
 # EVERY path prints nothing and exits 0
 nostdout_row() { # <label> <expected "|0"> <result>
   [ "$3" = "|0" ] && ok "permission hook: $1 -> empty stdout, exit 0" || bad "permission hook $1 (got: $3)"

@@ -164,6 +164,32 @@
               }
             },
             {
+              "id": "tasks",
+              "kind": "command",
+              "label": "/tasks",
+              "description": "Background work of this session, finished subagents too",
+              "text": "/tasks",
+              "mode": "paste",
+              "verified": {
+                "source": "docs",
+                "date": "2026-12-29",
+                "ref": "https://code.claude.com/docs/en/commands"
+              }
+            },
+            {
+              "id": "workflows",
+              "kind": "command",
+              "label": "/workflows",
+              "description": "Watch, pause or resume workflow runs",
+              "text": "/workflows",
+              "mode": "paste",
+              "verified": {
+                "source": "docs",
+                "date": "2026-12-29",
+                "ref": "https://code.claude.com/docs/en/commands"
+              }
+            },
+            {
               "id": "review",
               "kind": "command",
               "label": "/review",
