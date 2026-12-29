@@ -391,7 +391,9 @@ itself as unstamped instead of passing for a release.
     the rows of a SCIP index stay in `index.db`'s `occurrences`
     (`source = 'scip'`), and reads merge the two. For the cleanup of
     unused versions each of them also has a `derived_status` row of the
-    family `scip`, which is no gate. (ii) *Price
+    family `scip`, which is no gate. `kb-code shrink` (`store/shrink.rs`)
+    copies `index.db` without the old rows no read asks for: a new read of
+    them has to be in its `Versions::fate`. (ii) *Price
     a bump before you ship it.* `kb-code reextract --bill` /
     `GET /api/reextract/bill` measure what a salt change costs on the
     configured mirror — exact census, timed sample, extrapolation labelled
@@ -1533,7 +1535,7 @@ itself as unstamped instead of passing for a release.
     `store::schema_epoch()`: the gate must keep firing for exactly this
     crossing after V0041 lands and must not re-fire for every routine
     additive migration. `KB_CODE_I_HAVE_A_BACKUP=1` is the one override and
-    logs a warning naming itself. `kb-code backup` and `kb-code
+    logs a warning naming itself. `kb-code backup`, `kb-code shrink` and `kb-code
     rehearse-migration` are LOCAL FILE verbs with no route and no daemon —
     a backup you can only take through a running daemon is the one you
     cannot take when the daemon refuses to boot. The rehearsal's row census

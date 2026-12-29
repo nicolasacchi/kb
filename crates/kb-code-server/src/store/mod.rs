@@ -90,6 +90,7 @@ mod review_docs;
 mod review_stores;
 mod reviews;
 mod scip_runs;
+pub mod shrink;
 mod sweep;
 mod symbols;
 #[cfg(test)]
@@ -330,6 +331,9 @@ pub enum StoreError {
 
 pub type Result<T> = std::result::Result<T, StoreError>;
 
+/// What the write-ahead log of `index.db` is cut to, in bytes.
+const WAL_LIMIT: i64 = 64 * 1024 * 1024;
+
 /// One row of the `files` table — the current working-tree state mirror.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileRow {
@@ -469,6 +473,9 @@ impl Store {
         // durability-sensitive than kb-core's).
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        // The log keeps the size of the largest burst of writes, for good, and
+        // every copy of the state has it. Cut it when it starts over.
+        conn.pragma_update(None, "journal_size_limit", WAL_LIMIT)?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
 
         // PF-K1 — rusqlite's default prepared-statement cache capacity (16)

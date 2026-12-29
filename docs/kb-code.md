@@ -562,6 +562,7 @@ a verb gives it a meaning of its own.
 | `kb-code audit` | Print the daemon's mutation ledger, newest first. | `GET /api/audit` |  |
 | `kb-code doctor` | Report daemon reachability and protocol and schema skew; `--verify-fingerprints N` samples stored fingerprints. | `GET /api/identity`<br>`GET /api/fingerprints/verify` |  |
 | `kb-code backup` | Snapshot the kb-code volume with `VACUUM INTO`; a local file operation. |  |  |
+| `kb-code shrink` | With the daemon stopped, write a small copy of `index.db`, compare it, and with `--swap` put it in place; a local file operation. |  |  |
 | `kb-code rehearse-migration` | Run this binary's migrations on a copy of a volume and report. |  |  |
 
 ## Route reference
@@ -5800,21 +5801,27 @@ counting them in an index that is not in the page cache can take minutes.
 Where names occur in a file, as tree-sitter finds them, and how the file is
 coloured is in `<state>/kb-code/derived.db`, compressed, one row per file
 version. Everything else is in `index.db`: also annotations, reviews and all
-other data that exists nowhere else, and what `kb-code scip ingest` wrote. A
-backup of `index.db` is enough. `derived.db` starts empty when it is missing,
-was written by a version with another format, or is damaged (the log then has a
-warning), and the walk at the start fills it again. When it is locked, may not
-be opened, or the disk is full, the daemon does not start and names the file.
-Damage that shows only later is an error of the request or the walk, in the
-answer or the log, that names `derived.db`: then stop the daemon and delete
-`derived.db`, `derived.db-wal` and `derived.db-shm`.
+other data that exists nowhere else, and what `kb-code scip ingest` wrote. Of
+the two, `index.db` is the one that needs a backup. `derived.db` starts empty
+when it is missing, was written by a version with another format, or is
+damaged (the log then has a warning), and the walk at the start fills it again
+for the files of the checkouts. The walk does not visit old versions of files,
+for example of a patchset, nor files git does not track. For those the names
+and the highlighting are gone with `derived.db`, unless `index.db` has them
+from before there was a `derived.db`; an untracked file gets them back at its
+next change. When it is locked, may not be opened, or the disk is full, the
+daemon does not start and names the file. Damage that shows only later is an
+error of the request or the walk, in the answer or the log, that names
+`derived.db`: then stop the daemon and delete `derived.db`, `derived.db-wal`
+and `derived.db-shm`.
 
 The first start with this file extracts both for all files once. Until a file
 has its turn, and for old versions of files, which no walk visits, the answer
 comes from what earlier versions of the daemon put into the tables
 `occurrences` and `highlights` of `index.db`. Nothing is added to that, and it
 is kept on purpose, also by the cleanup below: after a rollback the previous
-version of the daemon finds it there and extracts what is newer. The exception
+version of the daemon finds it there and extracts what is newer. Only
+[`kb-code shrink`](#shrinking-indexdb) takes it out. The exception
 is a file that changed since the update and then got a SCIP index: the previous
 version has only the names of that index for it, until the file changes again.
 
@@ -5836,11 +5843,67 @@ kept in `<state>/kb-code/unused-blobs.tsv`; deleting that file only starts the
 14 days over.
 
 SQLite reuses the freed pages, so the database stops growing but does not get
-smaller. To shrink the file, stop the daemon, run `kb-code backup`, which
-writes a compact copy, delete `index.db-wal` and `index.db-shm`, and put the
-copy in the place of `index.db`. Do not take the copy while the daemon runs:
-what it writes afterwards would be lost. `derived.db` needs no copy: delete it
-with its `-wal` and `-shm`, and the next start fills it again.
+smaller; the next section shrinks it.
+
+The write-ahead log `index.db-wal` grows with a large burst of writes. It is
+cut to 64 MB when it starts over.
+
+### Shrinking `index.db`
+
+`kb-code shrink` writes a small copy of `index.db` without the old rows of
+`occurrences` and `highlights` that `derived.db` replaced. It is meant to be
+run once, after the first start with `derived.db` has ended:
+
+1. Wait until no repo is catching up, then stop the daemon and see to it that
+   nothing starts it again. `kb-code` has to be of the same version.
+2. Run `kb-code shrink` as the user of the daemon. It writes
+   `index.db.compact` beside the original and changes nothing else, except
+   that the write-ahead log goes into `index.db`, as when the daemon ends.
+3. Run `kb-code shrink --swap`. It writes the copy again and puts it in place.
+   The original becomes `index.db.before-shrink-<date>`. This step alone is
+   enough when you do not want to look at the numbers first.
+4. Start the daemon. When it has run well, delete the original: until then
+   both take space, also in a copy of the state directory.
+
+It refuses when another process has the database open, when the disk has less
+free space than the original needs, and when `derived.db` is missing or
+damaged. When `derived.db` does not have a file in use, the old rows of that
+file are kept, and the output has the number of such files and names the first
+ones. That is normal for a file git does not track and for a repo that is no
+longer configured or whose path is missing. Others mean that the start had not
+ended: nothing is lost, and a later run makes the file smaller. The original
+stays locked until the end, so a daemon that starts meanwhile fails. Before
+the swap every row of the copy is compared with the original, and SQLite
+checks its integrity. If it is interrupted, `index.db` is still the whole
+original; delete `index.db.compact-unfinished` or run it again. It prints the
+time of each step, and the sizes and counts at the end. Indexes are sorted in
+temporary files: set `SQLITE_TMPDIR` if `/var/tmp` is small.
+
+What it does with the old rows, counted per file version:
+
+| rows | |
+| --- | --- |
+| `derived.db` has them | dropped |
+| under the salt of an old grammar, which no read asks for | dropped |
+| of a SCIP index | kept |
+| only here, for example of an old patchset | kept |
+| only here, and the cleanup above already deleted the other data of the version | kept; dropped with `--drop-cleaned-versions` |
+
+So the daemon answers the same afterwards. Only with
+`--drop-cleaned-versions` something is lost: such a version, opened at a
+commit, has no highlighting any more. The output says how many there were.
+
+**`derived.db` matters more afterwards.** Until the shrink, `index.db` had a
+second copy of what was extracted before the update. The new file does not have
+it. When `derived.db` is then deleted or damaged, old file versions, which no
+walk visits, lose their names and highlighting for good. If you want to keep
+them, copy `derived.db` too, with the daemon stopped, or keep the original.
+
+**Going back.** A version of the daemon from before `derived.db` finds none of
+the dropped rows in the new file and extracts all files again. To avoid that,
+stop the daemon and put `index.db.before-shrink-<date>` back, without
+`index.db-wal` and `index.db-shm`; what was written since the swap is then
+lost.
 
 ### `@ref` frames (D14)
 

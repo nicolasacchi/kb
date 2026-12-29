@@ -28,7 +28,7 @@
 //! starts the time over.
 //!
 //! The database file does not shrink: SQLite reuses the freed pages, so it
-//! stops growing. `kb-code backup` writes a compact copy.
+//! stops growing. `kb-code shrink` makes it smaller, with the daemon stopped.
 
 use crate::config::RepoEntry;
 use crate::git::roots::GitCtx;

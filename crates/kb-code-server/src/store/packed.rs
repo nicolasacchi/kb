@@ -19,7 +19,9 @@
 //! `occurrences` with the source `ts` and in `highlights`. Nothing is added to
 //! that and nothing cleans it up: it serves the version before this one after a
 //! rollback, and it is read for what is not in `derived.db`: during the first
-//! start, and for old versions of files, which no walk visits.
+//! start, and for old versions of files, which no walk visits. `kb-code shrink`
+//! ([`super::shrink`]) leaves out what no read asks for: a read here that looks
+//! at more of it has to be in `Versions::fate` there.
 use super::connections::Db;
 use super::*;
 use crate::highlight::{HighlightClass, Span};
@@ -114,6 +116,33 @@ fn connect(path: &Path) -> rusqlite::Result<Connection> {
         conn.query_row(&keys, [], |_| Ok(()))?;
     }
     Ok(conn)
+}
+
+/// For each of [`PACKED_TABLES`] the versions it has, a blob with its salts.
+pub(super) type Versions = HashMap<&'static str, HashMap<String, Vec<String>>>;
+
+/// What is in the `derived.db` at `path`, for [`super::shrink`]. An error when
+/// it is damaged or of another [`FORMAT`]: the daemon would start it over.
+pub(super) fn versions(path: &Path) -> anyhow::Result<Versions> {
+    let conn = Connection::open(path)?;
+    let format: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    anyhow::ensure!(
+        format == FORMAT,
+        "{} is of another version of kb-code: start the daemon once, so that it fills it",
+        path.display()
+    );
+    let found: String = conn.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
+    anyhow::ensure!(found == "ok", "{} is damaged: {found}", path.display());
+    let mut versions = Versions::new();
+    for &table in PACKED_TABLES {
+        let blobs = versions.entry(table).or_default();
+        let mut stmt = conn.prepare(&format!("SELECT blob_hash, salt FROM {table}"))?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            blobs.entry(row.get(0)?).or_default().push(row.get(1)?);
+        }
+    }
+    Ok(versions)
 }
 
 /// Whether a SCIP index was ever put into this `index.db`. When not, no read

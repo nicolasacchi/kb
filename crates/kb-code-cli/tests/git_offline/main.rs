@@ -8,3 +8,4 @@ mod common;
 
 mod closed_pipe;
 mod git;
+mod shrink;

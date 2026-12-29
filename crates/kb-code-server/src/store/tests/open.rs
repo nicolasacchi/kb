@@ -115,6 +115,23 @@ fn a_read_of_a_whole_repo_sees_one_state() {
     assert_eq!(store.file_count(repo_id).unwrap(), 1);
 }
 
+/// A burst of writes makes the log large. It is cut when it starts over, with
+/// the first write after the log is in the database.
+#[test]
+fn the_write_ahead_log_does_not_stay_large() {
+    let (tmp, store) = open_temp();
+    let log = tmp.path().join("index.db-wal");
+    let length = || std::fs::metadata(&log).unwrap().len() as i64;
+    store.exec_sql_for_test(&format!(
+        "CREATE TABLE burst (data BLOB);
+         INSERT INTO burst VALUES (zeroblob({}))",
+        WAL_LIMIT + 1_000_000
+    ));
+    assert!(length() > WAL_LIMIT);
+    store.exec_sql_for_test("DELETE FROM burst");
+    assert!(length() <= WAL_LIMIT, "{}", length());
+}
+
 #[test]
 fn open_runs_migrations_and_is_idempotent() {
     let tmp = tempfile::tempdir().unwrap();

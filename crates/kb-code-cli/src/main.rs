@@ -2097,6 +2097,30 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// `kb-code shrink [--db PATH] [--swap] [--drop-cleaned-versions]
+    /// [--json]` — write a small copy of `index.db` beside it, without what
+    /// `derived.db` replaced, and compare it with the original. STOP THE
+    /// DAEMON FIRST; a database in use is refused.
+    ///
+    /// A LOCAL FILE operation, like `backup`. Without `--swap` the original
+    /// stays in use and the copy is there to look at. Going back to a
+    /// version of the daemon before `derived.db` then means that it
+    /// extracts everything again.
+    Shrink {
+        /// The volume. Defaults to `<state>/kb-code/index.db`.
+        #[arg(long)]
+        db: Option<std::path::PathBuf>,
+        /// Put the copy in the place of the original, which is kept as
+        /// `index.db.before-shrink-<date>`.
+        #[arg(long)]
+        swap: bool,
+        /// Also leave out the old file versions whose other data the
+        /// cleanup already deleted. They lose their highlighting.
+        #[arg(long)]
+        drop_cleaned_versions: bool,
+        #[arg(long)]
+        json: bool,
+    },
     /// `kb-code rehearse-migration --from PATH [--keep] [--json]` — run
     /// this binary's migrations against a COPY of a real volume and report
     /// what they did, before they go near the real one.
@@ -7678,6 +7702,12 @@ async fn run(cli: Cli) -> Result<()> {
         Cmd::Worktree { cmd } => worktree_cmd(cmd).await,
         Cmd::Frames { daemon, json } => frames_cmd(&daemon, json).await,
         Cmd::Backup { db, json } => backup_cmd(db.as_deref(), json),
+        Cmd::Shrink {
+            db,
+            swap,
+            drop_cleaned_versions,
+            json,
+        } => shrink_cmd(db.as_deref(), swap, drop_cleaned_versions, json),
         Cmd::RehearseMigration { from, keep, json } => rehearse_migration_cmd(&from, keep, json),
     }
 }
@@ -26404,8 +26434,8 @@ fn print_rails_notes(body: &serde_json::Value) {
 // never a string literal, so `cli_requests_send_every_param_their_route_
 // requires` can walk the two sides against each other.
 //
-// Two LOCAL verbs (`backup`, `rehearse-migration`) that deliberately do
-// NOT talk to a daemon. Both operate on a sqlite file with the engine
+// Three LOCAL verbs (`backup`, `shrink`, `rehearse-migration`) that deliberately do
+// NOT talk to a daemon. All operate on a sqlite file with the engine
 // living in `kb_code_server` (one home for "snapshot a volume" and one for
 // "rehearse a migration", testable by `cargo test -p kb-code-server`); this
 // file is the argument parsing and the rendering. A backup you can only
@@ -27088,6 +27118,91 @@ fn backup_cmd(db: Option<&std::path::Path>, json: bool) -> Result<()> {
     }
     if !bundle_errors.is_empty() {
         std::process::exit(1);
+    }
+    Ok(())
+}
+
+fn shrink_cmd(
+    db: Option<&std::path::Path>,
+    swap: bool,
+    drop_cleaned: bool,
+    json: bool,
+) -> Result<()> {
+    use kb_code_server::store::shrink;
+    let db = match db {
+        Some(p) => p.to_path_buf(),
+        None => default_kb_code_db()?,
+    };
+    let options = shrink::Options { swap, drop_cleaned };
+    // To stderr: it takes minutes, and stdout is for the result.
+    let report = shrink::run(&db, options, &mut |line| eprintln!("{line}"))?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
+    let gb = |bytes: u64| bytes as f64 / 1e9;
+    println!(
+        "{}: {:.2} GB -> {:.2} GB",
+        report.db.display(),
+        gb(report.bytes_before),
+        gb(report.bytes_after),
+    );
+    for table in &report.old_tables {
+        let line = |what: &str, tally: shrink::Tally| {
+            println!(
+                "    {what}: {} versions, {} rows",
+                tally.versions, tally.rows
+            );
+        };
+        println!("  old rows of {}:", table.name);
+        line("dropped, derived.db has them", table.in_derived_db);
+        line("dropped, no read asks for them", table.never_read);
+        line("kept, nothing else has them", table.only_here);
+        if table.cleaned_dropped {
+            line("LOST, of versions already cleaned up", table.cleaned);
+        } else {
+            line("kept, of versions already cleaned up", table.cleaned);
+        }
+        if table.scip_rows > 0 {
+            println!("    kept, of a SCIP index: {} rows", table.scip_rows);
+        }
+    }
+    let only_here = &report.files_only_here;
+    if only_here.files > 0 {
+        println!(
+            "  derived.db does not have {} files in use, so their old rows are kept. That stays \
+             so for a file git does not track and for a repo that is not loaded. For others, \
+             run this again when a start of the daemon has caught up:",
+            only_here.files,
+        );
+        for file in &only_here.first {
+            println!("    {file}");
+        }
+        let more = only_here.files - only_here.first.len() as u64;
+        if more > 0 {
+            println!("    and {more} more");
+        }
+    }
+    let rows: u64 = report.tables.iter().map(|table| table.rows).sum();
+    println!(
+        "  compared: {} tables, {rows} rows, all the same as in the original",
+        report.tables.len(),
+    );
+    match (&report.original, &report.copy) {
+        (Some(original), _) => println!(
+            "Swapped in. The original is {}: delete it when the daemon has run well.\n\
+             A version of the daemon before derived.db extracts everything again with the new \
+             file; with the original it does not.\n\
+             Without the original, derived.db is the only place with the highlighting of old \
+             file versions: no start extracts those again, so copy it with index.db.",
+            original.display(),
+        ),
+        (_, Some(copy)) => println!(
+            "Nothing was swapped. The copy is {}. It is out of date once the daemon runs: use \
+             --swap, which writes it again.",
+            copy.display(),
+        ),
+        _ => {}
     }
     Ok(())
 }
