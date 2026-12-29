@@ -455,7 +455,12 @@ impl Db {
         crate::sibling::refuse_if_volume_ahead(&conn, path, schema_epoch())
             .map_err(|e| crate::Error::Storage(e.to_string()))?;
 
+        // One transaction for all of it. On its own refinery commits a
+        // migration and its history row apart: a process killed in between
+        // leaves a volume whose next start runs the same migration again and
+        // refuses ("table … already exists").
         embedded::migrations::runner()
+            .set_grouped(true)
             .run(&mut conn)
             .map_err(|e| crate::Error::Storage(format!("migration: {e}")))?;
 
@@ -14482,6 +14487,35 @@ mod tests {
             "{plan}"
         );
         assert!(!plan.contains("SCAN memory_recalls"), "{plan}");
+    }
+
+    /// An update that stops half way leaves the volume as it was, so the next
+    /// start does all of it. A table in the way stands for the interruption.
+    #[test]
+    fn a_stopped_migration_run_leaves_nothing_half_done() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("index.db");
+        let mut conn = Connection::open(&path).unwrap();
+        embedded::migrations::runner()
+            .set_target(refinery::Target::Version(36))
+            .run(&mut conn)
+            .unwrap();
+        conn.execute_batch("CREATE TABLE memory_commits (x)")
+            .unwrap();
+        // V0037 goes in, V0038 finds its table there.
+        assert!(Db::open(&path).is_err());
+        let epoch = |conn: &Connection| -> u32 {
+            conn.query_row(
+                "SELECT MAX(version) FROM refinery_schema_history",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(epoch(&conn), 36);
+        conn.execute_batch("DROP TABLE memory_commits").unwrap();
+        Db::open(&path).unwrap();
+        assert_eq!(epoch(&conn), schema_epoch());
     }
 
     /// V0050 on a ledger that already holds rows: the index changes, the rows

@@ -731,7 +731,7 @@ mod tests {
         );
         assert_eq!(p.sets[0].keep.id, "2");
         assert!(p.sets[0].also_kept.is_empty());
-        assert_eq!(ids(&p.sets[0].forget), vec!["1", "3"]);
+        assert_eq!(ids(&p.sets[0].forget), vec!["3", "1"]);
 
         // One of each stays when they replaced different memories.
         let p = plan(

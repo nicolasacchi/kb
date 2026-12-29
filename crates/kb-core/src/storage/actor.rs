@@ -8947,6 +8947,7 @@ mod tests {
             let (reply, stored) = oneshot::channel();
             let upsert = Stamped {
                 enqueued: Instant::now(),
+                tally: None,
                 msg: StorageMsg::UpsertDoc {
                     doc: Box::new(doc),
                     reply,

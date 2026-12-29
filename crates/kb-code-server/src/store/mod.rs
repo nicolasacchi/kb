@@ -568,7 +568,12 @@ impl Store {
         // otherwise abort on it first).
         repair_v3_transcripts_checksum(&mut conn)?;
 
+        // One transaction for all of it. On its own refinery commits a
+        // migration and its history row apart: a process killed in between
+        // leaves a volume whose next start runs the same migration again and
+        // refuses ("table … already exists").
         embedded::migrations::runner()
+            .set_grouped(true)
             .run(&mut conn)
             .map_err(|e| StoreError::Migration(e.to_string()))?;
         // ch-10 — successful boot at epoch N reaps `*.pre-V<e>.bak` for
