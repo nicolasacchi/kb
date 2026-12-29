@@ -63,5 +63,6 @@ describe("Settings > Terminal tab", () => {
     render(ui());
     expect(screen.getByRole("tab", { name: "Terminal" }).getAttribute("aria-selected")).toBe("true");
     expect(screen.getByTestId("settings-phone-direct")).toBeTruthy();
+    expect(screen.getByRole("group", { name: "Dark style" })).toBeTruthy();
   });
 });

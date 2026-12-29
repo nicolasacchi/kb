@@ -8,11 +8,11 @@
 /* CVLOOK - the view is the readable twin of the terminal it covers: the terminal's own
  * face (set inline from TERM_FONT_FAMILY) and size (--kbcv-font-size, or the one the reader chose
  * for the view) on the terminal's own colours. `--kbcv-*` is the palette: convTheme.ts overrides
- * the defaults below inline with `readTheme(null)` (the same function the panel hands
+ * the defaults below inline with `terminalTheme` (the same function the panel hands
  * xterm) and re-reads on a theme change, so light and dark both follow. Everything else
  * derives from those. Chrome (bar, chips, buttons, captions) keeps the app's UI face. */
 .kb-convview {
-  --kbcv-bg: var(--bg-panel-2);
+  --kbcv-bg: var(--bg);
   --kbcv-fg: var(--ink);
   --kbcv-accent: var(--accent);
   --kbcv-sel: var(--accent-bor);

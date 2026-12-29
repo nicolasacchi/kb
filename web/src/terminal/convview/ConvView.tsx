@@ -259,7 +259,7 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
 
   // CVLOOK: the view wears the terminal's colours, and its font size unless the reader chose one.
   const rootRef = useRef<HTMLDivElement | null>(null);
-  const themeVars = useConvTheme(rootRef);
+  const themeVars = useConvTheme(rootRef, { termId, alone });
   const font = readerFont(stored.font, props.termFontPx);
   const fontPx = font.px;
   const rootStyle = useMemo<CSSProperties>(

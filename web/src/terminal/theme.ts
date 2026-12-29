@@ -1,11 +1,12 @@
 // FUTERMFIT — the xterm theme, from the Profile's palette when it names one
-// and from the app's tokens otherwise. Selection, inactive selection and the
+// and from a theme's tokens otherwise: which theme that is for a terminal is
+// `termStyles.ts`'s to say. Selection, inactive selection and the
 // cursor accent ALWAYS come from tokens (so the selection is visible on the
 // light themes too). The panel re-runs this when the SPA theme changes
 // (`THEME_APPLIED_EVENT`), since the tokens it reads are per-theme.
 
 import type { ITheme } from "@xterm/xterm";
-import { FLOOR_NONTEXT, FLOOR_TEXT, contrastRatio, fromOklch, parseHex, repairContrast, toHex, toOklch } from "@kb/ui/themes/derive";
+import { FLOOR_NONTEXT, FLOOR_TEXT, TERMINAL_SLOTS, contrastRatio, fromOklch, parseHex, repairContrast, toHex, toOklch } from "@kb/ui/themes/derive";
 import { deriveAnsi } from "./ansi";
 
 export type TokenSource = Pick<CSSStyleDeclaration, "getPropertyValue">;
@@ -53,12 +54,13 @@ export function readTheme(profileTheme: unknown, css: TokenSource = getComputedS
   const set = (key: Exclude<keyof ITheme, "extendedAnsi">, value: string): void => {
     if (value) out[key] = value;
   };
-  // The terminal background IS the panel background (`--bg-panel-2`), so the
-  // host and the terminal never show two different blacks.
-  set("background", token(css, "--bg-panel-2"));
+  // The ground is the scheme's own page (`--bg`), the one its text colours, and those a program
+  // brings along, are made for. The panel colour is greyer in a light theme. The box around the
+  // terminal wears the same `--bg` (terminal.css), so no second shade shows.
+  set("background", token(css, "--bg"));
   set("foreground", token(css, "--ink"));
   set("cursor", token(css, "--accent"));
-  set("cursorAccent", token(css, "--bg-panel-2"));
+  set("cursorAccent", token(css, "--bg"));
   set("selectionBackground", token(css, "--accent-bor"));
   set("selectionInactiveBackground", token(css, "--accent-bor"));
   if (profileTheme !== null && typeof profileTheme === "object") {
@@ -76,6 +78,8 @@ export function readTheme(profileTheme: unknown, css: TokenSource = getComputedS
   if (out.background && out.foreground) {
     const ansi = deriveAnsi(css, out.background, out.foreground);
     if (ansi) Object.assign(out, ansi);
+    // What the theme states for the terminal alone.
+    for (const slot of TERMINAL_SLOTS) set(slot, token(css, `--term-${slot}`));
     const selection = selectionColors(out.background, out.foreground, token(css, "--accent"));
     if (selection) {
       out.selectionInactiveBackground = selection.ground;

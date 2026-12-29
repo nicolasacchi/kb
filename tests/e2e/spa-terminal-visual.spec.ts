@@ -440,6 +440,121 @@ const ANSI_TAIL = [
   "",
 ].join("\r\n");
 
+// TERMSTYLES: one made-up sheet with all that a style has to carry, in every style. The page stays dark, so the
+// light ones also show a terminal that wears another theme than the page. termStyles.contrast.test.ts holds the
+// numbers; this is for the eye: a cursor, a selection or a dim word that is there but cannot be seen.
+const STYLES = ["kb-classic", "github", "catppuccin", "solarized", "flexoki", "gruvbox", "modus"] as const;
+const PICKED = "selected text";
+/** Grounds a program lays under its own diff lines: truecolor, so no palette moves them. */
+const BLOCKS = {
+  light: { gone: "48;2;253;210;216", goneWord: "48;2;255;168;180", came: "48;2;199;225;203", cameWord: "48;2;105;219;124" },
+  dark: { gone: "48;2;61;28;33", goneWord: "48;2;107;40;51", came: "48;2;24;52;33", cameWord: "48;2;35;92;52" },
+} as const;
+const styleSheet = (kind: "light" | "dark"): string => {
+  const b = BLOCKS[kind];
+  const cell = (codes: string) => sgr(codes, "   ");
+  return [
+    "",
+    sgr("1", "Style sheet") + " (synthetic) " + sgr("36", "@@ -1,3 +1,3 @@"),
+    sgr("31", "- let total = 0;") + "   " + sgr("32", "+ let total = 1;"),
+    sgr(b.gone, "- let total = ") + sgr(b.goneWord, "0") + sgr(b.gone, ";") + "   " + sgr(b.came, "+ let total = ") + sgr(b.cameWord, "1") + sgr(b.came, ";"),
+    sgr("35", "fn") + " " + sgr("34", "sum") + "(a: " + sgr("33", "u32") + ") { " + sgr("32", '"text"') + " } " + sgr("90", "// a comment"),
+    `plain ${sgr("2", "dim")} ${sgr("1", "bold")} ${sgr("3", "italic")} ${sgr("4", "underline")} ${sgr("7", "inverse")} ${sgr("9", "struck")}`,
+    Array.from({ length: 8 }, (_, i) => sgr(String(30 + i), `c${30 + i}`.padEnd(4))).join(""),
+    Array.from({ length: 8 }, (_, i) => sgr(String(90 + i), `c${90 + i}`.padEnd(4))).join(""),
+    Array.from({ length: 8 }, (_, i) => cell(String(40 + i))).join(""),
+    Array.from({ length: 8 }, (_, i) => cell(String(100 + i))).join(""),
+    Array.from({ length: 24 }, (_, i) => sgr(`48;5;${16 + i * 9}`, " ")).join(""),
+    Array.from({ length: 24 }, (_, i) => sgr(`48;2;${i * 10};${230 - i * 10};128`, " ")).join(""),
+    "\u250c\u2500\u2500\u252c\u2500\u2500\u2510 \u2591\u2592\u2593\u2588 \u2581\u2582\u2583\u2584\u2585\u2586\u2587\u2588",
+    "\u2514\u2500\u2500\u2534\u2500\u2500\u2518 " + PICKED,
+    "$ ",
+  ].join("\r\n");
+};
+
+/** What the style picker stores, written by "another tab": the open terminal has to follow. */
+async function wear(page: Page, kind: "light" | "dark", style: string): Promise<void> {
+  await page.evaluate(
+    ([mode, name]) => {
+      localStorage.setItem("kb.term.colours", JSON.stringify({ mode, light: name, dark: name }));
+      window.dispatchEvent(new StorageEvent("storage", { key: "kb.term.colours" }));
+    },
+    [kind, style] as const,
+  );
+}
+
+type SheetTerm = {
+  focus(): void;
+  blur(): void;
+  options: { theme?: Record<string, string> };
+  select(column: number, row: number, length: number): void;
+  buffer: { active: { length: number; getLine(y: number): { translateToString(trim: boolean): string } | undefined } };
+};
+
+for (const kind of ["light", "dark"] as const) {
+  test.describe(`TERMSTYLES the sheet in every ${kind} style`, () => {
+    const fake = { total: 20, seedLines: 20, tailText: styleSheet(kind) };
+    /** This suite hides the cursor and the phone's text (HIDE_CURSOR); the sheet is about both. A hidden input cannot take the keyboard. */
+    const SHOW = `.xterm-cursor-layer, .xterm-cursor, .xterm-helper-textarea, [data-kb-term-viewport] .xterm-rows, [data-kb-term-viewport] canvas { visibility: visible !important; }`;
+
+    test.describe("desktop", () => {
+      test.use({ viewport: { width: 1280, height: 720 }, reducedMotion: "reduce" });
+
+      test("all seven, with a selection and the cursor", async ({ page }) => {
+        await openTerminal(page, "desktop", { rail: "closed", fake });
+        await page.addStyleTag({ content: SHOW });
+        const found = await page.locator(VP_DESKTOP).evaluate((el, words) => {
+          const term = (el as unknown as { __kbTerm: SheetTerm }).__kbTerm;
+          term.focus();
+          for (let y = term.buffer.active.length - 1; y >= 0; y -= 1) {
+            const x = term.buffer.active.getLine(y)?.translateToString(true).indexOf(words) ?? -1;
+            if (x < 0) continue;
+            term.select(x, y, words.length);
+            return true;
+          }
+          return false;
+        }, PICKED);
+        expect(found, "the sheet is in the terminal").toBe(true);
+        const pane = page.locator(".kb-term__pane");
+        const panel = page.locator(".kb-term");
+        const typing = page.locator(".kb-term--typing");
+        const drawn = new Set<string>();
+        for (const style of STYLES) {
+          await wear(page, kind, style);
+          await expect(pane).toHaveAttribute("data-kb-term-look", kind);
+          await settle(page);
+          await expect(typing, "the terminal has the keyboard").toHaveCount(1);
+          drawn.add(await page.locator(VP_DESKTOP).evaluate((el) => JSON.stringify((el as unknown as { __kbTerm: SheetTerm }).__kbTerm.options.theme)));
+          // Soft: one style that changed does not hide the others.
+          await expect.soft(panel).toHaveScreenshot(`desktop-sheet-${kind}-${style}.png`, { maxDiffPixelRatio: MAX_DIFF });
+        }
+        expect(drawn.size, "each style reached the terminal").toBe(STYLES.length);
+        // Without the keyboard: the other selection colour, and the cursor as an outline.
+        await page.locator(VP_DESKTOP).evaluate((el) => (el as unknown as { __kbTerm: SheetTerm }).__kbTerm.blur());
+        await expect(typing).toHaveCount(0);
+        await settle(page);
+        await expect.soft(panel).toHaveScreenshot(`desktop-sheet-${kind}-unfocused.png`, { maxDiffPixelRatio: MAX_DIFF });
+      });
+    });
+
+    test.describe("phone", () => {
+      test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, reducedMotion: "reduce" });
+
+      // Its renderer is another one. One style is enough: the colours come from the same place.
+      test("one style", async ({ page }) => {
+        await openTerminal(page, "phone", { fake });
+        await page.addStyleTag({ content: SHOW });
+        await wear(page, kind, "github");
+        const watch = page.locator(".kb-term-phone__watch");
+        await expect(watch).toHaveAttribute("data-kb-term-look", kind);
+        await settle(page);
+        // The phone's glyph edges move by a pixel between two runs (HIDE_CURSOR says so): the wider tolerance.
+        await expect(watch).toHaveScreenshot(`phone-sheet-${kind}.png`, { maxDiffPixelRatio: 0.03 });
+      });
+    });
+  });
+}
+
 /** The reconnect caption changes with every attempt: a fixed-width, invisible detail line, and an invisible header caption (the last text of its row). */
 const FIXED_CAPTION = `.kb-term__caption { visibility: hidden !important; } .kb-term-state-overlay__detail { color: transparent !important; display: block; width: 24ch; height: 1.2em; overflow: hidden; white-space: nowrap; }`;
 

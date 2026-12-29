@@ -45,9 +45,10 @@ the file.
 
 `crates/kb-code-server/themes/registry.json` is the single source (26 OKLCH
 anchors per theme). `node ui/scripts/gen-themes.mjs` writes
-`ui/src/themes/registry.gen.ts` + `themes.gen.css`, both committed and pinned
-byte-for-byte by `registry.gen.test.ts` (run under both apps). `derive.ts` is
-the pure derivation, `apply.ts` the DOM half (`applyTheme(appearance, family,
+`ui/src/themes/registry.gen.ts` + `themes.gen.css` + `terminal.gen.ts` (what the
+web terminal needs of each theme), all committed and pinned byte-for-byte by
+`registry.gen.test.ts` (run under both apps). `derive.ts` is the pure
+derivation, `apply.ts` the DOM half (`applyTheme(appearance, family,
 { builtinFamily })` sets `data-theme`, `data-kbc-theme`, `color-scheme`), and
 `ThemePicker.tsx` the shared picker (storage is the host's, via a controller).
 kb's default family is `kb-classic` (registry `lead` flag); kb-code keeps its

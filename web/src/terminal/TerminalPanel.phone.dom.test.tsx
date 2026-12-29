@@ -71,6 +71,8 @@ vi.mock("./Lightbox", () => ({ Lightbox: () => null }));
 
 import { TerminalPanel } from "./TerminalPanel";
 import { clearPool } from "./enginePool";
+import type { MoreItem } from "./phone/moreItem";
+import { resetTermStylesForTest, terminalKind } from "./termStyles";
 
 let root: Root | null = null;
 let host: HTMLElement | null = null;
@@ -163,6 +165,33 @@ describe("phone sheet", () => {
     expect("headerExtra" in p).toBe(false);
     expect(p.needsYou).toBe(false);
     expect(p.contextPct).toBeNull();
+  });
+
+  it("its More sheet has the Colours row on every page that opens it, after the page's own rows", () => {
+    seam.phoneProps.length = 0;
+    host = document.body.appendChild(document.createElement("div"));
+    root = createRoot(host);
+    const draw = (viewItems?: MoreItem[]): MoreItem[] => {
+      act(() =>
+        root!.render(
+          <QueryClientProvider client={new QueryClient()}>
+            <TerminalPanel termId="abcd1234" sid="s1" harness="omp" viewItems={viewItems} />
+          </QueryClientProvider>,
+        ),
+      );
+      return seam.phoneProps[seam.phoneProps.length - 1]!.viewItems as MoreItem[];
+    };
+    try {
+      const [row] = draw();
+      expect(row.label).toBe("Colours: dark");
+      act(() => row.onSelect());
+      expect(terminalKind("abcd1234")).toBe("light");
+      const rows = draw([{ id: "x", label: "X", icon: "Info", onSelect: () => {} }]);
+      expect(rows.map((r) => r.label)).toEqual(["X", "Colours: light"]);
+    } finally {
+      localStorage.clear();
+      resetTermStylesForTest();
+    }
   });
 
   // M1 (FUPHONEMODE r1): without a CloseWatcher the sheet owns one history entry

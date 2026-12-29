@@ -282,7 +282,7 @@ itself as unstamped instead of passing for a release.
    OKLCH-shaped anchors, Rosé-Pine role vocabulary) served verbatim via
    `include_str!` at `GET /api/themes`, an ordinary `auth_bearer` read;
    `ui/scripts/gen-themes.mjs` generates the checked-in
-   `ui/src/themes/registry.gen.ts` + `themes.gen.css`, pinned by
+   `ui/src/themes/registry.gen.ts` + `themes.gen.css` + `terminal.gen.ts`, pinned by
    `registry.gen.test.ts` the same byte-equality way commands are. Add or
    edit a theme by editing `registry.json` and regenerating — never by
    hand-editing the generated TS/CSS.

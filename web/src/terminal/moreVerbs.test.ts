@@ -18,6 +18,7 @@ import {
   barGroup,
   barTestId,
   barVerb,
+  coloursLabel,
   endLabel,
   type MoreVerbId,
 } from "./moreVerbs";
@@ -53,13 +54,14 @@ describe("moreVerbs", () => {
       "beside",
       "swapSides",
       "openAs",
+      "colours",
       "screenReader",
       "readouts",
       "guide",
       "end",
     ]);
     expect(VERBS_GROUP.map((v) => v.id)).toEqual(["conversation", "fit", "release", "fontDown", "fontUp", "commands", "find", "expand", "fullscreen"]);
-    expect(VIEW_GROUP.map((v) => v.id)).toEqual(["openAs", "screenReader", "readouts", "guide"]);
+    expect(VIEW_GROUP.map((v) => v.id)).toEqual(["openAs", "colours", "screenReader", "readouts", "guide"]);
   });
 
   it("the verbs both surfaces share appear in the phone sheet's order, with the same words, and End is last on both", () => {
@@ -92,6 +94,11 @@ describe("moreVerbs", () => {
     expect(MORE_VERB_IDS.indexOf("fontReset")).toBe(MORE_VERB_IDS.indexOf("fontUp") + 1);
     expect(VERBS_GROUP).not.toContain(FONT_RESET_VERB);
     expect(BAR_VERBS.map((v) => v.id as string)).not.toContain("fontReset");
+  });
+
+  it("the Colours row says what the terminal is drawn in now", () => {
+    expect(coloursLabel("light")).toBe("Colours: light");
+    expect(coloursLabel("dark")).toBe("Colours: dark");
   });
 
   it("End says Remove for a pane reported dead and End otherwise", () => {

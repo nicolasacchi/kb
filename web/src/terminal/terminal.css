@@ -227,6 +227,16 @@
   isolation: isolate;
   min-width: 0;
   max-width: 100%;
+  /* TERMSTYLES: the panel's padding beside the terminal is painted in the terminal's own ground, so it
+   * stands in no frame of a second shade. Shadows, not padding: the box, and with it the grid, keeps its
+   * size. The pane's corners are the panel's, or a shadow would lie over the rounded border. */
+  box-shadow:
+    calc(var(--pad-2) * -1) 0 0 var(--bg),
+    var(--pad-2) 0 0 var(--bg);
+}
+
+:where(.kb-term > .kb-term__pane:last-of-type) {
+  border-radius: 0 0 var(--radius-md) var(--radius-md);
 }
 
 .kb-term__view {
@@ -248,7 +258,7 @@
   min-width: 0;
   max-width: 100%;
   overflow: hidden;
-  background: var(--bg-panel-2);
+  background: var(--bg);
 }
 
 .kb-term--idle .kb-term__view {
@@ -365,6 +375,7 @@
   flex-direction: column;
   flex: 1 1 auto;
   min-height: 0;
+  border-radius: 0;
 }
 
 .kb-term:fullscreen .kb-term__view,
@@ -622,7 +633,7 @@
   justify-content: center;
   padding: var(--pad-3);
   pointer-events: none;
-  background: color-mix(in srgb, var(--bg-panel-2) 45%, transparent);
+  background: color-mix(in srgb, var(--bg) 45%, transparent);
 }
 
 .kb-term-state-overlay--connecting {
@@ -630,7 +641,7 @@
 }
 
 .kb-term-state-overlay--dim {
-  background: color-mix(in srgb, var(--bg-panel-2) 70%, transparent);
+  background: color-mix(in srgb, var(--bg) 70%, transparent);
 }
 
 .kb-term-state-overlay__card {

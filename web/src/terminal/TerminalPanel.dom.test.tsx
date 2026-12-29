@@ -328,6 +328,7 @@ vi.mock("../components/ConfirmProvider", () => ({ useConfirm: () => confirmMock,
 vi.mock("../lib/toast", () => ({ toast: { err: vi.fn(), ok: vi.fn(), info: vi.fn() } }));
 
 import { THEME_APPLIED_EVENT } from "@kb/ui/themes/apply";
+import { TERMINAL_TOKENS } from "@kb/ui/themes/terminal.gen";
 import { TerminalPanel } from "./TerminalPanel";
 import { clearPool } from "./enginePool";
 import { TERM_FONT_KEY, __resetTermFont } from "./termFont";
@@ -772,6 +773,40 @@ describe("theme", () => {
     expect(readThemeMock).toHaveBeenCalledTimes(2);
     expect((host!.querySelector("[data-kb-term]") as HTMLElement).style.background).toBe("rgb(250, 250, 250)");
     expect(setGfxTheme).toHaveBeenCalledWith("#fafafa");
+  });
+
+  it("a change for another terminal is not set again here: the colours a program chose stay", async () => {
+    await mountPanel();
+    const term = await profile();
+    const before = term.options.theme;
+    readThemeMock.mockReturnValue({ background: "#111111" });
+    setGfxTheme.mockClear();
+    act(() => void window.dispatchEvent(new Event(THEME_APPLIED_EVENT)));
+    expect(term.options.theme).toBe(before);
+    expect(setGfxTheme).not.toHaveBeenCalled();
+  });
+
+  it("More's Colours row draws this terminal in the other kind on the same Terminal, and back", async () => {
+    await mountPanel();
+    const term = await profile();
+    const pane = host!.querySelector<HTMLElement>(".kb-term__pane")!;
+    expect(pane.getAttribute("data-kb-term-look")).toBe("dark");
+    expect(pane.hasAttribute("data-kbc-theme")).toBe(false);
+    openMore();
+    expect(q("kb-term-colours")!.textContent).toContain("Colours: dark");
+    pressRow("kb-term-colours");
+    // The box wears the light half too, so the state card and the Conversation view do.
+    expect(pane.getAttribute("data-kb-term-look")).toBe("light");
+    expect(pane.classList.contains("kbc-scope")).toBe(true);
+    expect(pane.getAttribute("data-kbc-theme")).toBe("kb-classic-light");
+    const [, source] = readThemeMock.mock.calls[readThemeMock.mock.calls.length - 1] as [unknown, { getPropertyValue(n: string): string }];
+    expect(source.getPropertyValue("--bg")).toBe(TERMINAL_TOKENS["kb-classic-light"]["--bg"]);
+    expect(terms).toHaveLength(1);
+    pressRow("kb-term-colours");
+    expect(pane.getAttribute("data-kb-term-look")).toBe("dark");
+    expect(pane.hasAttribute("data-kbc-theme")).toBe(false);
+    expect(term.options.theme).toEqual({ background: "#111111" });
+    expect(window.localStorage.getItem("kb.term.looks")).toBeNull();
   });
 
   it("the host starts with the terminal's own background", async () => {
@@ -2923,6 +2958,7 @@ describe("DK-TERM-A: the desktop title bar", () => {
       "kb-term-more-commands",
       "kb-term-more-find",
       "kb-term-more-fullscreen",
+      "kb-term-colours",
       "kb-term-screen-reader",
       "kb-term-more-readouts",
       "kb-term-more-guide",

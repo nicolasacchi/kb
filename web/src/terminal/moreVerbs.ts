@@ -26,6 +26,7 @@ export type MoreVerbId =
   | "beside"
   | "swapSides"
   | "openAs"
+  | "colours"
   | "screenReader"
   | "readouts"
   | "guide"
@@ -169,6 +170,7 @@ export const CONVERSATION_ONLY_VERB: MoreVerb = { id: "conversationOnly", label:
 /** Under the "View" heading. Menu only: settings and help, not actions. */
 export const VIEW_GROUP: readonly MoreVerb[] = [
   { id: "openAs", label: "Open agents as a conversation", icon: "Comment" },
+  { id: "colours", label: "Colours", icon: "Contrast" },
   { id: "screenReader", label: "Screen reader mode", icon: "Eye" },
   { id: "readouts", label: "Readouts", icon: "Info" },
   { id: "guide", label: "Icon guide", icon: "Info" },
@@ -207,6 +209,11 @@ export const MORE_VERBS: readonly MoreVerb[] = [
 ];
 
 export const MORE_VERB_IDS: readonly MoreVerbId[] = MORE_VERBS.map((v) => v.id);
+
+/** The words the Colours row wears: what the terminal is drawn in now. Pressing it draws the terminal in the other. */
+export function coloursLabel(kind: "light" | "dark"): string {
+  return `Colours: ${kind}`;
+}
 
 /** The words the End row wears: a dead pane or a stale row is removed (reap-only); a live terminal is ended. */
 export function endLabel(remove: boolean): string {

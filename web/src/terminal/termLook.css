@@ -1,0 +1,21 @@
+/* TERMSTYLES - a box of the page that wears another theme than the page (useTerminalLook.ts). The roles come
+ * with the attribute (themes.gen.css, `.kbc-scope[data-kbc-theme]`). What is declared on :root as an alias of a
+ * role (tokens.css), and the text colour itself, was resolved there with the page's values: it is said again
+ * here. Tokens only. */
+.kbc-scope {
+  --err: var(--red);
+  --ok: var(--green);
+  --info: var(--blue);
+  --success: var(--green);
+  --danger: var(--red);
+  --ink-strong: oklch(from var(--ink) calc(l + (l - 0.5) * 0.12) c h);
+  color: var(--ink);
+}
+
+.kbc-scope[data-kb-term-look="light"] {
+  color-scheme: light;
+}
+
+.kbc-scope[data-kb-term-look="dark"] {
+  color-scheme: dark;
+}

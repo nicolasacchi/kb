@@ -20,13 +20,13 @@ function painted(color: string, under: Rgb): Rgb {
 }
 
 const DARK = {
-  "--bg-panel-2": " #0c0c0e ",
+  "--bg": " #0c0c0e ",
   "--ink": "#eeeeee",
   "--accent": "#6657f5",
   "--accent-bor": "#3a3870",
 };
 const LIGHT = {
-  "--bg-panel-2": "#ecebe5",
+  "--bg": "#ecebe5",
   "--ink": "#1a1a1c",
   "--accent": "#6150ee",
   "--accent-bor": "rgba(102, 87, 245, 0.28)",

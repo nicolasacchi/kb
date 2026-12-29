@@ -1,4 +1,4 @@
-import { useState, type CSSProperties } from "react";
+import { useEffect, useState, type CSSProperties } from "react";
 import { ViewBar, type Cluster, type Control, type ViewBarTrigger } from "@kb/ui/ViewBar";
 import { MoreSheet } from "@kb/ui/MoreSheet";
 import { IconBtn } from "@kb/ui/IconBtn";
@@ -176,6 +176,12 @@ export default function GalleryViewBar({
   const isMobile = useIsMobile();
   const stats = useQueryStats();
   const [density, setDensity] = useState(() => loadPrefs().density);
+  // Another tab changed it: the page follows (`followOtherTabs`), so its button has to.
+  useEffect(() => {
+    const sync = () => setDensity(loadPrefs().density);
+    window.addEventListener("storage", sync);
+    return () => window.removeEventListener("storage", sync);
+  }, []);
 
   const view = parseGalleryView(params.get("view"));
   const { sort, dir } = parseSortParams(params);

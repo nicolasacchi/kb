@@ -1,13 +1,14 @@
 // CVLOOK - the Conversation view wears the terminal's own colours and face. The colours
-// are exactly what the panel hands xterm (`readTheme(null)`, the SAME function, the SAME
+// are exactly what the panel hands xterm (`terminalTheme`, the SAME function, the SAME
 // ANSI derivation), exposed as `--kbcv-*` custom properties on the view's root so the
 // stylesheet can use them as its palette. Re-read when the SPA theme changes. The type
 // import of xterm is erased: this module links no terminal emulator.
 
-import { useEffect, useLayoutEffect, useState, type CSSProperties, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from "react";
 import type { ITheme } from "@xterm/xterm";
 import { THEME_APPLIED_EVENT } from "@kb/ui/themes/apply";
 import { FLOOR_TEXT, repairContrast, toHex, type Rgb } from "@kb/ui/themes/derive";
+import { terminalTheme } from "../termStyles";
 import { readTheme } from "../theme";
 
 const ANSI_SLOTS = [
@@ -124,7 +125,7 @@ type TermSeam = HTMLElement & { __kbTerm?: { options?: { theme?: ITheme } } };
  * CVLOOK2: the theme the panel handed the xterm under this view (the profile's palette over the
  * app tokens), read from the live terminal on the nearest ancestor that holds one. Null when there
  * is no live xterm (the phone terminal publishes none),
- * and the view then falls back to `readTheme(null)`.
+ * and the view then asks for the terminal's colours itself.
  */
 export function readPanelTheme(root: HTMLElement | null): ITheme | null {
   let el = root?.parentElement ?? null;
@@ -136,10 +137,18 @@ export function readPanelTheme(root: HTMLElement | null): ITheme | null {
   return null;
 }
 
-function readVars(root: HTMLElement | null): CSSProperties {
+/** Whose colours: those of a terminal, or, with no id, the app's own (a page with answers of several terminals). */
+export interface ConvThemeOf {
+  termId?: string;
+  /** The view stands without its terminal: a live one near it is another terminal, beside it. */
+  alone?: boolean;
+}
+
+function readVars(root: HTMLElement | null, { termId, alone }: ConvThemeOf): CSSProperties {
   if (typeof document === "undefined") return {};
   try {
-    return convThemeVars(readPanelTheme(root) ?? readTheme(null)) as unknown as CSSProperties;
+    const own = (): ITheme => (termId === undefined ? readTheme(null) : terminalTheme(termId));
+    return convThemeVars((alone ? null : readPanelTheme(root)) ?? own()) as unknown as CSSProperties;
   } catch {
     return {};
   }
@@ -155,13 +164,15 @@ const sameVars = (a: CSSProperties, b: CSSProperties): boolean => {
  * re-read when the view mounts and on `THEME_APPLIED_EVENT`. The panel's listener updates the
  * xterm first when it registered first; a second read on the next frame covers the other order.
  */
-export function useConvTheme(rootRef: RefObject<HTMLElement | null>): CSSProperties {
-  const [vars, setVars] = useState<CSSProperties>(() => readVars(null));
+export function useConvTheme(rootRef: RefObject<HTMLElement | null>, of: ConvThemeOf = {}): CSSProperties {
+  const [vars, setVars] = useState<CSSProperties>(() => readVars(null, of));
+  const whose = useRef(of);
+  whose.current = of;
   const refresh = (): void => setVars((prev) => {
-    const next = readVars(rootRef.current);
+    const next = readVars(rootRef.current, whose.current);
     return sameVars(prev, next) ? prev : next;
   });
-  useLayoutEffect(refresh, []); // eslint-disable-line react-hooks/exhaustive-deps
+  useLayoutEffect(refresh, [of.termId, of.alone]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     let raf = 0;
     const on = (): void => {

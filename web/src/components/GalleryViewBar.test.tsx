@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import GalleryViewBar, {
   desktopBarVisible,
@@ -9,6 +9,7 @@ import GalleryViewBar, {
   phoneGalleryTriggers,
   type PhoneFolderVerbs,
 } from "./GalleryViewBar";
+import { loadPrefs } from "../api/prefs";
 import { buildGalleryClusters } from "../lib/galleryControls";
 import { QueryStatsProvider, useReportQueryStats } from "./chrome/queryStats";
 
@@ -192,6 +193,24 @@ describe("GalleryViewBar on desktop (DK-LIB-A)", () => {
     const before = d.getAttribute("title");
     fireEvent.click(d);
     expect(c.container.querySelector('[data-kb-viewbar-control="density"]')!.getAttribute("title")).not.toBe(before);
+  });
+
+  it("Density follows another tab of the browser", () => {
+    setPhone(false);
+    const c = mount("/");
+    const title = () => c.container.querySelector('[data-kb-viewbar-control="density"]')!.getAttribute("title");
+    const before = title();
+    const kept = localStorage.getItem("kb:prefs");
+    try {
+      const density = loadPrefs().density === "compact" ? "spacious" : "compact";
+      localStorage.setItem("kb:prefs", JSON.stringify({ ...loadPrefs(), density }));
+      act(() => void window.dispatchEvent(new StorageEvent("storage", { key: "kb:prefs" })));
+      expect(title()).not.toBe(before);
+      expect(title()!.toLowerCase()).toContain(density);
+    } finally {
+      if (kept === null) localStorage.removeItem("kb:prefs");
+      else localStorage.setItem("kb:prefs", kept);
+    }
   });
 
   it("Notes is an icon toggle (no word) that keeps its class and aria-pressed", () => {

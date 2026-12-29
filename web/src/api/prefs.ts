@@ -328,12 +328,29 @@ export function saveReadingDefault(kb: string, on: boolean) {
 // resolved family member the generated CSS selects on) and color-scheme, and
 // follows OS light/dark flips for `system` on its own. Re-running is cheap.
 export function applyPrefs(prefs: Prefs) {
+  painted = paintOf(prefs);
   const root = document.documentElement;
   // The retired inline accent (pre-OL-F2 applyPrefs wrote it): clear any copy
   // still on a live document so the generated --accent is what paints.
   root.style.removeProperty("--accent");
   root.style.setProperty("--density", String(DENSITY_SCALE[prefs.density]));
   applyTheme(prefs.theme, loadFamilyFrom(prefs.themeFamily));
+}
+
+/// What `applyPrefs` paints, as one string; the rest of the blob (last corpus, folders, ...) changes no pixel.
+const paintOf = (p: Prefs): string => `${p.theme} ${p.themeFamily} ${p.density}`;
+let painted: string | null = null;
+
+/// Another tab of this browser changed the theme, the palette or the density: this page and its terminals
+/// follow. Only `storage` tells, and it fires in the OTHER tabs only. Called once, at boot; returns its undo.
+export function followOtherTabs(): () => void {
+  const on = (e: StorageEvent): void => {
+    if (e.key !== null && e.key !== PREFS_KEY) return;
+    const next = loadPrefs();
+    if (paintOf(next) !== painted) applyPrefs(next);
+  };
+  window.addEventListener("storage", on);
+  return () => window.removeEventListener("storage", on);
 }
 
 // v0.10 D2 — header Sun icon cycles dark → light → system. Returns the

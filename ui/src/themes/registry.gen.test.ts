@@ -1,6 +1,6 @@
-// V70-A7 — the drift golden for the two CHECKED-IN generated artefacts.
+// V70-A7 — the drift golden for the three CHECKED-IN generated artefacts.
 //
-// `registry.gen.ts` and `themes.gen.css` are generated from
+// `registry.gen.ts`, `themes.gen.css` and `terminal.gen.ts` are generated from
 // `crates/kb-code-server/themes/registry.json`, which lives in the SERVER
 // crate (the same ruling as the command registry: the daemon serves it
 // verbatim at `GET /api/themes` via `include_str!`, so an agent, the CLI and
@@ -14,7 +14,7 @@
 // asserts byte equality. Edit the registry without running
 // `node ui/scripts/gen-themes.mjs` and this fails, naming the file to regenerate.
 import { describe, expect, it } from "vitest";
-import { ANCHOR_KEYS, deriveTheme, generateRegistryTs, generateThemesCss } from "./derive";
+import { ANCHOR_KEYS, TERMINAL_SLOTS, deriveTheme, generateRegistryTs, generateTerminalTs, generateThemesCss } from "./derive";
 import { KBC_THEMES, KBC_THEME_FAMILIES, KBC_THEME_SCHEMA } from "./registry.gen";
 
 // Node's fs via `process.getBuiltinModule` typed as `any`: web/'s tsconfig pulls
@@ -27,6 +27,7 @@ const fs = (globalThis as any).process.getBuiltinModule("node:fs") as {
 const REGISTRY_URL = new URL("../../../crates/kb-code-server/themes/registry.json", import.meta.url);
 const TS_URL = new URL("./registry.gen.ts", import.meta.url);
 const CSS_URL = new URL("./themes.gen.css", import.meta.url);
+const TERMINAL_URL = new URL("./terminal.gen.ts", import.meta.url);
 
 const registry = JSON.parse(fs.readFileSync(REGISTRY_URL, "utf8"));
 
@@ -43,6 +44,13 @@ describe("the checked-in generated theme artefacts", () => {
       generateThemesCss(registry),
       "stale — run `node ui/scripts/gen-themes.mjs`",
     ).toBe(fs.readFileSync(CSS_URL, "utf8"));
+  });
+
+  it("terminal.gen.ts is byte-identical to a fresh generation", () => {
+    expect(
+      generateTerminalTs(registry),
+      "stale — run `node ui/scripts/gen-themes.mjs`",
+    ).toBe(fs.readFileSync(TERMINAL_URL, "utf8"));
   });
 });
 
@@ -97,6 +105,19 @@ describe("the registry itself", () => {
       expect(t.license, t.id).toBeTruthy();
       expect(t.source_url, t.id).toMatch(/^https?:\/\//);
     }
+  });
+
+  it("states only terminal colours the terminal reads, as hex", () => {
+    for (const t of registry.themes) {
+      for (const [slot, value] of Object.entries(t.terminal ?? {})) {
+        expect(TERMINAL_SLOTS as readonly string[], `${t.id}.terminal`).toContain(slot);
+        expect(value as string, `${t.id}.terminal.${slot}`).toMatch(/^#[0-9a-f]{6}$/);
+      }
+    }
+  });
+
+  it("names Tokyo Night's own licence, which is not MIT", () => {
+    for (const t of KBC_THEMES.filter((x) => x.family === "tokyo-night")) expect(t.license, t.id).toBe("Apache-2.0");
   });
 
   it("derives cleanly for every bundled theme", () => {

@@ -254,6 +254,9 @@
         "diffMod": "#efef80",
         "scrim": "#000000"
       },
+      "terminal": {
+        "selectionBackground": "#114b75"
+      },
       "notes": "Verbatim modus-vivendi values (bg-main/bg-dim/bg-inactive/bg-active/border/fg-dim/fg-main, named accents, fg-added/fg-removed/fg-changed); `sunken` #141414 is chosen (interpolated on Modus' own greyscale) because bg-main is pure black, and orange/violet/magenta/pink/teal reuse red-warmer/magenta-cooler/magenta-warmer/magenta/cyan-cooler."
     },
     {
@@ -528,7 +531,7 @@
       "family_name": "Tokyo Night",
       "name": "Tokyo Night Day",
       "appearance": "light",
-      "license": "MIT",
+      "license": "Apache-2.0",
       "source_url": "https://github.com/folke/tokyonight.nvim",
       "anchors": {
         "base": "#e1e2e7",
@@ -566,7 +569,7 @@
       "family_name": "Tokyo Night",
       "name": "Tokyo Night",
       "appearance": "dark",
-      "license": "MIT",
+      "license": "Apache-2.0",
       "source_url": "https://github.com/folke/tokyonight.nvim",
       "anchors": {
         "base": "#1a1b26",
@@ -709,6 +712,10 @@
         "diffDel": "#9d0006",
         "diffMod": "#076678",
         "scrim": "#1d2021"
+      },
+      "terminal": {
+        "cyan": "#3f7755",
+        "brightCyan": "#325c42"
       },
       "notes": "Verbatim Gruvbox light values (bg0, bg0_h, bg0_s, bg1-bg4, fg1 and the faded accent set, plus neutral aqua/purple for teal and magenta); `subtle` is the vendor comment grey #7c6f64, a known low-contrast tone, pink reuses neutral purple because Gruvbox has no pink, and `scrim` is the family's darkest tone bg0_h dark."
     },

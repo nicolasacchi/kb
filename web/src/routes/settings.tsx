@@ -29,6 +29,7 @@ import { useActiveKb } from "../hooks/useActiveKb";
 import { useEbooks } from "../hooks/useEbooks";
 import { useIdentity } from "../hooks/useArtifactHost";
 import TerminalCommandsSection from "../terminal/commands/settings/TerminalCommandsSection";
+import ColoursSection from "../terminal/colours/ColoursSection";
 import TerminalPrefsSection from "../terminal/phone/TerminalPrefsSection";
 import MemorySettings from "../terminal/pause/MemorySettings";
 import PushSection from "../terminal/push/PushSection";
@@ -296,6 +297,7 @@ export default function Settings() {
               body: () => (
                 <>
                   <TerminalPrefsSection />
+                  <ColoursSection />
                   <RulesSection />
                   <PushSection />
                 </>

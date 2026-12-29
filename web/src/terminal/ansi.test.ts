@@ -60,7 +60,7 @@ describe("deriveAnsi", () => {
       const v = blocks.get(t.id);
       expect(v, t.id).toBeDefined();
       if (!v) continue;
-      check(t.id, tokens(v), v["--bg-panel-2"], v["--ink"]);
+      check(t.id, tokens(v), v["--bg"], v["--ink"]);
     }
   });
 

@@ -43,6 +43,7 @@ import type { ExpandState } from "../expandKey";
 import { MoreActionsContext, createMoreActions } from "./moreActions";
 import type { MoreItem } from "./moreItem";
 import type { StatusChip } from "../statusChips";
+import type { TerminalLook } from "../useTerminalLook";
 import { TermStateOverlay } from "../TermStateOverlay";
 import { useTouchGuard } from "../useScrollPin";
 import { useTermRail } from "../rail/context";
@@ -109,6 +110,8 @@ export interface PhoneTerminalProps {
   harness?: string;
   /** FSR2: this terminal's renderer; a `"fullscreen"` Claude has no Conversation view, a `"fullscreen"` omp has. */
   renderer?: "fullscreen";
+  /** The terminal's own colours, for the box that holds its screen and its Conversation view. */
+  look?: TerminalLook;
   term: PhoneTerm | null;
   profile: PhoneProfile | null;
   /** The panel creates the xterm into this host (it exists before the term does). */
@@ -605,7 +608,7 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
           onClose,
         }}
       />
-      <div className="kb-term-phone__watch" hidden={mode === "read"} ref={setWatch}>
+      <div className={`kb-term-phone__watch${props.look?.className ?? ""}`} {...props.look?.attrs} hidden={mode === "read"} ref={setWatch}>
         {altNote !== null ? (
           <span className="kb-term-phone__crop kb-term-phone__note" data-testid="kb-term-phone-alt-note" role="status">
             {altNote}

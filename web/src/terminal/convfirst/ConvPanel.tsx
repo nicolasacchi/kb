@@ -38,9 +38,11 @@ import { withLimitChip } from "../limits/limitsModel";
 import { useLimitChip } from "../limits/useUsageLimits";
 import { useLooking } from "../looked";
 import { ModelSwitchContext } from "../model/context";
-import { END_VERB, MODEL_VERB, SPLIT_GROUP, VERBS_GROUP, VIEW_GROUP, endLabel, type MoreVerb } from "../moreVerbs";
+import { END_VERB, MODEL_VERB, SPLIT_GROUP, VERBS_GROUP, VIEW_GROUP, coloursLabel, endLabel, type MoreVerb } from "../moreVerbs";
 import { useCoveredNeeds } from "../needs/useCoveredNeeds";
 import { setOpenAs, useOpenAs } from "../openAs";
+import { setTerminalKind } from "../termStyles";
+import { coloursItem, useTerminalLook } from "../useTerminalLook";
 import { useTermRail } from "../rail/context";
 import { useIsActivePane, useIsOnlyPane } from "../split/paneContext";
 import { statusChips } from "../statusChips";
@@ -303,10 +305,11 @@ export function ConvPanel(props: ConvPanelProps): ReactElement {
     setMoreOpen(false);
   };
   const openAs = useOpenAs();
+  const look = useTerminalLook(termId);
   const changeModel = useContext(ModelSwitchContext);
 
   const conversation = (
-    <div className={phone ? "kb-term-phone__watch" : "kb-term__pane"} ref={setBox}>
+    <div className={`${phone ? "kb-term-phone__watch" : "kb-term__pane"}${look.className}`} {...look.attrs} ref={setBox}>
       {/* On the phone the class also takes the notice and the grip of the panels out of its way (needsYou.css, termShell.css). */}
       <div className={phone ? "kb-term-phone__conv kb-convpanel__view" : "kb-convpanel__view"} data-testid="convpanel-view">
         {height === null ? null : (
@@ -422,7 +425,11 @@ export function ConvPanel(props: ConvPanelProps): ReactElement {
                 grid={grid}
                 cropped={false}
                 fullscreen={NO_FULLSCREEN}
-                viewItems={[{ id: "show-terminal", label: "Show terminal", icon: "Terminal", onSelect: showTerminal }, ...(props.viewItems ?? [])]}
+                viewItems={[
+                  { id: "show-terminal", label: "Show terminal", icon: "Terminal", onSelect: showTerminal },
+                  ...(props.viewItems ?? []),
+                  coloursItem(termId, look.kind),
+                ]}
                 onPanels={
                   openPanels
                     ? () => {
@@ -462,6 +469,10 @@ export function ConvPanel(props: ConvPanelProps): ReactElement {
     item(verb(VIEW_GROUP, "openAs"), "kb-term-open-as", {
       onSelect: () => setOpenAs(openAs === "conversation" ? "terminal" : "conversation"),
       attrs: { role: "menuitemcheckbox", "aria-checked": String(openAs === "conversation") },
+    }),
+    item(verb(VIEW_GROUP, "colours"), "kb-term-colours", {
+      label: coloursLabel(look.kind),
+      onSelect: () => setTerminalKind(termId, look.kind === "dark" ? "light" : "dark"),
     }),
     // The grid as the list has it; a terminal that does not say has no line.
     ...(grid

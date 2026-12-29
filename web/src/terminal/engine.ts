@@ -44,7 +44,7 @@ import { readScreenReader } from "./screenReaderPref";
 import { TermSession, type SessionState } from "./session";
 import type { HistoryState } from "./shortHistory";
 import { scrollKey } from "./termWheel";
-import { readTheme } from "./theme";
+import { terminalTheme } from "./termStyles";
 import { mintAhead } from "./ticketStash";
 import type { ProfileFrame } from "./wire";
 
@@ -493,8 +493,12 @@ export class TermEngine implements PooledEngine {
   setTheme(): void {
     const term = this.terminal;
     if (!term) return;
-    term.options.theme = readTheme(this.profileTheme);
-    const bg = term.options.theme.background ?? "";
+    const theme = terminalTheme(this.termId, this.profileTheme);
+    // The event is for every terminal of the page, also when only another one changed. Setting a theme, even the
+    // same one, takes back the colours the program set by itself (OSC 4, 10, 11) and lays the pictures out again.
+    if (JSON.stringify(theme) === JSON.stringify(term.options.theme)) return;
+    term.options.theme = theme;
+    const bg = theme.background ?? "";
     const host = this.view?.host();
     if (host) host.style.background = bg;
     this.pictures?.setTheme(bg);
@@ -689,7 +693,7 @@ export class TermEngine implements PooledEngine {
             parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--fs-md")) || 14,
           ),
       fontFamily: TERM_FONT_FAMILY,
-      theme: readTheme(profile.theme),
+      theme: terminalTheme(this.termId, profile.theme),
       // BANSI — nothing illegible whatever a programme paints; bold stays
       // bold (the bright slots are explicit); box/block glyphs are drawn.
       minimumContrastRatio: 4.5,

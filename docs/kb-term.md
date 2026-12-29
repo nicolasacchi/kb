@@ -1926,12 +1926,44 @@ session page's Terminal section is only a door to it.
     Tab from an open terminal's row goes to its Disconnect control. After a
     disconnect the focus is on the row beside it. The `[` `]` `n` `N` keys below
     work whichever mode the column is in.
-- **Colour.** The terminal palette's ANSI 16 are derived from the theme tokens and
+- **Colour.** The terminal palette's ANSI 16 are derived from a theme's tokens and
   xterm's `minimumContrastRatio` is 4.5 (set aside in a terminal that has shown a
-  picture; see [Pictures](#pictures)).
+  picture; see [Pictures](#pictures)). Which theme that is, and light or dark for
+  one terminal: [Terminal colours](#terminal-colours).
 - **Accessibility.** The pane is a labelled region; the optional screen-reader mode
   is a browser-local switch in More; the rail tabs follow the horizontal WAI-ARIA
   tabs pattern (Left/Right/Home/End from a focused tab).
+
+### Terminal colours
+
+A terminal is drawn light or dark, in a style. The two are separate choices, both
+kept in this browser and never sent anywhere.
+
+- **Light or dark** (Settings > Terminal > Colours): the same as the app (the
+  default), always light, always dark, or what the system says. **Colours: light /
+  dark** in a terminal's More menu draws that one terminal the other way; choosing
+  what the setting says makes it follow the setting again. The last 64 such choices
+  are remembered.
+- **Style**, one for light terminals and one for dark ones: the same as the app, or
+  kb Classic, GitHub, Catppuccin, Solarized, Flexoki, Gruvbox or Modus. "The same as
+  the app" in a terminal of the other kind is the other half of the app's own theme.
+- **Where it applies.** The screen, the state card and the Conversation view of that
+  terminal, on desktop, in each of two terminals side by side and on a phone. The
+  title bar, the panels, the phone's Read mode and key bar, the hover previews and
+  the pages that hold answers of several terminals keep the app's theme.
+- **The ground** is the theme's page colour (`--bg`), the one its text colours are
+  made for, up to the edge of the panel. Open terminals change at once, also when
+  another tab of the browser changed the theme or the style: no reconnect, and the
+  scrollback stays.
+- **The program is not told.** A program that chose its colours for a dark terminal
+  goes on painting for one. On a light ground its text is repaired to 4.5:1, its
+  coloured blocks are not. Until it is told, choose for that terminal what the
+  program paints for.
+- **What is checked.** For every style, on its own ground: text at 6:1 or better,
+  every ANSI colour but black at 4.5:1, the cursor and selected text at 4.5:1, six
+  hues that are told apart, and the colours omp and Claude Code bring along
+  (`harnessColours.fixture.json`, with the versions they were read from). A test
+  sheet is pictured in every style in CI.
 
 ### Two terminals side by side
 
@@ -4178,9 +4210,10 @@ leave the terminal open too. The sizing and fit rules below describe the pane.
   invalidates the list once, debounced (about 300 ms), and the list is refetched
   once when the tab becomes visible again (only if the row is older than its
   15 s freshness). Nothing polls.
-- **Theme.** Colors come from the Profile palette when it names one and from the
-  app's tokens otherwise; selection, inactive selection and the cursor accent
-  always come from tokens, and the theme is re-read when the SPA theme changes.
+- **Theme.** Colors come from the Profile palette when it names one and otherwise
+  from the tokens of the theme the terminal wears ([Terminal colours](#terminal-colours));
+  selection, inactive selection and the cursor accent always come from tokens, and
+  the theme is re-read when the SPA theme or the terminal's own choice changes.
   The inactive selection is also how a Find hit shows, since the focus is in the
   Find box: it is the accent's hue at about 3:1 on the terminal's background,
   and selected text has one colour, at 4.5:1 or better on it, in every theme.

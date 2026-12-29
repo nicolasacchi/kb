@@ -1,9 +1,8 @@
-// BANSI — the 16 ANSI colours, derived from the active SPA theme's tokens so a
+// BANSI — the 16 ANSI colours, derived from a theme's tokens so a
 // programme's `\e[31m` follows the theme (and stays legible on light ones)
 // instead of falling back to xterm's built-in dark table.
 //
-// Pure and uncached on purpose: the contrast slider rewrites `--bg-panel-2`
-// inline at runtime, so a per-theme-id cache would go stale.
+// Pure and uncached: a theme change is rare and one derivation is cheap.
 
 import type { ITheme } from "@xterm/xterm";
 import {

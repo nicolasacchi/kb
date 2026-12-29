@@ -74,7 +74,7 @@ import { IconBtn } from "@kb/ui/IconBtn";
 import type { MenuItem } from "@kb/ui/Menu";
 import type { LiveStatusRow } from "../api/sessions";
 import { ModelSwitchContext } from "./model/context";
-import { BAR_GUIDE, CONVERSATION_ONLY_VERB, END_VERB, FONT_RESET_VERB, MODEL_VERB, SPLIT_GROUP, VERBS_GROUP, VIEW_GROUP, endLabel, type MoreVerb } from "./moreVerbs";
+import { BAR_GUIDE, CONVERSATION_ONLY_VERB, END_VERB, FONT_RESET_VERB, MODEL_VERB, SPLIT_GROUP, VERBS_GROUP, VIEW_GROUP, coloursLabel, endLabel, type MoreVerb } from "./moreVerbs";
 import { chipText, ownerClass, trustedOwner } from "./gridOwner";
 import { CROPPED_DESKTOP_HINT, CROPPED_LABEL } from "./cropHint";
 import type { WindowMeasure } from "./fitWindow";
@@ -89,6 +89,8 @@ import { inputLabel } from "./input";
 import type { IdLinkCtx } from "./idLinks";
 import { useIdLinkDispatch } from "./useIdLinkGate";
 import { setOpenAs, useOpenAs } from "./openAs";
+import { setTerminalKind } from "./termStyles";
+import { coloursItem, useTerminalLook } from "./useTerminalLook";
 import { useTerms } from "./useTerms";
 import { LIVE_SESSIONS_KEY, useLiveSessions } from "../hooks/useLiveSessions";
 import { cwdBase } from "../components/TermControls";
@@ -695,6 +697,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
   };
   const toggleConversation = alone?.first === true ? showAlone : conv.toggle;
   const openAs = useOpenAs();
+  const look = useTerminalLook(props.termId);
 
   // Closing Find hands the keyboard back to what opened it: the Find icon, or More when that icon is
   // folded. A bar with neither (the phone's) hands it to the terminal.
@@ -913,6 +916,11 @@ export function TerminalPanel(props: TerminalPanelProps) {
           }),
         ]
       : []),
+    row(byId(VIEW_GROUP, "colours"), {
+      label: coloursLabel(look.kind),
+      onSelect: () => setTerminalKind(props.termId, look.kind === "dark" ? "light" : "dark"),
+      attrs: { "data-testid": "kb-term-colours", title: `Draw this terminal in ${look.kind === "dark" ? "light" : "dark"}` },
+    }),
     row(byId(VIEW_GROUP, "screenReader"), {
       onSelect: () => onScreenReader(!screenReader),
       attrs: {
@@ -1012,13 +1020,14 @@ export function TerminalPanel(props: TerminalPanelProps) {
         initialFocus={phonePanelFocus()}
       >
         <PhoneTerminal
+          look={look}
           harness={props.harness}
           renderer={renderer}
           switcher={props.switcher}
           binding={props.binding}
           onRequestEnd={props.onRequestEnd}
           menuItems={props.menuItems}
-          viewItems={props.viewItems}
+          viewItems={[...(props.viewItems ?? []), coloursItem(props.termId, look.kind)]}
           onConversation={alone?.first === true ? alone.show : undefined}
           expand={expand.offered ? { state: expand, send: sendExpand } : undefined}
           needsYou={termLive?.blocked === true}
@@ -1249,7 +1258,8 @@ export function TerminalPanel(props: TerminalPanelProps) {
         {announce}
       </div>
       <div
-        className="kb-term__pane"
+        className={`kb-term__pane${look.className}`}
+        {...look.attrs}
         ref={paneRef}
         role="region"
         aria-label={`${props.harness} terminal${project ? ` in ${project}` : ""}`}

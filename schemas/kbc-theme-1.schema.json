@@ -197,6 +197,14 @@
             "additionalProperties": {
               "type": "string"
             }
+          },
+          "terminal": {
+            "type": "object",
+            "description": "Colours a terminal drawn in this theme wears in place of the derived ones, by xterm's names.",
+            "additionalProperties": {
+              "type": "string",
+              "pattern": "^#[0-9a-fA-F]{6}$"
+            }
           }
         }
       }

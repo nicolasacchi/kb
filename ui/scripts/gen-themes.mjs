@@ -1,10 +1,11 @@
 #!/usr/bin/env node
-// V70-A7 — regenerate the two checked-in theme artefacts from the registry.
+// V70-A7 — regenerate the three checked-in theme artefacts from the registry.
 //
 //   crates/kb-code-server/themes/registry.json   (the SOURCE, kbc-theme/1)
 //        ↓
 //   ui/src/themes/registry.gen.ts                (metadata for the picker)
 //   ui/src/themes/themes.gen.css                 (one block per theme)
+//   ui/src/themes/terminal.gen.ts                (what a terminal needs of each)
 //
 // The registry lives in the SERVER crate (same ruling as the command
 // registry): the daemon serves it verbatim at `GET /api/themes` via
@@ -18,7 +19,7 @@
 // Run: `node ui/scripts/gen-themes.mjs` (or `npm run gen:themes` in web-code/).
 import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { generateRegistryTs, generateThemesCss } from "../src/themes/derive.ts";
+import { generateRegistryTs, generateTerminalTs, generateThemesCss } from "../src/themes/derive.ts";
 
 export const REGISTRY_PATH = fileURLToPath(
   new URL("../../crates/kb-code-server/themes/registry.json", import.meta.url),
@@ -28,6 +29,9 @@ export const REGISTRY_TS_PATH = fileURLToPath(
 );
 export const THEMES_CSS_PATH = fileURLToPath(
   new URL("../src/themes/themes.gen.css", import.meta.url),
+);
+export const TERMINAL_TS_PATH = fileURLToPath(
+  new URL("../src/themes/terminal.gen.ts", import.meta.url),
 );
 
 export function loadRegistry(path = REGISTRY_PATH) {
@@ -41,7 +45,8 @@ if (invokedDirectly) {
   const registry = loadRegistry();
   writeFileSync(REGISTRY_TS_PATH, generateRegistryTs(registry));
   writeFileSync(THEMES_CSS_PATH, generateThemesCss(registry));
+  writeFileSync(TERMINAL_TS_PATH, generateTerminalTs(registry));
   console.log(
-    `gen-themes: ${registry.themes.length} themes → registry.gen.ts + themes.gen.css`,
+    `gen-themes: ${registry.themes.length} themes → registry.gen.ts + themes.gen.css + terminal.gen.ts`,
   );
 }

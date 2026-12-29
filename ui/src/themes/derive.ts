@@ -100,6 +100,10 @@ export const ANCHOR_KEYS: readonly (keyof ThemeAnchors)[] = [
   "scrim",
 ];
 
+/// The terminal colours a theme may state itself (`ThemeDef.terminal`).
+export const TERMINAL_SLOTS = ["cyan", "brightCyan", "selectionBackground"] as const;
+export type TerminalSlot = (typeof TERMINAL_SLOTS)[number];
+
 export interface ThemeDef {
   id: string;
   family: string;
@@ -114,6 +118,10 @@ export interface ThemeDef {
   /// cannot reach, and the mechanism the two built-in `kbc-*` themes use to
   /// reproduce `tokens.css` byte-for-byte.
   overrides?: Record<string, string>;
+  /// Colours the TERMINAL drawn in this theme wears in place of the ones
+  /// derived for it, by xterm's own names. Nothing else reads them: they are
+  /// not roles and never reach the generated CSS.
+  terminal?: Partial<Record<TerminalSlot, string>>;
   notes?: string;
   /// Ordering flag, read per FAMILY (any member carrying it marks the family):
   /// a host app that opts in (`leadFirst` on the shared ThemePicker) lists
@@ -1044,6 +1052,10 @@ export function generateThemesCss(registry: Registry): string {
       " * imported from lazily-loaded routes and therefore evaluate AFTER main.tsx's",
       " * eager imports (recon R10).",
       " *",
+      " * `.kbc-scope[data-kbc-theme=…]` is the same palette for ONE box of the page",
+      " * that wears another theme than the page does (kb's terminal pane). Only the",
+      " * roles below follow there: an alias declared on :root keeps the page's value.",
+      " *",
       " * The two `kbc-*` themes reproduce tokens.css's own palette; the attribute",
       " * is never set for them (prefs.applyTheme omits it), so with no theme",
       " * chosen the DOM and every painted colour stay byte-identical to pre-V70-A7.",
@@ -1066,12 +1078,40 @@ export function generateThemesCss(registry: Registry): string {
     if (d.overridden.length) {
       out.push(`/* authored overrides: ${d.overridden.map((r) => "--" + r).join(", ")} */`);
     }
+    out.push(`.kbc-scope[data-kbc-theme="${def.id}"],`);
     out.push(`html:root[data-kbc-theme="${def.id}"] {`);
     for (const role of roleOrder(d.roles)) out.push(`  --${role}: ${d.roles[role]};`);
     out.push("}");
     out.push("");
   }
   return out.join("\n");
+}
+
+/// The roles the web terminal builds its xterm palette from.
+const TERMINAL_ROLES: readonly string[] = ["bg", "ink", "accent", "accent-bor", "red", "green", "blue"];
+
+/// What a terminal needs of every theme, so it can be drawn in a theme the page
+/// does not wear (`getComputedStyle` only knows the page's own).
+export function generateTerminalTs(registry: Registry): string {
+  const lines: string[] = [];
+  lines.push("// " + BANNER_LINES.join("\n// "));
+  lines.push("");
+  lines.push("/// Theme id -> the custom properties `web/src/terminal/theme.ts` reads. `--term-*` is a");
+  lines.push("/// colour the registry states for the terminal alone (`ThemeDef.terminal`).");
+  lines.push("export const TERMINAL_TOKENS: Readonly<Record<string, Readonly<Record<string, string>>>> = {");
+  for (const t of registry.themes) {
+    const { roles } = deriveTheme(t);
+    lines.push(`  ${JSON.stringify(t.id)}: {`);
+    for (const role of TERMINAL_ROLES) lines.push(`    ${JSON.stringify("--" + role)}: ${JSON.stringify(roles[role])},`);
+    for (const slot of TERMINAL_SLOTS) {
+      const value = t.terminal?.[slot];
+      if (value !== undefined) lines.push(`    ${JSON.stringify("--term-" + slot)}: ${JSON.stringify(value)},`);
+    }
+    lines.push("  },");
+  }
+  lines.push("};");
+  lines.push("");
+  return lines.join("\n");
 }
 
 export function generateRegistryTs(registry: Registry): string {

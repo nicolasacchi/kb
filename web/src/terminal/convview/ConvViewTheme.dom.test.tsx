@@ -7,17 +7,20 @@ import { cleanup, render } from "@testing-library/react";
 import { act, useRef, type ReactElement } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { THEME_APPLIED_EVENT } from "@kb/ui/themes/apply";
+import { TERMINAL_TOKENS } from "@kb/ui/themes/terminal.gen";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const APP = { background: "#101010", foreground: "#eeeeee", cursor: "#8a7fff" };
 vi.mock("../theme", () => ({ readTheme: vi.fn(() => APP) }));
 
-import { readPanelTheme, useConvTheme } from "./convTheme";
+import { readTheme } from "../theme";
+import { resetTermStylesForTest, setTerminalKind } from "../termStyles";
+import { readPanelTheme, useConvTheme, type ConvThemeOf } from "./convTheme";
 
-function View(): ReactElement {
+function View({ of }: { of?: ConvThemeOf }): ReactElement {
   const ref = useRef<HTMLDivElement | null>(null);
-  const vars = useConvTheme(ref);
+  const vars = useConvTheme(ref, of);
   return <div ref={ref} data-testid="v" style={vars} />;
 }
 
@@ -25,7 +28,7 @@ interface Term {
   options: { theme?: Record<string, string>; fontSize?: number };
 }
 
-function mount(term: Term | undefined): { el: HTMLElement; term: Term | undefined } {
+function mount(term: Term | undefined, of?: ConvThemeOf): { el: HTMLElement; term: Term | undefined } {
   const pane = document.createElement("div");
   const host = document.createElement("div");
   host.setAttribute("data-kb-term", "");
@@ -33,7 +36,7 @@ function mount(term: Term | undefined): { el: HTMLElement; term: Term | undefine
   const holder = document.createElement("div");
   pane.append(host, holder);
   document.body.append(pane);
-  const r = render(<View />, { container: holder });
+  const r = render(<View of={of} />, { container: holder });
   return { el: r.getByTestId("v"), term };
 }
 
@@ -68,6 +71,26 @@ describe("the view's theme", () => {
     cleanup();
     document.body.innerHTML = "";
     expect(bg(mount({ options: { fontSize: 14 } }).el)).toBe(APP.background);
+  });
+
+  it("a view without its terminal wears that terminal's own colours, not those of the one beside it", () => {
+    // `readTheme` with a second argument is asked for a named theme of the registry.
+    vi.mocked(readTheme).mockImplementation((_profile, css) => (css ? { ...APP, background: css.getPropertyValue("--bg") } : APP));
+    document.documentElement.setAttribute("data-kbc-theme", "kb-classic-dark");
+    try {
+      const { el } = mount({ options: { theme: { background: "#202b33", foreground: "#f1e9c0" } } }, { termId: "a", alone: true });
+      expect(bg(el)).toBe(TERMINAL_TOKENS["kb-classic-dark"]["--bg"]);
+      act(() => setTerminalKind("a", "light"));
+      expect(bg(el)).toBe(TERMINAL_TOKENS["kb-classic-light"]["--bg"]);
+      act(() => setTerminalKind("b", "light"));
+      act(() => setTerminalKind("a", "dark"));
+      expect(bg(el)).toBe(TERMINAL_TOKENS["kb-classic-dark"]["--bg"]);
+    } finally {
+      vi.mocked(readTheme).mockImplementation(() => APP);
+      document.documentElement.removeAttribute("data-kbc-theme");
+      localStorage.clear();
+      resetTermStylesForTest();
+    }
   });
 });
 
