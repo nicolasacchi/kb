@@ -9882,7 +9882,8 @@ fn blocked_detail(event: &str, detail: Option<&BeatDetail>) -> (Option<String>, 
 
 /// The `session.state` SSE payload for one beat, or for a row that ended with
 /// its terminal (`terminal::events`), or `None` when the derived
-/// view `(state, blocked)` AND the pending request's fingerprint did not
+/// view `(state, blocked)`, the pending request's fingerprint AND whether
+/// background agents are reported (`agents_working`) did not
 /// change (a changed request on an already-blocked row fires too, carrying
 /// only the `request_kind` enum). Never carries free text
 /// (`detail_reason`, `title`, `last_line`, `cwd`); `blocked_tool` is a
@@ -9898,6 +9899,7 @@ fn session_state_payload(
     if (outcome.previous_state, outcome.previous_blocked)
         == (Some(outcome.state), Some(outcome.row.blocked))
         && outcome.previous_request_fp == request_fp
+        && outcome.previous_reports_agents == outcome.row.reports_agents()
     {
         return None;
     }
@@ -9915,6 +9917,10 @@ fn session_state_body(row: &crate::live_registry::LiveRow, state: LiveState) -> 
         "since_unix": row.last_activity_unix,
         "blocked": row.blocked,
     });
+    // BGDONE: a flag, never the count. The end of this turn is not news yet.
+    if row.reports_agents() {
+        v["agents_working"] = serde_json::Value::Bool(true);
+    }
     if row.blocked {
         if let Some(t) = &row.blocked_tool {
             v["blocked_tool"] = serde_json::Value::String(t.clone());
@@ -12049,6 +12055,16 @@ mod lsc2_tests {
         };
         declared_all.sort();
         declared_required.sort();
+        // Only a turn that left background agents says so.
+        let waits = session_state_payload(&drive_bg(
+            &reg,
+            "turn_end",
+            serde_json::json!({"agent": 1}),
+            1_004,
+        ))
+        .unwrap();
+        assert_eq!(waits["agents_working"], serde_json::json!(true));
+        declared_all.retain(|k| k != "agents_working");
         assert_eq!(keys(&with_request), declared_all);
         let mut without_request = declared_all.clone();
         without_request.retain(|k| k != "request_kind");
@@ -13018,7 +13034,7 @@ mod lsc2_tests {
     }
 
     #[test]
-    fn a_background_beat_never_changes_a_session_state_frame() {
+    fn background_changes_a_session_state_frame_only_by_the_agents_flag() {
         let with = crate::live_registry::LiveRegistry::new();
         let without = crate::live_registry::LiveRegistry::new();
         let bg = serde_json::json!({"agent": 2});
@@ -13026,13 +13042,26 @@ mod lsc2_tests {
         let s1 = session_state_payload(&drive_bg(&with, "start", bg.clone(), 1_000));
         let s2 = session_state_payload(&drive_bg(&without, "start", none.clone(), 1_000));
         assert_eq!(s1, s2);
-        let a = session_state_payload(&drive_bg(&with, "turn_end", bg, 1_010)).expect("frame");
+        let mut a = session_state_payload(&drive_bg(&with, "turn_end", bg, 1_010)).expect("frame");
         let b = session_state_payload(&drive_bg(&without, "turn_end", none, 1_010)).expect("frame");
+        // BGDONE: agents add the flag, and nothing else.
+        let flag = a.as_object_mut().unwrap().remove("agents_working");
+        assert_eq!(flag, Some(serde_json::json!(true)));
         assert_eq!(a, b);
         assert!(a.get("background").is_none());
-        // A second turn_end with different counts while Waiting: no frame.
-        let again = drive_bg(&with, "turn_end", serde_json::json!({"shell": 5}), 1_020);
+        // Another number of agents, or a shell beside them, is no frame.
+        let same = serde_json::json!({"agent": 1, "shell": 5});
+        let again = drive_bg(&with, "turn_end", same, 1_020);
         assert!(session_state_payload(&again).is_none());
+        // The last agent is back: the flag flips, so one frame.
+        let shells = serde_json::json!({"shell": 5});
+        let back = drive_bg(&with, "turn_end", shells, 1_030);
+        let back = session_state_payload(&back).expect("frame");
+        assert!(back.get("agents_working").is_none());
+        // Shells alone never make a frame.
+        let fewer = serde_json::json!({"shell": 1});
+        let more = drive_bg(&with, "turn_end", fewer, 1_040);
+        assert!(session_state_payload(&more).is_none());
     }
 
     #[test]

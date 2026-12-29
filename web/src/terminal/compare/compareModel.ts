@@ -3,6 +3,7 @@
 
 import type { TailWriting } from "../../api/convTail";
 import type { Turn } from "../../api/generated/Turn";
+import { awaitsAgents } from "../../lib/liveSessionLanes";
 import { formatHistoryTime } from "../../lib/time";
 import { tellApart } from "@kb/ui/tellApart";
 import { groupTurns } from "../convview/convKinds";
@@ -95,6 +96,8 @@ export function onItsWay(row: HubRow, asked: Asked, now: number): boolean {
 /** Nothing more comes in this column by itself. */
 export function isFinished(row: HubRow | null, asked: Asked | null, now: number): boolean {
   if (row === null || row.run === "ended") return true;
+  // Its background agents report back in a turn of their own.
+  if (row.live !== null && awaitsAgents(row.live, now / 1000)) return false;
   return row.run === "idle" && (asked === null || !onItsWay(row, asked, now));
 }
 

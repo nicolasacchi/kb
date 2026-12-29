@@ -10,6 +10,8 @@ export interface AttnRow {
   sid: string | null;
   state: LiveState | null;
   blocked: boolean;
+  /** The turn ended but background agents still work (`awaitsAgents`): not finished yet. */
+  agents: boolean;
   /** The pane is dead: ended terminals never notify. */
   ended: boolean;
   /** The operator's own label, else the scrubbed live title, else the fallback; project basename only. */
@@ -111,7 +113,9 @@ export function transitions(
     } else if (
       p.state !== null &&
       r.state !== null &&
-      WORKING.has(p.state) &&
+      !r.agents &&
+      // After the agents, the turn that hears from them may be too short to be seen working.
+      (WORKING.has(p.state) || p.agents) &&
       TURN_END.has(r.state)
     ) {
       found.push({ kind: "finished", ...base });

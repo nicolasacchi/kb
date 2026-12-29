@@ -2315,8 +2315,13 @@ POST /api/sessions/beat                     LSC-2/3 (live-sessions cockpit
                                             `{session_id, harness, state,
                                             holder, project, since_unix,
                                             blocked, blocked_tool?,
-                                            request_kind?}`, never
-                                            free text. `blocked` is STICKY
+                                            request_kind?,
+                                            agents_working?}`, never
+                                            free text. `agents_working` is
+                                            `true` while a turn ended with
+                                            background agents still reported
+                                            (no count), and a change of it
+                                            fires the event too. `blocked` is STICKY
                                             (OL IDEA1): a `blocked` beat sets
                                             it, a `tool` beat keeps it,
                                             `start|prompt|unblocked|turn_end|

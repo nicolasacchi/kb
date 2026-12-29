@@ -113,7 +113,7 @@ pub(super) fn keep(held: &mut Vec<Held>, new: Held) {
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Stand {
     pub asks: bool,
-    /// Its turn is over and it asks nothing.
+    /// Its turn is over, it asks nothing and no background agent is awaited.
     pub rests: bool,
 }
 

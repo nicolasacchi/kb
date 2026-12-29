@@ -115,6 +115,11 @@ pub const REGISTRY_CAP: usize = 4096;
 /// quietly accumulate years of dead session ids.
 pub const REGISTRY_TTL_SECS: i64 = 7 * 24 * 3600;
 
+/// BGDONE — how long a turn that left background agents running is not told as
+/// finished. A harness that never wakes would otherwise tell nobody. The pages
+/// hold the same hour (`AGENTS_WAIT_SECS` in `web/src/lib/liveSessionLanes.ts`).
+pub(crate) const AGENTS_WAIT_SECS: i64 = 3600;
+
 /// One registry row — the raw facts the LAST beat for a `session_id`
 /// carried. Never a derived state (see module docs); [`LiveRegistry::
 /// snapshot`] is the only place `derive_state` runs against these fields.
@@ -203,6 +208,20 @@ pub struct LiveRow {
     pub told: Option<ToldLine>,
 }
 
+impl LiveRow {
+    /// BGDONE — the turn ended and the harness reported background AGENTS still
+    /// at work. Shells never count, and an unknown count is none.
+    pub(crate) fn reports_agents(&self) -> bool {
+        self.holder == Holder::Human && self.background.is_some_and(|b| b.agent > 0)
+    }
+
+    /// [`Self::reports_agents`], less than [`AGENTS_WAIT_SECS`] ago: the end of
+    /// this turn is not news yet. Display and notices only, never a state.
+    pub(crate) fn awaits_agents(&self, now_unix: i64) -> bool {
+        self.reports_agents() && now_unix - self.last_activity_unix < AGENTS_WAIT_SECS
+    }
+}
+
 /// What [`LiveRegistry::record_status`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StatusOutcome {
@@ -231,6 +250,9 @@ pub struct RecordOutcome {
     /// immediately BEFORE this beat (`None` when there was no previous row
     /// or it carried no request). Compare with `row.request`'s fingerprint.
     pub previous_request_fp: Option<u64>,
+    /// BGDONE — [`LiveRow::reports_agents`] of the row immediately BEFORE this
+    /// beat: the last agent can report back without a change of state.
+    pub previous_reports_agents: bool,
 }
 
 /// What a beat does to the sticky `blocked` flag (OL IDEA1): `blocked` sets
@@ -429,6 +451,7 @@ impl LiveRegistry {
             .get(&row.session_id)
             .and_then(|old| old.request.as_ref())
             .map(BlockedRequest::fingerprint);
+        let previous_reports_agents = g.get(&row.session_id).is_some_and(LiveRow::reports_agents);
 
         // Blocked flag (OL IDEA1), resolved under this one lock: Set takes
         // this beat's reason/tool and stamps `since` with the beat's own
@@ -640,6 +663,7 @@ impl LiveRegistry {
             previous_state,
             previous_blocked,
             previous_request_fp,
+            previous_reports_agents,
         }
     }
 
@@ -925,6 +949,7 @@ impl LiveRegistry {
             );
             let previous_blocked = r.blocked;
             let previous_request_fp = r.request.as_ref().map(BlockedRequest::fingerprint);
+            let previous_reports_agents = r.reports_agents();
             r.holder = Holder::Ended;
             r.last_activity_unix = now_unix;
             r.touched_unix = now_unix;
@@ -952,6 +977,7 @@ impl LiveRegistry {
                 previous_state: Some(previous_state),
                 previous_blocked: Some(previous_blocked),
                 previous_request_fp,
+                previous_reports_agents,
             });
         }
         ended

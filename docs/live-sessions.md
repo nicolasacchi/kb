@@ -165,9 +165,12 @@ Known limits:
   lane covers the gap before the first heartbeat and a subagent sitting inside
   one long tool call.
 - A background shell may never wake the session, hence the caption only.
-- The `session.state` event does not carry `background`, so a push recipe
-  still fires when a row goes to waiting even if the row then shows as
-  resuming.
+- The `session.state` event does not carry the counts, only the flag
+  `agents_working`. It is `true` while a turn ended with background agents
+  still reported, and a change of it alone fires the event. kb's own pages and
+  push messages hold "finished" on it for at most an hour (see
+  [kb-term.md](kb-term.md#finished-with-background-agents)). Your own push
+  recipe has to read the flag itself.
 - The label reflects what the harness reported at the turn end. A background
   agent that crashes or is abandoned without reporting back leaves the row in
   RESUMING until a tool or prompt beat clears it or the row goes cold (8 h).
@@ -499,7 +502,7 @@ an ntfy client into kb would cross it.
 
 The payload on `session.state` is deliberately small:
 `{session_id, harness, state, holder, project, since_unix, blocked,
-blocked_tool?, request_kind?}` — `blocked_tool` is a validated tool-name token and appears
+blocked_tool?, request_kind?, agents_working?}` — `blocked_tool` is a validated tool-name token and appears
 only while blocked; `request_kind` is the closed word `permission|question|plan`
 and never any request text. There is **no** `title`/`last_line`/`detail_reason`
 (those only ever ride the request/response bodies, never the broadcast). It

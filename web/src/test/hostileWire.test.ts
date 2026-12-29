@@ -51,6 +51,7 @@ function consumeNotify(rows: TermRow[], texts: string[]): void {
       sid: h.term.session_id ?? null,
       state: h.live?.state ?? h.term.state ?? state,
       blocked: blocked || h.term.blocked === true || h.live?.blocked === true,
+      agents: false,
       ended: ended ?? h.term.pane_dead,
       title: h.title,
       project: h.project,

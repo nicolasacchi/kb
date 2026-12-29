@@ -361,6 +361,7 @@ fn bind_entries(state: &KbHandles, entries: &[TermSessionEntry], now: i64) -> us
                 .request
                 .as_ref()
                 .map(kb_core::sessions::live::BlockedRequest::fingerprint),
+            previous_reports_agents: existed && row.reports_agents(),
             state: live,
             confidence,
             row,

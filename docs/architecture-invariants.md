@@ -2497,7 +2497,7 @@ live_adapters/{codex,grok,opencode}.rs` — the three sibling adapters +
   for a loopback-only gate to protect; a tokenless non-loopback request gets
   the ordinary 401.
 - **`session.state` fires ONLY on a CHANGE of the derived view `(state,
-  blocked)` or of the pending request's fingerprint (GLANCE1), or when the session told the operator something (TELL, at most twenty an hour), per invariant #24.** `routes::sessions::beat` builds the frame
+  blocked)` or of the pending request's fingerprint (GLANCE1) or of the flag `agents_working` (BGDONE, below), or when the session told the operator something (TELL, at most twenty an hour), per invariant #24.** `routes::sessions::beat` builds the frame
   with `session_state_event`, which compares `RecordOutcome::previous_state`
   and `previous_blocked` (what `derive_state` and the row would have reported
   immediately before this beat, against the SAME `now_unix`) to the
@@ -2517,10 +2517,19 @@ live_adapters/{codex,grok,opencode}.rs` — the three sibling adapters +
   (`block_effect`). Registered in `routes/schema.rs`'s `V0_0_1_TYPES` +
   `per_type` (`SESSION_STATE_KEYS`, tied to the builder by a test); payload
   is `{session_id, harness, state, holder, project, since_unix, blocked,
-  blocked_tool?, request_kind?}` — `blocked_tool` is a validated tool-name token, and the
+  blocked_tool?, request_kind?, agents_working?}` — `blocked_tool` is a validated tool-name token, and the
   payload is deliberately NOT `title`/`last_line`/`detail_reason` (free text
   leaks in only through the request/response bodies above, never the SSE
   broadcast).
+- **A turn that left background agents is not told as finished (BGDONE).**
+  Presentation and notices only: `derive_state` is unchanged. While a
+  human-held row reports `background.agent > 0`, pages and push messages hold
+  the "finished" notice for at most one hour
+  (`live_registry::AGENTS_WAIT_SECS`, `liveSessionLanes.ts`
+  `awaitsAgents`), then send it once. Shells never count and an unknown count
+  holds nothing. A block is told at once. `session.state` carries the flag
+  `agents_working` and also fires when only that flag changes, because the last
+  agent can report back without a change of state.
 - **Tool-start evidence is a sub-label on a quiet agent-held row, never an
   axis (OL IDEA4).** Claude's `PreToolUse` sends a deduped `tool` beat with
   `detail.{tool,phase:"start"}`; the registry keeps the newest started tool in

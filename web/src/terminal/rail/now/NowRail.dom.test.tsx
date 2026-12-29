@@ -434,7 +434,7 @@ describe("AGENTSUI: the agents in the Activity section", () => {
     await settle();
     expect(d.asked).toHaveLength(1);
     expect(screen.queryByTestId("agents")).toBeNull();
-    expect(screen.getByTestId("now-background").textContent).toBe("Background: 2 agent");
+    expect(screen.getByTestId("now-background").textContent).toBe("Background work running");
   });
 
   it("a guessed session is not asked about", async () => {

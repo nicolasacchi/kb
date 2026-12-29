@@ -9,6 +9,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { useIdentity } from "../../hooks/useArtifactHost";
 import { useLiveSessions } from "../../hooks/useLiveSessions";
 import { useSnoozedRows } from "../../hooks/useSnoozedRows";
+import { AGENTS_WAIT_SECS, awaitsAgents } from "../../lib/liveSessionLanes";
 import { useNotifyTerms } from "./useNotifyTerms";
 import { toast } from "../../lib/toast";
 import { joinHub, parseHubUrl } from "../hub/termHub";
@@ -60,6 +61,15 @@ export default function NotifyHost(): ReactElement | null {
   // the blocked count; leaving the app root drops it.
   useEffect(() => () => setExtraAttention(0), []);
 
+  // BGDONE: a harness that never wakes sends nothing more, so the end of the hour is a pass of its own.
+  useEffect(() => {
+    const now = Date.now() / 1000;
+    const due = live.filter((r) => awaitsAgents(r, now)).map((r) => r.since_unix + AGENTS_WAIT_SECS);
+    if (due.length === 0) return undefined;
+    const timer = window.setTimeout(() => setVis((n) => n + 1), (Math.min(...due) - now) * 1000 + 500);
+    return () => window.clearTimeout(timer);
+  }, [live, vis]);
+
   // `settled`: both reads delivered. A loading/errored refetch is NOT a reason to
   // forget: only a non-admitted state resets; a failed poll keeps every mark.
   const settled = !isLoading && !isError && !liveLoading;
@@ -97,6 +107,7 @@ export default function NotifyHost(): ReactElement | null {
         blocked:
           !snoozed.has(h.term.session_id ?? h.live?.session_id ?? "") &&
           (h.term.blocked === true || h.live?.blocked === true),
+        agents: h.live !== null && awaitsAgents(h.live, Date.now() / 1000),
         // BPH-S3: a paused or killed terminal has no pane; it is ended all the same and never notifies as "finished".
         ended: h.term.pane_dead || h.term.ended !== undefined,
         title: h.title,

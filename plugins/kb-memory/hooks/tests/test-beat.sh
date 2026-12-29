@@ -2161,6 +2161,21 @@ ds_mk="$(ls -t "$ds_cache"/compact-manual-* 2>/dev/null | head -1)"
 [ -n "$ds_mk" ] && printf '%s\n' "$(( $(date +%s) - 660 ))" >"$ds_mk"
 o="$(ds_start ds2-c3 compact)"
 [ -n "$ds_mk" ] && [ "$(jget "$o" '.event')" = "start" ] && ok "DISPSLASH2: an 11-minute-old marker is ignored (start)" || bad "stale marker (marker=$ds_mk got: $o)"
+# BGDONE: the synthetic turn_end repeats the background counts of the last Stop
+ds_stop() { # <sid> <background_tasks json> -> dry-run body
+  jq -cn --arg s "$1" --argjson t "$2" '{session_id: $s, cwd: "/tmp/ds2", background_tasks: $t}' \
+    | env KB_BEAT_DRYRUN=1 "$BEAT" claude turn_end 2>/dev/null
+}
+ds_stop ds2-bg '[{"type":"subagent"}]' >/dev/null
+ds_pre ds2-bg manual >/dev/null
+o="$(ds_start ds2-bg compact)"
+[ "$(jget "$o" '.event')" = "turn_end" ] && [ "$(jget "$o" '.detail.background.agent')" = "1" ] \
+  && ok "BGDONE: a manual compaction keeps the background counts" || bad "compaction background (got: $o)"
+ds_stop ds2-bg '[]' >/dev/null
+ds_pre ds2-bg manual >/dev/null
+o="$(ds_start ds2-bg compact)"
+[ "$(jget "$o" '.detail // "none"')" = "none" ] \
+  && ok "BGDONE: a Stop with no background work forgets them" || bad "stale background (got: $o)"
 for src in clear resume startup; do
   ds_pre "ds2-s-$src" manual >/dev/null
   o="$(ds_start "ds2-s-$src" "$src")"

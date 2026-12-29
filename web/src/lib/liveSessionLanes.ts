@@ -133,6 +133,20 @@ export function isResuming(row: Pick<LiveStatusRow, "state" | "background">): bo
   return row.state === "waiting" && (row.background?.agent ?? 0) > 0;
 }
 
+/// BGDONE — how long a turn that left background agents running is not called
+/// finished. A harness that never wakes would otherwise tell nobody.
+export const AGENTS_WAIT_SECS = 3600;
+
+/// BGDONE — whether the end of this turn is not yet news: background agents
+/// still work and the report is less than [`AGENTS_WAIT_SECS`] old. Every
+/// "finished" mark, list and notice asks this.
+export function awaitsAgents(
+  row: Pick<LiveStatusRow, "state" | "background" | "since_unix">,
+  nowUnix: number,
+): boolean {
+  return isResuming(row) && nowUnix - row.since_unix < AGENTS_WAIT_SECS;
+}
+
 /// AH7 — tooltip for the background caption.
 export const BACKGROUND_TITLE =
   "Work the harness reported still running when the turn ended (counts only). A background agent wakes the session when it reports back; a background shell may never do so.";

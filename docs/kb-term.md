@@ -3364,6 +3364,24 @@ or switched off.
   Alt+Down, Alt+Up, `[` and `]` walk every live terminal, open
   or not (this project, then everywhere). The `?` sheet lists all of them.
 
+### Finished, with background agents
+
+A turn can end while the agent's background agents (or a workflow) still work. kb
+does not call that finished: the row says `Background work running`, and there is
+no "finished" mark, no entry on [To review](#to-review), no toast and no device
+message. The turn in which the agent hears from them ends as any other does. A
+question is still told at once. Background shells never count (a dev server never
+ends), and a harness that reports no count behaves as before. If the harness never
+wakes the agent, the usual notice goes once, an hour after that turn ended. A
+heartbeat of a background agent can make the session read as working again; then
+there is no such hour, and the next end of a turn is what tells.
+
+The wait also covers a turn that ended in an error while agents still ran: the
+"stopped on a limit" and "failed" messages come with the next end of a turn, or
+after the hour, and are left out of the message at the end of quiet hours while
+they wait. Claude Code reports no background work on such a turn, so this is
+about omp.
+
 ### Push messages
 
 A device can be told that a terminal needs the operator while no page of kb is

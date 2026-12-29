@@ -6,6 +6,7 @@ const row = (termId: string, p: Partial<AttnRow> = {}): AttnRow => ({
   sid: `s-${termId}`,
   state: "working",
   blocked: false,
+  agents: false,
   ended: false,
   title: `T-${termId}`,
   project: "proj",
@@ -30,6 +31,20 @@ describe("deriveAttention", () => {
     expect(
       kinds(deriveAttention([row("a", { state: "stalled" })], [row("a", { state: "finished" })], NONE_VIEWED)),
     ).toEqual(["finished"]);
+  });
+  it("no finished while background agents work; the next end without them is one", () => {
+    const waits = row("a", { state: "waiting", agents: true });
+    const done = row("a", { state: "waiting" });
+    expect(kinds(deriveAttention([row("a")], [waits], NONE_VIEWED))).toEqual([]);
+    expect(kinds(deriveAttention([waits], [waits], NONE_VIEWED))).toEqual([]);
+    // The turn that heard from them was too short to be seen, or the hour is up.
+    expect(kinds(deriveAttention([waits], [done], NONE_VIEWED))).toEqual(["finished"]);
+    expect(kinds(deriveAttention([done], [done], NONE_VIEWED))).toEqual([]);
+    expect(kinds(deriveAttention([waits], [row("a")], NONE_VIEWED))).toEqual([]);
+  });
+  it("a question is told at once, background agents or not", () => {
+    const r = deriveAttention([row("a", { agents: true })], [row("a", { agents: true, blocked: true })], NONE_VIEWED);
+    expect(kinds(r)).toEqual(["asks"]);
   });
   it("the viewed terminal never notifies", () => {
     const r = deriveAttention(

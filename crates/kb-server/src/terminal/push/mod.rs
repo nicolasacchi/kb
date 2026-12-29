@@ -5,6 +5,9 @@
 //! to the daemon ([`store`]). [`spawn`] follows `session.state`, the same facts
 //! the open page works on, and sends one message when a session in a terminal
 //! asks something, and, where the device wants that too, when its turn ends.
+//! A turn that left background agents working is not over for this purpose: the
+//! message goes with the end of the turn that hears from them, or after
+//! [`crate::live_registry::AGENTS_WAIT_SECS`] if none comes.
 //! After a restart of the machine it sends one that says how many terminals can
 //! be reopened.
 //!
@@ -391,6 +394,8 @@ struct News {
 struct Was {
     blocked: bool,
     working: bool,
+    /// Background agents were reported when its turn ended.
+    agents: bool,
 }
 
 /// What each session was at its last `session.state`.
@@ -402,6 +407,7 @@ impl Seen {
         let session = payload.get("session_id")?.as_str()?;
         let state: LiveState = serde_json::from_value(payload.get("state")?.clone()).ok()?;
         let blocked = payload.get("blocked").and_then(|b| b.as_bool()) == Some(true);
+        let agents = payload.get("agents_working").and_then(|a| a.as_bool()) == Some(true);
         let since = payload
             .get("since_unix")
             .and_then(|s| s.as_i64())
@@ -414,13 +420,21 @@ impl Seen {
                 self.0.clear();
             }
             let working = matches!(state, LiveState::Working | LiveState::Stalled);
-            self.0.insert(session.to_string(), Was { blocked, working })
+            let now = Was {
+                blocked,
+                working,
+                agents,
+            };
+            self.0.insert(session.to_string(), now)
         };
         let kind = match was {
             _ if over => None,
             Some(w) if blocked => (!w.blocked).then_some(Kind::Asks),
             None if blocked => (now_unix - since <= FRESH_SECS).then_some(Kind::Asks),
-            Some(w) => (w.working && state == LiveState::Waiting).then_some(Kind::Finished),
+            // While agents work it is not finished. The turn that hears from
+            // them can be too short to be seen working.
+            Some(w) => ((w.working || w.agents) && !agents && state == LiveState::Waiting)
+                .then_some(Kind::Finished),
             None => None,
         }?;
         Some(News {
@@ -502,14 +516,60 @@ pub(crate) fn spawn(state: Arc<KbHandles>) -> JoinHandle<()> {
     })
 }
 
+/// The sessions whose background agents have been awaited for
+/// [`crate::live_registry::AGENTS_WAIT_SECS`] with nothing more heard: the harness may never wake, so
+/// the end of the turn is news after all. Once for each such end; `told` keeps
+/// when it was, by session.
+fn overdue<'a>(
+    rows: &'a [LiveRow],
+    told: &mut HashMap<String, i64>,
+    now_unix: i64,
+) -> Vec<&'a LiveRow> {
+    told.retain(|sid, at| {
+        rows.iter()
+            .any(|r| r.session_id == *sid && r.last_activity_unix == *at)
+    });
+    let due = |r: &&LiveRow| {
+        r.reports_agents()
+            && !r.blocked
+            && !r.awaits_agents(now_unix)
+            && told.get(&r.session_id) != Some(&r.last_activity_unix)
+    };
+    let found: Vec<&LiveRow> = rows.iter().filter(due).collect();
+    for r in &found {
+        told.insert(r.session_id.clone(), r.last_activity_unix);
+    }
+    found
+}
+
+async fn tell_overdue(state: &Arc<KbHandles>, told: &mut HashMap<String, i64>) {
+    let rows = rows(state);
+    let now = now_unix();
+    let news: Vec<News> = overdue(&rows, told, now)
+        .into_iter()
+        .map(|row| News {
+            kind: Kind::Finished,
+            session: row.session_id.clone(),
+            project: crate::routes::sessions::live_project(state, row.cwd.as_deref())
+                .unwrap_or_default(),
+            at_unix: now,
+        })
+        .collect();
+    for one in news {
+        tell(state, one).await;
+    }
+}
+
 /// One [`wake`] after the other, never two at once.
 async fn follow_clock(state: Arc<KbHandles>) {
     let mut shutdown = state.shutdown.subscribe();
     let mut minute = tokio::time::interval_at(Instant::now() + WAKE_EVERY, WAKE_EVERY);
     minute.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut told = HashMap::new();
     loop {
         let round = async {
             minute.tick().await;
+            tell_overdue(&state, &mut told).await;
             wake(&state).await;
         };
         tokio::select! {
@@ -530,7 +590,12 @@ fn still_true(state: &KbHandles, news: &News) -> Option<String> {
     let gate = state.live_registry.term_gate(&term, now);
     let holds = match news.kind {
         Kind::Asks => gate.blocked,
-        Kind::Finished => !gate.blocked && gate.state == Some(LiveState::Waiting),
+        Kind::Finished => {
+            let row = state.live_registry.session_for_term(&term, now);
+            !gate.blocked
+                && gate.state == Some(LiveState::Waiting)
+                && !row.is_some_and(|(row, _, _)| row.awaits_agents(now))
+        }
         Kind::Told
         | Kind::Limit
         | Kind::Failed
@@ -671,7 +736,7 @@ async fn wake(state: &Arc<KbHandles>) {
     let facts = Facts {
         sessions: rows
             .iter()
-            .map(|r| (r.session_id.clone(), stand_of(r)))
+            .map(|r| (r.session_id.clone(), stand_of(r, now)))
             .collect(),
         looks: looks.into_iter().map(|l| (l.session, l.at)).collect(),
         running: terms.as_ref().map(|terms| {
@@ -727,10 +792,10 @@ async fn wake(state: &Arc<KbHandles>) {
     }
 }
 
-fn stand_of(row: &LiveRow) -> Stand {
+fn stand_of(row: &LiveRow, now_unix: i64) -> Stand {
     Stand {
         asks: row.blocked && row.holder != Holder::Ended,
-        rests: !row.blocked && row.holder == Holder::Human,
+        rests: !row.blocked && row.holder == Holder::Human && !row.awaits_agents(now_unix),
     }
 }
 
@@ -1208,6 +1273,7 @@ pub async fn test(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::live_registry::AGENTS_WAIT_SECS;
 
     fn event(state: &str, blocked: bool, since: i64) -> serde_json::Value {
         serde_json::json!({
@@ -1247,6 +1313,88 @@ mod tests {
                 None,
             ]
         );
+    }
+
+    /// `(state, background agents reported)`, in order.
+    #[test]
+    fn the_end_of_a_turn_waits_for_its_background_agents() {
+        let run = |events: &[(&str, bool)]| -> Vec<Option<Kind>> {
+            let mut seen = Seen::default();
+            events
+                .iter()
+                .map(|(s, agents)| {
+                    let mut payload = event(s, false, 1_000);
+                    if *agents {
+                        payload["agents_working"] = true.into();
+                    }
+                    seen.judge(&payload, 1_000).map(|n| n.kind)
+                })
+                .collect()
+        };
+        // The turn that hears from them was not seen working.
+        assert_eq!(
+            run(&[("working", false), ("waiting", true), ("waiting", false)]),
+            [None, None, Some(Kind::Finished)]
+        );
+        assert_eq!(
+            run(&[
+                ("working", false),
+                ("waiting", true),
+                ("working", false),
+                ("waiting", false),
+            ]),
+            [None, None, None, Some(Kind::Finished)]
+        );
+    }
+
+    fn row(sid: &str, agents: u8, shell: u8) -> LiveRow {
+        LiveRow {
+            session_id: sid.to_string(),
+            harness: "claude".to_string(),
+            holder: Holder::Human,
+            last_activity_unix: 1_000,
+            lease_secs: 900,
+            host: None,
+            pid: None,
+            cwd: None,
+            model: None,
+            title: None,
+            last_line: None,
+            blocked: false,
+            detail_reason: None,
+            blocked_tool: None,
+            blocked_since_unix: None,
+            touched_unix: 1_000,
+            touches: Default::default(),
+            tool_update: Default::default(),
+            last_tool: None,
+            background: Some(kb_core::sessions::live::BackgroundCounts {
+                agent: agents,
+                shell,
+                other: 0,
+            }),
+            background_known: false,
+            term: None,
+            term_bound_unix: None,
+            status: None,
+            request: None,
+            first_prompt: None,
+            told: None,
+        }
+    }
+
+    #[test]
+    fn agents_that_never_report_are_told_of_after_an_hour_once() {
+        let rows = [row("agents", 1, 0), row("shell", 0, 1)];
+        let mut told = HashMap::new();
+        let late = 1_000 + AGENTS_WAIT_SECS;
+        assert!(rows[0].awaits_agents(late - 1));
+        assert!(!rows[1].awaits_agents(1_001));
+        assert!(overdue(&rows, &mut told, late - 1).is_empty());
+        let due = overdue(&rows, &mut told, late);
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].session_id, "agents");
+        assert!(overdue(&rows, &mut told, late + 60).is_empty());
     }
 
     #[test]

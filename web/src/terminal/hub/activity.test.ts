@@ -45,6 +45,25 @@ function live(o: Partial<LiveStatusRow> = {}): LiveStatusRow {
 
 const said = (a: { headline: string; source: string }): [string, string] => [a.headline, a.source];
 
+describe("background agents (BGDONE)", () => {
+  const busy = { agent: 1, shell: 0, other: 0 };
+  const turn = (background?: { agent: number; shell: number; other: number }) =>
+    live({ state: "waiting", holder: "human", since_unix: 500, last_line: "started them", background });
+
+  it("says work is running, not the last line", () => {
+    expect(said(describeActivity(term(), turn(busy), "idle", null))).toEqual(["Background work running", "state"]);
+    expect(said(describeActivity(term(), turn({ agent: 0, shell: 2, other: 0 }), "idle", null))).toEqual(["started them", "last_line"]);
+  });
+
+  it("is not finished for an hour; shells and an unknown count never hold it", () => {
+    expect(finishedSince("idle", turn(busy), 0, 501)).toBeNull();
+    expect(finishedSince("idle", turn(busy), 0, 500 + 3599)).toBeNull();
+    expect(finishedSince("idle", turn(busy), 0, 500 + 3600)).toBe(500);
+    expect(finishedSince("idle", turn({ agent: 0, shell: 1, other: 0 }), 0, 501)).toBe(500);
+    expect(finishedSince("idle", turn(), 0, 501)).toBe(500);
+  });
+});
+
 describe("describeActivity: ended", () => {
   it("words the exit code", () => {
     const of = (exit_code: number | null) => describeActivity(term({ pane_dead: true, exit_code }), null, "ended", null);

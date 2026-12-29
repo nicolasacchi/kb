@@ -466,6 +466,9 @@ case "$event" in
       _key="$(hook_sid_key "$session_id")"
       _forget=("$_cache_kb/status-$_key" "$_cache_kb/status-checked-$_key"
         "$_cache_kb/save-base-$_key" "$_cache_kb/save-still-$_key")
+      # BGDONE: only a compaction leaves the background work running; after any
+      # other start or an end the kept counts are stale.
+      [ "$event" = "start" ] && [ "$in_source" = "compact" ] || _forget+=("$_cache_kb/background-$_key")
       # GLANCE5: a resume/compact start keeps the SAME session id, so its first prompt stays the first.
       _start_src=""
       [ "$event" != "start" ] || _start_src="$in_source"
@@ -491,6 +494,23 @@ case "$event" in
     fi
     ;;
 esac
+# BGDONE: the turn_end made up after a manual compaction names no background
+# work, and kb would read that as "the agents are back". It repeats the counts of
+# the last real Stop instead.
+if [ "$harness" = "claude" ] && [ "$event" = "turn_end" ] && [ "${KB_BEAT_BACKGROUND:-}" != "0" ] \
+   && command -v hook_sid_key >/dev/null 2>&1; then
+  _bg_file="$_cache_kb/background-$(hook_sid_key "$session_id")"
+  if [ "${_beat_synth_turn_end:-0}" -eq 1 ]; then
+    # Anything but one object is dropped: a bad --argjson would lose the beat.
+    detail_background="$(jq -c 'objects' "$_bg_file" 2>/dev/null)" || detail_background=null
+    [ -n "$detail_background" ] || detail_background=null
+  elif [ "$detail_background" != "null" ]; then
+    { mkdir -p "$_cache_kb" && printf '%s\n' "$detail_background" >"$_bg_file"; } 2>/dev/null || true
+  elif [ -e "$_bg_file" ]; then
+    rm -f "$_bg_file" 2>/dev/null || true
+  fi
+fi
+
 # hook_inferred_unblock (claude, codex, grok): a harness with a permission-
 # request hook but no resolution hook; the throttle resolves the block.
 _beat_inferred=0

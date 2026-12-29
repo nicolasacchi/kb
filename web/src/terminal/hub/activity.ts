@@ -1,11 +1,13 @@
 // TERMUI — what a terminal is doing now, as one plain-text line plus a few
-// typed facts. Pure: no React, no DOM, no clock. Every word comes from the
+// typed facts. Pure: no React, no DOM; the one clock is a parameter of
+// `finishedSince`. Every word comes from the
 // daemon's rows (the pending request, the tool the harness started, the last
 // line of the turn, the pane's exit); nothing is read off screen text. Every
 // string leaves here as a single trimmed line, for a React text node.
 
 import type { TermRow } from "../../api/terms";
 import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
+import { awaitsAgents, isResuming } from "../../lib/liveSessionLanes";
 import { requestLine } from "../needs/needsYou";
 import type { RunState, TermActivity } from "./runState";
 
@@ -40,6 +42,8 @@ export function isUnplaced(term: TermRow): boolean {
 export const NOT_ANSWERING_LINE = "Not answering";
 /** The line of an unplaced one: its heading already says it is not answering. True with or without a remembered name. */
 export const NOTHING_KNOWN_LINE = "Nothing else is known about this terminal";
+/** The line of a turn that ended while background agents still work. No number: a whole workflow counts as one. */
+export const BACKGROUND_WORK_LINE = "Background work running";
 
 type Headline = Pick<TermActivity, "headline" | "source">;
 
@@ -72,6 +76,8 @@ function headlineOf(term: TermRow, live: LiveStatusRow | null, run: RunState, to
         ? { headline: `Quiet since ${tool}`, source: "tool" }
         : { headline: "Working, but quiet for a while", source: "state" };
     case "idle": {
+      // Before the last line: that one reads as an answer, and the agent is not done.
+      if (live !== null && isResuming(live)) return { headline: BACKGROUND_WORK_LINE, source: "state" };
       const last = line(live?.last_line);
       if (last !== null) return { headline: last, source: "last_line" };
       return { headline: live?.state === "waiting" ? "Waiting for your next prompt" : "Idle", source: "state" };
@@ -98,12 +104,19 @@ function sinceOf(term: TermRow, live: LiveStatusRow | null, run: RunState, needs
 
 /**
  * Unix seconds of the turn that ended after `lookedAt` (epoch milliseconds), or null: the turn did not end, or it
- * had when the operator last looked. The row knows no more of what came meanwhile: how many turns or files it was
+ * had when the operator last looked. It is null too while background agents still work (`awaitsAgents`, by
+ * `nowUnix`). The row knows no more of what came meanwhile: how many turns or files it was
  * would take a read of the conversation.
  */
-export function finishedSince(run: RunState, live: LiveStatusRow | null, lookedAt: number | null): number | null {
+export function finishedSince(
+  run: RunState,
+  live: LiveStatusRow | null,
+  lookedAt: number | null,
+  nowUnix: number = Date.now() / 1000,
+): number | null {
   if (run !== "idle" || live === null || lookedAt === null) return null;
   if (live.state !== "waiting" && live.state !== "cold") return null;
+  if (awaitsAgents(live, nowUnix)) return null;
   const ended = finite(live.since_unix);
   return ended !== null && ended * 1000 > lookedAt ? ended : null;
 }

@@ -18,6 +18,7 @@ import { useSlateBoard } from "../../../hooks/useSlates";
 import { useTerms } from "../../useTerms";
 import { useTermAttention } from "../../notify/attention";
 import { focusOnOpen } from "../../focusIntent";
+import { BACKGROUND_WORK_LINE } from "../../hub/activity";
 import { PresumedCaption } from "../../BindingChip";
 import { useTermProject } from "../../useTermProject";
 import { openTerminal } from "../../split/splitPage";
@@ -165,6 +166,7 @@ function Body({
       const rows = names.size === 0 ? a.subagentRows : a.subagentRows.filter((r) => !names.has(foldName(r.label)));
       const captured = a.subagents === null ? 0 : a.subagents - (a.subagentRows.length - rows.length);
       const bg = a.background;
+      const agentWords = bg !== null && bg.agent > 0 && !listed;
       const counted = bg === null ? 0 : (listed ? 0 : bg.agent) + bg.shell + bg.other;
       if (!a.lastTool && !bg && a.subagents === null && !listed) {
         return <p className="kb-nowrail__none">Nothing reported yet.</p>;
@@ -179,10 +181,10 @@ function Body({
           ) : null}
           {bg && counted > 0 ? (
             <li data-testid="now-background">
-              Background:
-              {bg.agent > 0 && !listed ? ` ${bg.agent} agent` : ""}
-              {bg.shell > 0 ? ` ${bg.shell} shell` : ""}
-              {bg.other > 0 ? ` ${bg.other} other` : ""}
+              {agentWords ? BACKGROUND_WORK_LINE : "Background:"}
+              {/* The words and the counts are two things; "Background:" already ends in a colon. */}
+              {bg.shell > 0 ? `${agentWords ? " ·" : ""} ${bg.shell} shell` : ""}
+              {bg.other > 0 ? `${agentWords ? " ·" : ""} ${bg.other} other` : ""}
             </li>
           ) : null}
           {live !== null ? (
