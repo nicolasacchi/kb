@@ -4429,8 +4429,12 @@ enum MemoryAction {
     /// memory PAIRS (high embedding similarity, not already linked by
     /// `kb-supersedes`, neither forgotten), fanned out across every memory
     /// corpus on the daemon. NOT a contradiction detector (see the route's
-    /// doc comment for why) and NEVER mutates anything — resolve a real
+    /// doc comment for why) and never mutates anything — resolve a real
     /// duplicate with `kb remember --supersedes` or `kb forget`.
+    ///
+    /// `--exact` is a different report: memories whose title and body are
+    /// the same, and which of each set to forget. It changes nothing
+    /// unless `--apply` is given, and then only soft-forgets.
     // Provenance: MI-W3.1
     Dupes {
         /// Cosine similarity floor. Default 0.90 — see the route doc
@@ -4439,8 +4443,17 @@ enum MemoryAction {
         threshold: Option<f32>,
         #[arg(long)]
         limit: Option<usize>,
+        /// List exact copies (same title and body) and what would be
+        /// forgotten.
+        #[arg(long, conflicts_with_all = ["threshold", "limit"])]
+        exact: bool,
+        /// With `--exact`: soft-forget the extra copies.
+        #[arg(long, requires = "exact")]
+        apply: bool,
         /// Restrict the scan to ONE memory corpus (disables cross-corpus
-        /// comparison — there's only one corpus in scope).
+        /// comparison — there's only one corpus in scope). With `--exact`,
+        /// every memory corpus is still read: only this one is touched, and
+        /// the cross-corpus sets that involve it are listed.
         #[arg(long)]
         kb: Option<String>,
         #[arg(long)]
@@ -5926,11 +5939,29 @@ async fn run(cli: Cli) -> Result<()> {
                     .await
                 }
                 MemoryAction::Dupes {
+                    exact: true,
+                    apply,
+                    kb,
+                    daemon,
+                    json,
+                    ..
+                } => {
+                    commands::memory_exact::run(
+                        kb.as_deref(),
+                        apply,
+                        daemon.as_deref(),
+                        bearer.as_deref(),
+                        json,
+                    )
+                    .await
+                }
+                MemoryAction::Dupes {
                     threshold,
                     limit,
                     kb,
                     daemon,
                     json,
+                    ..
                 } => {
                     commands::memory::dupes(
                         threshold,

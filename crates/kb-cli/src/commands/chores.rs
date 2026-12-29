@@ -397,7 +397,10 @@ async fn gather(
                 Err(e) => e.downcast::<reqwest::Error>().map_or(Ok(Some(None)), Err),
             }
         });
-        let kb = kb.await??;
+        // Off by configuration: nothing to report, and nothing unavailable.
+        let Some(kb) = kb.await? else {
+            return Some(0);
+        };
         let url = format!(
             "{base}/api/kb/{}/resurface?limit=50",
             http::encode_path_segment(&kb)

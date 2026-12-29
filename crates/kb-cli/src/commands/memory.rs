@@ -1274,7 +1274,8 @@ fn render_recalled_by(body: &serde_json::Value) -> String {
 
 /// `kb memory dupes` — MI-W3.1: print the on-demand cross-corpus duplicate
 /// report. Read-only; never mutates anything (the operator resolves a real
-/// duplicate with `kb remember --supersedes` or `kb forget`).
+/// duplicate with `kb remember --supersedes` or `kb forget`; exact copies
+/// have `--exact`, see [`super::memory_exact`]).
 pub async fn dupes(
     threshold: Option<f32>,
     limit: Option<usize>,
@@ -1770,7 +1771,7 @@ async fn resolve_memory_doc(
 /// /api/kbs`) — the set a bare `kb recall`/`kb memory census` would ever
 /// look at, reused here so `--kb`-less `expand` searches the same
 /// footprint rather than inventing a second notion of "memory kb".
-async fn memory_scoped_kbs(url: &str, bearer: Option<&str>) -> Result<Vec<String>> {
+pub(crate) async fn memory_scoped_kbs(url: &str, bearer: Option<&str>) -> Result<Vec<String>> {
     let client = http::client_with_timeout_and_bearer(5, bearer)?;
     let kbs: serde_json::Value = client
         .get(format!("{url}{KBS_CONFIG_PATH}"))
@@ -1913,7 +1914,7 @@ fn anchor_header(anchor: &serde_json::Value) -> String {
 
 // ---- helpers ---------------------------------------------------------
 
-async fn require_daemon(daemon: Option<&str>, bearer: Option<&str>) -> Result<String> {
+pub(crate) async fn require_daemon(daemon: Option<&str>, bearer: Option<&str>) -> Result<String> {
     // The identity probe inside `detect_daemon` has a 500 ms budget: on a
     // loaded host a daemon that is merely slow fails it, and "not reachable"
     // is then a lie that costs the caller its write. Re-probe once with a

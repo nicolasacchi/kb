@@ -577,3 +577,111 @@ async fn turn_reports_the_served_slate_head_after_it_printed() {
     let nameless = reports(&[]);
     assert!(nameless.is_empty(), "no session to report for");
 }
+
+async fn gmem_forgotten_flags(client: &reqwest::Client, addr: SocketAddr) -> Vec<bool> {
+    let v: serde_json::Value = client
+        .get(format!("http://{addr}/api/memory/census?kb=gmem"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap_or_default();
+    v["rows"]
+        .as_array()
+        .map(|rows| {
+            rows.iter()
+                .map(|r| r["forgotten"].as_bool().unwrap_or(false))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Exact copies: listed without `--apply`, and with it all but one of three
+/// are soft-forgotten.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn memory_dupes_exact_forgets_the_extra_copies_only_with_apply() {
+    let (_tmp, addr) = boot_memory().await;
+    let url = format!("http://{addr}");
+    for _ in 0..3 {
+        Command::cargo_bin("kb")
+            .unwrap()
+            .args([
+                "remember",
+                "the heron counts plover eggs",
+                "--kb",
+                "gmem",
+                "--no-session",
+                "--daemon",
+                &url,
+            ])
+            .assert()
+            .success();
+    }
+    let client = reqwest::Client::new();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while gmem_forgotten_flags(&client, addr).await.len() < 3 {
+        assert!(Instant::now() < deadline, "memories never indexed");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    let run = |extra: &[&str]| -> serde_json::Value {
+        let out = Command::cargo_bin("kb")
+            .unwrap()
+            .args(["memory", "dupes", "--exact", "--json", "--daemon", &url])
+            .args(extra)
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone();
+        serde_json::from_slice(&out).unwrap()
+    };
+
+    let dry = run(&[]);
+    assert_eq!(dry["applied"], false, "{dry}");
+    assert_eq!(
+        dry["sets"][0]["forget"].as_array().unwrap().len(),
+        2,
+        "{dry}"
+    );
+    assert!(!gmem_forgotten_flags(&client, addr).await.contains(&true));
+
+    let applied = run(&["--apply"]);
+    assert_eq!(applied["sets"][0]["keep"], dry["sets"][0]["keep"]);
+    // The source is tombstoned at once, so a second run finds nothing even
+    // before the index catches up.
+    let again = run(&["--apply"]);
+    assert!(again["sets"].as_array().unwrap().is_empty(), "{again}");
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let flags = gmem_forgotten_flags(&client, addr).await;
+        if flags.iter().filter(|f| **f).count() == 2 {
+            assert_eq!(flags.len(), 3, "soft-forgotten memories stay listed");
+            break;
+        }
+        assert!(Instant::now() < deadline, "tombstones never indexed");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// Two corpora: the resurface lane needs exactly one, so it is off, which is
+/// not the same as unavailable.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn chores_does_not_name_resurface_when_it_is_off() {
+    let (_tmp, addr) = boot_memory().await;
+    let cache = tempfile::tempdir().unwrap();
+    let out = Command::cargo_bin("kb")
+        .unwrap()
+        .env("XDG_CACHE_HOME", cache.path())
+        .args(["chores", "--json", "--daemon", &format!("http://{addr}")])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
+    let unavailable = v["unavailable"].as_array().unwrap();
+    assert!(!unavailable.iter().any(|l| l == "resurface"), "{v}");
+}

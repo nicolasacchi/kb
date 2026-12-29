@@ -42,6 +42,7 @@ pub mod links;
 pub mod lint;
 pub mod list;
 pub mod memory;
+pub mod memory_exact;
 pub mod metrics;
 pub mod model;
 pub mod mv;

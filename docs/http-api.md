@@ -405,6 +405,12 @@ GET  /api/kb/{kb}/artifact/{id}[?download=1] raw artifact HTML bytes (the body
                                             header (basename filename) so a
                                             browser saves the raw source
                                             instead of rendering it.
+                                            Header `x-kb-masked: 1` = outbound
+                                            redaction changed these bytes for
+                                            this caller; `0` = they are the
+                                            document. `x-kb-forgotten: 1` =
+                                            a Markdown source marked forgotten
+                                            (the rendered page drops that).
 GET  /api/kb/{kb}/download[?folder=<path>]  .zip of the source artifacts in
                                             <folder> (descendant-inclusive,
                                             same filter as ?folder= on /docs);

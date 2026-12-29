@@ -606,6 +606,27 @@ kb memory dupes [--threshold F32] [--limit N] [--kb NAME] [--daemon URL] [--json
                                     mutates — resolve with `kb remember
                                     --supersedes` or `kb forget`. GET
                                     /api/memory/dupes.
+kb memory dupes --exact [--apply] [--kb NAME] [--daemon URL] [--json]
+                                    Exact copies: same title and same body.
+                                    Without --apply it only prints what it
+                                    would do. With --apply it soft-forgets
+                                    (never purges) the extra copies, only
+                                    inside one corpus, and only when
+                                    summary, trust tag, origin, category,
+                                    memory type, global flag, linked kbs,
+                                    tags, failed mark, decay and salience are
+                                    equal too. Each set keeps
+                                    one: first a pinned, superseding or
+                                    openly commented (or flagged) copy, then
+                                    most recalls, latest recall, newest,
+                                    smallest id. No pinned, superseding or
+                                    commented copy is ever forgotten, and
+                                    superseded memories are left alone.
+                                    Copies across corpora are only listed.
+                                    --kb limits what is touched. A memory the
+                                    daemon redacts for this caller is not
+                                    compared, and an older daemon that cannot
+                                    say so is refused.
 kb memory triage [--kb NAME] [--limit N] [--daemon URL] [--json]
                                     MI-W4.4: the bounded, DERIVED hygiene
                                     queue — the memories most worth 90

@@ -1570,7 +1570,7 @@ pub async fn artifact_bytes(
             "artifact render join failed: {e}"
         )))
     });
-    let final_bytes = match rendered {
+    let (final_bytes, masked, forgotten) = match rendered {
         Ok(b) => b,
         Err(e) => return error_to_problem_json(&e),
     };
@@ -1580,6 +1580,16 @@ pub async fn artifact_bytes(
         header::CONTENT_TYPE,
         HeaderValue::from_static("text/html; charset=utf-8"),
     );
+    // Tells a caller that compares documents whether these bytes are the
+    // document itself: two different texts can look equal once redacted.
+    resp.headers_mut().insert(
+        "x-kb-masked",
+        HeaderValue::from_static(if masked { "1" } else { "0" }),
+    );
+    if forgotten {
+        resp.headers_mut()
+            .insert("x-kb-forgotten", HeaderValue::from_static("1"));
+    }
     // Security (deep-review P1 → P0 for productization): this route serves
     // artifact HTML inline on the *parent* (trusted SPA) origin — unlike the
     // sandboxed `<id>.artifacts.<suffix>` subdomain where interactive artifacts
@@ -1633,14 +1643,21 @@ pub async fn artifact_bytes(
 
 /// The bytes [`artifact_bytes`] hands out for the file at `path`: read,
 /// rendered when it is Markdown, then scrubbed when the caller is not on
-/// loopback. Blocking.
+/// loopback. Returns the bytes, whether the scrub changed them, and whether
+/// a Markdown source is marked forgotten (the rendered page drops that).
+/// Blocking.
 fn rendered_source(
     path: &std::path::Path,
     is_md: bool,
     non_loopback: bool,
     outbound: Option<&crate::state::OutboundCache>,
-) -> kb_core::Result<Vec<u8>> {
+) -> kb_core::Result<(Vec<u8>, bool, bool)> {
     let raw = std::fs::read(path).map_err(kb_core::Error::Io)?;
+    let forgotten = is_md
+        && std::str::from_utf8(&raw).is_ok_and(|s| {
+            kb_core::markdown::frontmatter_field(s, "kb-status")
+                .is_some_and(|v| v.trim_matches('"') == "forgotten")
+        });
     let bytes: Vec<u8> = if is_md {
         match std::str::from_utf8(&raw) {
             Ok(s) => kb_core::markdown::render_page(s).into_bytes(),
@@ -1657,7 +1674,7 @@ fn rendered_source(
         raw
     };
     if !non_loopback {
-        return Ok(bytes);
+        return Ok((bytes, false, forgotten));
     }
     let scrubbed: Option<Vec<u8>> = match std::str::from_utf8(&bytes) {
         Ok(s) => match super::artifact::outbound_html(s, outbound) {
@@ -1667,7 +1684,10 @@ fn rendered_source(
         // Non-UTF8 body — can't safely scrub regex/template rules; pass through.
         Err(_) => None,
     };
-    Ok(scrubbed.unwrap_or(bytes))
+    Ok(match scrubbed {
+        Some(out) if out != bytes => (out, true, forgotten),
+        _ => (bytes, false, forgotten),
+    })
 }
 
 /// Build a `Content-Disposition: attachment` value that's both

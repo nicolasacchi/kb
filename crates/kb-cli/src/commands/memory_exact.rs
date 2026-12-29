@@ -1,0 +1,608 @@
+//! `kb memory dupes --exact [--apply]` — memories that are copies of each
+//! other, and which of each set to soft-forget.
+//!
+//! Composed from reads that exist: the census of every memory corpus and the
+//! text of the memories that share a title. A memory is only ever forgotten
+//! through the ordinary `DELETE …/artifacts/{id}` without `?purge`, so it
+//! stays on disk. Nothing here ranks anything.
+
+use super::memory::{memory_scoped_kbs, require_daemon};
+use crate::http;
+use anyhow::{anyhow, Context, Result};
+use serde_json::{json, Value};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, HashSet};
+
+/// The census route's own page cap.
+const CENSUS_PAGE: usize = 200;
+
+/// One live memory: its census row and the text read for it.
+#[derive(Debug, Clone, Default)]
+struct Memory {
+    kb: String,
+    id: String,
+    title: String,
+    /// Everything that must be equal for one copy to stand in for another:
+    /// who is served it, and how strongly.
+    settings: String,
+    /// The one-line summary recall shows. It lives in the head of the page,
+    /// not in the body.
+    summary: Option<String>,
+    pinned: bool,
+    supersedes: bool,
+    commented: bool,
+    recalls: u64,
+    last_recalled_at: i64,
+    created: i64,
+    body: String,
+}
+
+impl Memory {
+    fn from_row(kb: &str, row: &Value) -> Self {
+        let text = |k: &str| row[k].as_str().unwrap_or("").to_string();
+        let sorted = |k: &str| {
+            let mut v: Vec<&str> = row[k]
+                .as_array()
+                .map(|a| a.iter().filter_map(Value::as_str).collect())
+                .unwrap_or_default();
+            v.sort_unstable();
+            v
+        };
+        let settings = json!([
+            text("category"),
+            text("memory_type"),
+            row["global"],
+            sorted("linked_kbs"),
+            sorted("tags"),
+            row["failed"].as_bool().unwrap_or(false),
+            text("decay_bucket"),
+            row["salience"],
+            // The trust tag and the origin are shown with a recall hit.
+            row["source"],
+            row["author"],
+            row["source_kb"],
+            row["source_artifact"],
+            row["source_anchor"],
+        ])
+        .to_string();
+        Memory {
+            kb: kb.to_string(),
+            id: text("id"),
+            title: text("title"),
+            settings,
+            summary: None,
+            pinned: row["pinned"].as_bool().unwrap_or(false),
+            supersedes: row["supersedes"].as_str().is_some(),
+            commented: false,
+            recalls: row["recall_count"].as_u64().unwrap_or(0),
+            last_recalled_at: row["last_recalled_at"].as_i64().unwrap_or(0),
+            created: row["created_unix"].as_i64().unwrap_or(0),
+            body: String::new(),
+        }
+    }
+
+    /// Why this memory is never forgotten, when it is not.
+    fn protected(&self) -> Option<&'static str> {
+        if self.pinned {
+            Some("pinned")
+        } else if self.supersedes {
+            Some("supersedes another memory")
+        } else if self.commented {
+            Some("has an open comment or flag")
+        } else {
+            None
+        }
+    }
+
+    fn named(&self) -> Value {
+        json!({"kb": self.kb, "id": self.id, "title": self.title})
+    }
+}
+
+/// The live memories that share a title with at least one other: the only
+/// ones whose text is worth reading. A superseded memory is left out: recall
+/// already hides it, so it must neither be kept in place of a live copy nor
+/// be touched.
+fn candidates(rows: &[(String, Value)], only_kb: Option<&str>) -> Vec<Memory> {
+    let superseded: HashSet<&str> = rows
+        .iter()
+        .filter_map(|(_, r)| r["supersedes"].as_str())
+        .collect();
+    let mut by_title: BTreeMap<String, Vec<Memory>> = BTreeMap::new();
+    for (kb, row) in rows {
+        let m = Memory::from_row(kb, row);
+        if row["forgotten"].as_bool().unwrap_or(false) || superseded.contains(m.id.as_str()) {
+            continue;
+        }
+        by_title
+            .entry(m.title.trim().to_string())
+            .or_default()
+            .push(m);
+    }
+    by_title
+        .into_values()
+        .filter(|g| g.len() > 1 && only_kb.is_none_or(|k| g.iter().any(|m| m.kb == k)))
+        .flatten()
+        .collect()
+}
+
+/// What to do with one set of copies inside one corpus.
+#[derive(Debug)]
+struct Set {
+    keep: Memory,
+    forget: Vec<Memory>,
+    /// Copies that stay beside `keep` because they are protected.
+    also_kept: Vec<Memory>,
+}
+
+#[derive(Debug, Default)]
+struct Plan {
+    sets: Vec<Set>,
+    /// Same text in more than one corpus: listed only.
+    cross_corpus: Vec<Vec<Memory>>,
+    /// Same text in one corpus, but the settings differ: listed only.
+    differ: Vec<Vec<Memory>>,
+}
+
+/// Pure. `members` carry their body and summary. The copy kept is the first by: protected,
+/// most recalls, latest recall, newest, smallest id.
+fn plan(members: Vec<Memory>, only_kb: Option<&str>) -> Plan {
+    let in_scope = |g: &[Memory]| only_kb.is_none_or(|k| g.iter().any(|m| m.kb == k));
+    let mut by_text: BTreeMap<(String, String), Vec<Memory>> = BTreeMap::new();
+    for m in members {
+        by_text
+            .entry((m.title.trim().to_string(), m.body.clone()))
+            .or_default()
+            .push(m);
+    }
+    let mut out = Plan::default();
+    for mut copies in by_text.into_values() {
+        copies.sort_by(|a, b| (&a.kb, &a.id).cmp(&(&b.kb, &b.id)));
+        if copies.len() < 2 || !in_scope(&copies) {
+            continue;
+        }
+        if copies.iter().any(|m| m.kb != copies[0].kb) {
+            out.cross_corpus.push(copies.clone());
+        }
+        let mut by_kb: BTreeMap<String, Vec<Memory>> = BTreeMap::new();
+        for m in copies {
+            by_kb.entry(m.kb.clone()).or_default().push(m);
+        }
+        for (kb, group) in by_kb {
+            if group.len() < 2 || only_kb.is_some_and(|k| k != kb) {
+                continue;
+            }
+            let mut by_settings: BTreeMap<(String, Option<String>), Vec<Memory>> = BTreeMap::new();
+            for m in &group {
+                by_settings
+                    .entry((m.settings.clone(), m.summary.clone()))
+                    .or_default()
+                    .push(m.clone());
+            }
+            if by_settings.len() > 1 {
+                out.differ.push(group);
+            }
+            for mut same in by_settings.into_values() {
+                if same.len() < 2 {
+                    continue;
+                }
+                same.sort_by_cached_key(|m| {
+                    (
+                        m.protected().is_none(),
+                        Reverse(m.recalls),
+                        Reverse(m.last_recalled_at),
+                        Reverse(m.created),
+                        m.id.clone(),
+                    )
+                });
+                let keep = same.remove(0);
+                let (also_kept, forget) = same.into_iter().partition(|m| m.protected().is_some());
+                out.sets.push(Set {
+                    keep,
+                    forget,
+                    also_kept,
+                });
+            }
+        }
+    }
+    out
+}
+
+/// The part of a served page that is the memory's text. The head is left out:
+/// it holds the write time and session, which differ between any two copies.
+/// A page without a body element is compared whole.
+fn body_of(html: &str) -> &str {
+    let start = html
+        .find("<body")
+        .and_then(|i| html[i..].find('>').map(|j| i + j + 1));
+    match (start, html.rfind("</body>")) {
+        (Some(s), Some(e)) if s <= e => html[s..e].trim(),
+        _ => html.trim(),
+    }
+}
+
+fn kb_url(base: &str, kb: &str, rest: &str, id: &str) -> String {
+    format!(
+        "{base}/api/kb/{}/{rest}/{}",
+        http::encode_path_segment(kb),
+        http::encode_path_segment(id)
+    )
+}
+
+async fn get_ok(client: &reqwest::Client, url: &str) -> Result<reqwest::Response> {
+    let resp = client
+        .get(url)
+        .send()
+        .await
+        .with_context(|| format!("GET {url}"))?;
+    let status = resp.status();
+    if !status.is_success() {
+        let body = resp.text().await.unwrap_or_default();
+        return Err(anyhow!("GET {url}: HTTP {status}: {body}"));
+    }
+    Ok(resp)
+}
+
+/// Every census row of every corpus in `kbs`. One corpus that cannot be read
+/// ends the run: its memories may supersede some in the others.
+async fn census_rows(
+    client: &reqwest::Client,
+    base: &str,
+    kbs: &[String],
+) -> Result<Vec<(String, Value)>> {
+    let mut rows = Vec::new();
+    for kb in kbs {
+        let mut offset = 0;
+        loop {
+            let url = format!(
+                "{base}/api/memory/census?kb={}&offset={offset}&limit={CENSUS_PAGE}",
+                http::encode_path_segment(kb)
+            );
+            let body: Value = get_ok(client, &url).await?.json().await?;
+            let page = body["rows"]
+                .as_array()
+                .ok_or_else(|| anyhow!("GET {url}: expected rows"))?;
+            offset += page.len();
+            rows.extend(page.iter().map(|r| (kb.clone(), r.clone())));
+            if page.is_empty() || offset as u64 >= body["total"].as_u64().unwrap_or(0) {
+                break;
+            }
+        }
+    }
+    Ok(rows)
+}
+
+/// What reading one candidate's text found.
+enum Read {
+    Text {
+        body: String,
+        summary: Option<String>,
+    },
+    /// Redacted for this caller, so it cannot be compared.
+    Masked,
+    /// Already forgotten in its source; the index has not caught up.
+    Forgotten,
+}
+
+async fn read_text(client: &reqwest::Client, base: &str, m: &Memory) -> Result<Read> {
+    let url = kb_url(base, &m.kb, "artifact", &m.id);
+    let resp = get_ok(client, &url).await?;
+    match resp.headers().get("x-kb-masked").map(|v| v.as_bytes()) {
+        Some(b"0") => {}
+        Some(_) => return Ok(Read::Masked),
+        None => {
+            return Err(anyhow!(
+                "this daemon cannot say if it redacts what it serves; upgrade it for --exact"
+            ))
+        }
+    }
+    // A rendered Markdown page does not carry its status; the header does.
+    let source_forgotten = resp.headers().contains_key("x-kb-forgotten");
+    let html = resp.text().await?;
+    let doc = kb_core::parser::extract(&html);
+    if source_forgotten || doc.kb_status.as_deref() == Some("forgotten") {
+        return Ok(Read::Forgotten);
+    }
+    Ok(Read::Text {
+        body: body_of(&html).to_string(),
+        summary: doc.kb_summary,
+    })
+}
+
+/// Whether the memory has an open comment, which is also how a flag is stored.
+async fn has_open_comment(client: &reqwest::Client, base: &str, m: &Memory) -> Result<bool> {
+    let url = kb_url(base, &m.kb, "review", &m.id);
+    let file: Value = get_ok(client, &url).await?.json().await?;
+    Ok(file["comments"]
+        .as_array()
+        .is_some_and(|c| c.iter().any(|c| c["status"].as_str() == Some("open"))))
+}
+
+async fn forget(client: &reqwest::Client, base: &str, m: &Memory) -> Result<()> {
+    let url = kb_url(base, &m.kb, "artifacts", &m.id);
+    let resp = client
+        .delete(&url)
+        .send()
+        .await
+        .with_context(|| format!("DELETE {url}"))?;
+    let status = resp.status();
+    if !status.is_success() {
+        let body = resp.text().await.unwrap_or_default();
+        return Err(anyhow!("DELETE {url}: HTTP {status}: {body}"));
+    }
+    Ok(())
+}
+
+fn to_json(plan: &Plan, masked: usize, applied: bool) -> Value {
+    let named = |ms: &[Memory]| ms.iter().map(Memory::named).collect::<Vec<_>>();
+    json!({
+        "applied": applied,
+        "sets": plan.sets.iter().map(|s| json!({
+            "keep": s.keep.named(),
+            "forget": named(&s.forget),
+            "also_kept": named(&s.also_kept),
+        })).collect::<Vec<_>>(),
+        "cross_corpus": plan.cross_corpus.iter().map(|g| named(g)).collect::<Vec<_>>(),
+        "settings_differ": plan.differ.iter().map(|g| named(g)).collect::<Vec<_>>(),
+        "masked": masked,
+    })
+}
+
+fn render(plan: &Plan, masked: usize, applied: bool) -> String {
+    let line = |label: &str, m: &Memory| format!("  {label} {} {} — {}\n", m.kb, m.id, m.title);
+    let mut out = String::new();
+    for set in &plan.sets {
+        out.push_str(&line("keep  ", &set.keep));
+        for m in &set.also_kept {
+            out.push_str(&line("keep  ", m));
+            out.push_str(&format!("         ({})\n", m.protected().unwrap_or("")));
+        }
+        for m in &set.forget {
+            out.push_str(&line(if applied { "forgot" } else { "forget" }, m));
+        }
+    }
+    for (title, groups) in [
+        (
+            "same text in several corpora (not touched)",
+            &plan.cross_corpus,
+        ),
+        ("same text, different settings (not touched)", &plan.differ),
+    ] {
+        for group in groups {
+            out.push_str(&format!("{title}:\n"));
+            for m in group {
+                out.push_str(&line("     ", m));
+            }
+        }
+    }
+    if masked > 0 {
+        out.push_str(&format!(
+            "{masked} not compared: redacted for this caller — run where the daemon treats you as local\n"
+        ));
+    }
+    let n: usize = plan.sets.iter().map(|s| s.forget.len()).sum();
+    if applied {
+        out.push_str(&format!("{n} soft-forgotten (still on disk)\n"));
+    } else if n > 0 {
+        out.push_str(&format!(
+            "{n} to soft-forget; nothing changed — add --apply\n"
+        ));
+    } else {
+        out.push_str("no exact copies to forget\n");
+    }
+    out
+}
+
+pub async fn run(
+    kb: Option<&str>,
+    apply: bool,
+    daemon: Option<&str>,
+    bearer: Option<&str>,
+    json_out: bool,
+) -> Result<()> {
+    let base = require_daemon(daemon, bearer).await?;
+    let base = base.trim_end_matches('/');
+    let kbs = memory_scoped_kbs(base, bearer).await?;
+    if let Some(k) = kb {
+        if !kbs.iter().any(|n| n == k) {
+            return Err(anyhow!("kb {k} is not a memory corpus"));
+        }
+    }
+    let client = http::client_with_timeout_and_bearer(30, bearer)?;
+    let rows = census_rows(&client, base, &kbs).await?;
+
+    let mut members = Vec::new();
+    let mut masked = 0;
+    for mut m in candidates(&rows, kb) {
+        match read_text(&client, base, &m).await? {
+            Read::Text { body, summary } => {
+                m.body = body;
+                m.summary = summary;
+                m.commented = has_open_comment(&client, base, &m).await?;
+                members.push(m);
+            }
+            Read::Masked => masked += 1,
+            Read::Forgotten => {}
+        }
+    }
+
+    let plan = plan(members, kb);
+    if apply {
+        let mut done: Vec<&Memory> = Vec::new();
+        for m in plan.sets.iter().flat_map(|s| &s.forget) {
+            if let Err(e) = forget(&client, base, m).await {
+                // The report is not printed, so say here what did change.
+                for d in &done {
+                    eprintln!("forgot {} {} — {}", d.kb, d.id, d.title);
+                }
+                return Err(e.context(format!(
+                    "stopped after soft-forgetting {}; run again to see what is left",
+                    done.len()
+                )));
+            }
+            done.push(m);
+        }
+    }
+    if json_out {
+        let out = to_json(&plan, masked, apply);
+        println!("{}", serde_json::to_string_pretty(&out)?);
+    } else {
+        print!("{}", render(&plan, masked, apply));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mem(kb: &str, id: &str) -> Memory {
+        Memory {
+            kb: kb.into(),
+            id: id.into(),
+            title: "t".into(),
+            body: "b".into(),
+            ..Memory::default()
+        }
+    }
+
+    fn ids(ms: &[Memory]) -> Vec<&str> {
+        ms.iter().map(|m| m.id.as_str()).collect()
+    }
+
+    #[test]
+    fn a_group_of_three_keeps_one_by_recalls_then_age_then_id() {
+        let p = plan(
+            vec![
+                Memory {
+                    created: 9,
+                    ..mem("a", "1")
+                },
+                Memory {
+                    recalls: 2,
+                    ..mem("a", "2")
+                },
+                mem("a", "3"),
+            ],
+            None,
+        );
+        assert_eq!(p.sets.len(), 1);
+        assert_eq!(p.sets[0].keep.id, "2");
+        assert_eq!(ids(&p.sets[0].forget), vec!["1", "3"]);
+
+        let p = plan(vec![mem("a", "2"), mem("a", "1")], None);
+        assert_eq!(p.sets[0].keep.id, "1");
+        assert_eq!(ids(&p.sets[0].forget), vec!["2"]);
+    }
+
+    #[test]
+    fn a_protected_copy_is_never_forgotten() {
+        let p = plan(
+            vec![
+                Memory {
+                    pinned: true,
+                    ..mem("a", "1")
+                },
+                Memory {
+                    supersedes: true,
+                    ..mem("a", "2")
+                },
+                Memory {
+                    recalls: 50,
+                    ..mem("a", "3")
+                },
+            ],
+            None,
+        );
+        assert_eq!(p.sets[0].keep.id, "1");
+        assert_eq!(ids(&p.sets[0].also_kept), vec!["2"]);
+        assert_eq!(ids(&p.sets[0].forget), vec!["3"]);
+    }
+
+    #[test]
+    fn other_corpora_and_other_settings_are_listed_not_touched() {
+        let p = plan(vec![mem("a", "1"), mem("b", "2")], None);
+        assert!(p.sets.is_empty());
+        assert_eq!(p.cross_corpus.len(), 1);
+
+        let p = plan(
+            vec![
+                mem("a", "1"),
+                Memory {
+                    settings: "other".into(),
+                    ..mem("a", "2")
+                },
+            ],
+            None,
+        );
+        assert!(p.sets.is_empty());
+        assert_eq!(p.differ.len(), 1);
+
+        let p = plan(
+            vec![
+                mem("a", "1"),
+                Memory {
+                    body: "c".into(),
+                    ..mem("a", "2")
+                },
+            ],
+            None,
+        );
+        assert!(p.sets.is_empty() && p.differ.is_empty());
+    }
+
+    #[test]
+    fn another_summary_or_trust_tag_is_not_a_copy() {
+        let p = plan(
+            vec![
+                mem("a", "1"),
+                Memory {
+                    summary: Some("s".into()),
+                    ..mem("a", "2")
+                },
+            ],
+            None,
+        );
+        assert!(p.sets.is_empty());
+        assert_eq!(p.differ.len(), 1);
+
+        let a = Memory::from_row("a", &json!({"source": "user-dictated"}));
+        let b = Memory::from_row("a", &json!({}));
+        assert_ne!(a.settings, b.settings);
+    }
+
+    #[test]
+    fn a_superseded_or_forgotten_row_is_no_candidate() {
+        let row = |v: Value| ("a".to_string(), v);
+        let rows = vec![
+            row(json!({"id": "1", "title": "t"})),
+            row(json!({"id": "2", "title": "t", "forgotten": true})),
+            row(json!({"id": "3", "title": "t"})),
+            row(json!({"id": "4", "title": "other", "supersedes": "3"})),
+        ];
+        assert!(candidates(&rows, None).is_empty());
+        assert_eq!(ids(&candidates(&rows[..3], None)), vec!["1", "3"]);
+        assert!(candidates(&rows[..3], Some("b")).is_empty());
+    }
+
+    #[test]
+    fn settings_ignore_the_order_of_tags_and_links() {
+        let a = Memory::from_row("a", &json!({"tags": ["x", "y"], "linked_kbs": ["p", "q"]}));
+        let b = Memory::from_row("a", &json!({"tags": ["y", "x"], "linked_kbs": ["q", "p"]}));
+        let c = Memory::from_row("a", &json!({"tags": ["x"], "linked_kbs": ["p", "q"]}));
+        assert_eq!(a.settings, b.settings);
+        assert_ne!(a.settings, c.settings);
+    }
+
+    #[test]
+    fn the_body_is_compared_without_the_head() {
+        let page = |created: &str| {
+            format!(
+                "<html><head><meta content=\"{created}\"></head><body>\n<p>x</p>\n</body></html>"
+            )
+        };
+        assert_eq!(body_of(&page("1")), body_of(&page("2")));
+        assert_eq!(body_of(&page("1")), "<p>x</p>");
+        assert_eq!(body_of(" no body "), "no body");
+    }
+}
