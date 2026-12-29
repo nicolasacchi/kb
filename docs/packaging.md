@@ -53,7 +53,8 @@ and refuses on a difference, so a changed download stops the build. A model
 without an entry there is used unverified, with a warning.
 
 The same Dockerfile also builds the **kb-code** image — the sibling
-read-first code-browsing daemon (`kb-code-server`) plus its `web-code` SPA
+read-first code-browsing daemon (`kb-code-server`), its `kb-code` CLI (to copy
+out to a host, see [kb-code.md](kb-code.md)) plus its `web-code` SPA
 (`KB_CODE_SPA_DIST`), with no embedder, no ONNX Runtime and no baked model —
 from its own `kb-code-runtime` target:
 

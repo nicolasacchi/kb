@@ -120,7 +120,7 @@ COPY crates/kb-term/Cargo.toml crates/kb-term/Cargo.toml
 
 # Stub-out every crate's src so `cargo fetch` + a no-op pre-build
 # warm the dep graph cache. The real sources land in the next layer.
-# kb-code-server/kb-code-cli (the sibling daemon, never built into this
+# kb-code-server/kb-code-cli (the sibling daemon, never built into kb's
 # image) still need stubs — they're workspace members, so `cargo fetch
 # --locked` refuses to resolve the workspace without their manifests+targets.
 # kb-term (host-side runner, never built into this image) likewise needs
@@ -286,9 +286,9 @@ ENV KB_BUILD_VERSION=${KB_BUILD_VERSION}
 RUN --mount=type=cache,id=kb-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=kb-cargo-git,target=/usr/local/cargo/git,sharing=locked \
     --mount=type=cache,id=kb-target,target=/build/target,sharing=locked \
-    cargo build --release -p kb-code-server \
-    && strip target/release/kb-code-server \
-    && cp target/release/kb-code-server /tmp/kb-code-server
+    cargo build --release -p kb-code-server -p kb-code-cli \
+    && strip target/release/kb-code-server target/release/kb-code \
+    && cp target/release/kb-code-server target/release/kb-code /tmp/
 
 FROM node:22-bookworm-slim@sha256:d649c27dae7ba0137b3cef5dd75baa422c08dc3d9e3fc0c23dfb172dc3cc6436 AS kb-code-spa
 WORKDIR /web-code
@@ -329,6 +329,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && chown -R kb:kb /var/lib/kb
 
 COPY --from=kb-code-builder /tmp/kb-code-server /usr/local/bin/kb-code-server
+# The CLI, so a host can copy out the one that matches the daemon.
+COPY --from=kb-code-builder /tmp/kb-code /usr/local/bin/kb-code
 COPY --from=kb-code-spa --chown=kb:kb /web-code/dist /usr/local/share/kb-code/web-code/dist
 
 USER kb

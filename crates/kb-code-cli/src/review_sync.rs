@@ -16,7 +16,8 @@
 //! back the job id. Re-running the same sync attaches to a running job.
 
 use crate::envelope::{self, NextArgv};
-use crate::review_agent::{self, argv, AgentError, DEFAULT_DAEMON};
+use crate::review_agent::{self, argv, AgentError};
+use crate::token::default_daemon;
 use clap::Args;
 use serde_json::{json, Value};
 use std::time::Duration;
@@ -88,7 +89,7 @@ pub struct SyncArgs {
     /// (loopback-only, never persisted, never printed).
     #[arg(long = "gh-token-from-cli")]
     pub gh_token_from_cli: bool,
-    #[arg(long, default_value = DEFAULT_DAEMON)]
+    #[arg(long, default_value_t = default_daemon())]
     pub daemon: String,
     #[arg(long)]
     pub json: bool,
@@ -105,7 +106,7 @@ pub struct StatusArgs {
     /// Disambiguates `pr:<N>` when several repos have one.
     #[arg(long)]
     pub repo: Option<String>,
-    #[arg(long, default_value = DEFAULT_DAEMON)]
+    #[arg(long, default_value_t = default_daemon())]
     pub daemon: String,
     #[arg(long)]
     pub json: bool,

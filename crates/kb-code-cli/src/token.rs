@@ -51,6 +51,25 @@ use anyhow::{Context, Result};
 use kb_core::paths::KbPaths;
 use std::path::PathBuf;
 
+/// Where a daemon listens unless the operator says otherwise.
+const LOCAL_DAEMON: &str = "http://127.0.0.1:4747";
+
+/// The default of every `--daemon`: `KB_CODE_DAEMON_URL` when it is set and
+/// not blank (the variable the hooks read), else [`LOCAL_DAEMON`].
+pub fn default_daemon() -> String {
+    daemon_or_local(std::env::var("KB_CODE_DAEMON_URL").ok())
+}
+
+/// Pure half of [`default_daemon`].
+fn daemon_or_local(configured: Option<String>) -> String {
+    configured
+        .as_deref()
+        .map(|u| u.trim().trim_end_matches('/'))
+        .filter(|u| !u.is_empty())
+        .unwrap_or(LOCAL_DAEMON)
+        .to_string()
+}
+
 /// Resolve the token FILE path: `KB_CODE_TOKEN_FILE` if set (non-empty,
 /// trimmed), else `<config>/kb-code-token`. This is a PATH, never a
 /// secret, so it is safe to build even when the file doesn't exist and
@@ -273,6 +292,30 @@ mod tests {
             "https://evil.example.com",
         ] {
             assert!(!may_receive_token(other, configured), "{other}");
+        }
+    }
+
+    #[test]
+    fn the_default_daemon_is_the_configured_one_unless_blank() {
+        for blank in [None, Some(""), Some("  \n"), Some("/")] {
+            assert_eq!(daemon_or_local(blank.map(String::from)), LOCAL_DAEMON);
+        }
+        assert_eq!(
+            daemon_or_local(Some(" https://code.example.com/ \n".to_string())),
+            "https://code.example.com"
+        );
+    }
+
+    /// A literal default would ignore `KB_CODE_DAEMON_URL`, and no test run
+    /// without the variable could tell.
+    #[test]
+    fn no_verb_hardcodes_its_daemon_default() {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let literal = concat!("default_value = \"", "http");
+        for entry in std::fs::read_dir(src).unwrap() {
+            let path = entry.unwrap().path();
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert!(!text.contains(literal), "{}", path.display());
         }
     }
 

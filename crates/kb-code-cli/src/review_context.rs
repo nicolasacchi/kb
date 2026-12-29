@@ -18,7 +18,8 @@
 //! interpretation.
 
 use crate::envelope::{self, NextArgv};
-use crate::review_agent::{self, argv, AgentError, DEFAULT_DAEMON};
+use crate::review_agent::{self, argv, AgentError};
+use crate::token::default_daemon;
 use clap::Args;
 use serde_json::Value;
 
@@ -37,7 +38,7 @@ pub struct ContextArgs {
     /// Disambiguates `pr:<N>` when several repos have one.
     #[arg(long)]
     pub repo: Option<String>,
-    #[arg(long, default_value = DEFAULT_DAEMON)]
+    #[arg(long, default_value_t = default_daemon())]
     pub daemon: String,
     #[arg(long)]
     pub json: bool,
@@ -50,7 +51,7 @@ pub struct ExplainBaseArgs {
     /// Disambiguates `pr:<N>` when several repos have one.
     #[arg(long)]
     pub repo: Option<String>,
-    #[arg(long, default_value = DEFAULT_DAEMON)]
+    #[arg(long, default_value_t = default_daemon())]
     pub daemon: String,
     #[arg(long)]
     pub json: bool,

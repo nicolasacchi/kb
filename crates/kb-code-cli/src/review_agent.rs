@@ -44,11 +44,10 @@
 //! over `GET /api/reviews/jobs/{id}` that a daemon-side `sync` job reuses.
 
 use crate::envelope::{self, NextArgv};
+use crate::token::default_daemon;
 use clap::Args;
 use serde_json::{json, Value};
 use std::time::Duration;
-
-pub const DEFAULT_DAEMON: &str = "http://127.0.0.1:4747";
 
 /// Daemon work (a diff over a large change set on a cold cache) is not timed
 /// out client-side at the old 10 s; this is the backstop for a READ or a
@@ -518,7 +517,7 @@ pub struct FindArgs {
     /// Restrict to one configured repo.
     #[arg(long)]
     pub repo: Option<String>,
-    #[arg(long, default_value = DEFAULT_DAEMON)]
+    #[arg(long, default_value_t = default_daemon())]
     pub daemon: String,
     #[arg(long)]
     pub json: bool,
@@ -550,7 +549,7 @@ pub struct DiffArgs {
     /// Disambiguates `pr:<N>` when several repos have one.
     #[arg(long)]
     pub repo: Option<String>,
-    #[arg(long, default_value = DEFAULT_DAEMON)]
+    #[arg(long, default_value_t = default_daemon())]
     pub daemon: String,
     #[arg(long)]
     pub json: bool,
@@ -575,7 +574,7 @@ pub struct LogArgs {
     pub ps: Option<i64>,
     #[arg(long)]
     pub repo: Option<String>,
-    #[arg(long, default_value = DEFAULT_DAEMON)]
+    #[arg(long, default_value_t = default_daemon())]
     pub daemon: String,
     #[arg(long)]
     pub json: bool,
@@ -593,7 +592,7 @@ pub struct CatArgs {
     pub side: String,
     #[arg(long)]
     pub repo: Option<String>,
-    #[arg(long, default_value = DEFAULT_DAEMON)]
+    #[arg(long, default_value_t = default_daemon())]
     pub daemon: String,
     #[arg(long)]
     pub json: bool,
@@ -609,7 +608,7 @@ pub struct VerifyArgs {
     pub min_findings: Option<usize>,
     #[arg(long)]
     pub repo: Option<String>,
-    #[arg(long, default_value = DEFAULT_DAEMON)]
+    #[arg(long, default_value_t = default_daemon())]
     pub daemon: String,
     #[arg(long)]
     pub json: bool,

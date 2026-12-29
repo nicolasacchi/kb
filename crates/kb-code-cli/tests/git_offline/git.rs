@@ -40,6 +40,24 @@ fn refs_lists_branch_and_tag() {
         .stdout(contains("(HEAD)"));
 }
 
+/// `tree`/`cat` without `--daemon` read `--repo` as a path, so the variable
+/// must not send them to a daemon.
+#[test]
+fn tree_and_cat_stay_offline_with_a_daemon_url_in_the_env() {
+    let tmp = fixture_repo();
+    let repo = tmp.path().to_str().unwrap();
+    for args in [vec!["tree"], vec!["cat", "hello.txt"]] {
+        Command::cargo_bin("kb-code")
+            .unwrap()
+            .env("KB_CODE_DAEMON_URL", "http://127.0.0.1:0")
+            .args(args)
+            .args(["--repo", repo])
+            .assert()
+            .success()
+            .stdout(contains("hello"));
+    }
+}
+
 #[test]
 fn tree_lists_root_at_head_human_and_json() {
     let tmp = fixture_repo();

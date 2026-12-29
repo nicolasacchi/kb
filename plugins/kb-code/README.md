@@ -95,7 +95,7 @@ uses `kb-code-omp.ts` and `kb-code-annotations-omp.ts`, installed by
 | `KB_CODE_TOKEN` / `KB_CODE_TOKEN_FILE` | unset | Bearer for a daemon that does not see the hook as loopback (a Docker publish); prefer the file. |
 | `KB_CODE_REPO_MAP` | unset | `<checkout path>=<repo name>` pairs separated by `:`, for a checkout the hook cannot recognise. Paths are exact; a main checkout's entry covers its worktrees. |
 | `KB_CODE_HOOK_MAX_TIME` | `1.5` | Limit in seconds of each curl request and each git call (there for the test harness). |
-| `KB_CODE_DAEMON_URL` | `http://127.0.0.1:4747` | The kb-code daemon (provenance API). |
+| `KB_CODE_DAEMON_URL` | `http://127.0.0.1:4747` | The kb-code daemon (provenance API). The `kb-code` CLI uses it as its `--daemon` default too. |
 | `KB_DAEMON_URL` | `http://127.0.0.1:4000` | The kb daemon — used only to build the "kb session" deep link (same env var kb-memory's `kb-recall.sh` already uses for the same daemon). |
 
 ### Known limitation
@@ -294,7 +294,8 @@ meaningfully; there's no watch mode.
 
 ## Prerequisites
 
-- `kb-code` (kb-code-cli's binary) and a running `kb-code-server` daemon.
+- `kb-code` (kb-code-cli's binary; the `kb-code` container image ships it at
+  `/usr/local/bin/kb-code`) and a running `kb-code-server` daemon.
 - `jq` and `curl` (used by both hooks).
 - Optionally a running `kb` daemon (`KB_DAEMON_URL`) for the why-hook's "kb
   session" link and the join ladder's kb-side arms — the hook and daemon

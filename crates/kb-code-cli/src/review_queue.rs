@@ -10,7 +10,8 @@
 //! and not a dispatcher: the daemon launches nothing.
 
 use crate::envelope::{self, NextArgv};
-use crate::review_agent::{self, AgentError, DEFAULT_DAEMON};
+use crate::review_agent::{self, AgentError};
+use crate::token::default_daemon;
 use clap::Args;
 use serde_json::Value;
 use std::collections::HashSet;
@@ -26,7 +27,7 @@ pub struct QueueArgs {
     /// `open` (default), `closed` or `all`.
     #[arg(long, default_value = "open", value_name = "open|closed|all")]
     pub state: String,
-    #[arg(long, default_value = DEFAULT_DAEMON)]
+    #[arg(long, default_value_t = default_daemon())]
     pub daemon: String,
     #[arg(long)]
     pub json: bool,

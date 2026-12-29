@@ -15,9 +15,11 @@
 //! the documented offline fallback, kept working byte-for-byte for every
 //! existing invocation. `repos`/`symbols`/`events` are brand new in W1.6 and
 //! are daemon-ONLY (no in-process form existed for them to preserve);
-//! `--daemon` on those three DOES default to `http://127.0.0.1:4747` (the
+//! `--daemon` on those three DOES default, like every other daemon verb's,
+//! to `KB_CODE_DAEMON_URL` when set, else `http://127.0.0.1:4747` (the
 //! daemon's own default listen address, `config::ServerSection::
-//! DEFAULT_ADDR`), matching `identity`'s existing convention.
+//! DEFAULT_ADDR`): see `token::default_daemon`. The variable never applies to
+//! `tree`/`cat`, where passing `--daemon` also changes what `--repo` means.
 //!
 //! **W2.1 adds `search files|symbols|text`** (`kb_code_server::search`'s
 //! `GET /api/search/{files,symbols,text}` routes) — daemon-only, same
@@ -226,7 +228,7 @@ enum Cmd {
     /// Query a running kb-code daemon's `GET /api/identity`.
     Identity {
         /// Base URL of the kb-code daemon.
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         /// Print the raw JSON response instead of the human summary.
         #[arg(long)]
@@ -255,14 +257,15 @@ enum Cmd {
         b: String,
         #[arg(long)]
         repo: String,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
     },
     /// List a directory at a ref (default: repo root at HEAD).
     ///
-    /// Offline (default): `--repo` is a filesystem PATH, read in-process.
+    /// Offline (default): `--repo` is a filesystem PATH, read in-process,
+    /// whatever `KB_CODE_DAEMON_URL` says.
     /// Daemon mode (`--daemon <url>`): `--repo` is a NAME configured on
     /// that daemon, read over `GET /api/tree`.
     Tree {
@@ -330,7 +333,8 @@ enum Cmd {
     },
     /// Print the raw bytes of a file at a ref to stdout.
     ///
-    /// Offline (default): `--repo` is a filesystem PATH, read in-process.
+    /// Offline (default): `--repo` is a filesystem PATH, read in-process,
+    /// whatever `KB_CODE_DAEMON_URL` says.
     /// Daemon mode (`--daemon <url>`): `--repo` is a NAME configured on
     /// that daemon, read over `GET /api/file`.
     Cat {
@@ -354,7 +358,7 @@ enum Cmd {
     /// List every repo a kb-code daemon is configured to browse, with
     /// counts, HEAD, and watcher state (`GET /api/repos`). Daemon-only.
     Repos {
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -365,7 +369,7 @@ enum Cmd {
     /// filenames and `#!` interpreters that address it. Daemon-only —
     /// the answer describes the DAEMON's build, not this CLI's.
     Syntax {
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         /// Print the raw `syntax/1` JSON instead of the table.
         #[arg(long)]
@@ -377,7 +381,7 @@ enum Cmd {
     /// do — an honest map of where the instrument is weak, never a
     /// hand-written claim. Daemon-only.
     Parity {
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         /// Print the raw `parity/1` JSON instead of the grid.
         #[arg(long)]
@@ -404,7 +408,7 @@ enum Cmd {
         /// Files per language in the TIMED sample (0 = census only).
         #[arg(long)]
         sample: Option<usize>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         /// Print the raw `reextract-bill/1` JSON instead of the table.
         #[arg(long)]
@@ -429,7 +433,7 @@ enum Cmd {
         /// Echo the current `highlight_salt` on the response.
         #[arg(long)]
         salt: bool,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         /// Print the raw `highlight/1` JSON.
         #[arg(long)]
@@ -452,7 +456,7 @@ enum Cmd {
         /// Read the file at this git ref instead of the working tree.
         #[arg(long = "ref")]
         rev: Option<String>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         /// Print the raw `outline/1` JSON instead of the tree.
         #[arg(long)]
@@ -474,7 +478,7 @@ enum Cmd {
         /// Repo-wide substring search (mutually exclusive with PATH).
         #[arg(long)]
         query: Option<String>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -482,7 +486,7 @@ enum Cmd {
     /// Tail `GET /api/events` — the daemon's live-mirror SSE bus
     /// (`mirror.updated`/`repo.head_moved`). Daemon-only.
     Events {
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         /// Accepted for parity with `kb events --follow`; this command has
         /// no non-follow mode, so it always tails.
@@ -509,7 +513,7 @@ enum Cmd {
         repo: Option<String>,
         #[arg(long)]
         limit: Option<usize>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -570,7 +574,7 @@ enum Cmd {
         /// the whole file).
         #[arg(long)]
         lines: Option<String>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -585,7 +589,7 @@ enum Cmd {
         repo: String,
         #[arg(long)]
         max: Option<usize>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -604,7 +608,7 @@ enum Cmd {
         /// The daemon's configured repo NAME.
         #[arg(long)]
         repo: String,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -620,7 +624,7 @@ enum Cmd {
         /// Restrict the card to one configured repo NAME.
         #[arg(long)]
         repo: Option<String>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -632,7 +636,7 @@ enum Cmd {
         /// Each as `owner/name/number`, of a repo the daemon is configured for.
         #[arg(required = true)]
         prs: Vec<String>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -647,7 +651,7 @@ enum Cmd {
         /// The daemon's configured repo NAME.
         #[arg(long)]
         repo: String,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -663,7 +667,7 @@ enum Cmd {
         /// Restrict to one symbol's current line range.
         #[arg(long)]
         symbol: Option<String>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -681,7 +685,7 @@ enum Cmd {
         /// Bound on how many commits `git log HEAD` walks (default 2000).
         #[arg(long)]
         max_count: Option<usize>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -699,7 +703,7 @@ enum Cmd {
         /// Narrow to one configured repo (omit to consider every repo).
         #[arg(long)]
         repo: Option<String>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -716,7 +720,7 @@ enum Cmd {
         /// (`GET /api/repos` enumerates them first).
         #[arg(long)]
         repo: Option<String>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -740,7 +744,7 @@ enum Cmd {
         /// open-items view.
         #[arg(long)]
         all: bool,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -800,7 +804,7 @@ enum Cmd {
         /// Create form only — who is speaking (v0.44 F5).
         #[command(flatten)]
         who: AuthorArgs,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -821,7 +825,7 @@ enum Cmd {
         /// The daemon's configured repo NAME.
         #[arg(long)]
         repo: String,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -837,7 +841,7 @@ enum Cmd {
         /// Approximate token budget (chars/4) — default 2000.
         #[arg(long)]
         budget: Option<usize>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -867,7 +871,7 @@ enum Cmd {
         /// Approximate token budget (chars/4), content only — default 4000.
         #[arg(long)]
         budget: Option<usize>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -882,7 +886,7 @@ enum Cmd {
         repo: Option<String>,
         #[arg(long)]
         limit: Option<usize>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -900,7 +904,7 @@ enum Cmd {
         repo: String,
         #[arg(long)]
         limit: Option<usize>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -917,7 +921,7 @@ enum Cmd {
         repo: String,
         #[arg(long)]
         limit: Option<u32>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -933,7 +937,7 @@ enum Cmd {
         repo: String,
         #[arg(long)]
         limit: Option<usize>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -947,7 +951,7 @@ enum Cmd {
         repo: String,
         #[arg(long = "ref")]
         rev: Option<String>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -963,7 +967,7 @@ enum Cmd {
         /// Named scope include (`tests`) or exclude (`!generated`).
         #[arg(long)]
         scope: Option<String>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -977,7 +981,7 @@ enum Cmd {
         repo: String,
         #[arg(long)]
         limit: Option<usize>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -989,7 +993,7 @@ enum Cmd {
         path: String,
         #[arg(long)]
         repo: String,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -1000,7 +1004,7 @@ enum Cmd {
         path: String,
         #[arg(long)]
         repo: String,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -1053,7 +1057,7 @@ enum Cmd {
     /// `kb-code recipes` — V3.3-Q1 catalog of named deterministic recipes
     /// (`GET /api/recipes`). Daemon-only. Pure enum listing — no repo touch.
     Recipes {
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -1073,7 +1077,7 @@ enum Cmd {
         /// Row cap (server hard-caps at 500).
         #[arg(long)]
         limit: Option<usize>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -1150,7 +1154,7 @@ enum Cmd {
         /// default limit.
         #[arg(long)]
         limit: Option<usize>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -1180,7 +1184,7 @@ enum Cmd {
         /// harmless no-op against today's daemon.
         #[arg(long)]
         limit: Option<usize>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -1198,7 +1202,7 @@ enum Cmd {
         /// Per-class cap (default 500, max 500).
         #[arg(long)]
         limit: Option<usize>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -1220,7 +1224,7 @@ enum Cmd {
         repo: String,
         #[arg(long = "ref")]
         rev: Option<String>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -1238,7 +1242,7 @@ enum Cmd {
         path: String,
         #[arg(long)]
         repo: String,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -1275,7 +1279,7 @@ enum Cmd {
         /// v0.44 F5 — who the `--suggest` annotations are saved as.
         #[command(flatten)]
         who: AuthorArgs,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -1293,7 +1297,7 @@ enum Cmd {
         /// `render_partial`, `route_action`).
         #[arg(long)]
         kind: Option<String>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -1309,7 +1313,7 @@ enum Cmd {
         sym: String,
         #[arg(long)]
         repo: String,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -1323,7 +1327,7 @@ enum Cmd {
         repo: String,
         #[arg(long = "ref")]
         rev: Option<String>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -1337,7 +1341,7 @@ enum Cmd {
         repo: String,
         #[arg(long = "ref")]
         rev: Option<String>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -1352,7 +1356,7 @@ enum Cmd {
         /// Optional path to disambiguate same-named types.
         #[arg(long)]
         path: Option<String>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -1392,7 +1396,7 @@ enum Cmd {
         /// review / ahead).
         #[arg(long, default_value = "name")]
         sort: String,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -1418,7 +1422,7 @@ enum Cmd {
         /// Three-dot (`A...B` = merge-base..B) instead of two-dot.
         #[arg(long = "three-dot")]
         three_dot: bool,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -1433,7 +1437,7 @@ enum Cmd {
         from: Option<String>,
         #[arg(long)]
         repo: String,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -1443,7 +1447,7 @@ enum Cmd {
     RepoState {
         #[arg(long)]
         repo: String,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -1461,7 +1465,7 @@ enum Cmd {
         /// Read replacement text from a file (PUT form).
         #[arg(long = "from-file", conflicts_with = "message")]
         from_file: Option<PathBuf>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -1473,7 +1477,7 @@ enum Cmd {
     Bookmarks {
         #[arg(long)]
         repo: Option<String>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -1490,7 +1494,7 @@ enum Cmd {
         mnemonic: Option<String>,
         #[arg(long)]
         note: Option<String>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -1506,7 +1510,7 @@ enum Cmd {
         marker: Option<String>,
         #[arg(long = "path-prefix")]
         path_prefix: Option<String>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -1565,7 +1569,7 @@ enum Cmd {
         /// with no dependents). Default listing hides them.
         #[arg(long)]
         all: bool,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -1597,7 +1601,7 @@ enum Cmd {
     /// machinery), printing only new/changed rows plus kb-lane
     /// availability flips after the initial snapshot. Daemon-only.
     Inbox {
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -1697,7 +1701,7 @@ enum Cmd {
     Doctor {
         #[arg(long)]
         agent: bool,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -1724,7 +1728,7 @@ enum Cmd {
         from: String,
         #[arg(long)]
         to: Option<String>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -1734,7 +1738,7 @@ enum Cmd {
         sha: String,
         #[arg(long)]
         repo: String,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -1750,7 +1754,7 @@ enum Cmd {
         /// Unix seconds — commits authored after this are excluded.
         #[arg(long)]
         before: Option<i64>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -1766,7 +1770,7 @@ enum Cmd {
         /// Unix seconds — commits authored after this are excluded.
         #[arg(long)]
         before: Option<i64>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -1780,7 +1784,7 @@ enum Cmd {
         old: String,
         #[arg(long)]
         new: String,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -1788,7 +1792,7 @@ enum Cmd {
     /// `kb-code scopes [--json]` — `GET /api/scopes`: the configured
     /// `[scopes]` map (name → glob patterns).
     Scopes {
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -1801,7 +1805,7 @@ enum Cmd {
         repo: String,
         #[arg(long)]
         path: String,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -1867,7 +1871,7 @@ enum Cmd {
         /// --interval`.
         #[arg(long, default_value_t = 30)]
         interval: u64,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -1916,7 +1920,7 @@ enum Cmd {
         /// of the dossier.
         #[arg(long)]
         sites: bool,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -1940,7 +1944,7 @@ enum Cmd {
     Brief {
         #[arg(long)]
         repo: Option<String>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -2003,7 +2007,7 @@ enum Cmd {
         /// Required before a mutating row is resolved.
         #[arg(long)]
         confirm: bool,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -2052,7 +2056,7 @@ enum Cmd {
         /// Show only this workspace (`GET /api/workspaces/{id}/worktrees`).
         #[arg(long)]
         id: Option<String>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -2073,7 +2077,7 @@ enum Cmd {
     /// Published as fact so every off-HEAD banner in the reader derives
     /// from one tested table instead of being written by hand per surface.
     Frames {
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -2123,7 +2127,7 @@ enum WorktreeCmd {
     List {
         #[arg(long)]
         workspace: Option<String>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -2139,7 +2143,7 @@ enum WorktreeCmd {
         branch: Option<String>,
         #[arg(long)]
         new_branch: Option<String>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -2151,7 +2155,7 @@ enum WorktreeCmd {
         workspace: Option<String>,
         #[arg(long)]
         reason: Option<String>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -2161,7 +2165,7 @@ enum WorktreeCmd {
         id: String,
         #[arg(long)]
         workspace: Option<String>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -2173,7 +2177,7 @@ enum WorktreeCmd {
         workspace: Option<String>,
         #[arg(long)]
         path: Option<String>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -2183,7 +2187,7 @@ enum WorktreeCmd {
     Prune {
         #[arg(long)]
         apply: bool,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -2198,7 +2202,7 @@ enum WorktreeCmd {
         confirm: String,
         #[arg(long)]
         preview_seen: bool,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -2208,7 +2212,7 @@ enum WorktreeCmd {
         id: String,
         #[arg(long)]
         workspace: Option<String>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -2219,7 +2223,7 @@ enum WorktreeCmd {
         id: String,
         #[arg(long)]
         workspace: Option<String>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -2237,7 +2241,7 @@ enum RailsCmd {
     Home {
         #[arg(long)]
         repo: String,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -2267,7 +2271,7 @@ enum RailsCmd {
     Orphans {
         #[arg(long)]
         repo: String,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -2288,7 +2292,7 @@ struct RailsListArgs {
     limit: Option<usize>,
     #[arg(long)]
     offset: Option<usize>,
-    #[arg(long, default_value = "http://127.0.0.1:4747")]
+    #[arg(long, default_value_t = crate::token::default_daemon())]
     daemon: String,
     #[arg(long)]
     json: bool,
@@ -2303,7 +2307,7 @@ enum ScopeCmd {
     List {
         #[arg(long)]
         repo: String,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -2318,7 +2322,7 @@ enum ScopeCmd {
         /// Print every resolved path (one per line) after the summary.
         #[arg(long)]
         paths: bool,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -2333,7 +2337,7 @@ enum ScopeCmd {
         paths: Vec<String>,
         #[arg(long)]
         repo: String,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -2348,7 +2352,7 @@ enum ScopeCmd {
         source: String,
         #[arg(long)]
         repo: String,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -2369,7 +2373,7 @@ enum SeqCmd {
         /// A workspace's set id — lists only the projections bound to it.
         #[arg(long)]
         workspace: Option<String>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -2450,7 +2454,7 @@ enum TokenCmd {
 enum SchemaCmd {
     /// `kb-code schema list [--json]` — `GET /api/schemas`.
     List {
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -2466,7 +2470,7 @@ enum SchemaCmd {
         json_schema: bool,
         #[arg(long)]
         example: bool,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -2492,7 +2496,7 @@ enum DoclensCmd {
         /// Filter rows client-side: present|ambiguous|absent|external.
         #[arg(long)]
         state: Option<String>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -2510,7 +2514,7 @@ enum DoclensCmd {
         /// want claims to catch up sooner than the doc's own next kb edit".
         #[arg(long)]
         force: bool,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -2522,7 +2526,7 @@ enum DoclensCmd {
         kb: String,
         #[arg(long)]
         doc: String,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -2535,7 +2539,7 @@ enum DoclensCmd {
         doc: String,
         #[arg(long)]
         repo: String,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -2545,7 +2549,7 @@ enum DoclensCmd {
     Pins {
         #[arg(long)]
         kb: Option<String>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -2558,7 +2562,7 @@ enum DoclensCmd {
         kb: String,
         #[arg(long)]
         doc: String,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -2574,7 +2578,7 @@ enum StacksCmd {
         branch: String,
         #[arg(long)]
         repo: Option<String>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -2591,7 +2595,7 @@ enum BookmarkCmd {
         id_or_mnemonic: String,
         #[arg(long)]
         repo: Option<String>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -2626,7 +2630,7 @@ enum CommentsCmd {
         limit: Option<usize>,
         #[arg(long)]
         offset: Option<usize>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -2641,7 +2645,7 @@ enum CommentsCmd {
         target: String,
         #[arg(long)]
         repo: String,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -2653,7 +2657,7 @@ enum CommentsCmd {
         repo: String,
         #[arg(long)]
         path: String,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -2663,7 +2667,7 @@ enum CommentsCmd {
     Summary {
         #[arg(long)]
         repo: String,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -2679,7 +2683,7 @@ enum CommentsCmd {
         path: Option<String>,
         #[arg(long)]
         limit: Option<usize>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -2687,7 +2691,7 @@ enum CommentsCmd {
     /// `kb-code comments keywords` — the annotation vocabulary actually in
     /// force (`[comments] keywords`, or the shipped default set).
     Keywords {
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -2715,7 +2719,7 @@ enum AnnotationsCmd {
         /// Only annotations whose `path` starts with this prefix.
         #[arg(long = "path-prefix")]
         path_prefix: Option<String>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -2749,7 +2753,7 @@ enum AnnotateCmd {
         intent: Option<String>,
         #[command(flatten)]
         who: AuthorArgs,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -2757,7 +2761,7 @@ enum AnnotateCmd {
     /// `kb-code annotate resolve <ID>` — `PATCH {resolved:true}`.
     Resolve {
         id: String,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -2765,7 +2769,7 @@ enum AnnotateCmd {
     /// `kb-code annotate reopen <ID>` — `PATCH {resolved:false}`.
     Reopen {
         id: String,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -2779,7 +2783,7 @@ enum AnnotateCmd {
         message: String,
         #[command(flatten)]
         who: AuthorArgs,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -2793,7 +2797,7 @@ enum AnnotateCmd {
         intent: String,
         #[command(flatten)]
         who: AuthorArgs,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -2806,7 +2810,7 @@ enum AnnotateCmd {
         /// Skip the confirmation prompt.
         #[arg(long)]
         yes: bool,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -2828,7 +2832,7 @@ enum AnnotateCmd {
         ps: Option<i64>,
         #[arg(long)]
         side: Option<String>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -2838,7 +2842,7 @@ enum AnnotateCmd {
     /// — an already-unbound annotation still 200s.
     Unbind {
         id: String,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -2858,7 +2862,7 @@ enum AnnotateCmd {
         /// `author` always wins).
         #[command(flatten)]
         who: AuthorArgs,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -2892,7 +2896,7 @@ enum AnnotateCmd {
         /// use now that agent replies carry the harness name (v0.44 F5).
         #[arg(long = "ignore-agents")]
         ignore_agents: bool,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -2909,7 +2913,7 @@ enum SuggestCmd {
     List {
         #[arg(long)]
         review: i64,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -2925,7 +2929,7 @@ enum SuggestCmd {
         id: String,
         #[arg(long)]
         resolve: bool,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -2934,7 +2938,7 @@ enum SuggestCmd {
     /// suggestion without touching the working tree.
     Drop {
         id: String,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -2952,7 +2956,7 @@ enum SuggestCmd {
         ids: Vec<String>,
         #[arg(long)]
         resolve: bool,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -2969,7 +2973,7 @@ enum BehavioralCmd {
     Backfill {
         #[arg(long)]
         repo: Option<String>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -2986,7 +2990,7 @@ enum BehavioralCmd {
         /// Lookback weeks (default 26, hard cap 104).
         #[arg(long)]
         weeks: Option<u32>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -3005,7 +3009,7 @@ enum RecipeCmd {
         /// One of `orienting|reviewing|checking-tests|rails|hygiene`.
         #[arg(long)]
         intent: Option<String>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -3016,7 +3020,7 @@ enum RecipeCmd {
         slug: String,
         #[arg(long)]
         repo: String,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -3028,7 +3032,7 @@ enum RecipeCmd {
         slug: String,
         #[arg(long)]
         repo: String,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -3064,7 +3068,7 @@ enum RecipeCmd {
         /// second set-creation route (loopback only).
         #[arg(long, value_name = "NAME")]
         save_as_set: Option<String>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -3078,7 +3082,7 @@ enum RecipeCmd {
         /// Scope the stored recipe to one repo (absent = every repo).
         #[arg(long)]
         repo: Option<String>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -3090,7 +3094,7 @@ enum RecipeCmd {
         slug: String,
         #[arg(long)]
         repo: String,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -3099,7 +3103,7 @@ enum RecipeCmd {
     /// snapshot says so rather than reading as live.
     Runs {
         id: String,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -3108,7 +3112,7 @@ enum RecipeCmd {
     /// loopback only). A builtin and a repo file are not deletable here.
     Delete {
         slug: String,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -3134,7 +3138,7 @@ enum ProseCmd {
         /// Patchset number or `"latest"`. Validated to exist when given.
         #[arg(long)]
         ps: Option<String>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -3196,7 +3200,7 @@ enum ClaimCmd {
         blob_sha: Option<String>,
         #[arg(long = "review")]
         review: Option<i64>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -3222,7 +3226,7 @@ enum ClaimCmd {
         limit: Option<usize>,
         #[arg(long)]
         offset: Option<usize>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -3230,7 +3234,7 @@ enum ClaimCmd {
     /// `kb-code claim show ID [--json]` — `GET /api/claims/{id}`.
     Show {
         id: String,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -3243,7 +3247,7 @@ enum CanvasCmd {
     List {
         #[arg(long)]
         repo: String,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -3255,7 +3259,7 @@ enum CanvasCmd {
         /// `pending` | `draft` | `accepted` | `archived`; absent = all.
         #[arg(long)]
         status: Option<String>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -3274,7 +3278,7 @@ enum CanvasCmd {
         /// card.
         #[arg(long)]
         live: bool,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -3300,7 +3304,7 @@ enum CanvasCmd {
         /// Permit more than six disconnected components.
         #[arg(long)]
         allow_disconnected: bool,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -3312,7 +3316,7 @@ enum CanvasCmd {
         slug: String,
         #[arg(long)]
         repo: String,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -3323,7 +3327,7 @@ enum CanvasCmd {
         slug: String,
         #[arg(long)]
         repo: String,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -3334,7 +3338,7 @@ enum CanvasCmd {
         slug: String,
         #[arg(long)]
         repo: String,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
     },
     /// Export a board (`GET /api/boards/{slug}/export?format=`).
@@ -3355,7 +3359,7 @@ enum CanvasCmd {
         /// Write here instead of stdout.
         #[arg(long)]
         out: Option<PathBuf>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
     },
     /// Re-resolve every node of every (or one) board and report drift
@@ -3373,7 +3377,7 @@ enum CanvasCmd {
         /// Exit 3 on drift.
         #[arg(long)]
         check: bool,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -3389,7 +3393,7 @@ enum TourCmd {
         /// `pending` | `draft` | `accepted` | `archived`; absent = all.
         #[arg(long)]
         status: Option<String>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -3403,7 +3407,7 @@ enum TourCmd {
         /// Include each code step's CONTEXT range beside its primary one.
         #[arg(long)]
         ctx: bool,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -3425,7 +3429,7 @@ enum TourCmd {
         /// Lint the document without writing anything.
         #[arg(long)]
         dry_run: bool,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -3443,7 +3447,7 @@ enum TourCmd {
         /// Byte budget.
         #[arg(long)]
         budget: Option<usize>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -3463,7 +3467,7 @@ enum TourCmd {
         /// Write here instead of stdout.
         #[arg(long)]
         out: Option<PathBuf>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
     },
     /// Delete a tour (`DELETE /api/tours/{slug}`, LOOPBACK-ONLY).
@@ -3471,7 +3475,7 @@ enum TourCmd {
         slug: String,
         #[arg(long)]
         repo: String,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
     },
 }
@@ -3489,7 +3493,7 @@ enum TrailCmd {
         /// `off` | `recording` | `paused`; absent = just report.
         #[arg(long)]
         mode: Option<String>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -3500,7 +3504,7 @@ enum TrailCmd {
         repo: String,
         #[arg(long)]
         limit: Option<usize>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -3517,7 +3521,7 @@ enum TrailCmd {
         /// Include the trail's dissent notes.
         #[arg(long)]
         notes: bool,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -3538,7 +3542,7 @@ enum TrailCmd {
         until: Option<String>,
         #[arg(long)]
         limit: Option<usize>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -3561,7 +3565,7 @@ enum TrailCmd {
         /// Required — a wholesale delete is not a thing to fat-finger.
         #[arg(long)]
         yes: bool,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -3576,7 +3580,7 @@ enum TrailCmd {
         id: String,
         #[arg(long)]
         repo: String,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -3593,7 +3597,7 @@ enum TrailCmd {
         from: i64,
         #[arg(long)]
         title: Option<String>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -3606,7 +3610,7 @@ enum TrailCmd {
         from_file: Option<PathBuf>,
         #[arg(long)]
         stdin: bool,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -3626,7 +3630,7 @@ enum HookCmd {
     /// `~/.claude/settings.json` or plugin state — there's no single
     /// canonical location once plugins are in play.
     Status {
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -3642,7 +3646,7 @@ enum SetCmd {
     List {
         #[arg(long)]
         repo: String,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -3652,7 +3656,7 @@ enum SetCmd {
         name_or_id: String,
         #[arg(long)]
         repo: String,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -3669,7 +3673,7 @@ enum SetCmd {
         description: Option<String>,
         #[arg(long = "span")]
         spans: Vec<String>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -3686,7 +3690,7 @@ enum SetCmd {
         git_ref: Option<String>,
         #[arg(long)]
         repo: String,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -3699,7 +3703,7 @@ enum SetCmd {
         ordinal: usize,
         #[arg(long)]
         repo: String,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -3712,7 +3716,7 @@ enum SetCmd {
         repo: String,
         #[arg(long)]
         yes: bool,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -3729,7 +3733,7 @@ enum SetCmd {
         /// Default: `"session: <the session's first prompt, truncated>"`.
         #[arg(long)]
         name: Option<String>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -3747,7 +3751,7 @@ enum SetCmd {
         /// Default: `"<doc title or doc id> · <minute-precision timestamp>"`.
         #[arg(long)]
         name: Option<String>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -3759,7 +3763,7 @@ enum TranscriptsCmd {
     /// Files tracked, turns indexed, and total indexed bytes
     /// (`GET /api/transcripts/status`).
     Status {
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -3803,7 +3807,7 @@ enum BranchCmd {
         /// Run the patch-id (squash) merge probe outside `--view merged`.
         #[arg(long = "patch-id")]
         patch_id: bool,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -3825,7 +3829,7 @@ enum BranchCmd {
         /// views are not computable from a ref listing alone.
         #[arg(long)]
         query: Option<String>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -3841,7 +3845,7 @@ enum BranchCmd {
         /// Unstar instead of starring.
         #[arg(long)]
         off: bool,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -3861,7 +3865,7 @@ enum BranchCmd {
         base: String,
         #[arg(long)]
         title: Option<String>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -3881,7 +3885,7 @@ enum ReviewCmd {
         title: Option<String>,
         #[arg(long = "session")]
         session: Option<String>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -3892,7 +3896,7 @@ enum ReviewCmd {
         repo: String,
         #[arg(long)]
         state: Option<String>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -3900,7 +3904,7 @@ enum ReviewCmd {
     /// Show one review + patchset list.
     Show {
         id: i64,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -3916,7 +3920,7 @@ enum ReviewCmd {
         /// Skip the base/PR-head fetch a ready review store runs first.
         #[arg(long = "no-fetch")]
         no_fetch: bool,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -3931,7 +3935,7 @@ enum ReviewCmd {
         id: i64,
         #[arg(long)]
         ps: Option<i64>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -3943,7 +3947,7 @@ enum ReviewCmd {
         from: i64,
         #[arg(long)]
         to: i64,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -3957,7 +3961,7 @@ enum ReviewCmd {
         /// Blob sha at the time of viewing (required unless `--unset`).
         #[arg(long = "blob")]
         blob_sha: Option<String>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -3965,7 +3969,7 @@ enum ReviewCmd {
     /// Close a review (stops auto-capture; keeps history).
     Close {
         id: i64,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -3973,7 +3977,7 @@ enum ReviewCmd {
     /// Reopen a closed review (`PATCH /api/reviews/{id}` `state=open`).
     Reopen {
         id: i64,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -3988,7 +3992,7 @@ enum ReviewCmd {
         /// Required when the review's verdict has been published.
         #[arg(long)]
         force: bool,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -4002,7 +4006,7 @@ enum ReviewCmd {
     Gc {
         #[arg(long = "review")]
         review: Option<i64>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -4011,7 +4015,7 @@ enum ReviewCmd {
     /// One column per term, score last. Ranks attention, not quality.
     Risk {
         id: i64,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -4027,7 +4031,7 @@ enum ReviewCmd {
         /// Repo-relative path of a file changed by this review.
         #[arg(long)]
         path: String,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -4036,7 +4040,7 @@ enum ReviewCmd {
     /// (`GET /api/reviews/{id}/map`). Nodes + edges among changed files.
     Map {
         id: i64,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -4045,7 +4049,7 @@ enum ReviewCmd {
     /// (`GET /api/reviews/{id}/reading-order`). Numbered stops, tests last.
     Order {
         id: i64,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -4061,7 +4065,7 @@ enum ReviewCmd {
         /// Include resolved threads.
         #[arg(long)]
         all: bool,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -4078,7 +4082,7 @@ enum ReviewCmd {
         /// Clear the verdict (`DELETE`).
         #[arg(long)]
         clear: bool,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -4095,7 +4099,7 @@ enum ReviewCmd {
     /// deciding that is an AGENT-layer judgment call, never this CLI's.
     Distill {
         id: i64,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -4147,7 +4151,7 @@ enum ReviewCmd {
             default_missing_value = "600"
         )]
         wait: Option<u64>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -4177,7 +4181,7 @@ enum ReviewCmd {
         /// `--emit-artifact`.
         #[arg(long, value_name = "NAME", requires = "emit_artifact")]
         kb: Option<String>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -4189,7 +4193,7 @@ enum ReviewCmd {
     /// /api/reviews/{id}`).
     Artifact {
         id: i64,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -4207,7 +4211,7 @@ enum ReviewCmd {
         kb: String,
         /// The artifact's doc id within `kb`.
         doc_id: String,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -4235,7 +4239,7 @@ enum ReviewCmd {
         action: String,
         #[arg(short = 'm', long = "message")]
         note: Option<String>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -4247,7 +4251,7 @@ enum ReviewCmd {
     /// `unavailable_reason` on any GitHub-side failure.
     PrStatus {
         id: i64,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -4266,7 +4270,7 @@ enum ReviewCmd {
         state: Option<String>,
         #[arg(long)]
         limit: Option<usize>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -4304,7 +4308,7 @@ enum ReviewCmd {
         hunk: Option<String>,
         #[arg(long)]
         ps: Option<String>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -4319,7 +4323,7 @@ enum ReviewCmd {
         name: Option<String>,
         #[arg(long)]
         ps: Option<String>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -4336,7 +4340,7 @@ enum ReviewCmd {
         hunk: String,
         #[arg(long)]
         ps: Option<String>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -4389,7 +4393,7 @@ enum ReviewCmd {
         include_waived: bool,
         #[arg(long)]
         include_orphaned_as_general: bool,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -4415,7 +4419,7 @@ enum ReviewCmd {
         /// The GitHub review id (`--verdict` form only).
         #[arg(long = "review-id")]
         review_id: Option<String>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -4429,7 +4433,7 @@ enum ReviewCmd {
     /// `unavailable_reason` (HTTP 200, `threads: []`).
     GithubThreads {
         id: i64,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -4457,7 +4461,7 @@ enum ReviewCmd {
         /// Required alongside `--close` — there is no prompt.
         #[arg(long)]
         yes: bool,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -4474,7 +4478,7 @@ enum ReviewCmd {
         from: Option<i64>,
         #[arg(long)]
         to: Option<i64>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -4580,7 +4584,7 @@ enum ReviewCmd {
         /// Resolve every ref into a live card.
         #[arg(long)]
         resolve: bool,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -4606,7 +4610,7 @@ enum ReviewCmd {
         tier: Option<String>,
         #[arg(long)]
         ps: Option<String>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -4632,7 +4636,7 @@ enum ReviewCmd {
         out: Option<PathBuf>,
         #[arg(long)]
         ps: Option<String>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -4685,7 +4689,7 @@ pub struct ReviewComposeArgs {
     pub stdin: bool,
     #[command(flatten)]
     pub who: AuthorArgs,
-    #[arg(long, default_value = "http://127.0.0.1:4747")]
+    #[arg(long, default_value_t = crate::token::default_daemon())]
     pub daemon: String,
     #[arg(long)]
     pub json: bool,
@@ -4698,7 +4702,7 @@ enum ReviewRefsCmd {
     List {
         #[arg(long)]
         repo: String,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -4711,7 +4715,7 @@ enum ReviewRefsCmd {
         /// Actually delete orphan refs. Default is dry-run.
         #[arg(long)]
         apply: bool,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -4787,7 +4791,7 @@ enum ReviewFindingsCmd {
         mode: Option<String>,
         #[command(flatten)]
         who: AuthorArgs,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -4804,7 +4808,7 @@ enum ReviewFindingsCmd {
         /// Include superseded (tombstoned) findings.
         #[arg(long)]
         all: bool,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -4865,7 +4869,7 @@ enum ReviewFindingsCmd {
         removed: bool,
         #[command(flatten)]
         who: AuthorArgs,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -4876,7 +4880,7 @@ enum ReviewFindingsCmd {
     /// open question 7).
     Recurrence {
         id: i64,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -4951,7 +4955,7 @@ pub(crate) struct ReviewFindingsAddArgs {
     /// The reviewer's own call — never derived from `severity`.
     #[arg(long)]
     pub blocking: bool,
-    #[arg(long, default_value = "http://127.0.0.1:4747")]
+    #[arg(long, default_value_t = crate::token::default_daemon())]
     pub daemon: String,
     #[arg(long)]
     pub json: bool,
@@ -4964,7 +4968,7 @@ enum PrCmd {
     List {
         #[arg(long)]
         repo: String,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -4975,7 +4979,7 @@ enum PrCmd {
         number: u64,
         #[arg(long)]
         repo: String,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -4986,7 +4990,7 @@ enum PrCmd {
         number: u64,
         #[arg(long)]
         repo: String,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -4998,7 +5002,7 @@ enum PrCmd {
         number: u64,
         #[arg(long)]
         repo: String,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -5009,7 +5013,7 @@ enum PrCmd {
         number: u32,
         #[arg(long)]
         repo: String,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -5022,7 +5026,7 @@ enum PrCmd {
         number: u64,
         #[arg(long)]
         repo: String,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -5038,7 +5042,7 @@ enum LanesCmd {
         /// Narrow the counts to one repo.
         #[arg(long)]
         repo: Option<String>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -5057,7 +5061,7 @@ enum LanesCmd {
         /// one.
         #[arg(long = "at-blob")]
         at_blob: Option<String>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -5067,7 +5071,7 @@ enum LanesCmd {
     Summary {
         #[arg(long)]
         repo: String,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -5110,7 +5114,7 @@ enum LanesCmd {
         /// Parse and print the run summary without POSTing anything.
         #[arg(long = "dry-run")]
         dry_run: bool,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -5134,7 +5138,7 @@ enum ScipCmd {
         /// unbounded request body.
         #[arg(long, default_value_t = 200)]
         batch_size: usize,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -5177,7 +5181,7 @@ enum ScipCmd {
         /// and anything else (a timer, a pipe) is refused.
         #[arg(long)]
         yes: bool,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -5193,7 +5197,7 @@ enum RefsCmd {
         q: String,
         #[arg(long)]
         repo: String,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -5216,7 +5220,7 @@ enum SearchCmd {
         repo: Option<String>,
         #[arg(long)]
         limit: Option<usize>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -5230,7 +5234,7 @@ enum SearchCmd {
         repo: Option<String>,
         #[arg(long)]
         limit: Option<usize>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -5247,7 +5251,7 @@ enum SearchCmd {
         /// Case-sensitive match (default: case-insensitive).
         #[arg(long)]
         case: bool,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -5262,7 +5266,7 @@ enum SearchCmd {
         repo: Option<String>,
         #[arg(long)]
         limit: Option<u32>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -5281,7 +5285,7 @@ enum SearchCmd {
         kind: Option<String>,
         #[arg(long)]
         limit: Option<usize>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -24325,7 +24329,7 @@ enum WorkspaceCmd {
         /// [...]}]}` on the wire).
         #[arg(long)]
         group: Option<String>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -24335,7 +24339,7 @@ enum WorkspaceCmd {
         name_or_id: String,
         #[arg(long)]
         repo: String,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -24364,7 +24368,7 @@ enum WorkspaceCmd {
         desk_json: Option<String>,
         #[arg(long = "file")]
         files: Vec<String>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -24380,7 +24384,7 @@ enum WorkspaceCmd {
         /// regardless — there is nothing else this verb does.
         #[arg(long)]
         print_url: bool,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -24402,7 +24406,7 @@ enum WorkspaceCmd {
         /// only export shape this verb offers today.
         #[arg(long)]
         md: bool,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
     },
 }
@@ -24427,7 +24431,7 @@ enum WorkspaceNoteCmd {
         /// inherits `set_id` server-side.
         #[arg(long = "reply-to")]
         reply_to: Option<String>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -29432,7 +29436,7 @@ mod tests {
                 assert_eq!(index, PathBuf::from("index.scip"));
                 assert_eq!(repo, "kb");
                 assert_eq!(batch_size, 200);
-                assert_eq!(daemon, "http://127.0.0.1:4747");
+                assert_eq!(daemon, crate::token::default_daemon());
                 assert!(!json);
             }
             other => panic!("expected Cmd::Scip{{Ingest}}, got {other:?}"),
@@ -29479,7 +29483,7 @@ mod tests {
                 assert!(!all);
                 assert!(!dry_run);
                 assert_eq!(timeout_secs, 600);
-                assert_eq!(daemon, "http://127.0.0.1:4747");
+                assert_eq!(daemon, crate::token::default_daemon());
                 assert!(!json);
             }
             other => panic!("expected Cmd::Scip{{Run}}, got {other:?}"),
@@ -29715,7 +29719,7 @@ mod tests {
             } => {
                 assert_eq!(kb, "platform");
                 assert_eq!(doc, "d1");
-                assert_eq!(daemon, "http://127.0.0.1:4747");
+                assert_eq!(daemon, crate::token::default_daemon());
             }
             other => panic!("expected doclens unpin, got {other:?}"),
         }
@@ -31232,7 +31236,7 @@ mod tests {
                 watch,
                 interval,
             } => {
-                assert_eq!(daemon, "http://127.0.0.1:4747");
+                assert_eq!(daemon, crate::token::default_daemon());
                 assert!(!json);
                 assert!(!watch);
                 assert_eq!(interval, 30);

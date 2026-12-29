@@ -56,7 +56,7 @@ pub struct RetrackArgs {
     /// (`base_set_by = legacy`) — a subset of `--pinned`.
     #[arg(long)]
     legacy: bool,
-    #[arg(long, default_value = "http://127.0.0.1:4747")]
+    #[arg(long, default_value_t = crate::token::default_daemon())]
     daemon: String,
     #[arg(long)]
     json: bool,

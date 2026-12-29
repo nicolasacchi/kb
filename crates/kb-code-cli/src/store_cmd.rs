@@ -45,7 +45,7 @@ pub enum StoreCmd {
     Show {
         #[arg(long)]
         repo: String,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -54,7 +54,7 @@ pub enum StoreCmd {
     Members {
         #[arg(long)]
         repo: String,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -63,7 +63,7 @@ pub enum StoreCmd {
     Doctor {
         #[arg(long)]
         repo: String,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -75,7 +75,7 @@ pub enum StoreCmd {
         /// Skip the network base-branch fetch (local member fetches only).
         #[arg(long)]
         offline: bool,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -87,7 +87,7 @@ pub enum StoreCmd {
         repo: String,
         /// e.g. https://github.com/acme/widgets.git
         url: String,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -100,7 +100,7 @@ pub enum StoreCmd {
         repo: String,
         #[arg(long)]
         test: bool,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -114,7 +114,7 @@ pub enum StoreCmd {
         /// Apply the delete. There is no prompt.
         #[arg(long)]
         yes: bool,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -133,7 +133,7 @@ pub enum StoreCmd {
         /// clears the flag.
         #[arg(long)]
         yes: bool,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -144,7 +144,7 @@ pub enum StoreCmd {
     ExportLegacy {
         #[arg(long)]
         repo: String,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -163,7 +163,7 @@ pub enum StoreCmd {
         /// must run on this host).
         #[arg(long)]
         bundle: std::path::PathBuf,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,
@@ -177,7 +177,7 @@ pub enum StoreCmd {
         /// `daily` | `weekly` | `monthly`.
         #[arg(long)]
         task: Option<String>,
-        #[arg(long, default_value = "http://127.0.0.1:4747")]
+        #[arg(long, default_value_t = crate::token::default_daemon())]
         daemon: String,
         #[arg(long)]
         json: bool,

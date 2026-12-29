@@ -13,6 +13,23 @@ Install it from the `kb-code-<ver>-<triple>.tar.gz` release asset or the
 `kb-lip` LSP adapter lives in `crates/kb-lip` with reference provider
 configs under [`providers/`](../providers/README.md).
 
+The image carries the `kb-code` CLI beside the server, at
+`/usr/local/bin/kb-code`, so a host that runs the daemon in a container can
+take the CLI of the same build from it (it needs the host's glibc to be at
+least the image's, Debian trixie's):
+
+```bash
+id=$(docker create ghcr.io/nicolasacchi/kb-code:<tag>)
+docker cp "$id":/usr/local/bin/kb-code ~/.local/bin/kb-code
+docker rm "$id"
+```
+
+**Which daemon the CLI talks to.** `--daemon URL` wins; without it, every verb
+that takes the flag uses `KB_CODE_DAEMON_URL` when it is set and not empty
+(the variable the hooks read), else `http://127.0.0.1:4747`. `tree` and `cat`
+are the exception: without `--daemon` they read `--repo` as a filesystem path
+in-process, and the variable does not change that.
+
 Related: [CLI reference](cli.md) · [HTTP API](http-api.md) ·
 [project overview](../README.md).
 

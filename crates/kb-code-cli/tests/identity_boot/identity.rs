@@ -121,6 +121,26 @@ async fn identity_default_output_is_human_readable() {
     task.abort();
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn daemon_defaults_to_the_env_var_and_the_flag_wins() {
+    let repo_tmp = fixture_repo();
+    let (_tmp, url, task) = common::boot(repo_tmp.path(), "kb").await;
+    Command::cargo_bin("kb-code")
+        .unwrap()
+        .env("KB_CODE_DAEMON_URL", &url)
+        .args(["identity"])
+        .assert()
+        .success()
+        .stdout(contains("kb ("));
+    Command::cargo_bin("kb-code")
+        .unwrap()
+        .env("KB_CODE_DAEMON_URL", "http://127.0.0.1:0")
+        .args(["identity", "--daemon", &url])
+        .assert()
+        .success();
+    task.abort();
+}
+
 #[test]
 fn identity_unreachable_daemon_fails_cleanly() {
     // Port 0 is never a live listener to connect to — a clean connection
