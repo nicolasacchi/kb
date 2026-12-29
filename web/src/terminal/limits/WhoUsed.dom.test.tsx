@@ -36,7 +36,7 @@ const USED: UsageBySessionReply = {
     { session_id: "s-done", name: "Done one", project: "alpha", harness: "claude", models: [], tokens: tokens(1_000_000), share_pct: 33.3, cost_usd: null, last_at: NOW },
   ],
   sessions_total: 5,
-  not_covered: { no_figures: [], waiting: 0, running: 1, older_left_out: false, unread: 0 },
+  not_covered: { no_figures: [], waiting: 0, running: 1, older_left_out: false, unread: 0, workflow_agents_since: null, workflow_agents_waiting: 0 },
 };
 // The strip reads a terminal's id, session, name and whether it has ended; the rest is not its business.
 const TERMS = [{ term: { id: "abcd1234", session_id: "s-live", pane_dead: false }, tier: "idle", title: "My name" }] as unknown as HubRow[];

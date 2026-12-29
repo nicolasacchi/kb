@@ -1988,6 +1988,16 @@ GET  /api/sessions/{session_id}/view        W2/R1 — the `session-view/1`
        &turns=A..B&scrub=…                  presenter): joined turns, outline,
        &agent=<agent_id>]                   task board, subagent summaries,
                                             minimap, and honesty stats.
+                                            `fields=subagents` also gives
+                                            `workflow_agents` when the capture has
+                                            agents of workflows: `{since_unix,
+                                            waiting, totals:{agents, tokens,
+                                            tool_calls, errors}, runs:[{run_id, name,
+                                            status, started_unix, totals, agents:
+                                            [{agent_id, label, phase, model, state,
+                                            tokens, tool_calls, errors}],
+                                            not_listed}]}`, `state` one of
+                                            finished|failed|retried|stopped|open.
                                             `Item::Image` carries a mime and an optional content-address (`sha256`) or inline size, never pixels.
                                             A tool call (`item: "ToolCall"`)
                                             may carry a typed `view`
@@ -6507,7 +6517,9 @@ GET    /api/usage-by-session                whose tokens the last hours were:
                                             cost_usd, last_at}], sessions_total,
                                             not_covered:{no_figures:[{harness,
                                             sessions}], waiting, running,
-                                            older_left_out, unread}}, most tokens
+                                            older_left_out, unread,
+                                            workflow_agents_since,
+                                            workflow_agents_waiting}}, most tokens
                                             first, at most 100 of each list, times
                                             in unix seconds. Cut by the time of the
                                             messages, in steps of ten minutes:
@@ -6526,7 +6538,14 @@ GET    /api/usage-by-session                whose tokens the last hours were:
                                             reports no usage or no time of it,
                                             `waiting` captures not counted yet,
                                             `running` sessions at work now, whose
-                                            turn is counted when it ends. Reads
+                                            turn is counted when it ends.
+                                            `workflow_agents_since` is set when
+                                            agents of workflows are counted only
+                                            from a time after `from` on (null
+                                            otherwise), and
+                                            `workflow_agents_waiting` how many of
+                                            them are not counted to their end.
+                                            Reads
                                             stored sums (`sessions.usage_json`,
                                             V0053) of at most 3000 captures per kb
                                             (`older_left_out` when there are more),

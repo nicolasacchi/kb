@@ -118,6 +118,9 @@ pub mod usage_time;
 /// kb-session-work/1 — the pure, unscored grouping of sessions into pieces
 /// of work by a fixed ladder of named terms (#11: surfaced, never scored).
 pub mod work;
+/// The agents a session's workflows started, as facts in its capture: who they
+/// were, what they used, how they ended. Surfaced, never scored (invariant #11).
+pub mod workflow_agents;
 
 /// Session lineage fold (V0047): pure `(parent, root)` fold over the omp
 /// on-disk tree. SURFACED, never scored (invariant #11).
@@ -2753,10 +2756,10 @@ pub(crate) fn parse_subagent_lines<S: AsRef<str>>(
 
 /// Walk one session's sidecar directory (`<session-id>/subagents/`) for
 /// `agent-*.jsonl` transcripts and parse each into a [`SubagentDigest`].
-/// Non-recursive by construction: `subagents/workflows/**` (Workflow-tool
-/// journals, not agent transcripts — same exclusion `kb import
-/// claude-history`'s main walk already relies on) sits in a SIBLING
-/// subdirectory, so a plain directory listing filtered to `agent-*.jsonl`
+/// Non-recursive by construction: `subagents/workflows/**` (the journals and
+/// agents of the Workflow tool, which [`workflow_agents`] counts — same
+/// exclusion `kb import claude-history`'s main walk already relies on) sits in
+/// a SIBLING subdirectory, so a plain directory listing filtered to `agent-*.jsonl`
 /// files never descends into it — no explicit depth/path check needed.
 /// Best-effort: an unreadable sidecar is skipped, never a hard error.
 /// Returns an empty `Vec` when `dir` doesn't exist or has no matching files

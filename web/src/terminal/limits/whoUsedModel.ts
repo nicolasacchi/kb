@@ -79,9 +79,13 @@ export function sessionDetail(row: UsageSessionRow): string {
   return parts.filter((p) => p !== "").join(" · ");
 }
 
+/** "3 January 2026" */
+const dayWords = (unix: number): string =>
+  new Date(unix * 1000).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" });
+
 /** What is not in the figures, one sentence each. `plan` is null for all plans. */
 export function notCovered(reply: UsageBySessionReply, plan: string | null): string[] {
-  const { running, waiting, no_figures, older_left_out, unread } = reply.not_covered;
+  const { running, waiting, no_figures, older_left_out, unread, workflow_agents_since, workflow_agents_waiting } = reply.not_covered;
   const out: string[] = [];
   if (running > 0) {
     out.push(`${plural(running, "session")} at work now: the turn under way is counted when it ends.`);
@@ -97,6 +101,12 @@ export function notCovered(reply: UsageBySessionReply, plan: string | null): str
   }
   if (older_left_out) out.push("There are more sessions than kb reads at once. The latest are counted.");
   if (unread > 0) out.push("Some stored sessions could not be read.");
+  if (workflow_agents_since !== null) {
+    out.push(`Agents of workflows are counted since ${dayWords(workflow_agents_since)}. A session last stored before then lacks them.`);
+  }
+  if (workflow_agents_waiting > 0) {
+    out.push(`${plural(workflow_agents_waiting, "agent")} of workflows not counted yet, or not to their end.`);
+  }
   out.push("Turns that were cleared or taken back, and calls an agent makes on the side, are not counted.");
   return out;
 }

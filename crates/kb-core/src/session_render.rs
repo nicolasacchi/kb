@@ -1313,6 +1313,24 @@ fn render_outcome_footer(sv: &SessionView) -> String {
         out.push_str("</ul></div>");
     }
 
+    if let Some(w) = &sv.workflow_agents {
+        out.push_str(r#"<div class="ses-outcome__subagents"><h3>workflow agents</h3><ul>"#);
+        for run in &w.runs {
+            out.push_str(&format!(
+                "<li>{} — {} agents · {} tokens · {} tool calls · {} errors</li>",
+                esc(run.name.as_deref().unwrap_or(&run.run_id)),
+                run.totals.agents,
+                run.totals.tokens,
+                run.totals.tool_calls,
+                run.totals.errors,
+            ));
+        }
+        if w.waiting > 0 {
+            out.push_str(&format!("<li>{} more not counted yet</li>", w.waiting));
+        }
+        out.push_str("</ul></div>");
+    }
+
     out.push_str("<p class=\"ses-outcome__caveat\">captured at the last Stop — the session may have continued afterward.</p>");
     out.push_str("</section>\n");
     out

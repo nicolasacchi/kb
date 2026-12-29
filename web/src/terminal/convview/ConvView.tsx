@@ -41,6 +41,7 @@ import { captureFailureText, freshnessText, LIVE_CAPTURE_HINT } from "../rail/co
 import { ConvFullContext } from "./ConvToolLine";
 import { ConvHighlightContext, copyTextOk, keepFocus, NO_HIGHLIGHT, type ConvHighlight } from "./ConvText";
 import { ConvIcon, ConvPhoneContext } from "./ConvIcon";
+import { ConvWorkflowRuns } from "./ConvWorkflowRuns";
 import { ConvViewDivider } from "./ConvViewDivider";
 import { ConvViewFind } from "./ConvViewFind";
 import { ConvViewList, type ConvListHandle, type ConvPlace } from "./ConvViewList";
@@ -871,7 +872,10 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
           ) : null}
           {/* SUBAG: session-level chrome above the list; the compact phone view has no room for it. */}
           {compact ? null : (
-            <CapturedSubagents cards={subagents.cards} reader={subagents.reader} sessionId={sid} linkCtx={linkCtx} harness={props.harness} />
+            <>
+              <CapturedSubagents cards={subagents.cards} reader={subagents.reader} sessionId={sid} linkCtx={linkCtx} harness={props.harness} />
+              <ConvWorkflowRuns workflows={subagents.workflows} />
+            </>
           )}
           {failed ? (
             <div className="kb-convview__card" data-testid="convview-error">

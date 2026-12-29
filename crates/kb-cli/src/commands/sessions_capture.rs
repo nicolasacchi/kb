@@ -35,13 +35,17 @@
 //!
 //! W5/R10 — [`collect_extra_sidecar_sources`](super::import::collect_extra_sidecar_sources)
 //! extends that SAME sidecar-text list (same caps, same block) with two more
-//! sources: `subagents/workflows/<wf_id>/journal.jsonl` (a workflow-launched
-//! subagent's ONLY durable evidence, verified live — it has no sibling
-//! `agent-*.jsonl` the way a direct Task-tool delegation does) and any
-//! TaskOutput truncation-marker path still present on disk at capture time.
+//! sources: `subagents/workflows/<wf_id>/journal.jsonl` (what the agents of a
+//! workflow answered) and any TaskOutput truncation-marker path still present on
+//! disk at capture time.
 //! Neither feeds the STRUCTURED subagents digest block (that stays scoped
 //! to direct `agent-*.jsonl` sidecars only) — evidence-only, matching the
 //! sidecar-text block's existing "raw evidence, not the digest" contract.
+//!
+//! The agents of a workflow lie beside its journal. A session can have more
+//! than a thousand, so none of their text is kept: a block of its own says who
+//! they were and what they used (`kb_core::sessions::workflow_agents`), and
+//! [`WorkflowSource`] remembers what was read, so that no file is read twice.
 //!
 //! W5.2 (trust-review rec (b)) — every stored transcript LANE (the main
 //! `<pre>` JSONL and the W0.6 sidecar-text evidence blocks) is passed
@@ -64,6 +68,7 @@ use anyhow::{bail, Context, Result};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 
+use kb_core::sessions::workflow_agents::{extract_workflows_block, WorkflowsBlock};
 use kb_core::sessions::CapturedCommit;
 use kb_core::vcs::resolve_commits;
 
@@ -71,6 +76,7 @@ use super::import::{
     capture_file_mode, collect_extra_sidecar_sources, collect_sidecars, expand_tilde, sanitize_sid,
     scrub_capture_lanes, subagents_dir, wrap_envelope_spooled_with_origin,
 };
+use super::sessions_workflows::WorkflowSource;
 
 /// The env var kb-capture.sh resolves its target from — mirrored exactly so
 /// the shell wrapper needs no new configuration to shell out to this verb.
@@ -114,6 +120,12 @@ pub struct CaptureSummary {
     /// the corpus and was therefore NOT written (the existing file is
     /// untouched). Only [`replay_spool`] can produce this.
     pub skipped_stale: bool,
+    /// Agents of the session's workflows that count in this capture.
+    pub workflow_agents: u32,
+    /// Those not counted yet, or not to their end; a later capture does.
+    pub workflow_agents_waiting: u32,
+    /// How many of their files this capture opened.
+    pub workflow_agents_read: u32,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -140,6 +152,7 @@ pub async fn run(
         allow_oversized,
         stamp.as_deref(),
         std::env::var(CAPTURE_TERM_ENV).ok().as_deref(),
+        Some(&WorkflowSource::from_env()),
     )
     .await?;
     if json {
@@ -153,13 +166,19 @@ pub async fn run(
         } else {
             String::new()
         };
+        let workflows_suffix = match (summary.workflow_agents, summary.workflow_agents_waiting) {
+            (0, 0) => String::new(),
+            (n, 0) => format!(" [{n} workflow agent(s)]"),
+            (n, waiting) => format!(" [{n} workflow agent(s), {waiting} waiting]"),
+        };
         println!(
-            "captured {} -> {} ({} commit(s), {} resolved · {} subagent(s)){}{}{}",
+            "captured {} -> {} ({} commit(s), {} resolved · {} subagent(s)){}{}{}{}",
             summary.session_id,
             summary.path,
             summary.commits_detected,
             summary.commits_resolved,
             summary.subagents_captured,
+            workflows_suffix,
             redacted_suffix,
             if summary.sidecar_text_truncated {
                 " [sidecar text truncated]"
@@ -274,6 +293,7 @@ pub async fn replay_spool(spool: &Path, out_dir: &Path) -> Result<ReplaySummary>
             false,
             stamp.as_deref(),
             term.as_deref(),
+            None,
             snap,
         )
         .await
@@ -398,6 +418,7 @@ async fn capture(
         allow_oversized,
         None,
         None,
+        None,
     )
     .await
 }
@@ -406,7 +427,9 @@ async fn capture(
 /// ts of a NEW file (an adapter passes the session's true start time). Ignored
 /// when an existing capture is reused - the original name's ts is load-bearing
 /// for `started_at` (invariant #11) and is never renamed. `term`: the kb
-/// terminal the session runs in, a hint of the hook.
+/// terminal the session runs in, a hint of the hook. `workflows`: see
+/// [`capture_inner`].
+#[allow(clippy::too_many_arguments)]
 async fn capture_with(
     transcript: &Path,
     session_id_hint: Option<&str>,
@@ -415,6 +438,7 @@ async fn capture_with(
     allow_oversized: bool,
     stamp: Option<&str>,
     term: Option<&str>,
+    workflows: Option<&WorkflowSource>,
 ) -> Result<CaptureSummary> {
     capture_inner(
         transcript,
@@ -424,6 +448,7 @@ async fn capture_with(
         allow_oversized,
         stamp,
         term,
+        workflows,
         None,
     )
     .await
@@ -512,7 +537,10 @@ pub(crate) fn project_slug_for_cwd(cwd: Option<&Path>) -> Option<String> {
 /// value is the snapshot's own mtime), an existing capture of the session that
 /// was published AFTER that instant is strictly fresher - the snapshot is
 /// dropped (`skipped_stale`), never written. A direct capture passes `None`:
-/// it is always the newest view of the transcript.
+/// it is always the newest view of the transcript. `workflows`: how to count the
+/// agents of the session's workflows. `None` for a replay, whose copy of the
+/// transcript has no such folder beside it: the count of the capture it
+/// replaces is kept.
 #[allow(clippy::too_many_arguments)]
 async fn capture_inner(
     transcript: &Path,
@@ -522,6 +550,7 @@ async fn capture_inner(
     allow_oversized: bool,
     stamp: Option<&str>,
     term: Option<&str>,
+    workflows: Option<&WorkflowSource>,
     stale_before: Option<std::time::SystemTime>,
 ) -> Result<CaptureSummary> {
     // 2026-08-21 ci-host incident, defect 1: a 292MB raw Codex rollout (77%
@@ -654,6 +683,19 @@ async fn capture_inner(
         .map(collect_sidecars)
         .unwrap_or_default();
     let (subagents, walked, walked_redactions) = (walk.digests, walk.spools, walk.redactions);
+    let (workflow_block, workflow_agents_read): (Option<WorkflowsBlock>, u32) = match workflows {
+        Some(source) => {
+            let direct = subagents.iter().map(|a| a.agent_id.clone()).collect();
+            let found = source.count(transcript, &raw_sid, &direct);
+            (found.block, found.files_read)
+        }
+        None => {
+            let html = existing
+                .as_deref()
+                .and_then(|p| std::fs::read_to_string(p).ok());
+            (html.as_deref().and_then(extract_workflows_block), 0)
+        }
+    };
     // W5/R10 — workflow journals + TaskOutput snapshots, folded into the
     // SAME sidecar-text list (same caps, per-source labels — see
     // `collect_extra_sidecar_sources`'s doc comment).
@@ -706,6 +748,7 @@ async fn capture_inner(
         &sidecar_texts,
         project_slug.as_deref(),
         term.as_deref(),
+        workflow_block.as_ref(),
     );
     // Pure budget math over the sidecar RAW lengths
     // (`kb_core::sessions::sidecar_text_truncates`), NOT a substring scan of
@@ -753,6 +796,9 @@ async fn capture_inner(
         sidecar_text_truncated,
         secrets_redacted,
         skipped_stale,
+        workflow_agents: workflow_block.as_ref().map_or(0, |b| b.totals.agents),
+        workflow_agents_waiting: workflow_block.as_ref().map_or(0, |b| b.waiting),
+        workflow_agents_read,
     })
 }
 
@@ -2129,6 +2175,7 @@ mod tests {
             false,
             Some("20250102T030405Z"),
             None,
+            None,
         )
         .await
         .unwrap();
@@ -2145,6 +2192,7 @@ mod tests {
             false,
             Some("20260909T010101Z"),
             None,
+            None,
         )
         .await
         .unwrap();
@@ -2153,6 +2201,160 @@ mod tests {
         assert!(!valid_compact_stamp("2025-01-02"));
         assert!(!valid_compact_stamp("20251302T030405Z"));
         assert!(valid_compact_stamp("20250102T030405Z"));
+    }
+
+    fn workflow_answer(agent: &str, tokens: u64) -> String {
+        let v = serde_json::json!({
+            "sessionId": "x", "agentId": agent, "type": "assistant",
+            "timestamp": "2026-03-01T09:01:00.000Z",
+            "message": {"id": agent, "role": "assistant", "model": "m",
+                "content": [{"type": "text", "text": "SECRET-OF-THE-AGENT"}],
+                "usage": {"input_tokens": tokens, "output_tokens": 0}},
+        });
+        format!("{v}\n")
+    }
+
+    /// The transcript `sid` in `<tmp>/src` and one agent `a1` of its workflow.
+    fn session_with_a_workflow(tmp: &Path, sid: &str) -> (PathBuf, WorkflowSource) {
+        let src = tmp.join("src");
+        let transcript = write(&src, "t.jsonl", &one_line_jsonl(sid));
+        write(
+            &src.join(sid).join("subagents/workflows/wf_1"),
+            "agent-a1.jsonl",
+            &workflow_answer("a1", 100),
+        );
+        let source = WorkflowSource {
+            store: Some(tmp.join("store")),
+            ..WorkflowSource::default()
+        };
+        (transcript, source)
+    }
+
+    fn html_of(s: &CaptureSummary) -> String {
+        std::fs::read_to_string(&s.path).unwrap()
+    }
+
+    #[tokio::test]
+    async fn capture_keeps_facts_of_workflow_agents_and_reads_each_file_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let out = tmp.path().join("sessions");
+        let (t, source) = session_with_a_workflow(tmp.path(), "ses-w1");
+        // The title says when it was stored: the same time gives the same bytes.
+        let stamp = Some("20250102T030405Z");
+        let take = || capture_with(&t, None, None, &out, false, stamp, None, Some(&source));
+
+        let first = take().await.unwrap();
+        assert_eq!((first.workflow_agents, first.workflow_agents_read), (1, 1));
+        assert_eq!(first.subagents_captured, 0, "it is not a direct subagent");
+        let html = html_of(&first);
+        let block = extract_workflows_block(&html).unwrap();
+        assert_eq!(block.totals.tokens, 100);
+        assert!(!html.contains("SECRET-OF-THE-AGENT"), "no text of an agent");
+        // What `claude -r` reads is what it was.
+        assert_eq!(
+            kb_core::sessions::recover_jsonl_from_capture(&html).as_deref(),
+            Some(one_line_jsonl("ses-w1").as_str())
+        );
+
+        // The next turn's capture: the same session, one more agent.
+        let again = take().await.unwrap();
+        assert_eq!((again.workflow_agents, again.workflow_agents_read), (1, 0));
+        assert_eq!(html_of(&again), html, "not a byte more");
+        write(
+            &tmp.path().join("src/ses-w1/subagents/workflows/wf_1"),
+            "agent-a2.jsonl",
+            &workflow_answer("a2", 11),
+        );
+        let more = take().await.unwrap();
+        assert_eq!((more.workflow_agents, more.workflow_agents_read), (2, 1));
+        let html = html_of(&more);
+        assert_eq!(extract_workflows_block(&html).unwrap().totals.tokens, 111);
+        assert_eq!(html.matches("kb-session-workflow-agents").count(), 1);
+    }
+
+    /// Apart from its own block nothing in a capture moves.
+    #[tokio::test]
+    async fn a_capture_without_workflow_agents_is_what_it_was() {
+        let tmp = tempfile::tempdir().unwrap();
+        let t = write(
+            &tmp.path().join("src"),
+            "t.jsonl",
+            &one_line_jsonl("ses-w2"),
+        );
+        let (with, without) = (tmp.path().join("with"), tmp.path().join("without"));
+        let source = WorkflowSource {
+            store: Some(tmp.path().join("store")),
+            ..WorkflowSource::default()
+        };
+        let stamp = Some("20250102T030405Z");
+        let a = capture_with(&t, None, None, &with, false, stamp, None, Some(&source))
+            .await
+            .unwrap();
+        let b = capture_with(&t, None, None, &without, false, stamp, None, None)
+            .await
+            .unwrap();
+        assert_eq!(html_of(&a), html_of(&b));
+        assert!(!tmp.path().join("store").exists(), "and nothing is kept");
+    }
+
+    /// A session stored in parts: the hook names the session's own folder for
+    /// the last part only.
+    #[tokio::test]
+    async fn only_the_part_that_is_told_the_folder_counts_the_agents() {
+        let tmp = tempfile::tempdir().unwrap();
+        let out = tmp.path().join("sessions");
+        let (_, beside) = session_with_a_workflow(tmp.path(), "ses-w3");
+        let staged = tmp.path().join("staged");
+        let part = write(&staged, "p1.jsonl", &one_line_jsonl("ses-w3"));
+        let tail = write(&staged, "p2.jsonl", &one_line_jsonl("ses-w3-p02"));
+        let told = WorkflowSource {
+            session_dir: Some(tmp.path().join("src/ses-w3")),
+            ..beside.clone()
+        };
+        let first = capture_with(&part, None, None, &out, false, None, None, Some(&beside));
+        assert_eq!(first.await.unwrap().workflow_agents, 0);
+        let last = capture_with(&tail, None, None, &out, false, None, None, Some(&told));
+        assert_eq!(last.await.unwrap().workflow_agents, 1);
+    }
+
+    /// A direct subagent whose file also lies in a workflow's folder.
+    #[tokio::test]
+    async fn an_agent_is_direct_or_of_a_workflow_never_both() {
+        let tmp = tempfile::tempdir().unwrap();
+        let out = tmp.path().join("sessions");
+        let (t, source) = session_with_a_workflow(tmp.path(), "ses-w4");
+        write(
+            &tmp.path().join("src/ses-w4/subagents"),
+            "agent-a1.jsonl",
+            &workflow_answer("a1", 100),
+        );
+        let s = capture_with(&t, None, None, &out, false, None, None, Some(&source))
+            .await
+            .unwrap();
+        assert_eq!((s.subagents_captured, s.workflow_agents), (1, 0));
+    }
+
+    /// A replay has only a copy of the transcript: the count stays as it is.
+    #[tokio::test]
+    async fn a_replay_keeps_the_workflow_agents_of_the_capture_it_replaces() {
+        let tmp = tempfile::tempdir().unwrap();
+        let out = tmp.path().join("sessions");
+        let (t, source) = session_with_a_workflow(tmp.path(), "ses-w5");
+        let s = capture_with(&t, None, None, &out, false, None, None, Some(&source))
+            .await
+            .unwrap();
+        let before = extract_workflows_block(&html_of(&s));
+        assert!(before.is_some());
+        let copy = write(
+            &tmp.path().join("spool"),
+            "s.jsonl",
+            &one_line_jsonl("ses-w5"),
+        );
+        let s = capture_with(&copy, None, None, &out, false, None, None, None)
+            .await
+            .unwrap();
+        assert!(s.reused_existing);
+        assert_eq!(extract_workflows_block(&html_of(&s)), before);
     }
 
     #[tokio::test]
@@ -2172,7 +2374,7 @@ mod tests {
             (Some("zz99yy88xx"), Some("zz99yy88xx")),
         ];
         for (said, held) in steps {
-            let s = capture_with(&t, None, None, &out_dir, false, None, said)
+            let s = capture_with(&t, None, None, &out_dir, false, None, said, None)
                 .await
                 .unwrap();
             assert_eq!(

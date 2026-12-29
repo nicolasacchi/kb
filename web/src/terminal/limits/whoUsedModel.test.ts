@@ -27,7 +27,7 @@ const REPLY: UsageBySessionReply = {
   projects_total: 0,
   sessions: [],
   sessions_total: 0,
-  not_covered: { no_figures: [], waiting: 0, running: 0, older_left_out: false, unread: 0 },
+  not_covered: { no_figures: [], waiting: 0, running: 0, older_left_out: false, unread: 0, workflow_agents_since: null, workflow_agents_waiting: 0 },
 };
 
 describe("numbers in words", () => {
@@ -61,16 +61,18 @@ describe("notCovered", () => {
     const reply: UsageBySessionReply = {
       ...REPLY,
       providers: [{ provider: null, tokens: 1500 }],
-      not_covered: { no_figures: [{ harness: "codex", sessions: 3 }], waiting: 1, running: 2, older_left_out: true, unread: 1 },
+      not_covered: { no_figures: [{ harness: "codex", sessions: 3 }], waiting: 1, running: 2, older_left_out: true, unread: 1, workflow_agents_since: 1_767_225_600, workflow_agents_waiting: 4 },
     };
     const said = notCovered(reply, "anthropic");
     expect(said[0]).toMatch(/^2 sessions at work now/);
     expect(said[1]).toBe("1 session not counted yet.");
     expect(said[2]).toMatch(/^Sessions without figures: 3 of Codex\./);
     expect(said[3]).toMatch(/^1\.5 k tokens of a plan nobody named/);
-    expect(said).toHaveLength(7);
+    expect(said[6]).toMatch(/^Agents of workflows are counted since .*2026\. A session last stored before then lacks them\.$/);
+    expect(said[7]).toBe("4 agents of workflows not counted yet, or not to their end.");
+    expect(said).toHaveLength(9);
     // Under all plans those tokens are in the list.
-    expect(notCovered(reply, null)).toHaveLength(6);
+    expect(notCovered(reply, null)).toHaveLength(8);
     expect(notCovered(REPLY, null)).toHaveLength(1);
   });
 });

@@ -196,7 +196,11 @@ export function planNote(reply: UsageBySessionReply | null | undefined): string 
   if (!reply || reply.tokens.total === 0) return null;
   const gaps = reply.not_covered;
   const some = gaps.waiting > 0 || gaps.no_figures.length > 0 || gaps.older_left_out || gaps.unread > 0;
-  return some ? `${GUIDE} Some conversations have no figures.` : GUIDE;
+  const agents = gaps.workflow_agents_since !== null || gaps.workflow_agents_waiting > 0;
+  const said = [GUIDE];
+  if (some) said.push("Some conversations have no figures.");
+  if (agents) said.push("Some agents of workflows are not counted.");
+  return said.join(" ");
 }
 
 const list = (lines: string[], title: string, items: string[]): void => {

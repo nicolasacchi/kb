@@ -118,7 +118,10 @@ if [ "$mode" = worker ]; then
   case "$det" in '' | *[!0-9]*) det=120 ;; esac
   KB_HOOK_BUDGET_SECS="$det"
   kb_cap_secs="$det"
+  # Nobody waits for this one: `kb` may read more agents of workflows at once.
+  export KB_CAPTURE_DETACHED=1
 else
+  export KB_CAPTURE_DETACHED=
   KB_HOOK_BUDGET_SECS="${KB_CAPTURE_BUDGET_SECS:-25}"
   kb_cap_secs=20
 fi

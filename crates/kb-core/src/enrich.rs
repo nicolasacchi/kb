@@ -299,6 +299,15 @@ impl EnrichmentHook for SessionCaptureHook {
                 ),
             };
 
+            // The agents of the session's workflows. They are in neither count
+            // above: they lie in folders of their own, and the parent's record
+            // of a workflow names no agent.
+            let workflows = crate::sessions::workflow_agents::extract_workflows_block(ctx.html);
+            let of_workflows = workflows.as_ref().map(|w| w.totals).unwrap_or_default();
+            let subagent_count = subagent_count.saturating_add(of_workflows.agents);
+            let subagent_tokens = subagent_tokens.saturating_add(of_workflows.tokens);
+            let subagent_tool_calls = subagent_tool_calls.saturating_add(of_workflows.tool_calls);
+
             // V0029/P2 — the envelope's additive `<script id="kb-session-
             // commits">` block, hoisted here (BEFORE the row build) so it
             // serves double duty: `derive_project`'s rung-2 ladder below AND
@@ -420,6 +429,7 @@ impl EnrichmentHook for SessionCaptureHook {
                 ctx.html,
                 subagents_block.as_ref(),
             );
+            let usage = crate::sessions::workflow_agents::with_workflows(usage, workflows.as_ref());
             if let Some(column) = usage.to_column() {
                 if let Err(e) = ctx
                     .storage
@@ -1934,6 +1944,104 @@ mod tests {
             stored,
             Some(
                 r#"[1,{"models":[{"model":"m","slots":[[1767225600,1,2,0,0,null],[1767226200,1,2,0,0,null]]}],"unplaced":0}]"#
+            )
+        );
+        let from_file = crate::sessions::usage_time::usage_of_capture(&html).unwrap();
+        assert_eq!(from_file.to_column().as_deref(), stored);
+    }
+
+    /// The agents of a workflow count beside the direct ones, each once: the
+    /// parent's record of the workflow names no agent, and stays out of
+    /// "launched without figures".
+    #[tokio::test]
+    async fn session_capture_hook_counts_workflow_agents_once() {
+        use crate::sessions::workflow_agents::{
+            render_workflows_block, WorkflowTotals, WorkflowsBlock,
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let storage = crate::storage::StorageActor::spawn(
+            tmp.path().join("lance"),
+            tmp.path().join("index.db"),
+            None,
+        )
+        .await
+        .unwrap();
+        let bus = EventBus::default();
+        let kb_name = KbName::new("smoke").unwrap();
+        let source_slug = SourceSlug::from_path(tmp.path());
+        let path = tmp.path().join("sess.html");
+        let artifact_id = ArtifactId::from_path("sess.html");
+
+        let answer = |id: &str| {
+            format!(
+                r#"{{"sessionId":"sess-wf-1","type":"assistant","timestamp":"2026-01-01T00:00:01Z","message":{{"id":"{id}","role":"assistant","model":"m","content":[],"usage":{{"input_tokens":1,"output_tokens":2}}}}}}"#
+            )
+        };
+        let launch = r#"{"sessionId":"sess-wf-1","type":"user","toolUseResult":{"status":"async_launched","runId":"wf_1"},"message":{"role":"user","content":[{"type":"tool_result","content":"launched"}]}}"#;
+        let main = format!("{}\n{launch}\n", answer("a"));
+        let direct = crate::sessions::parse_subagent_jsonl(&answer("b"), "a1");
+        let of_workflow = crate::sessions::parse_subagent_jsonl(&answer("c"), "a2");
+        let workflows = WorkflowsBlock {
+            since_unix: 5,
+            totals: WorkflowTotals {
+                agents: 2,
+                tokens: 3,
+                tool_calls: 4,
+                errors: 0,
+            },
+            usage: of_workflow.usage.unwrap(),
+            ..WorkflowsBlock::default()
+        };
+        let html = format!(
+            "<html><head><meta name=\"kb-category\" content=\"memory-session\"></head>\
+             <body><pre>{main}</pre>\n{}\n{}\n</body></html>",
+            crate::sessions::render_subagents_block(&[direct]),
+            render_workflows_block(Some(&workflows)),
+        );
+        let ctx = EnrichCtx {
+            kb_name: &kb_name,
+            source_slug: &source_slug,
+            storage: &storage,
+            bus: &bus,
+            quarantine_dir: tmp.path(),
+            source_root: tmp.path(),
+            path: &path,
+            artifact_id: &artifact_id,
+            rel_path: "sess.html",
+            html: &html,
+            artifact_host_suffix: crate::iframe::DEFAULT_HOST_SUFFIX,
+            kb_category: Some("memory-session"),
+            mtime_unix: 1_700_000_000,
+            now_unix: 1_700_000_500,
+            seed_global: false,
+            seed_linked_kbs: &[],
+            content_hash: "deadbeef0013",
+            raw_source: &html,
+            versions_mode: crate::vcs::VersionsMode::Off,
+            session_parse: None,
+            session_view: None,
+            link_names: None,
+        };
+        // Stored twice, as every session is while it runs.
+        SessionCaptureHook.enrich(&ctx).await.unwrap();
+        SessionCaptureHook.enrich(&ctx).await.unwrap();
+
+        let row = storage
+            .sessions_get("sess-wf-1".to_string())
+            .await
+            .unwrap()
+            .expect("session row persisted");
+        assert_eq!(row.subagent_count, 1 + 2);
+        assert_eq!(row.subagent_tokens, 3 + 3);
+        assert_eq!(row.subagent_tool_calls, 4);
+        assert_eq!(row.subagent_launched_unstatted, 0);
+        let rows = storage.sessions_usage_since(0, 10).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        let stored = rows[0].usage_json.as_deref();
+        assert_eq!(
+            stored,
+            Some(
+                r#"[1,{"models":[{"model":"m","slots":[[1767225600,3,6,0,0,null]]}],"unplaced":0,"workflows":{"since":5,"waiting":0}}]"#
             )
         );
         let from_file = crate::sessions::usage_time::usage_of_capture(&html).unwrap();

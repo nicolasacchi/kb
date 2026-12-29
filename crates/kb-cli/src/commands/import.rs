@@ -601,11 +601,12 @@ pub(crate) fn wrap_envelope_spooled(
         sidecar_texts,
         None,
         None,
+        None,
     )
 }
 
-/// [`wrap_envelope_spooled`] plus where the session ran: `slug` is its project,
-/// `term` its kb terminal.
+/// [`wrap_envelope_spooled`] plus where the session ran (`slug` is its project,
+/// `term` its kb terminal) and what the agents of its workflows used.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn wrap_envelope_spooled_with_origin(
     ts: &str,
@@ -616,6 +617,7 @@ pub(crate) fn wrap_envelope_spooled_with_origin(
     sidecar_texts: &[kb_core::sidecar_spool::SidecarSpool],
     slug: Option<&str>,
     term: Option<&str>,
+    workflows: Option<&kb_core::sessions::workflow_agents::WorkflowsBlock>,
 ) -> String {
     let esc = html_escape(raw_jsonl);
     let mut tail = String::new();
@@ -627,6 +629,11 @@ pub(crate) fn wrap_envelope_spooled_with_origin(
     let subagents_block = kb_core::sessions::render_subagents_block(subagents);
     if !subagents_block.is_empty() {
         tail.push_str(&subagents_block);
+        tail.push('\n');
+    }
+    let workflows_block = kb_core::sessions::workflow_agents::render_workflows_block(workflows);
+    if !workflows_block.is_empty() {
+        tail.push_str(&workflows_block);
         tail.push('\n');
     }
     if let Some(sidecar_text_block) =
@@ -786,12 +793,11 @@ const EXTRA_SIDECAR_SOURCE_READ_CEILING_BYTES: u64 = 32 * 1024 * 1024;
 /// sidecar read in this module):
 ///
 /// 1. **Workflow journals** — `<subagents_dir>/workflows/<wf_id>/
-///    journal.jsonl` (verified live: a workflow-launched subagent's full
-///    per-agent JSONL does NOT exist as a sibling `agent-*.jsonl` under
-///    `subagents/` the way a direct Task-tool delegation's does — the
-///    journal's `started`/`result` events, INCLUDING each agent's
-///    synthesized `result` payload, are the only durable record of what a
-///    workflow's subagents actually found). One source per workflow, id
+///    journal.jsonl`: its `started`/`result` events, INCLUDING each agent's
+///    synthesized `result` payload, say what a workflow's agents found. Their
+///    own `agent-*.jsonl` lie beside it, up to a gigabyte per session, so no
+///    text of those is kept; what they used is counted by
+///    [`kb_core::sessions::workflow_agents`]. One source per workflow, id
 ///    `workflow:<wf_id>`.
 /// 2. **TaskOutput snapshots** — paths named by
 ///    [`kb_core::sessions::task_output_paths`] scanned over the MAIN
@@ -2463,6 +2469,7 @@ mod tests {
             &[],
             None,
             None,
+            None,
         );
         let some = wrap_envelope_spooled_with_origin(
             "20260301T090000Z",
@@ -2472,6 +2479,7 @@ mod tests {
             &[],
             &[],
             Some("my-proj"),
+            None,
             None,
         );
         assert!(!none.contains("kb-project-slug"), "None emits no slug meta");
@@ -2511,6 +2519,7 @@ mod tests {
             &[],
             Some(""),
             None,
+            None,
         );
         assert_eq!(empty, none, "empty slug must not emit a meta");
     }
@@ -2527,6 +2536,7 @@ mod tests {
                 &[],
                 None,
                 term,
+                None,
             )
         };
         let none = wrap(None);

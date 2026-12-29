@@ -16,7 +16,7 @@
 
 import { useContext, useMemo } from "react";
 import { QueryClient, QueryClientContext, useQuery } from "@tanstack/react-query";
-import { fetchSessionCard, fetchSessionSubagents, type SessionCard, type SessionSubagents } from "../api/sessions";
+import { fetchSessionCard, fetchSessionSubagents, type SessionCard, type SessionSubagents, type WorkflowAgents } from "../api/sessions";
 import { mergeSubagents, type SidecarReader, type SubagentCard } from "../terminal/convview/convSubagents";
 import { conversationKey } from "./useConversation";
 import { SESSION_CARD_KEY } from "./useSessionCard";
@@ -31,6 +31,8 @@ export interface ConvSubagentsState {
   cards: SubagentCard[];
   /** This session's own capture (where a sidecar transcript opens); null until a read names it. */
   reader: SidecarReader | null;
+  /** What this session's workflows started, as of its last capture; undefined without workflow agents. */
+  workflows?: WorkflowAgents;
 }
 
 export function useConvSubagents(sid: string | undefined, enabled: boolean): ConvSubagentsState {
@@ -68,5 +70,5 @@ export function useConvSubagents(sid: string | undefined, enabled: boolean): Con
   const artifactId = view.data?.artifactId ?? "";
   const reader = useMemo<SidecarReader | null>(() => (kb && artifactId ? { kb, artifactId } : null), [kb, artifactId]);
 
-  return { cards, reader };
+  return { cards, reader, workflows: view.data?.workflows };
 }

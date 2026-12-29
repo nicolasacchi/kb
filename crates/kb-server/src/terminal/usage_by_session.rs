@@ -140,7 +140,10 @@ pub struct UsageModelRow {
 // harness reports no usage, or none with a time. `waiting`: captures nobody has
 // counted yet. `running`: sessions at work now, whose turn is counted when it
 // ends. `older_left_out`: more sessions than one request reads. `unread`:
-// corpora that could not be read.
+// corpora that could not be read. `workflow_agents_since`: kb counts the agents
+// of workflows from then on, set when the window began earlier (a session that
+// was last stored before it lacks them); null when it did not, or nobody knows.
+// `workflow_agents_waiting`: such agents that are not counted to their end yet.
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct UsageNotCovered {
@@ -149,6 +152,8 @@ pub struct UsageNotCovered {
     pub running: u32,
     pub older_left_out: bool,
     pub unread: u32,
+    pub workflow_agents_since: Option<i64>,
+    pub workflow_agents_waiting: u32,
 }
 
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
@@ -323,6 +328,8 @@ fn compose(
     let mut plans: BTreeMap<Option<String>, u64> = BTreeMap::new();
     let mut no_figures: BTreeMap<String, u32> = BTreeMap::new();
     let mut waiting = 0u32;
+    let mut workflows_since: Option<i64> = None;
+    let mut workflows_waiting = 0u32;
     for (row, usage) in read {
         if told.contains(&row.session_id) {
             continue;
@@ -334,6 +341,14 @@ fn compose(
             waiting += u32::from(of_window);
             continue;
         };
+        if let Some(w) = usage.workflows {
+            // Hosts begin on different days: what is true of all of them is the
+            // last of these.
+            workflows_since = workflows_since.max(Some(w.since));
+            if of_window {
+                workflows_waiting = workflows_waiting.saturating_add(w.waiting);
+            }
+        }
         let plan = plan_of(&row.harness);
         if usage.models.is_empty() {
             let asked = provider.is_none() || plan.is_none() || plan == provider.as_deref();
@@ -459,6 +474,8 @@ fn compose(
                 .map(|(harness, sessions)| UsageNoFigures { harness, sessions })
                 .collect(),
             waiting,
+            workflow_agents_since: workflows_since.filter(|since| *since > from),
+            workflow_agents_waiting: workflows_waiting,
             ..UsageNotCovered::default()
         },
     }
@@ -837,6 +854,29 @@ mod tests {
         // Codex runs on a plan of its own; nobody knows grok's.
         let claude = reply(rows, Window::SevenDays, Some("anthropic"));
         assert_eq!(no_figures(&claude), [("grok", 2)]);
+    }
+
+    #[test]
+    fn workflow_agents_say_since_when_they_are_counted() {
+        use kb_core::sessions::usage_time::WorkflowsCounted;
+        let start = NOW - 5 * 3600;
+        let counted = |since: i64, waiting: u32| {
+            let mut u = usage(None, vec![slot(NOW - 600, 10)]);
+            u.workflows = Some(WorkflowsCounted { since, waiting });
+            u
+        };
+        let said = |rows: Vec<SessionUsageRow>| {
+            let gaps = reply(rows, Window::FiveHours, None).not_covered;
+            (gaps.workflow_agents_since, gaps.workflow_agents_waiting)
+        };
+        let plain = row("p", "claude", &usage(None, vec![slot(NOW - 600, 10)]));
+        assert_eq!(said(vec![plain.clone()]), (None, 0));
+        // Counted for the whole window: nothing to say.
+        let before = row("a", "claude", &counted(start - 1, 0));
+        assert_eq!(said(vec![before.clone(), plain]), (None, 0));
+        // Another host began later, and is not through yet.
+        let later = row("b", "claude", &counted(start + 60, 3));
+        assert_eq!(said(vec![later, before]), (Some(start + 60), 3));
     }
 
     #[test]

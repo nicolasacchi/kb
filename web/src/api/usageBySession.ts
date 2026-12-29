@@ -87,6 +87,8 @@ function decodeNotCovered(raw: unknown): UsageNotCovered {
     running: num(v.running) ?? 0,
     older_left_out: v.older_left_out === true,
     unread: num(v.unread) ?? 0,
+    workflow_agents_since: num(v.workflow_agents_since),
+    workflow_agents_waiting: num(v.workflow_agents_waiting) ?? 0,
   };
 }
 

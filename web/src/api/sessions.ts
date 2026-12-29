@@ -1332,7 +1332,8 @@ export async function probeConversationGen(
 // ---- SUBAG: the Conversation view's subagent strip (appended region) ----
 
 import type { SubagentSummary } from "./generated/SubagentSummary";
-export type { SubagentSummary };
+import type { WorkflowAgents } from "./generated/WorkflowAgents";
+export type { SubagentSummary, WorkflowAgents };
 
 export interface SessionSubagents {
   /** The corpus and artifact id of the capture the rows describe ("" when the daemon named none). */
@@ -1340,6 +1341,8 @@ export interface SessionSubagents {
   artifactId: string;
   /** One row per subagent transcript captured as a sidecar of this session. */
   subagents: SubagentSummary[];
+  /** What the session's workflows started; absent without workflow agents. */
+  workflows?: WorkflowAgents;
 }
 
 /** `fields=subagents` of `/view`: no turns are serialized. A 404 (no capture yet) is empty, not an error. */
@@ -1349,7 +1352,12 @@ export async function fetchSessionSubagents(sessionId: string, signal?: AbortSig
   if (r.status === 404) return { kb: "", artifactId: "", subagents: [] };
   if (!r.ok) throw new Error(`session subagents fetch failed: ${r.status}`);
   const body = (await r.json()) as Partial<SessionViewResponse>;
-  return { kb: body.kb ?? "", artifactId: body.artifact_id ?? "", subagents: body.subagents ?? [] };
+  return {
+    kb: body.kb ?? "",
+    artifactId: body.artifact_id ?? "",
+    subagents: body.subagents ?? [],
+    ...(body.workflow_agents ? { workflows: body.workflow_agents } : {}),
+  };
 }
 
 // ---- SUBAGTURNS: one subagent's own turns (appended region) ----

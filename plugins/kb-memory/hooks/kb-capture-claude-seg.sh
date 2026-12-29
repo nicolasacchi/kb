@@ -21,7 +21,11 @@
 #     part is landed once and never again, keyed (first uuid, last uuid, line
 #     count), so a capture costs the tail, not the session;
 #   * subagent sidecars go to the part whose time range holds their first
-#     timestamp.
+#     timestamp;
+#   * the agents of the session's workflows are counted in the last part only.
+#     There can be a thousand of them, so they are not staged: that part is told
+#     where the session's own folder is (KB_CAPTURE_SESSION_DIR), and no other
+#     part is, or they would count twice.
 #
 # Return codes of cap_claude_seg_run:
 #   0   everything the plan names is landed
@@ -122,8 +126,8 @@ cap_cseg_assign_sidecars() { # <sdir> <n>   (PTS[] holds each part's first times
 
 # Land ONE part: stage its slice (plus, for k >= 2, the continuation header),
 # its sidecars, and hand it to the unchanged capture engine. rc 0 = landed.
-cap_cseg_land() { # <k> <pid> <rawsid>
-  local k="$1" pid="$2" rawsid="$3" dir part i rc
+cap_cseg_land() { # <k> <pid> <rawsid> <n>
+  local k="$1" pid="$2" rawsid="$3" n="$4" dir part i rc sdir=""
   dir="$CSEG_SCRATCH/p$k"
   rm -rf "$dir" 2>/dev/null
   mkdir -p "$dir/$pid/subagents" 2>/dev/null || return 1
@@ -144,7 +148,8 @@ cap_cseg_land() { # <k> <pid> <rawsid>
     ln -- "${CSEG_SC_FILE[$i]}" "$dir/$pid/subagents/" 2>/dev/null \
       || cp -p -- "${CSEG_SC_FILE[$i]}" "$dir/$pid/subagents/" 2>/dev/null
   done
-  cap_cseg_kb "$kb_cap_secs" sessions capture --transcript "$part" --session-id "$pid" \
+  [ "$k" = "$n" ] && sdir="$(cd "$(dirname "$CSEG_TPATH")" 2>/dev/null && pwd)/$rawsid"
+  KB_CAPTURE_SESSION_DIR="$sdir" cap_cseg_kb "$kb_cap_secs" sessions capture --transcript "$part" --session-id "$pid" \
     ${CSEG_CWD:+--cwd "$CSEG_CWD"} --out "$KB_SESSIONS_DIR" >/dev/null
   rc=$?
   rm -rf "$dir" 2>/dev/null
@@ -258,7 +263,7 @@ cap_cseg_pass() { # <transcript> <hook-session-id> <size> <tab>
     [ -n "${NEED[$k]:-}" ] || continue
     if [ "$k" -lt "$n" ] && [ "$frozen_done" -ge "$per" ]; then more=1; break; fi
     if [ "$(hook_left_ms)" -lt 3000 ]; then more=1; break; fi
-    cap_cseg_land "$k" "${PID[$k]}" "$rawsid"
+    cap_cseg_land "$k" "${PID[$k]}" "$rawsid" "$n"
     rc=$?
     if [ "$rc" -ne 0 ]; then
       [ "$landed" -gt 0 ] && return 10

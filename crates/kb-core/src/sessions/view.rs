@@ -102,6 +102,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use serde::Serialize;
 use serde_json::Value;
 
+use super::workflow_agents::{extract_workflows_block, WorkflowAgents, WorkflowsBlock};
 use super::{
     active_secs, classify_user_text, closing_text_from_prose_candidates, extract_commits_block,
     extract_subagents_block, floor_char_boundary, truncate_chars, CapturedCommit, SubagentsBlock,
@@ -191,15 +192,17 @@ impl Default for ViewOptions {
 pub struct TailBlocks {
     pub commits: Vec<CapturedCommit>,
     pub subagents: Option<SubagentsBlock>,
+    pub workflows: Option<WorkflowsBlock>,
 }
 
 impl TailBlocks {
-    /// Extract both blocks from a capture's full HTML in one call — the
+    /// Extract every block from a capture's full HTML in one call — the
     /// convenience constructor most callers want.
     pub fn from_html(html: &str) -> Self {
         Self {
             commits: extract_commits_block(html).unwrap_or_default(),
             subagents: extract_subagents_block(html),
+            workflows: extract_workflows_block(html),
         }
     }
 }
@@ -233,6 +236,9 @@ pub struct SessionView {
     pub outline: Vec<OutlineRow>,
     pub tasks_final: Vec<TaskBoardRow>,
     pub subagents: Vec<SubagentSummary>,
+    /// What the session's workflows started; `None` without workflow agents.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workflow_agents: Option<WorkflowAgents>,
     pub minimap: Vec<MinimapPoint>,
     pub stats: ViewStats,
 }
@@ -3149,6 +3155,7 @@ pub fn session_view(jsonl: &str, tail: &TailBlocks, _opts: &ViewOptions) -> Sess
         outline,
         tasks_final,
         subagents,
+        workflow_agents: tail.workflows.as_ref().map(WorkflowsBlock::view),
         minimap,
         stats,
     }

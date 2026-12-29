@@ -2684,6 +2684,33 @@ reader sorts, filters or ranks sessions by it (pinned by
 `usage_time::no_ranking_module_reads_usage_by_time` and
 `usage_by_session::no_ranking_route_reads_usage_by_session`).
 
+*Workflow agents amendment (2026-12-29): they count, as facts.* The W5 text above
+says that an agent of a workflow has no `agent-*.jsonl`. It has one, beside the
+journal, in `<session>/subagents/workflows/<run>/`; it was only never read, so usage
+and the subagent sums left these agents out. `kb sessions capture` now writes one
+more block after the subagents block, `<script id="kb-session-workflow-agents">`
+(`kb_core::sessions::workflow_agents`), absent without such agents: per run and
+agent the label, phase, model, end, tokens, tool calls and errors, and the tokens of
+all of them by time. No text of their transcripts is stored, and the `<pre>` and
+every older block keep their bytes. The rules: (1) an agent counts once: by its id
+over all runs, not at all when it is a direct subagent too, and a step that was tried
+again is one agent with the tokens of both tries; (2) of a session stored in parts
+only the LAST part carries the block (the capture hook names the session's folder for
+that part alone), and a chain read takes the last block and never adds two; (3) a
+capture computes the whole block anew from what it knows, so storing a session again
+adds nothing; (4) a file with the size, time and inode it had is never opened again:
+what was read is kept in `workflow-agents` under kb's cache directory, one private
+file per session, safe to delete; (5) one capture reads at most 64 MiB or for 5 s,
+the latest agents first, and says how many still wait; the hook's detached worker,
+which nobody waits for, reads at most 256 MiB or for 20 s. No capture is started for
+those that wait: they are read at the session's next one. `sessions.subagent_*` and
+`usage_json` include them (`subagent_files_edited` and `subagent_launched_unstatted`
+do not), and `usage_json.workflows` says from when the host counts them. A capture
+from before is not counted anew. SURFACED, NEVER SCORED, like all of the above
+(pinned by `workflow_agents::an_unchanged_file_is_not_opened_again`,
+`workflow_agents::an_agent_counts_once_wherever_its_file_lies` and
+`sessions_chain_view::a_chain_counts_its_workflow_agents_once`).
+
 *LIVEWORDS amendment (2026-12-24): the message being written.* omp writes a
 message to its transcript when it is finished. While somebody looks, kb's omp
 extension reports the text and the reasoning so far to `POST

@@ -230,6 +230,9 @@ pub(crate) fn read_joined(paths: &[PathBuf]) -> std::io::Result<(String, TailBlo
             merged.agents.extend(block.agents);
             merged.truncated |= block.truncated;
         }
+        // The last part of a chain counts the workflow agents of all of it, so
+        // a later block replaces an earlier one: adding them would count twice.
+        tail.workflows = t.workflows.or(tail.workflows);
     }
     Ok((jsonl, tail))
 }
@@ -331,11 +334,12 @@ where
     let mut built: Option<u32> = None;
     let build = async {
         let decoded = tokio::task::spawn_blocking(move || {
-            let (jsonl, tail) = read()?;
+            let (jsonl, mut tail) = read()?;
             let bytes = jsonl.len();
             let (text, redactions) = if scrub.any() {
                 let (text, report) = scrub_transcript(&jsonl, &scrub);
-                (text, report.total)
+                let named = tail.workflows.as_mut().map_or(0, |w| w.scrub(&scrub));
+                (text, report.total + named)
             } else {
                 (jsonl, 0)
             };
@@ -485,6 +489,90 @@ mod tests {
         assert_eq!(state.view_cache.len(), 0);
         std::fs::write(&file, capture_html(&["a prompt"])).unwrap();
         assert!(single_view(&state, &place, raw, "").await.is_ok());
+    }
+
+    fn workflow_block(agents: &[(&str, &str)]) -> String {
+        use kb_core::sessions::workflow_agents::*;
+        let agents: Vec<WorkflowAgent> = agents
+            .iter()
+            .map(|(id, label)| WorkflowAgent {
+                agent_id: id.to_string(),
+                label: Some(label.to_string()),
+                phase: None,
+                model: None,
+                state: WorkflowAgentState::Finished,
+                tokens: 10,
+                tool_calls: 1,
+                errors: 0,
+            })
+            .collect();
+        let totals = WorkflowTotals {
+            agents: agents.len() as u32,
+            tokens: 10 * agents.len() as u64,
+            ..WorkflowTotals::default()
+        };
+        let run = WorkflowRun {
+            run_id: "wf_1".into(),
+            name: None,
+            status: None,
+            started_unix: None,
+            totals,
+            agents,
+            not_listed: 0,
+        };
+        render_workflows_block(Some(&WorkflowsBlock {
+            since_unix: 1,
+            totals,
+            runs: vec![run],
+            ..WorkflowsBlock::default()
+        }))
+    }
+
+    /// The last part of a chain has them all. A part that was the last one when
+    /// it was stored may still have a list of its own: that is never added.
+    #[test]
+    fn a_chain_counts_its_workflow_agents_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let write = |name: &str, block: &str| {
+            let html = capture_html(&["a prompt"]).replace("</body>", &format!("{block}</body>"));
+            let file = tmp.path().join(name);
+            std::fs::write(&file, html).unwrap();
+            file
+        };
+        let first = write("1.html", &workflow_block(&[("a1", "one")]));
+        let last = write("2.html", &workflow_block(&[("a1", "one"), ("a2", "two")]));
+        let none = write("3.html", "");
+        let agents = |paths: &[PathBuf]| {
+            let (_, tail) = read_joined(paths).unwrap();
+            tail.workflows.map(|w| (w.totals.agents, w.totals.tokens))
+        };
+        assert_eq!(agents(&[first.clone(), last.clone()]), Some((2, 20)));
+        assert_eq!(agents(&[first, last, none.clone()]), Some((2, 20)));
+        assert_eq!(agents(&[none]), None);
+    }
+
+    /// Invariant #4: a label is text of the session, so it is redacted as the
+    /// transcript is.
+    #[tokio::test]
+    async fn a_label_is_redacted_when_the_reader_asks_for_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = state(&tmp);
+        let file = tmp.path().join("s1.html");
+        let secret = format!("ghp_{}", "a1B2".repeat(9));
+        let block = workflow_block(&[("a1", &format!("use {secret}"))]);
+        let html = capture_html(&["a prompt"]).replace("</body>", &format!("{block}</body>"));
+        std::fs::write(&file, html).unwrap();
+        let place = capture(&file, 100);
+        let label = |served: &ServedView| {
+            let w = served.view.workflow_agents.as_ref().unwrap();
+            w.runs[0].agents[0].label.clone().unwrap()
+        };
+        let raw = single_view(&state, &place, ScrubOptions::default(), "").await;
+        assert!(label(&raw.unwrap()).contains(&secret));
+        let safe = ScrubOptions::secrets_only();
+        let safe = single_view(&state, &place, safe, "s").await.unwrap();
+        assert!(!label(&safe).contains(&secret));
+        assert_eq!(safe.redactions, 1);
     }
 
     const HDR: &str = r#"{"sessionId":"s-p02","type":"adapter-meta","harness":"claude","segmentOf":"s","segmentIdx":2,"rawSessionId":"s"}"#;

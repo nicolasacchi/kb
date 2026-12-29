@@ -8277,6 +8277,11 @@ pub struct SessionViewResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub subagents: Option<Vec<kb_core::sessions::view::SubagentSummary>>,
+    // The agents of the session's workflows; comes with `fields=subagents`,
+    // absent when the capture has none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub workflow_agents: Option<kb_core::sessions::workflow_agents::WorkflowAgents>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub minimap: Option<Vec<kb_core::sessions::view::MinimapPoint>>,
@@ -8669,6 +8674,7 @@ mod subagent_view_tests {
             outline: None,
             tasks: None,
             subagents: None,
+            workflow_agents: None,
             minimap: None,
             stats: None,
             conversation: None,
@@ -8849,6 +8855,7 @@ pub async fn view(
             outline: fields.outline.then_some(view.outline.as_slice()),
             tasks: fields.tasks.then_some(view.tasks_final.as_slice()),
             subagents: fields.subagents.then_some(view.subagents.as_slice()),
+            workflow_agents: view.workflow_agents.as_ref().filter(|_| fields.subagents),
             minimap: fields.minimap.then_some(view.minimap.as_slice()),
             stats: fields.stats.then_some(&view.stats),
             conversation,
@@ -8888,6 +8895,7 @@ pub async fn view(
             outline: fields.outline.then(|| view.outline.clone()),
             tasks: fields.tasks.then(|| view.tasks_final.clone()),
             subagents: fields.subagents.then(|| view.subagents.clone()),
+            workflow_agents: view.workflow_agents.clone().filter(|_| fields.subagents),
             minimap: fields.minimap.then(|| view.minimap.clone()),
             stats: fields.stats.then(|| view.stats.clone()),
             conversation,

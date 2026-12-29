@@ -60,6 +60,7 @@ done
 snap="$(cat "$T")"
 echo "$(basename "$T")" >>"$MOCK_KB_LOG"
 echo "$(basename "$T"):${KB_CAPTURE_TERM-unset}" >>"$MOCK_KB_LOG.term"
+echo "${KB_CAPTURE_DETACHED:-0}" >>"$MOCK_KB_LOG.detached"
 [ -z "${MOCK_KB_SLEEP:-}" ] || sleep "$MOCK_KB_SLEEP"
 [ "${MOCK_KB_RC:-0}" = 0 ] || exit "$MOCK_KB_RC"
 p="$O/$(basename "$T").txt"
@@ -71,6 +72,7 @@ KB
   : >"$MOCK_KB_LOG"
   : >"$MOCK_KB_LOG.end"
   : >"$MOCK_KB_LOG.term"
+  : >"$MOCK_KB_LOG.detached"
   export KB_SESSIONS_DIR="$rig/sessions" KB_CAPTURE_SPOOL="$rig/spool" KB_CAPTURE_LOCKS="$rig/locks"
   export XDG_CACHE_HOME="$rig/cache" CLAUDE_CODE_SESSION_ATTENDED=1
   unset MOCK_KB_SLEEP MOCK_KB_RC KB_CAPTURE_STOP_DETACH KB_CAPTURE_SEGMENT_BYTES KB_CAPTURE_NO_FLOCK
@@ -107,6 +109,7 @@ for mode in flock mkdir; do
   if ended; then bad "Stop waited for the capture"; else ok "Stop returned while the capture was still running"; fi
   check "Stop printed nothing" "" "$out"
   wait_for "the worker started" calls_is 1
+  wait_for "kb is told that nobody waits for it" grep -qx 1 "$MOCK_KB_LOG.detached"
 
   echo "-- stops while a capture runs: one more capture covers them all, the newest wins --"
   unset MOCK_KB_SLEEP
@@ -139,6 +142,7 @@ for how in unattended unset off no-setsid; do
   stop
   pub_is v1 && ok "$how: the capture had landed when Stop returned" || bad "$how: Stop returned before the capture landed"
   check "$how: no intent" "0" "$(intents)"
+  check "$how: kb is told that someone waits" "0" "$(cat "$MOCK_KB_LOG.detached")"
   RIG_PATH=""
 done
 setup_rig forced

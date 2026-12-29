@@ -14,7 +14,9 @@
 //!
 //! The subagents of a session count to it: their steps come from the capture's
 //! subagent block, or, for a capture written before the block carried them,
-//! from the subagents' stored text (which the capture may have cut).
+//! from the subagents' stored text (which the capture may have cut). The agents
+//! its workflows started count too ([`super::workflow_agents`]), from the block
+//! that captures carry for them.
 //!
 //! Pure and deterministic given the bytes. SURFACED, NEVER SCORED (invariant
 //! #11): no ranking module reads it.
@@ -142,6 +144,16 @@ pub struct ModelUsage {
     pub slots: Vec<UsageSlot>,
 }
 
+/// That a session's workflow agents are among its figures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkflowsCounted {
+    /// When the capturing host began to count workflow agents, in unix seconds.
+    pub since: i64,
+    /// Agents not counted yet, or not to their end.
+    #[serde(default)]
+    pub waiting: u32,
+}
+
 /// The usage of one capture by time.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionUsage {
@@ -155,6 +167,9 @@ pub struct SessionUsage {
     /// subagent as a session of its own, which may have a capture of its own.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub includes: Vec<String>,
+    /// `None` without workflow agents, and in figures from before they counted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflows: Option<WorkflowsCounted>,
 }
 
 impl SessionUsage {
@@ -321,6 +336,7 @@ impl UsageClock {
             models,
             unplaced: self.unplaced,
             includes: Vec::new(),
+            workflows: None,
         }
     }
 }
@@ -403,7 +419,12 @@ pub fn usage_of_capture(html: &str) -> Option<SessionUsage> {
     // Its own session, not another one.
     own.includes.clear();
     let block = super::extract_subagents_block(html);
-    Some(with_subagents(own, html, block.as_ref()))
+    let own = with_subagents(own, html, block.as_ref());
+    let workflows = super::workflow_agents::extract_workflows_block(html);
+    Some(super::workflow_agents::with_workflows(
+        own,
+        workflows.as_ref(),
+    ))
 }
 
 #[cfg(test)]
@@ -644,6 +665,8 @@ mod tests {
                 "SessionUsage",
                 "UsageSlot",
                 "sessions_usage",
+                "workflow_agents",
+                "WorkflowsBlock",
             ] {
                 assert!(
                     !src.contains(needle),

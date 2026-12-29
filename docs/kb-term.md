@@ -2706,6 +2706,11 @@ both is one card. **Open transcript** opens in a new tab: the subagent's own
 session page when it has one, otherwise the raw view of this session's page at
 its sidecar text. The strip is as fresh as the last capture.
 
+When its workflows started agents, a **Workflow agents** line sits below it: one
+row per run with its sums, and **Show agents** lists each agent with its label,
+phase, how it ended, tokens and tool calls. A capture keeps no text of these
+agents, so there is no transcript to open.
+
 Each card also has a **Show turns** button, closed at first. Opening it loads
 that subagent's turns once and draws them under the card, in the same rows as
 the main conversation (prose, thinking, tool lines, your kind chips and Fold
@@ -5302,6 +5307,13 @@ shares are a guide, and neither figure is turned into the other.
   sums the usage its messages carry in steps of ten minutes, per model and
   provider, and stores the sums with the session. A session that has run for days
   is cut by the time of its messages. Subagents count to their session, once.
+- **Agents of workflows** count too, from the day the host's `kb` knows them. The
+  panel names that day when the window began before it: a session last stored before
+  then lacks them, and nothing is counted again after the fact. A capture reads only
+  the files that changed, and at most 256 MiB or 20 seconds of them (64 MiB or
+  5 seconds when the agent waits for the capture, as in a run without a person). What
+  is left is "not counted yet" and follows with the session's next turns. A session
+  that ends before then stays partly uncounted, and the panel goes on saying so.
 - **Which plan.** omp names the provider of every answer, and its capture hook
   passes it on: with an older hook, omp's tokens are under "All plans" only.
   Claude Code counts as Claude, Codex as Codex.

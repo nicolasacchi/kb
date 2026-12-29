@@ -19,6 +19,7 @@ use kb_core::sessions::view::{
     Conversation, Item, MinimapPoint, OutlineRow, Role, SubagentSummary, TaskBoardRow, ToolClass,
     ToolView, Turn, ViewHeader, ViewStats,
 };
+use kb_core::sessions::workflow_agents::WorkflowAgents;
 use serde::ser::{Serialize, SerializeSeq, Serializer};
 
 use super::sessions::SessionSegment;
@@ -44,6 +45,8 @@ pub struct LeanViewResponse<'a> {
     pub tasks: Option<&'a [TaskBoardRow]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub subagents: Option<&'a [SubagentSummary]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workflow_agents: Option<&'a WorkflowAgents>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub minimap: Option<&'a [MinimapPoint]>,
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -13,6 +13,7 @@
 #   g6  over the cap: segmented into parts that each fit (the cap is not raised)
 #   g8  growth interrupted after a new cut: a stale old tail is never next to the new one
 #   g9  nothing landed yet but parts remain: handed over (timeout), never a bare error
+#   g10 workflow agents count in the last part only, also after growth
 #   g7  content-free: a sentinel in the transcript never reaches a marker, beat or stderr
 #
 # Synthetic transcripts only (fixtures/claude-chain-tool.py). Needs the REAL `kb`.
@@ -255,6 +256,38 @@ stop
 check "nothing landed" "0" "$(calls 'sessions capture')"
 check "recorded as failed" "failed" "$(mval state)"
 check "reason is timeout (the Stop handed over), not error" "timeout" "$(mval reason)"
+
+echo "== g10: the agents of a workflow count in the last part of the chain only =="
+setup_rig g10
+gen 60 1000
+export KB_CAPTURE_SEGMENT_BYTES=60000
+wf="$rig/$SID/subagents/workflows/wf_1"
+mkdir -p "$wf"
+wf_agent() { # <id>
+  printf '{"sessionId":"%s","agentId":"%s","type":"assistant","timestamp":"2026-01-01T00:00:00Z","message":{"id":"%s","role":"assistant","model":"m","content":[],"usage":{"input_tokens":7,"output_tokens":0}}}\n' \
+    "$SID" "$1" "$1" >"$wf/agent-$1.jsonl"
+}
+# The parts that hold the block, one per line.
+wf_parts() {
+  local f
+  for f in $(python3 -I "$TOOL" parts "$KB_SESSIONS_DIR" "$SID"); do
+    grep -q 'id="kb-session-workflow-agents"' "$KB_SESSIONS_DIR/$f" && printf '%s\n' "$f"
+  done
+}
+last_part() { python3 -I "$TOOL" parts "$KB_SESSIONS_DIR" "$SID" | tail -n 1; }
+wf_agent a1
+stop
+g10_n="$(nparts)"
+[ "$g10_n" -ge 3 ] && ok "segmented into $g10_n parts" || bad "expected >= 3 parts, got $g10_n"
+check "the last part has them, and no other" "$(last_part)" "$(wf_parts)"
+gen 120 1000
+wf_agent a2
+stop
+[ "$(nparts)" -gt "$g10_n" ] && ok "the chain grew" || bad "no new part"
+check "after growth it is the new last part, and no other" "$(last_part)" "$(wf_parts)"
+grep -q '"totals":{"agents":2,"tokens":14,' "$KB_SESSIONS_DIR/$(last_part)" \
+  && ok "it counts both agents once" || bad "the last part does not count both agents once"
+chain_equals_source && ok "the chain is still the source bytes" || bad "chain differs from the source"
 
 echo "== g7: nothing of the transcript reaches a marker, a beat or stderr =="
 setup_rig g7

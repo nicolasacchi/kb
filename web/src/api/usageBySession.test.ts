@@ -26,7 +26,7 @@ const reply = {
     },
   ],
   sessions_total: 3,
-  not_covered: { no_figures: [{ harness: "grok", sessions: 2 }], waiting: 1, running: 2, older_left_out: true, unread: 0 },
+  not_covered: { no_figures: [{ harness: "grok", sessions: 2 }], waiting: 1, running: 2, older_left_out: true, unread: 0, workflow_agents_since: 1_767_225_600, workflow_agents_waiting: 4 },
 };
 
 afterEach(() => vi.unstubAllGlobals());
@@ -43,7 +43,7 @@ describe("decodeUsageBySession", () => {
   it("drops a row it cannot show and keeps the rest", () => {
     const got = decodeUsageBySession({ ...reply, sessions: [{ name: "no id" }, reply.sessions[0], 7], not_covered: undefined });
     expect(got?.sessions).toEqual(reply.sessions);
-    expect(got?.not_covered).toEqual({ no_figures: [], waiting: 0, running: 0, older_left_out: false, unread: 0 });
+    expect(got?.not_covered).toEqual({ no_figures: [], waiting: 0, running: 0, older_left_out: false, unread: 0, workflow_agents_since: null, workflow_agents_waiting: 0 });
   });
 
   it("is null for a body that is no reply", () => {
