@@ -6,7 +6,9 @@
 //!    `Cache-Control: public, max-age=31536000, immutable` (Vite hashes
 //!    the asset filenames so they're safe to cache forever). Those under
 //!    `/assets/` are sent ready-compressed when the browser accepts it
-//!    ([`crate::precompressed`]).
+//!    ([`crate::precompressed`]), and mostly from memory
+//!    ([`crate::web_files`]). Each carries an `ETag`, so a browser that asks
+//!    again for what it has gets a 304.
 //! 2. **Client-routed requests** (`/`, `/settings`, `/a/{kb}/{id}`, any
 //!    URL the React Router knows about) get `dist/index.html` with
 //!    `Cache-Control: no-cache` so the SPA shell is always re-validated.
@@ -21,7 +23,9 @@
 //! page that could frame it could borrow that click. The one page made to be
 //! framed is `sketch.html`, which is sandboxed instead ([`SKETCH_CSP`]).
 
+use crate::precompressed::Form;
 use crate::state::KbHandles;
+use crate::web_files::WebFiles;
 use axum::{
     body::Body,
     extract::{ConnectInfo, State},
@@ -105,9 +109,8 @@ pub async fn serve(
     let trimmed = raw_path.trim_start_matches('/');
     let query = uri.query();
     let view = || corpus_view(&state, peer.ip(), &headers, &uri);
-    let candidate = spa_dist.join(trimmed);
     if has_extension(trimmed) {
-        match read_asset(spa_dist, &candidate, &headers) {
+        match serve_file(&state, spa_dist, trimmed, &headers).await {
             Some(resp) => resp,
             // A `.html`-suffixed path that isn't a real asset can still
             // be a client route — a single-file artifact permalink
@@ -124,8 +127,76 @@ pub async fn serve(
         // Extensionless artifact permalink (`/a/{kb}/some-artifact`).
         serve_artifact_shell(spa_dist, &state, trimmed, query, view()).await
     } else {
-        serve_shell(spa_dist)
+        plain_shell(spa_dist).await
     }
+}
+
+/// Read the web files into memory, on the blocking pool. Stops between two
+/// files once the daemon shuts down.
+pub(crate) fn spawn_load(state: Arc<KbHandles>) -> tokio::task::JoinHandle<()> {
+    let shutdown = state.shutdown.subscribe();
+    let files = Arc::clone(&state.web_files);
+    let dist = state.spa_dist.clone();
+    drop(state);
+    tokio::task::spawn_blocking(move || {
+        if let Some(dist) = dist {
+            files.load(&dist, || *shutdown.borrow());
+        }
+    })
+}
+
+/// The file `rel` of the `dist`, from memory or else from the disk. All of it
+/// on the blocking pool: a cold read on a busy disk would otherwise hold a
+/// worker that has other requests to answer.
+async fn serve_file(
+    state: &KbHandles,
+    spa_dist: &Path,
+    rel: &str,
+    request: &HeaderMap,
+) -> Option<Response<Body>> {
+    let files = Arc::clone(&state.web_files);
+    let (root, rel, request) = (spa_dist.to_path_buf(), rel.to_string(), request.clone());
+    let answer =
+        tokio::task::spawn_blocking(move || find_or_read(&files, &root, &rel, &request)).await;
+    let (resp, stale) = match answer {
+        Ok(answer) => answer,
+        Err(e) => {
+            tracing::warn!(error = %e, "a web file was not read");
+            return None;
+        }
+    };
+    if stale {
+        // Nobody waits for it, and it holds nothing but the files and a path.
+        let files = Arc::clone(&state.web_files);
+        let root = spa_dist.to_path_buf();
+        drop(tokio::task::spawn_blocking(move || {
+            files.load(&root, || false)
+        }));
+    }
+    resp
+}
+
+/// The answer for the file `rel`, and whether `files` should be loaded again.
+fn find_or_read(
+    files: &WebFiles,
+    root: &Path,
+    rel: &str,
+    request: &HeaderMap,
+) -> (Option<Response<Body>>, bool) {
+    let found = files.find(root, rel, request);
+    let resp = match found.form {
+        Some(form) => Some(file_response(Path::new(rel), form, request)),
+        None => read_asset(root, &root.join(rel), request),
+    };
+    (resp, found.stale)
+}
+
+/// [`serve_shell`] on the blocking pool.
+async fn plain_shell(spa_dist: &Path) -> Response<Body> {
+    let dist = spa_dist.to_path_buf();
+    tokio::task::spawn_blocking(move || serve_shell(&dist))
+        .await
+        .unwrap_or_else(|_| not_found())
 }
 
 /// Deadline for the permalink shell's storage lookups (the live-hit probe and,
@@ -192,7 +263,7 @@ async fn serve_artifact_shell(
     view: CorpusView,
 ) -> Response<Body> {
     if view == CorpusView::Hidden {
-        return serve_shell(spa_dist);
+        return plain_shell(spa_dist).await;
     }
     // ONE bounded lookup: F3b moves 301 when the live doc is gone but the
     // moves table knows a new source-rel, else the OG meta for the live doc.
@@ -219,10 +290,12 @@ async fn serve_artifact_shell(
         ShellLookup::Plain => None,
     };
 
-    // Read the shell from the mtime-guarded cache (sync; the lock is released
-    // before the await below). The per-request OG splice (#34) stays: we
-    // splice onto the cached bytes rather than re-reading from disk.
-    let Some(bytes) = read_shell_bytes(spa_dist) else {
+    // Read the shell from the mtime-guarded cache, on the blocking pool. The
+    // per-request OG splice (#34) stays: we splice onto the cached bytes
+    // rather than re-reading from disk.
+    let dist = spa_dist.to_path_buf();
+    let read = tokio::task::spawn_blocking(move || read_shell_bytes(&dist)).await;
+    let Ok(Some(bytes)) = read else {
         return not_found();
     };
     let body = match tags {
@@ -429,30 +502,40 @@ fn read_asset(root: &Path, candidate: &Path, request: &HeaderMap) -> Option<Resp
     if !resolved.starts_with(&root_canonical) {
         return None;
     }
-    // Vite emits content-hashed filenames for everything in /assets,
-    // so they're safe to cache forever. Other assets (logomark.svg,
-    // fonts, etc.) get a shorter window.
     let rel = resolved.strip_prefix(&root_canonical).unwrap_or(&resolved);
-    let hashed = rel.starts_with("assets");
-    let mut resp = if hashed {
-        crate::precompressed::respond(&resolved, request)?
+    let form = if is_hashed(rel) {
+        Form::best(&resolved, request)?
     } else {
-        std::fs::read(&resolved).ok()?.into_response()
+        Form::plain(&resolved)?
     };
-    let ct = super::guess_content_type(&resolved);
-    resp.headers_mut()
-        .insert(header::CONTENT_TYPE, HeaderValue::from_static(ct));
+    Some(file_response(rel, form, request))
+}
+
+/// Vite emits content-hashed filenames for everything in /assets,
+/// so they're safe to cache forever. Other assets (logomark.svg,
+/// fonts, etc.) get a shorter window.
+fn is_hashed(rel: &Path) -> bool {
+    rel.starts_with("assets")
+}
+
+/// The answer that carries `form` of the file `rel` of the `dist`. The same
+/// whether it came from memory or from the disk.
+fn file_response(rel: &Path, form: Form, request: &HeaderMap) -> Response<Body> {
+    let hashed = is_hashed(rel);
+    let mut headers = HeaderMap::new();
+    let ct = super::guess_content_type(rel);
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(ct));
     if ct.starts_with("text/html") {
         if rel == Path::new(SKETCH_PAGE) {
-            resp.headers_mut().insert(
+            headers.insert(
                 header::CONTENT_SECURITY_POLICY,
                 HeaderValue::from_static(SKETCH_CSP),
             );
         } else {
-            refuse_framing(resp.headers_mut());
+            refuse_framing(&mut headers);
         }
     }
-    let cache = if resolved
+    let cache = if rel
         .extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| e.eq_ignore_ascii_case("webmanifest"))
@@ -466,20 +549,22 @@ fn read_asset(root: &Path, candidate: &Path, request: &HeaderMap) -> Option<Resp
     } else {
         "public, max-age=3600"
     };
-    resp.headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
     // The sandboxed drawing frame (`/sketch.html`, see `SKETCH_CSP`) has an
     // opaque origin, so its module graph is a CORS-mode load of these files:
     // without this header the frame never runs. The build output is public and
     // is served without credentials, so `*` exposes nothing a plain `<script src>`
     // could not already load.
     if hashed {
-        resp.headers_mut().insert(
+        headers.insert(
             header::ACCESS_CONTROL_ALLOW_ORIGIN,
             HeaderValue::from_static("*"),
         );
+        // On the plain answer too: a shared cache must not hand it, or a copy,
+        // to a client that asked for the other.
+        headers.insert(header::VARY, HeaderValue::from_static("accept-encoding"));
     }
-    Some(resp)
+    form.answer(request, headers)
 }
 
 fn serve_shell(spa_dist: &Path) -> Response<Body> {
@@ -806,6 +891,202 @@ mod tests {
         let js = asset("assets/app-1.js");
         assert_eq!(header_of(&js, "content-security-policy"), None);
         assert_eq!(header_of(&js, "access-control-allow-origin"), Some("*"));
+    }
+
+    /// A small build: a script with both copies, one with only the gzip copy, a
+    /// file without any, a font, and pages that are never held.
+    fn build() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        for sub in ["assets", "fonts"] {
+            std::fs::create_dir(dir.path().join(sub)).unwrap();
+        }
+        for (file, bytes) in [
+            ("assets/main-1.js", "script"),
+            ("assets/main-1.js.br", "script as br"),
+            ("assets/main-1.js.gz", "script as gz"),
+            ("assets/old-1.js", "old"),
+            ("assets/old-1.js.gz", "old as gz"),
+            ("assets/pic-1.svg", "<svg/>"),
+            ("fonts/text.woff2", "font"),
+            ("sketch.html", "sketch"),
+            ("logomark.svg", "<svg/>"),
+            ("manifest.webmanifest", "{}"),
+        ] {
+            std::fs::write(dir.path().join(file), bytes).unwrap();
+        }
+        dir
+    }
+
+    fn asking(accept: &str, known: Option<&HeaderValue>) -> HeaderMap {
+        let mut request = HeaderMap::new();
+        request.insert(
+            header::ACCEPT_ENCODING,
+            HeaderValue::from_str(accept).unwrap(),
+        );
+        if let Some(known) = known {
+            request.insert(header::IF_NONE_MATCH, known.clone());
+        }
+        request
+    }
+
+    async fn body(resp: Response<Body>) -> String {
+        let bytes = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
+        String::from_utf8(bytes.to_vec()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn memory_and_disk_give_the_same_answer() {
+        let dist = build();
+        let root = dist.path();
+        let files = WebFiles::default();
+        files.load(root, || false);
+        for (rel, accept, held, says) in [
+            ("assets/main-1.js", "gzip, br", true, "script as br"),
+            ("assets/main-1.js", "gzip", false, "script as gz"),
+            ("assets/main-1.js", "identity", false, "script"),
+            ("assets/old-1.js", "gzip, br", false, "old as gz"),
+            ("assets/pic-1.svg", "gzip, br", true, "<svg/>"),
+            ("assets/pic-1.svg", "identity", true, "<svg/>"),
+            ("fonts/text.woff2", "gzip, br", true, "font"),
+            ("sketch.html", "br", false, "sketch"),
+            ("logomark.svg", "br", false, "<svg/>"),
+            ("manifest.webmanifest", "br", false, "{}"),
+        ] {
+            let what = format!("{rel} for {accept}");
+            let request = asking(accept, None);
+            assert_eq!(
+                files.find(root, rel, &request).form.is_some(),
+                held,
+                "{what}"
+            );
+            let (resp, stale) = find_or_read(&files, root, rel, &request);
+            assert!(!stale, "{what}");
+            let resp = resp.unwrap();
+            let disk = read_asset(root, &root.join(rel), &request).unwrap();
+            assert_eq!(resp.status(), StatusCode::OK, "{what}");
+            assert_eq!(resp.headers(), disk.headers(), "{what}");
+            let etag = resp.headers()[header::ETAG].clone();
+            assert_eq!(body(resp).await, says, "{what}");
+            assert_eq!(body(disk).await, says, "{what}");
+
+            // Asked again with what it got: a 304 which keeps the rules of the
+            // full answer and describes no body.
+            let again = asking(accept, Some(&etag));
+            let (resp, _) = find_or_read(&files, root, rel, &again);
+            let resp = resp.unwrap();
+            let disk = read_asset(root, &root.join(rel), &again).unwrap();
+            assert_eq!(resp.status(), StatusCode::NOT_MODIFIED, "{what}");
+            assert_eq!(resp.headers(), disk.headers(), "{what}");
+            assert_eq!(resp.headers()[header::ETAG], etag, "{what}");
+            assert!(resp.headers().contains_key(header::CACHE_CONTROL), "{what}");
+            for name in ["content-type", "content-encoding"] {
+                assert_eq!(header_of(&resp, name), None, "{what}");
+            }
+            let hashed = rel.starts_with("assets/");
+            assert_eq!(header_of(&resp, "vary").is_some(), hashed, "{what}");
+            assert_eq!(body(resp).await, "", "{what}");
+        }
+        // The copy of another coding is not what this browser has.
+        let br = asking("br", None);
+        let etag = find_or_read(&files, root, "assets/main-1.js", &br)
+            .0
+            .unwrap();
+        let gzip = asking("gzip", Some(&etag.headers()[header::ETAG]));
+        let (resp, _) = find_or_read(&files, root, "assets/main-1.js", &gzip);
+        assert_eq!(resp.unwrap().status(), StatusCode::OK);
+        // The sandbox of the drawing page outlives a revalidation.
+        let sketch = find_or_read(&files, root, "sketch.html", &br).0.unwrap();
+        let again = asking("br", Some(&sketch.headers()[header::ETAG]));
+        let (resp, _) = find_or_read(&files, root, "sketch.html", &again);
+        assert_eq!(
+            header_of(&resp.unwrap(), "content-security-policy"),
+            Some(SKETCH_CSP)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_replaced_build_is_seen_at_once() {
+        let dist = build();
+        let root = dist.path();
+        let files = WebFiles::default();
+        let br = asking("br", None);
+        // Nothing is held yet: the disk answers, and a load is asked for.
+        let (resp, stale) = find_or_read(&files, root, "fonts/text.woff2", &br);
+        assert!(stale);
+        assert_eq!(body(resp.unwrap()).await, "font");
+        files.load(root, || true);
+        assert!(files.find(root, "fonts/text.woff2", &br).stale, "stopped");
+        files.load(root, || false);
+
+        // A font keeps its name when it changes.
+        std::fs::write(root.join("fonts/text.woff2"), "another font").unwrap();
+        let (resp, stale) = find_or_read(&files, root, "fonts/text.woff2", &br);
+        assert!(stale);
+        assert_eq!(body(resp.unwrap()).await, "another font");
+        files.load(root, || false);
+        assert!(files.find(root, "fonts/text.woff2", &br).form.is_some());
+
+        // Other bytes under the name of a held asset, or of its copy: the rest
+        // of a file that was read half-written, or a repair. The times of the
+        // folder do not show it.
+        for (rel, at) in [
+            ("assets/main-1.js", "assets/main-1.js.br"),
+            ("assets/pic-1.svg", "assets/pic-1.svg"),
+        ] {
+            assert!(files.find(root, rel, &br).form.is_some(), "{rel}");
+            std::fs::write(root.join(at), "all of the bytes").unwrap();
+            let (resp, stale) = find_or_read(&files, root, rel, &br);
+            assert!(stale, "{rel}");
+            assert_eq!(body(resp.unwrap()).await, "all of the bytes", "{rel}");
+            files.load(root, || false);
+            let held = files.find(root, rel, &br).form.expect(rel);
+            let resp = file_response(Path::new(rel), held, &br);
+            assert_eq!(body(resp).await, "all of the bytes", "{rel}");
+        }
+
+        // A new build adds and removes names. The clock of a file system can
+        // stand still for some milliseconds.
+        std::thread::sleep(Duration::from_millis(30));
+        std::fs::remove_file(root.join("assets/pic-1.svg")).unwrap();
+        std::fs::write(root.join("assets/main-2.js"), "new script").unwrap();
+        let (resp, stale) = find_or_read(&files, root, "assets/main-2.js", &br);
+        assert!(stale);
+        assert_eq!(body(resp.unwrap()).await, "new script");
+        assert!(find_or_read(&files, root, "assets/pic-1.svg", &br)
+            .0
+            .is_none());
+    }
+
+    #[test]
+    fn memory_opens_no_way_out_of_the_build() {
+        let dist = build();
+        let root = dist.path();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("secret.js"), "secret").unwrap();
+        let link = |to: std::path::PathBuf, at: &str| {
+            std::os::unix::fs::symlink(to, root.join(at)).unwrap();
+        };
+        link(outside.path().join("secret.js"), "assets/link-1.js");
+        let files = WebFiles::default();
+        files.load(root, || false);
+        let br = asking("br", None);
+        for rel in [
+            "assets/link-1.js",
+            "assets/none-1.js",
+            "assets/../../secret.js",
+            "fonts/../../secret.js",
+        ] {
+            assert!(find_or_read(&files, root, rel, &br).0.is_none(), "{rel}");
+        }
+
+        // A folder that leads elsewhere is not read at all.
+        std::fs::remove_dir_all(root.join("fonts")).unwrap();
+        link(outside.path().to_path_buf(), "fonts");
+        let files = WebFiles::default();
+        files.load(root, || false);
+        assert!(find_or_read(&files, root, "fonts/secret.js", &br)
+            .0
+            .is_none());
     }
 
     #[test]

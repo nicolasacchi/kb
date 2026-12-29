@@ -11,32 +11,105 @@
 //! that keeps its name when it changes, must not come through here.
 
 use axum::{
-    body::Body,
-    http::{header, HeaderMap, HeaderValue, Response},
+    body::{Body, Bytes},
+    http::{header, HeaderMap, HeaderValue, Response, StatusCode},
     response::IntoResponse,
 };
+use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
 /// Content coding and file suffix, the smaller copy first.
 const COPIES: [(&str, &str); 2] = [("br", ".br"), ("gzip", ".gz")];
 
+/// One form of a file, ready to send, with the validator of its bytes.
+#[derive(Debug, Clone)]
+pub(crate) struct Form {
+    coding: Option<&'static str>,
+    bytes: Bytes,
+    etag: HeaderValue,
+}
+
+impl Form {
+    pub(crate) fn new(coding: Option<&'static str>, bytes: Vec<u8>) -> Self {
+        // Over the bytes that are sent, and with the coding in it: the copies
+        // of one file are different things to a cache.
+        let hash = hex::encode(&Sha256::digest(&bytes)[..16]);
+        let tag = match coding {
+            Some(coding) => format!("\"{hash}-{coding}\""),
+            None => format!("\"{hash}\""),
+        };
+        Self {
+            coding,
+            bytes: bytes.into(),
+            etag: HeaderValue::from_str(&tag).expect("hex and a coding name"),
+        }
+    }
+
+    /// `file` itself, whatever `request` accepts. `None` when it cannot be read.
+    pub(crate) fn plain(file: &Path) -> Option<Self> {
+        Some(Self::new(None, std::fs::read(file).ok()?))
+    }
+
+    /// The form [`respond`] would send.
+    pub(crate) fn best(file: &Path, request: &HeaderMap) -> Option<Self> {
+        let (coding, bytes) = choose(file, request)?;
+        Some(Self::new(coding, bytes))
+    }
+
+    /// The answer, or a 304 without a body if `request` names these very bytes.
+    /// `headers` are those of the full answer; what describes the body is left
+    /// out of a 304.
+    pub(crate) fn answer(self, request: &HeaderMap, mut headers: HeaderMap) -> Response<Body> {
+        let known = names(request, &self.etag);
+        headers.insert(header::ETAG, self.etag);
+        if known {
+            headers.remove(header::CONTENT_TYPE);
+            let mut resp = Response::new(Body::empty());
+            *resp.status_mut() = StatusCode::NOT_MODIFIED;
+            *resp.headers_mut() = headers;
+            return resp;
+        }
+        if let Some(coding) = self.coding {
+            headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static(coding));
+        }
+        let mut resp = Response::new(Body::from(self.bytes));
+        *resp.headers_mut() = headers;
+        resp
+    }
+}
+
+/// `If-None-Match` names `etag`. A proxy may have marked it as weak (`W/`),
+/// which makes no difference for this question.
+fn names(request: &HeaderMap, etag: &HeaderValue) -> bool {
+    request
+        .get_all(header::IF_NONE_MATCH)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .map(str::trim)
+        .map(|tag| tag.strip_prefix("W/").unwrap_or(tag))
+        .any(|tag| tag == "*" || tag.as_bytes() == etag.as_bytes())
+}
+
+/// The coding and the bytes to send for `file`.
+fn choose(file: &Path, request: &HeaderMap) -> Option<(Option<&'static str>, Vec<u8>)> {
+    COPIES
+        .into_iter()
+        .filter(|(coding, _)| accepts(request, coding))
+        .find_map(|(coding, suffix)| Some((Some(coding), read_copy(&beside(file, suffix))?)))
+        .or_else(|| Some((None, std::fs::read(file).ok()?)))
+}
+
 /// The answer for `file`: the best copy `request` accepts, else the file.
 /// `None` when nothing can be read. The caller sets the content type, which is
 /// the one of `file` whatever was sent.
 pub fn respond(file: &Path, request: &HeaderMap) -> Option<Response<Body>> {
-    let copy = COPIES
-        .into_iter()
-        .filter(|(coding, _)| accepts(request, coding))
-        .find_map(|(coding, suffix)| Some((coding, read_copy(&beside(file, suffix))?)));
-    let mut resp = match copy {
-        Some((coding, bytes)) => {
-            let mut resp = bytes.into_response();
-            resp.headers_mut()
-                .insert(header::CONTENT_ENCODING, HeaderValue::from_static(coding));
-            resp
-        }
-        None => std::fs::read(file).ok()?.into_response(),
-    };
+    let (coding, bytes) = choose(file, request)?;
+    let mut resp = bytes.into_response();
+    if let Some(coding) = coding {
+        resp.headers_mut()
+            .insert(header::CONTENT_ENCODING, HeaderValue::from_static(coding));
+    }
     // On the plain answer too: a shared cache must not hand it, or a copy, to
     // a client that asked for the other.
     resp.headers_mut()
@@ -62,7 +135,7 @@ fn beside(file: &Path, suffix: &str) -> PathBuf {
 
 /// `Accept-Encoding` names `coding` and does not refuse it with `q=0`. A bare
 /// `*` does not count: the plain file is a correct answer to it.
-fn accepts(request: &HeaderMap, coding: &str) -> bool {
+pub(crate) fn accepts(request: &HeaderMap, coding: &str) -> bool {
     request
         .get_all(header::ACCEPT_ENCODING)
         .iter()
@@ -137,6 +210,36 @@ mod tests {
             );
             assert_eq!(body(resp).await, bytes, "{accept:?}");
         }
+    }
+
+    /// Two copies with the same bytes are still two things to a cache.
+    #[test]
+    fn the_validator_tells_bytes_and_codings_apart() {
+        let etag = |coding, bytes: &[u8]| Form::new(coding, bytes.to_vec()).etag;
+        let plain = etag(None, b"one");
+        assert_eq!(plain, etag(None, b"one"));
+        assert_ne!(plain, etag(None, b"two"));
+        assert_ne!(plain, etag(Some("br"), b"one"));
+        assert_ne!(etag(Some("gzip"), b"one"), etag(Some("br"), b"one"));
+    }
+
+    #[test]
+    fn a_validator_is_found_in_a_list_and_when_marked_weak() {
+        let etag = HeaderValue::from_static("\"abc-br\"");
+        for (sent, want) in [
+            ("\"abc-br\"", true),
+            ("W/\"abc-br\"", true),
+            ("\"x\", W/\"abc-br\"", true),
+            ("*", true),
+            ("\"abc\"", false),
+            ("abc-br", false),
+            ("", false),
+        ] {
+            let mut request = HeaderMap::new();
+            request.insert(header::IF_NONE_MATCH, HeaderValue::from_static(sent));
+            assert_eq!(names(&request, &etag), want, "{sent}");
+        }
+        assert!(!names(&HeaderMap::new(), &etag));
     }
 
     #[tokio::test]

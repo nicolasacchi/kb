@@ -39,6 +39,7 @@ use crate::cascade::CascadeMode;
 use crate::ids::{ArtifactId, ErrorId, RunId, SourceSlug};
 use crate::lists::{ImportMode, NewListEntry, Patch, PositionSpec, ResolutionUpdate};
 use crate::metrics::{PipelineMetrics, StorageKind};
+use crate::queue_wait::QueueWait;
 use crate::reading::{ReadMark, ReadingPlace, ReadingTurn};
 use crate::sessions::CorpusProjects;
 use crate::storage::lance::{
@@ -2236,6 +2237,7 @@ type Timing = Option<(StorageKind, u64, Instant)>;
 
 /// Taken before dispatch, so a message that panics is still timed.
 fn start_timing(metrics: &PipelineMetrics, stamped: &Stamped) -> Timing {
+    stamped.note_wait();
     metrics.is_enabled().then(|| {
         (
             StorageKind::from_msg(&stamped.msg),
@@ -2281,7 +2283,27 @@ enum Picked {
 /// metrics being enabled, in `run()`.
 struct Stamped {
     enqueued: Instant,
+    /// The sender's tally, when it keeps one.
+    tally: Option<Arc<QueueWait>>,
     msg: StorageMsg,
+}
+
+impl Stamped {
+    fn new(msg: StorageMsg) -> Self {
+        Self {
+            enqueued: Instant::now(),
+            tally: QueueWait::current(),
+            msg,
+        }
+    }
+
+    /// The wait is over: tell the sender's tally. Called before the message is
+    /// answered, so the sender finds the time there.
+    fn note_wait(&self) {
+        if let Some(tally) = &self.tally {
+            tally.add(self.enqueued.elapsed());
+        }
+    }
 }
 
 /// Timing of the last successful compaction on this actor.
@@ -3026,7 +3048,8 @@ impl StorageActor {
                 StorageMsg::CompactAll { .. } | StorageMsg::CompactAllWithRetention { .. }
             ) {
                 let kind = StorageKind::from_msg(&stamped.msg);
-                let Stamped { enqueued, msg } = stamped;
+                stamped.note_wait();
+                let Stamped { enqueued, msg, .. } = stamped;
                 self.compact_off_loop(enqueued, kind, msg, &mut pending)
                     .await;
                 continue;
@@ -5184,10 +5207,7 @@ impl StorageHandle {
         // still awaits `rx` (which resolves only after the actor processes the
         // message), so this caller always reads its own write; only UNRELATED
         // concurrent reads may observe pre-backlog state (see the actor doc).
-        let stamped = Stamped {
-            enqueued: Instant::now(),
-            msg,
-        };
+        let stamped = Stamped::new(msg);
         let lane = if is_read_lane(&stamped.msg) {
             &self.read_tx
         } else {
@@ -7957,13 +7977,7 @@ impl StorageHandle {
         // SC4 — Shutdown rides the WRITE lane so it stays FIFO-ordered behind
         // writes enqueued before it (they land first); the read lane must not
         // let a later read jump ahead of a pending shutdown's write ordering.
-        let _ = self
-            .write_tx
-            .send(Stamped {
-                enqueued: Instant::now(),
-                msg: StorageMsg::Shutdown,
-            })
-            .await;
+        let _ = self.write_tx.send(Stamped::new(StorageMsg::Shutdown)).await;
     }
 
     /// R1e — test-only: dispatch the deliberately-panicking message and await
@@ -7985,10 +7999,7 @@ impl StorageHandle {
         build: impl FnOnce(oneshot::Sender<Result<T>>) -> StorageMsg,
     ) -> oneshot::Receiver<Result<T>> {
         let (tx, rx) = oneshot::channel();
-        let stamped = Stamped {
-            enqueued: Instant::now(),
-            msg: build(tx),
-        };
+        let stamped = Stamped::new(build(tx));
         let lane = if is_read_lane(&stamped.msg) {
             &self.read_tx
         } else {
@@ -8121,6 +8132,31 @@ mod tests {
         assert_eq!(h.count_rows().await.unwrap(), 2);
     }
 
+    /// The tally of a caller holds what its own messages waited, with the
+    /// metrics off, and nothing of anybody else's.
+    #[tokio::test]
+    async fn a_tally_holds_the_wait_of_its_own_messages() {
+        let (h, _tmp) = handle().await;
+        let tally = Arc::new(QueueWait::default());
+        let slow = h.send_no_wait(|reply| StorageMsg::SlowWriteForTest { ms: 120, reply });
+        // A write, so it stands in line behind the slow one.
+        Arc::clone(&tally)
+            .track(h.upsert_doc(Doc::placeholder("a", "/tmp/a.html")))
+            .await
+            .unwrap();
+        slow.await.unwrap().unwrap();
+        let (total, longest) = (tally.total_ms(), tally.longest_ms());
+        assert!(longest >= 100, "waited {longest} ms");
+        assert_eq!(total, longest, "one message");
+
+        let slow = h.send_no_wait(|reply| StorageMsg::SlowWriteForTest { ms: 50, reply });
+        h.upsert_doc(Doc::placeholder("b", "/tmp/b.html"))
+            .await
+            .unwrap();
+        slow.await.unwrap().unwrap();
+        assert_eq!(tally.total_ms(), total);
+    }
+
     /// While documents are stored, a read that needs sqlite alone is answered.
     /// A lance read waits for the write and sees its row, and so does a message
     /// that reads lance on the loop.
@@ -8141,13 +8177,10 @@ mod tests {
         let mut rows = h.send_no_wait(|reply| StorageMsg::CountRows { reply });
         let sources = h.send_no_wait(|reply| StorageMsg::ListSources { reply });
         let (reply, mut stored) = oneshot::channel();
-        let upsert = Stamped {
-            enqueued: Instant::now(),
-            msg: StorageMsg::UpsertDoc {
-                doc: Box::new(Doc::placeholder("a", "/tmp/a.html")),
-                reply,
-            },
-        };
+        let upsert = Stamped::new(StorageMsg::UpsertDoc {
+            doc: Box::new(Doc::placeholder("a", "/tmp/a.html")),
+            reply,
+        });
         let mut reads_since_write = 0;
         // One thread: the first poll of `store_docs` spawns the write, which
         // cannot run before that poll has emptied the read lane.
@@ -8300,10 +8333,7 @@ mod tests {
         let (work, gate) = gated();
         let (reply, answered) = oneshot::channel();
         actor
-            .start_read(Stamped {
-                enqueued: Instant::now(),
-                msg: StorageMsg::ReadForTest { work, reply },
-            })
+            .start_read(Stamped::new(StorageMsg::ReadForTest { work, reply }))
             .await;
         let mut pending = VecDeque::new();
         let meanwhile = async {

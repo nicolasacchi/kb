@@ -74,6 +74,41 @@ pub fn read() -> Option<ProcessMemory> {
     None
 }
 
+/// What this process made the disk do since it started, over all its threads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DiskReads {
+    /// Page faults that had to wait for the disk.
+    pub major_faults: u64,
+    /// Bytes read from the disk, faults included. What the page cache had is
+    /// not counted.
+    pub bytes: u64,
+}
+
+/// One system call that asks no disk, so it is cheap enough for every request.
+/// `None` where the system does not count this way.
+#[cfg(target_os = "linux")]
+pub fn disk_reads() -> Option<DiskReads> {
+    let mut usage = std::mem::MaybeUninit::<libc::rusage>::zeroed();
+    // SAFETY: the pointer is to a `rusage` of our own, which the call fills in;
+    // all zeroes is a valid value of it too.
+    let usage = unsafe {
+        if libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) != 0 {
+            return None;
+        }
+        usage.assume_init()
+    };
+    Some(DiskReads {
+        major_faults: usage.ru_majflt as u64,
+        // Linux counts blocks of 512 bytes here, whatever the disk has.
+        bytes: usage.ru_inblock as u64 * 512,
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn disk_reads() -> Option<DiskReads> {
+    None
+}
+
 /// `VmRSS` and `RssAnon` of `/proc/<pid>/status`, in bytes.
 #[cfg_attr(not(all(target_os = "linux", target_env = "gnu")), allow(dead_code))]
 fn parse_status(text: &str) -> Option<(u64, u64)> {
@@ -96,6 +131,15 @@ mod tests {
             Some((3_203_404 * 1024, 3_052_820 * 1024))
         );
         assert_eq!(parse_status("Name:\tkb\nVmRSS:\t12 kB\n"), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn disk_reads_only_grow() {
+        let before = disk_reads().unwrap();
+        let after = disk_reads().unwrap();
+        assert!(after.bytes >= before.bytes);
+        assert!(after.major_faults >= before.major_faults);
     }
 
     #[cfg(all(target_os = "linux", target_env = "gnu"))]

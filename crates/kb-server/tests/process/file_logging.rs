@@ -22,6 +22,14 @@ fn read_log(home: &Path) -> String {
     body
 }
 
+/// How many web files the log says are held. `None`: no such line yet.
+fn web_files_held(log: &str) -> Option<u64> {
+    log.lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .find(|v| v["fields"]["message"] == "web files held in memory")
+        .and_then(|v| v["fields"]["files"].as_u64())
+}
+
 #[test]
 fn kb_server_bin_writes_ndjson_log_file_at_info_default() {
     let tmp = tempfile::tempdir().unwrap();
@@ -33,6 +41,13 @@ fn kb_server_bin_writes_ndjson_log_file_at_info_default() {
         "<!doctype html><html><head><title>smoke</title></head><body><h1>smoke</h1></body></html>",
     )
     .unwrap();
+
+    // An answer from memory looks like one from the disk, so the log is the
+    // only place that shows a real daemon loads the web files at its start.
+    let dist = home.join("dist");
+    std::fs::create_dir_all(dist.join("assets")).unwrap();
+    std::fs::write(dist.join("index.html"), "<html></html>").unwrap();
+    std::fs::write(dist.join("assets/app-Hxxx1234.js"), "script").unwrap();
 
     let cfg_path = home.join("kb.toml");
     std::fs::write(
@@ -52,6 +67,7 @@ fn kb_server_bin_writes_ndjson_log_file_at_info_default() {
     let mut server = ServerProc {
         child: Command::new(env!("CARGO_BIN_EXE_kb-server"))
             .env("KB_HOME", home)
+            .env("KB_SPA_DIST", &dist)
             .env_remove("KB_STATE_DIR")
             .env_remove("KB_CONFIG_DIR")
             .env_remove("KB_CACHE_DIR")
@@ -66,7 +82,8 @@ fn kb_server_bin_writes_ndjson_log_file_at_info_default() {
         stderr_path,
     };
 
-    // Poll until the boot INFO line lands (or the process dies / 120 s).
+    // Poll until the boot INFO lines land (or the process dies / 120 s). No
+    // web file is asked for, so only the boot can have loaded them.
     let deadline = Instant::now() + Duration::from_secs(120);
     let body = loop {
         if let Some(status) = server.child.try_wait().unwrap() {
@@ -76,12 +93,14 @@ fn kb_server_bin_writes_ndjson_log_file_at_info_default() {
             );
         }
         let body = read_log(home);
-        if body.contains("kb-server listening") {
+        let held = web_files_held(&body);
+        if body.contains("kb-server listening") && held.is_some() {
+            assert_eq!(held, Some(1), "the one file under assets/");
             break body;
         }
         assert!(
             Instant::now() < deadline,
-            "timed out waiting for the boot INFO line; log so far:\n{body}\nstderr:\n{}",
+            "timed out waiting for the boot INFO lines; log so far:\n{body}\nstderr:\n{}",
             std::fs::read_to_string(&server.stderr_path).unwrap_or_default()
         );
         std::thread::sleep(Duration::from_millis(200));

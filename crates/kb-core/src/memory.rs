@@ -1365,12 +1365,21 @@ pub fn cosine_similarity(a: &[f32], b: &[f32]) -> f32 {
     if a.len() != b.len() || a.is_empty() {
         return 0.0;
     }
-    let dot: f32 = a.iter().zip(b).map(|(x, y)| x * y).sum();
-    let norm_a = a.iter().map(|x| x * x).sum::<f32>().sqrt();
-    let norm_b = b.iter().map(|x| x * x).sum::<f32>().sqrt();
+    cosine_from_norms(a, b, vector_norm(a), vector_norm(b))
+}
+
+fn vector_norm(v: &[f32]) -> f32 {
+    v.iter().map(|x| x * x).sum::<f32>().sqrt()
+}
+
+/// The cosine of two vectors of one length whose norms are known. The only
+/// place with the formula, so a caller that keeps the norms gets the same bits
+/// as [`cosine_similarity`].
+fn cosine_from_norms(a: &[f32], b: &[f32], norm_a: f32, norm_b: f32) -> f32 {
     if norm_a == 0.0 || norm_b == 0.0 {
         return 0.0;
     }
+    let dot: f32 = a.iter().zip(b).map(|(x, y)| x * y).sum();
     dot / (norm_a * norm_b)
 }
 
@@ -1437,6 +1446,13 @@ pub fn find_duplicate_pairs(
     // reproducible (matters for e.g. a future "first N pairs" streaming cap).
     live.sort_by(|a, b| (a.kb.as_str(), a.id.as_str()).cmp(&(b.kb.as_str(), b.id.as_str())));
 
+    // Once per vector. Worked out for each pair, they are two thirds of the
+    // arithmetic of the whole scan.
+    let norms: Vec<f32> = live
+        .iter()
+        .map(|c| vector_norm(c.embedding.as_ref().expect("filtered to Some above")))
+        .collect();
+
     let mut pairs = Vec::new();
     for i in 0..live.len() {
         for j in (i + 1)..live.len() {
@@ -1453,7 +1469,7 @@ pub fn find_duplicate_pairs(
             if va.len() != vb.len() {
                 continue; // different embedding_model dims — incomparable.
             }
-            let cosine = cosine_similarity(va, vb);
+            let cosine = cosine_from_norms(va, vb, norms[i], norms[j]);
             if cosine < threshold {
                 continue;
             }
@@ -3388,6 +3404,61 @@ mod tests {
             find_duplicate_pairs(mk(), 0.5, 10),
             find_duplicate_pairs(mk(), 0.5, 10)
         );
+    }
+
+    /// The scan keeps the norms. It finds the same pairs, with the same bits,
+    /// as the formula written out for each pair.
+    #[test]
+    fn find_duplicate_pairs_gives_the_bits_of_the_full_formula() {
+        fn full(a: &[f32], b: &[f32]) -> f32 {
+            if a.is_empty() {
+                return 0.0;
+            }
+            let dot: f32 = a.iter().zip(b).map(|(x, y)| x * y).sum();
+            let norm_a = a.iter().map(|x| x * x).sum::<f32>().sqrt();
+            let norm_b = b.iter().map(|x| x * x).sum::<f32>().sqrt();
+            if norm_a == 0.0 || norm_b == 0.0 {
+                return 0.0;
+            }
+            dot / (norm_a * norm_b)
+        }
+        // Fixed numbers without a pattern, in [-1, 1).
+        let mut seed = 7u32;
+        let mut next = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as f32 / (1u32 << 23) as f32 - 1.0
+        };
+        let mut vectors: Vec<Vec<f32>> = (0..24)
+            .map(|i| {
+                let len = if i % 4 == 0 { 7 } else { 384 };
+                (0..len).map(|_| next()).collect()
+            })
+            .collect();
+        vectors.extend([vec![0.0; 384], vec![0.0; 7], vec![], vec![]]);
+        let candidates: Vec<DupeCandidate> = vectors
+            .iter()
+            .enumerate()
+            .map(|(i, v)| dupe("g", &format!("{i:02}"), v.clone()))
+            .collect();
+
+        for threshold in [-1.5, 0.0, 0.05] {
+            let mut want = std::collections::BTreeMap::new();
+            for (i, a) in vectors.iter().enumerate() {
+                for (j, b) in vectors.iter().enumerate().skip(i + 1) {
+                    let cosine = full(a, b);
+                    if a.len() == b.len() && cosine >= threshold {
+                        want.insert((format!("{i:02}"), format!("{j:02}")), cosine.to_bits());
+                    }
+                }
+            }
+            assert!(!want.is_empty());
+            let got: std::collections::BTreeMap<_, _> =
+                find_duplicate_pairs(candidates.clone(), threshold, usize::MAX)
+                    .into_iter()
+                    .map(|p| ((p.id_a, p.id_b), p.cosine.to_bits()))
+                    .collect();
+            assert_eq!(got, want, "threshold {threshold}");
+        }
     }
 
     // === MI-W4.0 — census/dupes category predicate must track recall =====

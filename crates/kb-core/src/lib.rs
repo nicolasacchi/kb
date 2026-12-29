@@ -60,6 +60,7 @@ pub mod process_memory;
 pub mod procrustes;
 pub mod public_mirror;
 pub mod query;
+pub mod queue_wait;
 pub mod reader_html;
 pub mod reader_pages;
 pub mod reader_tokens;

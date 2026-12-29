@@ -948,6 +948,8 @@ pub struct KbHandles {
     /// `None` when the daemon was started without a built SPA — in that
     /// case the parent-origin fallback returns 404 problem+json.
     pub spa_dist: Option<PathBuf>,
+    /// The files of `spa_dist` that are held in memory.
+    pub web_files: Arc<crate::web_files::WebFiles>,
     /// Per-kb serializer for review mutations. Closes the TOCTOU window
     /// between load and `save_atomic`'s rename, and serialises the
     /// stale-anchor sidecar prune (which is per-kb). Sharded per-kb so
@@ -1574,6 +1576,7 @@ impl KbHandles {
             kbs: BTreeMap::new(),
             ui: Arc::new(Mutex::new(UiSection::default())),
             spa_dist: None,
+            web_files: Default::default(),
             review_locks: std::sync::Mutex::new(std::collections::BTreeMap::new()),
             proposal_locks: std::sync::Mutex::new(std::collections::BTreeMap::new()),
             auth: Arc::new(AuthConfig::default()),

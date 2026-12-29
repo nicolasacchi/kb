@@ -100,6 +100,15 @@ no restart — via `PUT /api/log-level` / `kb daemon log-level <filter>`
 runtime flip is process-local (not persisted); the sweep governed by
 `log_retention_days` above only ever deletes aged `kb.ndjson.*` files.
 
+An `/api` request that takes a second or longer gets one `info` line, `slow
+request`. It names the route as registered (`GET /api/kb/{kb}/docs`), never the
+path, the query or an id, and says where to look: `storage_wait_ms` (all waits in
+the queue of a corpus, added up) and `storage_wait_longest_ms`, then
+`process_major_faults` and `process_read_bytes`, which are what the whole process
+read from the disk meanwhile. Event streams and sockets get no line. The time
+ends when the answer starts, and messages sent by a task of its own are not in
+the waits.
+
 ### `[server.rate_limit]`
 
 Per-token request caps (req/min). Loopback bypasses entirely. Omit the

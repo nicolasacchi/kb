@@ -32,6 +32,7 @@ mod test_log;
 pub mod touches_cache;
 pub mod touches_scan;
 pub mod usage_counts;
+pub mod web_files;
 
 use anyhow::{Context, Result};
 use kb_core::{
@@ -612,6 +613,9 @@ pub async fn serve_with_paths(
     // The merges the operator waits for. Watches the shutdown signal and is joined
     // in `teardown_tasks` (#13).
     tasks.push(terminal::pulls::spawn_task(handles.clone()));
+    // The web files into memory, after the kbs so that the two do not compete
+    // for the disk. Joined in `teardown_tasks`.
+    tasks.push(routes::spa::spawn_load(handles.clone()));
     // One-shot startup auto-compact for kbs whose lance dataset has
     // shredded into many small fragments / many manifest versions. The
     // helper inspects each kb's dataset shape via `dataset_stats()`

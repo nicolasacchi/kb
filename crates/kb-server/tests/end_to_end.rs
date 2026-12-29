@@ -4863,6 +4863,37 @@ async fn spa_sends_the_ready_copy_of_a_hashed_file_and_never_of_a_page() {
 }
 
 #[tokio::test]
+async fn spa_answers_a_known_file_with_304() {
+    let (_tmp, addr) = boot_with_spa().await;
+    let client = reqwest::Client::new();
+    // Twice: the first answer is from the disk and asks for the load, so a
+    // later one can be from memory.
+    for _ in 0..2 {
+        for path in ["/assets/app-Hxxx1234.js", "/logomark.svg"] {
+            let resp = client.get(url(addr, path)).send().await.unwrap();
+            assert_eq!(resp.status(), 200, "{path}");
+            let etag = resp.headers()["etag"].clone();
+            assert!(!resp.bytes().await.unwrap().is_empty(), "{path}");
+            let ask = |known: &str| {
+                let req = client.get(url(addr, path)).header("if-none-match", known);
+                req.send()
+            };
+            // A proxy that touches the answer marks the validator as weak.
+            let weak = format!("W/{}", etag.to_str().unwrap());
+            let resp = ask(&weak).await.unwrap();
+            assert_eq!(resp.status(), 304, "{path}");
+            assert_eq!(resp.headers()["etag"], etag, "{path}");
+            assert!(resp.bytes().await.unwrap().is_empty(), "{path}");
+            assert_eq!(ask("\"other\"").await.unwrap().status(), 200, "{path}");
+        }
+    }
+    // The shell stays as it was: asked for every time, without a validator.
+    let resp = client.get(url(addr, "/")).send().await.unwrap();
+    assert_eq!(resp.headers()["cache-control"], "no-cache");
+    assert!(resp.headers().get("etag").is_none());
+}
+
+#[tokio::test]
 async fn spa_root_asset_gets_short_cache() {
     let (_tmp, addr) = boot_with_spa().await;
     let client = reqwest::Client::new();

@@ -1426,6 +1426,7 @@ fn rate_limited(retry_after_seconds: u64) -> Response<Body> {
 /// request (1 for total, 1 for route count, 1 for the latency bucket).
 /// Detailed metrics add one short read lock, to find the route's timing.
 /// The usage counts add one map lookup and one atomic add.
+/// A slow request also gets a line in the log ([`log_if_slow`]).
 pub async fn count_requests(
     State(metrics): State<std::sync::Arc<crate::state::RequestMetrics>>,
     req: Request<Body>,
@@ -1444,18 +1445,18 @@ pub async fn count_requests(
         None
     };
     // The route as it was registered, never the path that was asked for: names
-    // and ids stay out of the metrics. A request no route matched has none.
-    let template = if metrics.detailed_enabled() {
-        req.extensions()
-            .get::<axum::extract::MatchedPath>()
-            .and_then(|t| crate::state::template_key(req.method().as_str(), t.as_str()))
-    } else {
-        None
-    };
+    // and ids stay out of the metrics and the log. A request no route matched
+    // has none.
+    let template = req
+        .extensions()
+        .get::<axum::extract::MatchedPath>()
+        .and_then(|t| crate::state::template_key(req.method().as_str(), t.as_str()));
     let usage = metrics.usage.as_ref();
     let used = usage.and_then(|u| u.slot(&req).map(|slot| (u, slot)));
+    let reads_before = kb_core::process_memory::disk_reads();
+    let waits = Arc::new(kb_core::queue_wait::QueueWait::default());
     let started = std::time::Instant::now();
-    let resp = next.run(req).await;
+    let resp = Arc::clone(&waits).track(next.run(req)).await;
     // Somebody without a valid credential did not use the route.
     if let Some((usage, slot)) = used.filter(|_| resp.status() != StatusCode::UNAUTHORIZED) {
         usage.count(slot);
@@ -1465,10 +1466,61 @@ pub async fn count_requests(
     if let Some(kb) = kb {
         metrics.observe_kb(&kb, ms);
     }
+    log_if_slow(template.as_deref(), ms, &resp, &waits, reads_before);
     if let Some(template) = template {
         metrics.observe_template(template, ms);
     }
     resp
+}
+
+/// From this many milliseconds on a request gets a line in the log.
+const SLOW_REQUEST_MS: u64 = 1_000;
+
+/// One line for a request that somebody waited for too long, with what tells
+/// the causes apart: the queue of the storage actor, the disk, or neither.
+///
+/// `route` is the route as registered. The path, the query and the ids in them
+/// stay out of the log; a request no route matched has none.
+///
+/// The disk numbers are those of the whole process while the request ran, so
+/// they can be another request's work. The time ends when the answer starts. A
+/// stream or a socket is no answer to wait for, so it gets no line.
+fn log_if_slow(
+    route: Option<&str>,
+    ms: u64,
+    resp: &Response<Body>,
+    waits: &kb_core::queue_wait::QueueWait,
+    reads_before: Option<kb_core::process_memory::DiskReads>,
+) {
+    if ms < SLOW_REQUEST_MS || is_stream(resp) {
+        return;
+    }
+    let reads = reads_before
+        .zip(kb_core::process_memory::disk_reads())
+        .map(|(before, now)| {
+            (
+                now.major_faults.saturating_sub(before.major_faults),
+                now.bytes.saturating_sub(before.bytes),
+            )
+        });
+    tracing::info!(
+        route,
+        status = resp.status().as_u16(),
+        ms,
+        storage_wait_ms = waits.total_ms(),
+        storage_wait_longest_ms = waits.longest_ms(),
+        process_major_faults = reads.map(|r| r.0),
+        process_read_bytes = reads.map(|r| r.1),
+        "slow request"
+    );
+}
+
+fn is_stream(resp: &Response<Body>) -> bool {
+    resp.status() == StatusCode::SWITCHING_PROTOCOLS
+        || resp
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .is_some_and(|ct| ct.as_bytes().starts_with(b"text/event-stream"))
 }
 
 /// Convert a `kb_core::Error` into an `application/problem+json` response
@@ -2091,6 +2143,82 @@ mod tests {
                 false => vec![],
             };
             assert_eq!(timed, want);
+        }
+    }
+
+    /// A slow request gets one line with the route as registered. Nothing of the
+    /// path or the query is in it. A quick request and a stream get none.
+    #[tokio::test]
+    async fn a_slow_request_is_logged_by_its_route_only() {
+        use axum::response::sse::{Event, Sse};
+        use tower::ServiceExt;
+        async fn slowly() {
+            tokio::time::sleep(std::time::Duration::from_millis(SLOW_REQUEST_MS + 20)).await;
+        }
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let sub = tracing_subscriber::fmt()
+            .json()
+            .with_writer(Arc::new(file.reopen().unwrap()))
+            .finish();
+        let _all = crate::test_log::ask_every_subscriber();
+        let _guard = tracing::subscriber::set_default(sub);
+
+        let api: Router = Router::new()
+            .route(
+                "/kb/{kb}/docs/{id}",
+                get(|| async {
+                    slowly().await;
+                    "doc"
+                }),
+            )
+            .route("/quick/{id}", get(|| async { "quick" }))
+            .route(
+                "/stream/{id}",
+                get(|| async {
+                    slowly().await;
+                    Sse::new(futures::stream::empty::<
+                        Result<Event, std::convert::Infallible>,
+                    >())
+                }),
+            )
+            .fallback(|| async {
+                slowly().await;
+                StatusCode::NOT_FOUND
+            })
+            .layer(axum::middleware::from_fn_with_state(
+                Arc::new(crate::state::RequestMetrics::default()),
+                count_requests,
+            ));
+        let app = Router::new().nest("/api", api);
+        let ask = |uri: &str| {
+            let req = Request::builder().uri(uri).body(Body::empty()).unwrap();
+            app.clone().oneshot(req)
+        };
+        let (doc, quick, stream, missing) = tokio::join!(
+            ask("/api/kb/private/docs/secret-id?q=words"),
+            ask("/api/quick/secret-id"),
+            ask("/api/stream/secret-id"),
+            ask("/api/nowhere/secret-id"),
+        );
+        assert_eq!(doc.unwrap().status(), StatusCode::OK);
+        assert_eq!(quick.unwrap().status(), StatusCode::OK);
+        assert_eq!(stream.unwrap().status(), StatusCode::OK);
+        assert_eq!(missing.unwrap().status(), StatusCode::NOT_FOUND);
+
+        let log = std::fs::read_to_string(file.path()).unwrap();
+        let mut lines: Vec<serde_json::Value> = log
+            .lines()
+            .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap()["fields"].take())
+            .filter(|f| f["message"] == "slow request")
+            .collect();
+        lines.sort_by_key(|f| f["status"].as_u64());
+        assert_eq!(lines.len(), 2, "{log}");
+        assert_eq!(lines[0]["route"], "GET /api/kb/{kb}/docs/{id}");
+        assert!(lines[0]["ms"].as_u64().unwrap() >= SLOW_REQUEST_MS);
+        assert_eq!(lines[0]["storage_wait_ms"], 0);
+        assert!(lines[1].get("route").is_none());
+        for word in ["private", "secret-id", "words", "nowhere"] {
+            assert!(!log.contains(word), "{word} in {log}");
         }
     }
 

@@ -4792,7 +4792,8 @@ together, with goldens.
 | Config schema (kb.toml) | `crates/kb-core/src/config.rs` |
 | Fleet status sweep (daemons.toml fan-out) | `crates/kb-cli/src/commands/fleet.rs` (`kb fleet status`; identity/stats/open-errors per daemon) |
 | Operator SSE tail (`kb events --follow`) | `crates/kb-cli/src/commands/events.rs` (wraps the `kb push` tail loop: Last-Event-ID reconnect + backoff) + `crates/kb-cli/src/sse.rs` |
-| Request counter middleware | `crates/kb-server/src/middleware.rs::count_requests` + `state::RequestMetrics` |
+| Request counter middleware | `crates/kb-server/src/middleware.rs::count_requests` + `state::RequestMetrics`; the line for a slow request is `log_if_slow` (+ `kb_core::queue_wait`, `kb_core::process_memory::disk_reads`) |
+| Built web files (from memory, `ETag`/304, `.br`/`.gz` copies) | `crates/kb-server/src/web_files.rs` + `crates/kb-server/src/precompressed.rs` + `crates/kb-server/src/routes/spa.rs` (`serve_file`, `file_response`) |
 | Metrics ticker (1Hz `metrics.tick` SSE) | `crates/kb-server/src/lib.rs::spawn_metrics_ticker` |
 | Event→webhook bridge | `crates/kb-server/src/lib.rs::spawn_webhook_bridge` (daemon-wide `[webhooks]` subscriber → POST; shutdown-aware + joined in `teardown_tasks`) + `kb_core::config::WebhooksSection`. Extension model in `docs/extending.md` |
 | Storage actor queue depth | `crates/kb-core/src/storage/actor.rs::StorageHandle::{queue_depth, queue_capacity}` + `pub const CHANNEL_CAPACITY` |
