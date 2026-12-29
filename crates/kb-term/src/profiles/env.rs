@@ -73,6 +73,7 @@ pub const NEVER_FORWARD: &[&str] = &[
     "KB_HARNESS",
     "KB_TERM_ID",
     "KB_JOB_ULID",
+    crate::profiles::AUTO_THEME_ENV,
 ];
 
 /// Per-harness profile-env names owned by `profiles::plan` (verified
@@ -81,6 +82,7 @@ pub const NEVER_FORWARD: &[&str] = &[
 pub const PROFILE_OWNED: &[&str] = &[
     "CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN",
     "CLAUDE_CODE_NO_FLICKER",
+    "CLAUDE_CODE_TMUX_TRUECOLOR",
     "PI_IMAGE_PROTOCOL",
     "PI_FORCE_IMAGE_PROTOCOL",
     "PI_CONFIG_FILES",

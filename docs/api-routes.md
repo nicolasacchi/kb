@@ -361,6 +361,7 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | GET | `/api/terms/{id}/kept/{artifact_id}` | `terminal::files_read::kept_blob` |
 | POST | `/api/terms/{id}/keys` | `routes::terms::keys` |
 | POST | `/api/terms/{id}/kill` | `routes::terms::kill` |
+| PUT | `/api/terms/{id}/look` | `terminal::look::set_look` |
 | GET | `/api/terms/{id}/ls` | `terminal::files_read::ls` |
 | POST | `/api/terms/{id}/paste` | `routes::terms::paste` |
 | POST | `/api/terms/{id}/pause` | `routes::terms_pause::pause_term` |

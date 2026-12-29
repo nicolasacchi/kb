@@ -1452,11 +1452,27 @@ fn term_rules_args(target: Harness, file: Option<String>) -> Vec<String> {
     }
 }
 
+/// Set by a kb terminal that wants the session it starts to follow its light
+/// or dark look (`kb_term::profiles::AUTO_THEME_ENV`).
+const TERM_AUTO_THEME_ENV: &str = "KB_TERM_AUTO_THEME";
+
+/// The arguments for that, for this one session and never in the operator's
+/// settings. omp reads its themes from the terminal's own overlay.
+fn term_theme_args(target: Harness, asked: bool) -> &'static [&'static str] {
+    match target {
+        Harness::Claude if asked => &["--settings", r#"{"theme":"auto"}"#],
+        _ => &[],
+    }
+}
+
 /// Replace the process with the target harness (no shell). Only returns on
 /// failure.
 fn exec_harness(mut cmd: std::process::Command, target: Harness) -> Result<()> {
     // Not for the children of the harness: a session they start is another one.
     cmd.env_remove(TERM_RULES_ENV);
+    cmd.env_remove(TERM_AUTO_THEME_ENV);
+    let auto_theme = std::env::var_os(TERM_AUTO_THEME_ENV).is_some();
+    cmd.args(term_theme_args(target, auto_theme));
     cmd.args(term_rules_args(target, std::env::var(TERM_RULES_ENV).ok()));
     let err = cmd.exec();
     if err.kind() == std::io::ErrorKind::NotFound {
@@ -1618,6 +1634,16 @@ mod tests {
             term_rules_args(Harness::Omp, Some(named.clone())),
             [format!("--append-system-prompt={named}")]
         );
+    }
+
+    #[test]
+    fn a_terminal_that_asks_for_it_gets_a_claude_that_follows_its_look() {
+        assert_eq!(
+            term_theme_args(Harness::Claude, true),
+            ["--settings", r#"{"theme":"auto"}"#]
+        );
+        assert!(term_theme_args(Harness::Claude, false).is_empty());
+        assert!(term_theme_args(Harness::Omp, true).is_empty());
     }
 
     fn omp_fixture(home: &Path, id: &str) -> PathBuf {

@@ -534,6 +534,10 @@ fn operator_router(state: Arc<KbHandles>) -> Router {
             axum::routing::put(terminal::go_on::turn_on).delete(terminal::go_on::turn_off),
         )
         .route("/terms/memory", get(routes::terms_pause::memory))
+        .route(
+            "/terms/{id}/look",
+            axum::routing::put(terminal::look::set_look),
+        )
         .route("/terms/{id}/take-size", post(routes::terms::take_size))
         .route("/terms/{id}/read", get(routes::terms::read))
         .route("/terms/{id}/history", get(routes::terms::history))

@@ -53,6 +53,13 @@ pub struct LaunchRecord {
     /// `fullscreen` only; absent means classic.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub renderer: Option<String>,
+    /// The look the terminal has (`light`, `dark`), kept up to date on a
+    /// change; absent for one that never got a look.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look: Option<String>,
+    /// The program was left on its own theme.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub own_theme: bool,
 }
 
 /// `exit.json`: why a terminal ended.
@@ -382,6 +389,8 @@ mod tests {
             started_unix: 1_700_000_000,
             resume_sid: Some("sid-1".to_string()),
             renderer: Some("fullscreen".to_string()),
+            look: Some("light".to_string()),
+            own_theme: true,
         };
         write_launch(dir.path(), &l).unwrap();
         assert_eq!(read_launch(dir.path()), Some(l));

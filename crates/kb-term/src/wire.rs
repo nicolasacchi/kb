@@ -116,6 +116,36 @@ impl Renderer {
     }
 }
 
+/// Whether the terminal is shown on a light or a dark background (closed
+/// set). Only the word travels: the two colours each stands for are the
+/// runner's (`responder::ResponderCfg`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Look {
+    /// Dark text on a light background.
+    Light,
+    /// Light text on a dark background.
+    Dark,
+}
+
+impl Look {
+    /// Every look in wire order.
+    pub const ALL: [Look; 2] = [Look::Light, Look::Dark];
+
+    /// The lowercase wire name of this look.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Look::Light => "light",
+            Look::Dark => "dark",
+        }
+    }
+
+    /// The look named by `s` (its lowercase wire name), or `None`.
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|l| l.as_str() == s)
+    }
+}
+
 /// Whether `s` is a valid terminal session id.
 ///
 /// Ids are 8..=12 characters drawn from `[a-z0-9]` only.
@@ -713,6 +743,17 @@ pub enum Request {
         /// with `handoff_from`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         renderer: Option<Renderer>,
+        /// The look the terminal starts with (TERMLOOK): what the runner
+        /// answers when the program asks for its colours. Absent means dark,
+        /// told to nobody, as before the field. Callers send it, and
+        /// `own_theme`, only when `launch_look` is listed in `capabilities`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        look: Option<Look>,
+        /// Leave the program's own theme setting alone. Without it a launch
+        /// with a `look` starts Claude and omp on a theme that follows the
+        /// terminal, for that session only.
+        #[serde(default, skip_serializing_if = "is_false")]
+        own_theme: bool,
         /// Reuse this terminal id for a RESUME launch (BPH-S1): a paused or
         /// ended terminal comes back under the id it had, so everything keyed
         /// on the id (pins, labels, deep links) survives. Accepted only with
@@ -899,6 +940,15 @@ pub enum Request {
         /// The new pin.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pinned: Option<bool>,
+    },
+    /// Change the look of a running session (TERMLOOK) and tell its program
+    /// once. The runner answers [`LookData`]; the look it already has
+    /// changes nothing and tells nobody. Offered with `launch_look`.
+    SetLook {
+        /// Session id.
+        id: String,
+        /// The new look.
+        look: Look,
     },
     /// Search one text in the screen and the scroll-back of every session,
     /// behind a full-screen program too (SEARCH). READ-ONLY and bounded: the runner answers
@@ -1229,6 +1279,7 @@ pub const RUNNER_OPS: &[&str] = &[
     "grid",
     "exists",
     "set_meta",
+    "set_look",
     "search",
     "viewer_open",
     "viewer_close",
@@ -1257,13 +1308,15 @@ pub const RUNNER_OPS: &[&str] = &[
 /// What a newer runner can do beyond the base op set, listed on the `ping`
 /// reply as `capabilities` (BPH-S1). A caller reads this before sending
 /// anything an older runner would refuse: `launch_id` (a `launch` may carry
-/// `id`), `memory`, `ended` and `pause` (the ops of that name), and
+/// `id`), `launch_look` (a `launch` may carry `look` and `own_theme`, and
+/// `set_look` is there), `memory`, `ended` and `pause` (the ops of that name), and
 /// `exit_records` (the listing carries `ended` and `unresponsive`), and
 /// `launch_rules` (a `launch` may carry `rules`), and `agents` (`fs_agents`,
 /// and `fs_tail` may carry `side`). An older runner answers
 /// `ping` without the key, which reads as "none of these".
 pub const RUNNER_CAPABILITIES: &[&str] = &[
     "launch_id",
+    "launch_look",
     "memory",
     "ended",
     "pause",
@@ -1378,6 +1431,15 @@ pub struct MetaData {
     pub label: Option<String>,
     /// Whether the session is pinned.
     pub pinned: bool,
+}
+
+/// `Request::SetLook` answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LookData {
+    /// The look the session has now.
+    pub look: Look,
+    /// Whether it had another one before.
+    pub changed: bool,
 }
 
 /// Success payload for `search`.
@@ -2043,6 +2105,14 @@ pub struct SessionInfo {
     /// `fullscreen` terminal, absent means classic.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub renderer: Option<Renderer>,
+    /// The terminal's look (`@kb_look`); absent for one that was started
+    /// without a look and never got one, which is dark.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look: Option<Look>,
+    /// kb started the program on a theme that follows the look
+    /// (`@kb_look_follows`). Absent means its colours are its own setting.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub look_follows: bool,
     /// The holder did not answer inside the probe window (BPH-S1): it may
     /// well be alive, so it is never offered Remove or Resume. `stale`
     /// stays true for it, exactly as before; absent means it answered or
@@ -2978,11 +3048,12 @@ mod bph_s1_wire_tests {
 
     #[test]
     fn capabilities_name_every_new_op() {
-        for op in ["memory", "ended", "pause"] {
+        for op in ["memory", "ended", "pause", "set_look"] {
             assert!(RUNNER_OPS.contains(&op), "{op} missing from RUNNER_OPS");
         }
         for cap in [
             "launch_id",
+            "launch_look",
             "memory",
             "ended",
             "pause",

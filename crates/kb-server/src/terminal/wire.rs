@@ -99,6 +99,16 @@ impl Renderer {
     }
 }
 
+/// Light or dark (closed set, mirrors kb-term's `wire::Look`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Look {
+    /// Dark text on a light background.
+    Light,
+    /// Light text on a dark background.
+    Dark,
+}
+
 /// Whether a fresh session of `harness` can start on the model `name` (mirrors
 /// kb-term's `profiles::takes_model` and `wire::is_model_name`): one plain name,
 /// never an option.
@@ -250,6 +260,14 @@ pub enum RunnerRequest {
         /// `renderer-unsupported` refusal).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         renderer: Option<Renderer>,
+        /// The look the terminal starts with ([`super::look`]). It and
+        /// `own_theme` are sent only to a runner that lists `launch_look`.
+        /// A resume that keeps its id sends none: the runner knows it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        look: Option<Look>,
+        /// Leave the program on its own theme.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        own_theme: bool,
         /// Reuse this terminal id (BPH-S2: resuming a paused or ended terminal
         /// keeps its id). The runner accepts it only when no holder with that
         /// id exists; absent means a freshly minted id. An older runner
@@ -381,6 +399,15 @@ pub enum RunnerRequest {
         /// The new pin.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pinned: Option<bool>,
+    },
+    /// Give a running session another look; the runner tells its program and
+    /// answers `{"look", "changed"}`. An older runner answers `bad-request`
+    /// (unknown variant `set_look`).
+    SetLook {
+        /// Session id.
+        id: String,
+        /// The new look.
+        look: Look,
     },
     /// Search one text in the screen and the scroll-back of every session
     /// (SEARCH); the runner answers [`TermSearchReply`]. An older
@@ -1236,6 +1263,12 @@ pub struct SessionInfo {
     /// The terminal's renderer; present only for a `fullscreen` terminal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub renderer: Option<Renderer>,
+    /// The terminal's look; absent for one that never got one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look: Option<Look>,
+    /// Its program was started on a theme that follows the look.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub look_follows: bool,
     /// Label, pin and title: three more fields of the row, all there or all
     /// absent.
     #[serde(flatten)]
@@ -1350,6 +1383,14 @@ mod tests {
             (
                 "req_set_meta_pin",
                 include_str!("../../../kb-term/tests/golden/req_set_meta_pin.json"),
+            ),
+            (
+                "req_set_look",
+                include_str!("../../../kb-term/tests/golden/req_set_look.json"),
+            ),
+            (
+                "req_launch_look",
+                include_str!("../../../kb-term/tests/golden/req_launch_look.json"),
             ),
             (
                 "req_search",
@@ -1815,6 +1856,8 @@ mod tests {
             exit_keys: None,
             rules: None,
             model: None,
+            look: None,
+            own_theme: false,
         })
         .unwrap();
         assert!(out.contains(r#""cols":null"#), "{out}");
@@ -1833,6 +1876,8 @@ mod tests {
             exit_keys: None,
             rules: None,
             model: None,
+            look: None,
+            own_theme: false,
         };
         let back: RunnerRequest = serde_json::from_str(&out).unwrap();
         assert_eq!(back, expected);
@@ -1865,6 +1910,8 @@ mod tests {
             exit_keys: None,
             rules: None,
             model: None,
+            look: None,
+            own_theme: false,
         };
         let out = serde_json::to_string(&launch).unwrap();
         assert!(!out.contains("handoff_from"), "{out}");

@@ -21,11 +21,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use crate::profiles::{self, PlanRequest};
 use crate::runner::anchor::Anchor;
 use crate::runner::ids::{generate_id, valid_harness, valid_id};
+use crate::runner::look::{FOLLOWS_OPTION, LOOK_OPTION};
 use crate::runner::meta::as_argument;
 use crate::runner::supervisor::Supervisor;
 use crate::runner::tmux::Tmux;
 use crate::runner::{Runner, RunnerConfig, RunnerError};
-use crate::wire::{is_model_name, Harness, Renderer, Request, MAX_RULES_BYTES};
+use crate::wire::{is_model_name, Harness, Look, Renderer, Request, MAX_RULES_BYTES};
 
 /// The documented gate: `wait-for` holds the harness until the runner
 /// sends `wait-for -S kbterm-go` after the tap and the anchor are in.
@@ -131,6 +132,11 @@ pub struct ValidatedLaunch {
     /// `classic` is normalised to `None`, so a classic launch is
     /// indistinguishable from an old one.
     pub renderer: Option<Renderer>,
+    /// The look the terminal starts with; `None` is the configured one, told
+    /// to nobody.
+    pub look: Option<Look>,
+    /// Leave the program on its own theme.
+    pub own_theme: bool,
     /// Working directory.
     pub cwd: std::path::PathBuf,
     /// Grid columns.
@@ -149,6 +155,29 @@ pub struct ValidatedLaunch {
     pub rules: Option<String>,
     /// The model a fresh session starts on (validated).
     pub model: Option<String>,
+}
+
+impl ValidatedLaunch {
+    /// Whether the program is started on a theme that follows the look. A
+    /// launch without a look is as it was before there was one.
+    fn auto_theme(&self) -> bool {
+        self.look.is_some() && !self.own_theme
+    }
+
+    /// A terminal that comes back under its id comes back as it was: a
+    /// request without a look takes what the old launch record (`record`)
+    /// says.
+    fn keep_look(&mut self, record: Option<&[u8]>) {
+        if self.look.is_some() {
+            return;
+        }
+        let record = record
+            .and_then(|b| serde_json::from_slice::<crate::runner::records::LaunchRecord>(b).ok());
+        if let Some(record) = record {
+            self.look = record.look.as_deref().and_then(Look::parse);
+            self.own_theme = record.own_theme;
+        }
+    }
 }
 
 /// The outcome of a successful launch.
@@ -181,6 +210,8 @@ pub fn validate_launch(req: &Request, cfg: &RunnerConfig) -> Result<ValidatedLau
         exit_keys,
         rules,
         model,
+        look,
+        own_theme,
     } = req
     else {
         return Err(RunnerError::BadRequest("not a launch request".to_string()));
@@ -389,6 +420,8 @@ pub fn validate_launch(req: &Request, cfg: &RunnerConfig) -> Result<ValidatedLau
         exit_keys,
         rules,
         model: model.clone(),
+        look: *look,
+        own_theme: *own_theme,
     })
 }
 
@@ -430,7 +463,7 @@ struct PriorRecords {
 /// is live again) and restored if the launch fails. `None` mints a fresh id.
 pub async fn launch_session_as<S: Supervisor>(
     runner: &Runner<S>,
-    spec: ValidatedLaunch,
+    mut spec: ValidatedLaunch,
     reuse: Option<String>,
 ) -> Result<LaunchOutcome, RunnerError> {
     let sessions_dir = runner.sessions_dir();
@@ -456,6 +489,9 @@ pub async fn launch_session_as<S: Supervisor>(
     } else {
         None
     };
+    if let Some(prior) = &prior {
+        spec.keep_look(prior.launch.as_deref());
+    }
     match launch_locked(runner, &id, &spec).await {
         Ok(outcome) => {
             drop(lock);
@@ -655,7 +691,13 @@ async fn launch_locked<S: Supervisor>(
     // zeroed bg that would otherwise shadow the anchor's responder
     // answers with black). The anchor must be visible (and have
     // answered tmux's startup queries) in list-clients before release.
-    spawn_anchor_and_wait(runner, id, spec.cols, spec.rows).await?;
+    spawn_anchor_and_wait(runner, id, spec.cols, spec.rows, spec.look).await?;
+    // With a look the pane gets its own colour report as well, before the tap
+    // attaches and before the program can ask.
+    if let Some(look) = spec.look {
+        let colours = runner.cfg.responder_for(Some(look));
+        crate::runner::look::report_colours(runner, id, &colours).await;
+    }
     // Step 6: tap stage. The tap still attaches before the harness is
     // released (step 7), so it observes output from the first byte
     // exactly as before; only the client order changes.
@@ -708,6 +750,8 @@ fn write_launch_record<S: Supervisor>(
         started_unix: i64::try_from(started).unwrap_or(0),
         resume_sid: spec.resume_sid.clone(),
         renderer: spec.renderer.map(|r| r.as_str().to_string()),
+        look: spec.look.map(|l| l.as_str().to_string()),
+        own_theme: spec.own_theme,
     };
     if let Err(e) = crate::runner::records::write_launch(&runner.sessions_dir().join(id), &rec) {
         tracing::warn!(id, error = %e, "could not write the launch record");
@@ -790,6 +834,13 @@ fn user_option_pairs(
     if let Some(renderer) = spec.renderer {
         opts.push(("@kb_renderer", renderer.as_str().to_string()));
     }
+    // Absent for a launch without a look, for the same reason.
+    if let Some(look) = spec.look {
+        opts.push((LOOK_OPTION, look.as_str().to_string()));
+        if spec.auto_theme() && profiles::follows_look(&spec.harness, spec.handoff_from.is_some()) {
+            opts.push((FOLLOWS_OPTION, "1".to_string()));
+        }
+    }
     Ok(opts)
 }
 
@@ -843,6 +894,7 @@ fn build_launch_plan<S: Supervisor>(
         resume_sid: spec.resume_sid.as_deref(),
         handoff_from: spec.handoff_from.as_deref(),
         renderer: spec.renderer,
+        auto_theme: spec.auto_theme(),
         cwd: &cwd,
         job_ulid: None,
         run_dir: &run_dir,
@@ -1029,12 +1081,14 @@ async fn wait_for_control_client<S: Supervisor>(
 }
 
 /// Spawn the anchor, store it, write `@kb_anchor_pid`, and wait until its
-/// pid shows up in `list-clients` (5 s). Shared with runner-start adopt.
+/// pid shows up in `list-clients` (5 s). Shared with runner-start adopt. It
+/// answers with the colours of `look`, or with the configured ones.
 pub async fn spawn_anchor_and_wait<S: Supervisor>(
     runner: &Runner<S>,
     id: &str,
     cols: u16,
     rows: u16,
+    look: Option<Look>,
 ) -> Result<(), RunnerError> {
     let sock = runner.holder_socket(id);
     let (cell_w, cell_h) = runner.cfg.cell_px_dims();
@@ -1045,7 +1099,7 @@ pub async fn spawn_anchor_and_wait<S: Supervisor>(
         rows,
         cell_w,
         cell_h,
-        &runner.cfg.responder_cfg(),
+        &runner.cfg.responder_for(look),
     )?;
     let pid = anchor.pid();
     runner.store_anchor(id, anchor).await;
@@ -1298,6 +1352,8 @@ mod tests {
             exit_keys: None,
             rules: None,
             model: None,
+            look: None,
+            own_theme: false,
         };
         let mut bad = vec![];
         let mut r = base();
@@ -1444,6 +1500,8 @@ mod tests {
             exit_keys: None,
             rules: None,
             model: None,
+            look: None,
+            own_theme: false,
         }
     }
 
@@ -1583,6 +1641,8 @@ mod tests {
             exit_keys: None,
             rules: None,
             model: None,
+            look: None,
+            own_theme: false,
         };
         let spec = validate_launch(&req, &runner.cfg).expect("valid launch");
         let err = launch_session(&runner, spec).await;
@@ -1628,6 +1688,8 @@ mod tests {
             exit_keys: None,
             rules: None,
             model: None,
+            look: None,
+            own_theme: false,
         };
         match crate::runner::rpc::dispatch(&runner, &req).await {
             crate::wire::Response::Err { code, .. } => assert_eq!(code, "bad-request"),
@@ -1655,6 +1717,8 @@ mod tests {
             exit_keys: None,
             rules: None,
             model: None,
+            look: None,
+            own_theme: false,
         }
     }
 
@@ -1678,6 +1742,76 @@ mod tests {
             opts.contains(&("@kb_renderer", "fullscreen".to_string())),
             "{opts:?}"
         );
+    }
+
+    fn with_look(to: Harness, word: Option<Look>, own: bool, handoff: bool) -> ValidatedLaunch {
+        let mut req = claude_launch(None, handoff.then_some("sid-1"));
+        if let Request::Launch {
+            harness,
+            look,
+            own_theme,
+            ..
+        } = &mut req
+        {
+            (*harness, *look, *own_theme) = (to, word, own);
+        }
+        validate_launch(&req, &cfg()).unwrap()
+    }
+
+    /// The word is recorded only when there is one, and `follows` only for a
+    /// program that surely does and was not left on its own theme.
+    #[test]
+    fn the_look_is_recorded_and_whether_the_program_follows_it() {
+        let recorded = |spec: &ValidatedLaunch| -> Vec<(&'static str, String)> {
+            let mut opts = user_option_pairs(spec, &[], None, 7).unwrap();
+            opts.retain(|(k, _)| k.starts_with("@kb_look"));
+            opts
+        };
+        for (harness, look, own, handoff, follows) in [
+            (Harness::Claude, Look::Light, false, false, true),
+            (Harness::Claude, Look::Dark, false, false, true),
+            (Harness::Claude, Look::Light, true, false, false),
+            (Harness::Claude, Look::Light, false, true, false),
+            (Harness::Omp, Look::Light, false, true, true),
+            (Harness::Codex, Look::Light, false, false, false),
+        ] {
+            let mut want = vec![(LOOK_OPTION, look.as_str().to_string())];
+            if follows {
+                want.push((FOLLOWS_OPTION, "1".to_string()));
+            }
+            let spec = with_look(harness, Some(look), own, handoff);
+            assert_eq!(recorded(&spec), want, "{harness:?} {own} {handoff}");
+        }
+        for own in [false, true] {
+            let spec = with_look(Harness::Claude, None, own, false);
+            assert!(recorded(&spec).is_empty());
+            assert!(!spec.auto_theme());
+        }
+    }
+
+    /// A terminal that comes back under its id keeps its look and its choice
+    /// about the theme, unless the request says a look itself.
+    #[test]
+    fn a_reused_id_keeps_the_look_of_its_record() {
+        let record = |look: &str| {
+            format!(
+                r#"{{"schema":"kb-term-launch/1","harness":"claude","cwd":"/w","started_unix":1{look}}}"#
+            )
+        };
+        let light = record(r#","look":"light","own_theme":true"#);
+        let mut spec = with_look(Harness::Claude, None, false, false);
+        spec.keep_look(Some(light.as_bytes()));
+        assert_eq!((spec.look, spec.own_theme), (Some(Look::Light), true));
+
+        let mut spec = with_look(Harness::Claude, Some(Look::Dark), false, false);
+        spec.keep_look(Some(light.as_bytes()));
+        assert_eq!((spec.look, spec.own_theme), (Some(Look::Dark), false));
+
+        for old in [None, Some(record("")), Some("broken".to_string())] {
+            let mut spec = with_look(Harness::Claude, None, false, false);
+            spec.keep_look(old.as_ref().map(String::as_bytes));
+            assert_eq!((spec.look, spec.own_theme), (None, false), "{old:?}");
+        }
     }
 
     /// FSR2: the runner re-validates the renderer: fullscreen is for claude
@@ -1752,6 +1886,8 @@ mod tests {
             exit_keys: None,
             rules: None,
             model: None,
+            look: None,
+            own_theme: false,
         }
     }
 
@@ -1790,6 +1926,8 @@ mod tests {
             exit_keys: None,
             rules: None,
             model: None,
+            look: None,
+            own_theme: false,
         };
         let v = validate_launch(&req, &cfg()).unwrap();
         assert!(v.argv.is_empty(), "None argv means use the plan");
@@ -1820,6 +1958,8 @@ mod tests {
             exit_keys: None,
             rules: None,
             model: None,
+            look: None,
+            own_theme: false,
         };
         let v = validate_launch(&req, &cfg()).unwrap();
         assert!(v.argv.is_empty());
@@ -1968,6 +2108,7 @@ mod tests {
             extra_passthrough: &[],
             rules: None,
             model: None,
+            auto_theme: false,
         })
         .unwrap();
         let spec = ValidatedLaunch {
@@ -1983,6 +2124,8 @@ mod tests {
             exit_keys: None,
             rules: None,
             model: None,
+            look: None,
+            own_theme: false,
         };
         assert_eq!(
             effective_exit_keys(&spec, &plan),
@@ -2036,6 +2179,7 @@ mod tests {
                 extra_passthrough: &[],
                 rules: None,
                 model: None,
+                auto_theme: false,
             })
             .unwrap()
         };
@@ -2058,6 +2202,8 @@ mod tests {
             "PI_CONFIG_FILES",
             "PI_IMAGE_PROTOCOL",
             "CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN",
+            "CLAUDE_CODE_TMUX_TRUECOLOR",
+            "KB_TERM_AUTO_THEME",
         ] {
             let mut extra = BTreeMap::new();
             extra.insert(bad_key.to_string(), "x".to_string());
@@ -2084,6 +2230,8 @@ mod tests {
             exit_keys: None,
             rules: None,
             model: None,
+            look: None,
+            own_theme: false,
         }
     }
 

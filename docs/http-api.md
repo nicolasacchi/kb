@@ -2644,7 +2644,18 @@ GET    /api/terms                           Relay the runner's session
                                             Claude or omp row carries
                                             `renderer:"fullscreen"`;
                                             a classic row has no
-                                            `renderer` key. `live_count` is
+                                            `renderer` key.
+                                            `launch_look: true` means the
+                                            runner takes a `look` at
+                                            launch and later
+                                            (`PUT .../look`); omitted by
+                                            one that does not. A row has
+                                            `look` (`light`|`dark`) once
+                                            it was given one, and
+                                            `look_follows: true` when kb
+                                            started its program on a
+                                            theme that follows it.
+                                            `live_count` is
                                             the rows whose pane has not
                                             died, counted by the very
                                             function the launch cap uses,
@@ -2730,7 +2741,23 @@ GET    /api/terms                           Relay the runner's session
 POST   /api/terms                           Launch: body `{harness,
                                             resume_sid?, handoff_from?,
                                             cwd?, cols?, rows?,
-                                            renderer?, rules?, model?}`.
+                                            renderer?, rules?, model?,
+                                            look?, own_theme?}`.
+                                            `look` is `"light"` or
+                                            `"dark"`, how the page shows
+                                            terminals (400 otherwise). A
+                                            launch without it takes what
+                                            a page said last since kb
+                                            started, or none. Claude and
+                                            omp then start on a theme
+                                            that follows the terminal,
+                                            for that session only;
+                                            `own_theme: true` leaves them
+                                            on their own setting. A
+                                            runner that predates it is
+                                            not told, and the launch is
+                                            as before (`launch_look` on
+                                            the list).
                                             `model` is one name as the tool
                                             takes it after `--model` (<= 120
                                             characters, no spaces, never
@@ -4072,6 +4099,20 @@ PUT    /api/terms/{id}/go-on                Go on by itself: after a turn that f
                                             500 `go-on-io`. The row's `go_on` says
                                             how it stands. [terminal]
 DELETE /api/terms/{id}/go-on                Not by itself. 204. [terminal]
+PUT    /api/terms/{id}/look                 Tell a running terminal whether it is
+                                            shown light or dark: body `{look}`,
+                                            `"light"` or `"dark"` (400 otherwise).
+                                            A program that asked to be told hears of
+                                            it once. Answers `{look, changed}`;
+                                            `changed: false` when it had that look
+                                            already, and then nothing is sent and no
+                                            event fires. A change fires one
+                                            `term.state`. 404 unknown terminal,
+                                            409 `terminal-runner-too-old`. When the
+                                            program could not be told: 502
+                                            `terminal-bad-reply`, the look stays as
+                                            it was, and a new try does it all again.
+                                            [terminal]
 GET    /api/terms/memory                    The pause policy's view: `{mode,
                                             notify, state
                                             (calm|rising|tight), brake,
@@ -6091,6 +6132,7 @@ POST   /api/terms/{id}/pause                pause terminal (BPH-S2) [terminal]
 POST   /api/terms/{id}/resume               resume a paused terminal, same id [terminal]
 PUT    /api/terms/{id}/keep                 pin against the policy [terminal]
 DELETE /api/terms/{id}/keep                 unpin [terminal]
+PUT    /api/terms/{id}/look                 light or dark, told to the program [terminal]
 PUT    /api/terms/{id}/go-on                go on by itself after a failed turn [terminal]
 DELETE /api/terms/{id}/go-on                not by itself [terminal]
 GET    /api/terms/memory                    pause policy view [terminal]

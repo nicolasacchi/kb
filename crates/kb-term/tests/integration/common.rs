@@ -179,6 +179,8 @@ pub fn launch_req(argv: Vec<String>, cwd: String) -> Request {
         exit_keys: None,
         rules: None,
         model: None,
+        look: None,
+        own_theme: false,
     }
 }
 

@@ -195,6 +195,8 @@ fn ledger_only_item(rec: &TermRecord, ended: TermEnded) -> TermItem {
         anchor_pid: None,
         stale: true,
         renderer: rec.renderer.clone(),
+        look: None,
+        look_follows: None,
         session_id: None,
         state: None,
         blocked: false,

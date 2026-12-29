@@ -1112,6 +1112,8 @@ async fn term_int_graceful_kill_via_exit_keys() {
         exit_keys: Some(vec!["C-d".to_string()]),
         rules: None,
         model: None,
+        look: None,
+        own_theme: false,
     };
     let (id, _) = match tr.launch_raw(&req).await {
         Response::Ok { data } => (
@@ -1210,6 +1212,8 @@ async fn term_int_kill_sigkills_a_group_member_that_outlives_its_leader() {
         exit_keys: Some(vec!["C-d".to_string()]),
         rules: None,
         model: None,
+        look: None,
+        own_theme: false,
     };
     let id = match tr.launch_raw(&req).await {
         Response::Ok { data } => data["id"].as_str().unwrap().to_string(),
@@ -3126,5 +3130,165 @@ async fn term_int_a_local_viewer_never_types_over_another_grid_owner() {
     assert!(
         !text.contains(&hex(b"CCCC")),
         "the refused key never reached the pane: {text}"
+    );
+}
+
+/// What a `look` probe read so far: how often it was told light and dark, and
+/// how often it was answered with the light and the dark background.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Heard {
+    told: [usize; 2],
+    answered: [usize; 2],
+}
+
+fn heard(log: &std::path::Path) -> Heard {
+    // A sequence may be split between two reads, which are two lines.
+    let bytes: String = read_log(log).lines().collect();
+    let count = |text: &str| {
+        let hex: String = text.bytes().map(|b| format!("{b:02x}")).collect();
+        bytes.matches(&hex).count()
+    };
+    Heard {
+        told: [count("[?997;2n"), count("[?997;1n")],
+        answered: [
+            count("]11;rgb:f3f3/f1f1/ecec"),
+            count("]11;rgb:1e1e/1e1e/1e1e"),
+        ],
+    }
+}
+
+/// TERMLOOK: a program in a light terminal is answered light from its first
+/// question, a change reaches it exactly once with the right answer behind it,
+/// and both hold after another runner took over.
+#[tokio::test(flavor = "multi_thread")]
+async fn term_int_the_look_is_answered_from_the_start_and_said_once_per_change() {
+    use kb_term::runner::tmux::Tmux;
+    use kb_term::wire::Look;
+    let Some(tmux_bin) = require_tmux() else {
+        return;
+    };
+    let tr = TestRunner::new(tmux_bin);
+    boot_runner(&tr).await;
+    let log = probe_log(tr.dir.path(), "look");
+    let argv = vec![
+        python3_bin(),
+        "-I".to_string(),
+        fixture("pane_probe.py").to_string_lossy().into_owned(),
+        "look".to_string(),
+        log.to_string_lossy().into_owned(),
+    ];
+    let mut req = common::launch_req(argv, tr.dir.path().to_string_lossy().into_owned());
+    if let Request::Launch { look, .. } = &mut req {
+        *look = Some(Look::Light);
+    }
+    let launched = dispatch_ok(&tr, req).await;
+    let id = launched["id"].as_str().unwrap().to_string();
+    let answered = poll_until(Duration::from_secs(5), || async {
+        heard(&log).answered[0] > 0
+    })
+    .await;
+    assert!(answered, "the first question has a light answer");
+
+    dispatch_ok(
+        &tr,
+        Request::ViewerOpen {
+            id: id.clone(),
+            viewer: "web".to_string(),
+        },
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let mut want = heard(&log);
+    assert_eq!((want.told[1], want.answered[1]), (0, 0), "never dark");
+
+    let set = |look: Look| Request::SetLook {
+        id: id.clone(),
+        look,
+    };
+    for look in [Look::Dark, Look::Light, Look::Dark, Look::Light] {
+        let data = dispatch_ok(&tr, set(look)).await;
+        assert_eq!(
+            data,
+            serde_json::json!({"look": look.as_str(), "changed": true})
+        );
+        let kind = usize::from(look == Look::Dark);
+        want.told[kind] += 1;
+        want.answered[kind] += 1;
+        poll_until(Duration::from_secs(5), || async { heard(&log) == want }).await;
+        assert_eq!(heard(&log), want, "after {look:?}");
+    }
+    // The look it already has is no message.
+    let data = dispatch_ok(&tr, set(Look::Light)).await;
+    assert_eq!(data["changed"], false);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(heard(&log), want);
+
+    // Another runner takes over, as after an update.
+    tr.runner.close_viewers_for_all().await;
+    drop(tr.runner.take_anchor(&id).await);
+    let next = kb_term::runner::Runner::direct(tr.runner.cfg.clone());
+    adopt_anchors(&next).await.unwrap();
+    let row = discovery::list_sessions(&next)
+        .await
+        .into_iter()
+        .find(|e| e.id == id)
+        .unwrap();
+    // The probe runs under omp's name, which follows.
+    assert_eq!((row.look, row.look_follows), (Some(Look::Light), true));
+    assert!(!next.client_colours(&id).await.dark, "the anchor is light");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let before = heard(&log);
+    assert_eq!(
+        (before.told[1], before.answered[1]),
+        (want.told[1], want.answered[1]),
+        "the change of runner says nothing dark"
+    );
+    match rpc::dispatch(&next, &set(Look::Dark)).await {
+        Response::Ok { data } => assert_eq!(data["changed"], true),
+        Response::Err { code, message } => panic!("set_look failed ({code}): {message}"),
+    }
+    want = before;
+    want.told[1] += 1;
+    want.answered[1] += 1;
+    poll_until(Duration::from_secs(5), || async { heard(&log) == want }).await;
+    assert_eq!(heard(&log), want);
+
+    // Without its anchor nobody can tell the program: an error, no new word.
+    next.close_viewers_for_all().await;
+    drop(next.take_anchor(&id).await);
+    match rpc::dispatch(&next, &set(Look::Light)).await {
+        Response::Err { code, .. } => assert_eq!(code, "tmux-failed"),
+        Response::Ok { data } => panic!("nobody was told, but: {data}"),
+    }
+    let sock = next.holder_socket(&id);
+    let word = next
+        .tmux
+        .run(&sock, &["show-options", "-gqv", "@kb_look"], None)
+        .await
+        .unwrap();
+    assert_eq!(word.stdout.trim(), "dark");
+
+    // A pane that kept the report of the other look is put right when a
+    // runner starts: the pane's report would win over the new anchor.
+    let word = ["set-option", "-g", "@kb_look", "light"];
+    assert!(next.tmux.run(&sock, &word, None).await.unwrap().ok);
+    let third = kb_term::runner::Runner::direct(tr.runner.cfg.clone());
+    adopt_anchors(&third).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let before = heard(&log);
+    let asked = third
+        .tmux
+        .run(&sock, &["send-keys", "-t", "kb", "q"], None)
+        .await
+        .unwrap();
+    assert!(asked.ok, "{}", asked.stderr);
+    poll_until(Duration::from_secs(5), || async {
+        heard(&log).answered != before.answered
+    })
+    .await;
+    assert_eq!(
+        heard(&log).answered,
+        [before.answered[0] + 1, want.answered[1]],
+        "light, and never dark again"
     );
 }

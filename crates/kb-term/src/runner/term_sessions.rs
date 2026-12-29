@@ -270,6 +270,8 @@ mod tests {
             anchor_pid: None,
             stale: false,
             renderer: None,
+            look: None,
+            look_follows: false,
             unresponsive: false,
             ended: None,
             memory: None,

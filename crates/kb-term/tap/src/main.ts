@@ -88,6 +88,7 @@ export interface TapArgs {
   cols?: number;
   rows?: number;
   boundSid?: string;
+  /** Accepted and checked, not used: the tap reports no colours of its own. */
   paneId?: string;
   socket?: string;
   sessionName?: string;
@@ -129,7 +130,6 @@ export interface TapStackOpts {
   cols: number;
   rows: number;
   boundSid?: string;
-  paneId?: string;
   /** tmux server socket (default `<runDir>/s/<session>.sock`). */
   socket?: string;
   /** tmux session name to attach (default `kb`, the runner's name). */
@@ -232,7 +232,6 @@ export function createTapStack(opts: TapStackOpts): TapStack {
     // --session/--run-dir, so `kb` is the attach target by default.
     sessionName: opts.sessionName ?? TMUX_SESSION_NAME,
     spawn: opts.spawn,
-    paneId: opts.paneId,
   });
   const reseeder = new Reseeder(control, server.reseedTwin(), { feedQueued: false });
   // feedQueued false: the Reseeder's post-B queue exists only for the
@@ -480,7 +479,6 @@ if (args.version === true) {
     cols: args.cols ?? 120,
     rows: args.rows ?? 40,
     boundSid: args.boundSid,
-    paneId: args.paneId,
     socket: args.socket,
     sessionName: args.sessionName,
     storeDir: args.storeDir,

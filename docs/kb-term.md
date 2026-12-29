@@ -89,7 +89,8 @@ The server never draws for a viewer. Three consequences drive the design:
   tap, and of kb itself.
 - The server answers terminal queries (colour, cell size, device attributes)
   with nobody watching, because the runner always keeps one hidden "anchor"
-  client attached that carries a responder.
+  client attached that carries a responder. Its colours follow the look of the
+  terminal (see [Light or dark](#light-or-dark)).
 - An agent running `tmux kill-server` in its pane ends only its own session.
 
 Output reaches viewers only through the tap: `kb-tap@<id>` (Bun/TypeScript, a
@@ -760,7 +761,7 @@ time of writing (the profiles module is the authority):
 |---|---|---|---|---|---|
 | `omp` | none | `PI_FORCE_IMAGE_PROTOCOL=kitty`, `PI_CONFIG_FILES=<private overlay>` | `-r <sid>` | Ctrl-C, 300 ms, Ctrl-C, 300 ms, Ctrl-D | marked verified in the table's source comment |
 | `omp`, `renderer: fullscreen` | none | the same; the private overlay has three more keys | `-r <sid>` | the same | see [omp full-screen renderer](#omp-full-screen-renderer) |
-| `claude` | none | `CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1` (the default `classic` renderer) | `-r <sid>` | text `/exit`, Enter | exit sequence not verified; the cgroup kill is the backstop |
+| `claude` | none; with a look `--settings {"theme":"auto"}` | `CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1` (the default `classic` renderer), `CLAUDE_CODE_TMUX_TRUECOLOR=1` | `-r <sid>` | text `/exit`, Enter | exit sequence not verified; the cgroup kill is the backstop |
 | `claude`, `renderer: fullscreen` | none | `CLAUDE_CODE_NO_FLICKER=1` and the disable flag above is **absent** (and unset in the wrapper, in case the tmux server inherited it) | `-r <sid>` | text `/exit`, Enter | see [Claude full-screen renderer](#claude-full-screen-renderer) |
 | `codex` | `--no-alt-screen` | none | `resume <sid>` | Ctrl-C, 300 ms, Ctrl-C | not verified; the cgroup kill is the backstop |
 | `grok` | `--minimal --no-alt-screen` | none | `-r <sid>` plus `--cwd <cwd>` for an absolute clean cwd | Ctrl-C, 300 ms, Ctrl-C | **experimental** |
@@ -4589,7 +4590,7 @@ BPH-S1 adds the runner half of "pause to free memory". Nothing in it changes a
 running terminal until a caller sends `pause`, and the daemon's policy that
 sends it ships off. Every wire addition is additive: an old daemon keeps working
 with a new runner, and a new daemon reads the `capabilities` list of `ping`
-(`launch_id`, `memory`, `ended`, `pause`, `exit_records`, `launch_rules`, `agents`) before it sends a newer
+(`launch_id`, `launch_look`, `memory`, `ended`, `pause`, `exit_records`, `launch_rules`, `agents`) before it sends a newer
 op or field to an older runner.
 
 ### Sidecars on tmpfs
@@ -5143,6 +5144,70 @@ follow the finger on a phone), `tui.copyOnSelect` and `tui.scrollbar`.
 with two viewers, the transcript written at the end), pictures while the
 transcript scrolls, and the copy of a selection made inside omp (OSC 52 through
 the 10 s window above).
+
+## Light or dark
+
+A program in a terminal can ask what its background is, and can ask to be told
+when that changes. A terminal in kb has a **look** for this, `light` or `dark`:
+a caller names it at launch and with `PUT /api/terms/{id}/look` later. The web app
+does not send it yet, so terminals start as before until it does. Only the word
+travels. The colours each word stands for are in one place in the runner
+(`ResponderCfg` in `crates/kb-term/src/responder.rs`):
+
+| look | text | background |
+|---|---|---|
+| `dark` (and a terminal without a look) | `#d4d4d4` | `#1e1e1e` |
+| `light` | `#1c1b19` | `#f3f1ec` |
+
+Other colours given to `kb-termd` (`--responder-fg`, `--responder-bg`,
+`--responder-dark`) take the place of the pair of their own look. There is one
+pair per look, not one per style: a program only needs to know on which kind of
+background it draws.
+
+- **What a program is told.** Before the harness starts, the runner stores the
+  two colours as the pane's own report in tmux (`refresh-client -r`, through the
+  anchor). tmux answers every colour question of the pane from that report,
+  whatever clients are attached, and keeps it when the tap or the anchor starts
+  again. The tap reports no colours of its own. On a change the runner sets the
+  answers of the anchor and of the hidden viewers, stores the new report, and
+  only then lets the anchor say `CSI ? 997 ; 1 n` (dark) or `; 2 n` (light).
+  tmux passes that on once to a program that turned mode 2031 on, and to no
+  other. The look a terminal already has sends nothing. The word is stored last:
+  when a step fails (tmux did not answer in time, or the anchor is gone), the
+  PUT is an error, the row keeps its old look, and the next PUT does it all
+  again. An anchor that is gone comes back when the runner starts again. The
+  runner then stores the report of the look once more.
+- **Which programs follow.** A launch with a look starts Claude with
+  `--settings {"theme":"auto"}` and gives omp both theme slots (`titanium`,
+  `light`) in its private overlay. This holds for that one session: nothing is
+  written to your own settings. `own_theme: true` at launch leaves both on what
+  you set there. Codex, Grok and OpenCode are started as before. A handoff into
+  Claude passes the wish on in `KB_TERM_AUTO_THEME`, and the `kb` on the host
+  adds the setting; an older one ignores it, so such a row does not say
+  `look_follows`.
+- **Where it is kept.** `@kb_look` (and `@kb_look_follows`) on the holder, and
+  `look` in `launch.json`, so a paused terminal comes back as it was. The daemon
+  remembers what a page said last, in memory, for launches no page asks for
+  (timers, ideas, dispatch); after a restart of kb those have no look until a
+  page speaks.
+- **Older versions.** A runner that has this lists `launch_look`. An older one is
+  never sent a look at launch and answers the PUT with 409
+  `terminal-runner-too-old`. An older daemon sends none: everything is dark, as
+  before.
+- **Colours of Claude.** Inside tmux Claude uses 256 colours unless told
+  otherwise, and the soft backgrounds of its light diffs turn grey there. The
+  profile sets `CLAUDE_CODE_TMUX_TRUECOLOR=1`, with or without a look.
+
+**Measured** (tmux 3.7c, Claude Code 2.1.358, omp 19.8.15, no login and no
+prompt): omp redraws within 0.1 s of a change. Claude waits about 2 s, and two
+changes inside that time can be missed as one.
+
+**Limits.** Choosing a theme with `/theme` in Claude ends the following in that
+session and is written to your own settings, as always. A terminal started before
+this, or without a look, can be given one, but its program may not listen. After
+a reboot of the host the launch records are gone, so a resumed terminal has no
+look. Not tried: a change while an answer is being written, very long transcripts,
+and a real handoff.
 
 ## Known limits and unverified
 

@@ -37,14 +37,44 @@ pub const OMP_OVERLAY: &str = include_str!("../../share/omp/overlay.yml");
 const OMP_FULLSCREEN_KEYS: &str =
     "  screen: fullscreen\n  fullscreenMouse: true\n  exitTranscript: true\n";
 
-/// The overlay for one omp launch: the pins alone (classic), or with the
-/// full-screen keys. One file, so `PI_CONFIG_FILES` is the same either way.
-fn omp_overlay(fullscreen: bool) -> Cow<'static, str> {
-    if !fullscreen {
-        return Cow::Borrowed(OMP_OVERLAY);
+/// The section that gives omp one theme per look. It changes between the two
+/// by itself when the terminal says so. Both slots are named: the operator's
+/// own file may put a dark theme in the light one.
+const OMP_THEME_SECTION: &str = "theme:\n  dark: titanium\n  light: light\n";
+
+/// The arguments that start Claude on the theme that follows the terminal,
+/// for this one session: nothing is written to the operator's settings, and
+/// what they choose there comes back without the arguments.
+const CLAUDE_AUTO_THEME: [&str; 2] = ["--settings", r#"{"theme":"auto"}"#];
+
+/// Tells `kb sessions handoff`, which starts Claude itself, to add
+/// [`CLAUDE_AUTO_THEME`] (`crates/kb-cli/.../sessions_handoff.rs`).
+pub const AUTO_THEME_ENV: &str = "KB_TERM_AUTO_THEME";
+
+/// Whether a program started with `auto_theme` surely follows the look. For a
+/// handoff into Claude it depends on the `kb` of the host, which may be older
+/// than this runner, so that one is not promised.
+pub fn follows_look(harness: &str, handoff: bool) -> bool {
+    match harness {
+        "omp" => true,
+        "claude" => !handoff,
+        _ => false,
     }
-    let section = format!("tui:\n{OMP_FULLSCREEN_KEYS}");
-    Cow::Owned(OMP_OVERLAY.replacen("tui:\n", &section, 1))
+}
+
+/// The overlay for one omp launch: the pins alone, or with the full-screen
+/// keys, the two themes, or both. One file, so `PI_CONFIG_FILES` is the same
+/// either way.
+fn omp_overlay(fullscreen: bool, auto_theme: bool) -> Cow<'static, str> {
+    let mut overlay = Cow::Borrowed(OMP_OVERLAY);
+    if fullscreen {
+        let section = format!("tui:\n{OMP_FULLSCREEN_KEYS}");
+        overlay = Cow::Owned(OMP_OVERLAY.replacen("tui:\n", &section, 1));
+    }
+    if auto_theme {
+        overlay.to_mut().push_str(OMP_THEME_SECTION);
+    }
+    overlay
 }
 
 /// One step of a harness exit sequence (sent before the cgroup kill,
@@ -117,6 +147,9 @@ pub struct PlanRequest<'a> {
     pub rules: Option<&'a str>,
     /// The model a fresh session starts on, for a harness that [`takes_model`].
     pub model: Option<&'a str>,
+    /// Start Claude or omp on a theme that follows the terminal's look. A
+    /// harness that has none is planned as usual.
+    pub auto_theme: bool,
 }
 
 /// The complete launch plan for one pane.
@@ -318,7 +351,7 @@ pub fn plan(req: &PlanRequest<'_>) -> Result<LaunchPlan, PlanError> {
     // user's global omp config).
     let overlay_path = if req.harness == "omp" {
         let path = req.run_dir.join("omp-overlay.yml");
-        write_private(req.run_dir, &path, &omp_overlay(fullscreen))?;
+        write_private(req.run_dir, &path, &omp_overlay(fullscreen, req.auto_theme))?;
         Some(path)
     } else {
         None
@@ -333,6 +366,10 @@ pub fn plan(req: &PlanRequest<'_>) -> Result<LaunchPlan, PlanError> {
     // passthrough).
     match req.harness {
         "claude" => {
+            // In tmux Claude keeps to 256 colours unless told otherwise, and
+            // the soft backgrounds of its light diffs turn into plain grey
+            // there. The holder's tmux passes 24-bit colours on.
+            out_env.insert("CLAUDE_CODE_TMUX_TRUECOLOR".to_string(), "1".to_string());
             if fullscreen {
                 // Claude's own full-screen renderer: it opts in with
                 // NO_FLICKER and the classic switch must be ABSENT.
@@ -395,6 +432,13 @@ pub fn plan(req: &PlanRequest<'_>) -> Result<LaunchPlan, PlanError> {
             argv
         }
     };
+    if req.auto_theme && req.harness == "claude" {
+        if req.handoff_from.is_some() {
+            out_env.insert(AUTO_THEME_ENV.to_string(), "1".to_string());
+        } else {
+            argv.extend(CLAUDE_AUTO_THEME.map(str::to_string));
+        }
+    }
     if let Some(path) = rules_path {
         if req.handoff_from.is_some() {
             out_env.insert(RULES_ENV.to_string(), path);
@@ -464,6 +508,7 @@ mod handoff_tests {
             extra_passthrough: &[],
             rules: None,
             model: None,
+            auto_theme: false,
         }
     }
 

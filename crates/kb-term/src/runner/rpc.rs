@@ -32,6 +32,7 @@ use crate::runner::files;
 use crate::runner::ids::{valid_harness, valid_id};
 use crate::runner::kill;
 use crate::runner::launch;
+use crate::runner::look;
 use crate::runner::meta;
 use crate::runner::recent;
 use crate::runner::search;
@@ -545,6 +546,13 @@ async fn dispatch_inner<S: Supervisor>(
             let data = meta::set_meta(runner, id, label.as_deref(), *pinned).await?;
             Ok(serde_json::to_value(&data).map_err(|e| RunnerError::Internal(e.to_string()))?)
         }
+        Request::SetLook { id, look: word } => {
+            if !valid_id(id) {
+                return Err(RunnerError::InvalidId);
+            }
+            let data = look::set_look(runner, id, *word).await?;
+            Ok(serde_json::to_value(data).map_err(|e| RunnerError::Internal(e.to_string()))?)
+        }
         // SEARCH: one text in every terminal. Only its length and the counts
         // may reach a log line, never the text or a hit.
         Request::Search { text } => {
@@ -1048,6 +1056,7 @@ mod ping_tests {
                     "fullscreen_harnesses": ["claude", "omp"],
                     "capabilities": [
                         "launch_id",
+                        "launch_look",
                         "memory",
                         "ended",
                         "pause",

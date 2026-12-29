@@ -30,6 +30,7 @@ pub mod keys;
 pub mod kill;
 pub mod launch;
 pub mod load;
+pub mod look;
 pub mod media;
 pub mod memory;
 pub mod meta;
@@ -586,6 +587,38 @@ impl<S: Supervisor> Runner<S> {
         self.anchors.lock().await.remove(id)
     }
 
+    /// The anchor client's pid.
+    pub async fn anchor_pid(&self, id: &str) -> Option<u32> {
+        self.anchors.lock().await.get(id).map(Anchor::pid)
+    }
+
+    /// The colours a new client of the session answers with: its anchor's,
+    /// so no process is needed to learn the look.
+    pub async fn client_colours(&self, id: &str) -> crate::responder::ResponderCfg {
+        let anchors = self.anchors.lock().await;
+        anchors
+            .get(id)
+            .map_or_else(|| self.cfg.responder_cfg(), |a| a.pump().colours())
+    }
+
+    /// Every client of the session answers with `colours` from now on. The
+    /// anchor's pump, if there is one, is given back to speak through.
+    pub async fn set_client_colours(
+        &self,
+        id: &str,
+        colours: &crate::responder::ResponderCfg,
+    ) -> Option<crate::responder::PumpHandle> {
+        for ((sid, _), viewer) in self.viewers.lock().await.iter() {
+            if sid == id {
+                viewer.client.pump().set_colours(colours.clone());
+            }
+        }
+        let anchors = self.anchors.lock().await;
+        let pump = anchors.get(id)?.pump();
+        pump.set_colours(colours.clone());
+        Some(pump.clone())
+    }
+
     /// The anchor's current pty winsize: (cols, rows, pixel_w, pixel_h).
     pub async fn anchor_winsize(
         &self,
@@ -804,6 +837,7 @@ impl<S: Supervisor> Runner<S> {
             }
         }
         let (cell_w, cell_h) = self.cfg.cell_px_dims();
+        let colours = self.client_colours(id).await;
         // `spawn_tmux_client` is synchronous (no .await inside), so
         // holding the per-id lock across it cannot stall the runtime.
         let client = spawn_tmux_client(
@@ -813,7 +847,7 @@ impl<S: Supervisor> Runner<S> {
             rows,
             cell_w,
             cell_h,
-            &self.cfg.responder_cfg(),
+            &colours,
             true,
         )?;
         let mut viewers = self.viewers.lock().await;
@@ -1199,8 +1233,10 @@ pub async fn adopt_anchors<S: Supervisor>(runner: &Runner<S>) -> Result<(), Runn
         let cols = entry.cols.unwrap_or(runner.cfg.default_cols);
         let rows = entry.rows.unwrap_or(runner.cfg.default_rows);
         if needs_new {
-            if let Err(e) =
-                crate::runner::launch::spawn_anchor_and_wait(runner, &entry.id, cols, rows).await
+            if let Err(e) = crate::runner::launch::spawn_anchor_and_wait(
+                runner, &entry.id, cols, rows, entry.look,
+            )
+            .await
             {
                 tracing::warn!(
                     error = %e,
@@ -1208,6 +1244,13 @@ pub async fn adopt_anchors<S: Supervisor>(runner: &Runner<S>) -> Result<(), Runn
                     "anchor adopt failed; continuing with the next session"
                 );
                 continue;
+            }
+            // The pane keeps its colour report, and that report wins over the
+            // new anchor. Say it again: a change that was cut off may have
+            // left the pane in the other look.
+            if entry.look.is_some() {
+                let colours = runner.cfg.responder_for(entry.look);
+                look::report_colours(runner, &entry.id, &colours).await;
             }
         }
         for viewer in persist::read_viewers(&runner.tmux, &runner.holder_socket(&entry.id)).await {

@@ -273,6 +273,29 @@ impl RunnerConfig {
         }
     }
 
+    /// The look of a terminal that was started without one: what the
+    /// configured colours say.
+    pub fn default_look(&self) -> crate::wire::Look {
+        if self.responder_dark {
+            crate::wire::Look::Dark
+        } else {
+            crate::wire::Look::Light
+        }
+    }
+
+    /// The colours for `look`: the configured ones for their own look and
+    /// for none, the built-in pair for the other.
+    pub fn responder_for(&self, look: Option<crate::wire::Look>) -> crate::responder::ResponderCfg {
+        use crate::responder::ResponderCfg;
+        match look {
+            Some(look) if look != self.default_look() => match look {
+                crate::wire::Look::Light => ResponderCfg::light(),
+                crate::wire::Look::Dark => ResponderCfg::default(),
+            },
+            _ => self.responder_cfg(),
+        }
+    }
+
     /// Pixel size per cell as `(width, height)`.
     pub fn cell_px_dims(&self) -> (u16, u16) {
         parse_cell_px(&self.cell_px).unwrap_or((9, 18))

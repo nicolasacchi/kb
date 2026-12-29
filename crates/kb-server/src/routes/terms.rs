@@ -55,7 +55,7 @@ use crate::terminal::launch_guard::{
 use crate::terminal::runner_client::{RunnerError, UnixRunner};
 use crate::terminal::when_done::starts_no_turn;
 use crate::terminal::wire::{
-    takes_model, ExistsData, Harness, Renderer, RunnerReply, RunnerRequest,
+    takes_model, ExistsData, Harness, Look, Renderer, RunnerReply, RunnerRequest,
 };
 use axum::Extension;
 
@@ -172,6 +172,23 @@ pub(crate) struct TermItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub(crate) renderer: Option<String>,
+    // TERMLOOK — light or dark; absent for a terminal that never got a look.
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "ts-export", ts(optional, type = "\"light\" | \"dark\""))]
+    pub(crate) look: Option<Look>,
+    // Present (as `true`) when the program was started on a theme that follows
+    // the look; otherwise its colours are its own setting.
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub(crate) look_follows: Option<bool>,
     #[serde(default)]
     pub(crate) session_id: Option<String>,
     #[serde(default)]
@@ -354,6 +371,10 @@ struct LaunchRenderers {
     /// present `launch_renderers`: a runner that takes it for Claude alone.
     #[serde(skip_serializing_if = "Option::is_none")]
     fullscreen_harnesses: Option<Vec<String>>,
+    /// The runner takes a look at launch and `PUT /api/terms/{id}/look`
+    /// (TERMLOOK); absent for one that does not.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    launch_look: bool,
 }
 
 async fn runner_launch_renderers(state: &Arc<KbHandles>) -> LaunchRenderers {
@@ -376,13 +397,15 @@ async fn runner_launch_renderers(state: &Arc<KbHandles>) -> LaunchRenderers {
         fullscreen_harnesses: known("fullscreen_harnesses", |n| {
             parse_harness(n).is_some_and(Renderer::has_fullscreen)
         }),
+        launch_look: known("capabilities", |n| n == crate::terminal::look::CAPABILITY)
+            .is_some_and(|names| !names.is_empty()),
     }
 }
 
 /// Map one runner reply into an HTTP response. `List` wraps `data` as
 /// `{"terms": data}`; everything else relays `data` verbatim as the
 /// payload.
-fn relay(reply: RunnerReply) -> Response<Body> {
+pub(crate) fn relay(reply: RunnerReply) -> Response<Body> {
     match reply {
         RunnerReply::Ok { data } => no_store(axum::Json(data).into_response()),
         RunnerReply::Err { code, message } => runner_err(&code, &message),
@@ -560,7 +583,10 @@ pub(crate) async fn runner_for(state: &Arc<KbHandles>) -> UnixRunner {
     )
 }
 
-async fn call(state: &Arc<KbHandles>, req: &RunnerRequest) -> Result<RunnerReply, Response<Body>> {
+pub(crate) async fn call(
+    state: &Arc<KbHandles>,
+    req: &RunnerRequest,
+) -> Result<RunnerReply, Response<Body>> {
     let runner = runner_for(state).await;
     match runner.call(req).await {
         Ok(reply) => Ok(reply),
@@ -969,6 +995,11 @@ struct LaunchBody {
     rules: Option<bool>,
     /// The model a fresh session starts on; absent is the tool's own choice.
     model: Option<String>,
+    /// The look of the page that asks. A runner from before it is not told.
+    look: Option<Look>,
+    /// `true`: leave the program on the theme it is set to, light or dark as
+    /// that may be. Absent is `false`.
+    own_theme: Option<bool>,
 }
 
 pub(crate) fn parse_harness(name: &str) -> Option<Harness> {
@@ -1141,6 +1172,7 @@ async fn launch_admitted(
     } else {
         crate::terminal::rules::for_launch(state, harness, &cwd).await
     };
+    let look = crate::terminal::look::for_launch(state, parsed.look, parsed.own_theme).await;
     // `cols`/`rows` pass through as `None` when the client omits them,
     // so the runner's own defaults (120x40) apply — the relay must not
     // fabricate its own size. `cwd` defaults to `/` (the runner
@@ -1160,6 +1192,8 @@ async fn launch_admitted(
         exit_keys: None,
         rules,
         model: parsed.model.clone(),
+        look: look.map(|l| l.look),
+        own_theme: look.is_some_and(|l| l.own_theme),
     };
     // HUBGUARD: list -> count -> launch under ONE async lock, dropped before
     // the event and the response. A runner problem on the pre-check fails

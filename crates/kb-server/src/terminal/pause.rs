@@ -1113,6 +1113,9 @@ pub(crate) async fn do_resume(state: &Arc<KbHandles>, id: &str) -> Result<Resume
         id: Some(id.to_string()),
         rules,
         model: None,
+        // The runner takes both from what it wrote down for this id.
+        look: None,
+        own_theme: false,
     };
     match run(state, &req).await {
         Ok(_) => {

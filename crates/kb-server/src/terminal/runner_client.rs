@@ -111,6 +111,10 @@ fn op_budget(req: &RunnerRequest, base: Duration) -> Duration {
         | RunnerRequest::Read { .. }
         | RunnerRequest::History { .. } => Duration::from_secs(60),
         RunnerRequest::Enter { .. } => Duration::from_secs(15),
+        // TERMLOOK — the runner waits for the terminal's lock, then makes four
+        // tmux calls of up to 5 s and one write of up to 2 s, and goes on when
+        // the relay hangs up.
+        RunnerRequest::SetLook { .. } => Duration::from_secs(30),
         // SEARCH — the runner stops by itself after 2 s.
         RunnerRequest::Search { .. } => Duration::from_secs(10),
         // The runner reads the body under its own 10 s deadline; the
@@ -982,6 +986,8 @@ mod tests {
             exit_keys: None,
             rules: None,
             model: None,
+            look: None,
+            own_theme: false,
         };
         let reply = UnixRunner::new(sock, base).call(&launch).await;
         assert!(
@@ -1088,6 +1094,8 @@ mod tests {
             exit_keys: None,
             rules: None,
             model: None,
+            look: None,
+            own_theme: false,
         };
         assert!(op_budget(&launch, base) >= Duration::from_secs(60));
         // FXUP: the chunk ops get a 30 s floor, begin/abort stay on the base.
@@ -1146,6 +1154,11 @@ mod tests {
             ) >= Duration::from_secs(15)
         );
         assert!(op_budget(&RunnerRequest::List {}, base) >= Duration::from_secs(30));
+        let look = RunnerRequest::SetLook {
+            id: "abcd1234".to_string(),
+            look: super::super::wire::Look::Dark,
+        };
+        assert_eq!(op_budget(&look, base), Duration::from_secs(30));
         // EXEC: the command's own limit plus 15 s, with the runner's
         // default (30) and clamp (1..=120) applied, never below the base.
         let exec = |timeout_secs: Option<u64>| RunnerRequest::Exec {

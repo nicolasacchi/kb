@@ -79,6 +79,8 @@ fn request_goldens() -> Vec<&'static str> {
         "req_exists.json",
         "req_set_meta.json",
         "req_set_meta_pin.json",
+        "req_set_look.json",
+        "req_launch_look.json",
         "req_search.json",
         "req_viewer_open.json",
         "req_viewer_close.json",
@@ -198,6 +200,9 @@ fn rpc_wire_goldens() {
         r#"{"op":"set_meta","id":"abcd1234","label":"a","title":"b"}"#,
         r#"{"op":"set_meta","label":"a"}"#,
         r#"{"op":"set_meta","id":"abcd1234","pinned":"yes"}"#,
+        r#"{"op":"set_look","id":"abcd1234"}"#,
+        r#"{"op":"set_look","id":"abcd1234","look":"sepia"}"#,
+        r#"{"op":"set_look","id":"abcd1234","look":"dark","bg":"black"}"#,
         r#"{"op":"search","text":"ab","regex":true}"#,
         r#"{"op":"search"}"#,
     ] {
@@ -461,6 +466,8 @@ fn golden_files_are_complete() {
             "resp_list.json",
             "session_info.json",
             "session_info_meta.json",
+            "session_info_look.json",
+            "look_data.json",
             "meta_data.json",
             "upload_data.json",
             "file_data.json",
@@ -982,6 +989,40 @@ fn session_info_meta_matches_golden_and_an_older_row_has_none() {
     let old: SessionInfo =
         serde_json::from_slice(&read_golden("session_info.json")).expect("an older runner's row");
     assert_eq!(old.meta, None);
+}
+
+/// The look of a row, the launch that asks for one and the answer to a change:
+/// the closed word, and a flag that is there only when it is true.
+#[test]
+fn look_goldens_match_and_an_older_row_has_none() {
+    use kb_term::wire::{Look, LookData};
+    let bytes = read_golden("session_info_look.json");
+    let info: SessionInfo = serde_json::from_slice(&bytes).expect("session_info_look.json");
+    assert_eq!((info.look, info.look_follows), (Some(Look::Light), true));
+    assert_eq!(serde_json::to_vec(&info).unwrap(), bytes);
+    let old: SessionInfo =
+        serde_json::from_slice(&read_golden("session_info.json")).expect("an older runner's row");
+    assert_eq!((old.look, old.look_follows), (None, false));
+
+    let bytes = read_golden("look_data.json");
+    let data: LookData = serde_json::from_slice(&bytes).expect("look_data.json");
+    let want = LookData {
+        look: Look::Dark,
+        changed: true,
+    };
+    assert_eq!(data, want);
+    assert_eq!(serde_json::to_vec(&data).unwrap(), bytes);
+
+    for (golden, look, own) in [
+        ("req_launch_look.json", Some(Look::Light), true),
+        ("req_launch.json", None, false),
+    ] {
+        let req: Request = serde_json::from_slice(&read_golden(golden)).expect(golden);
+        assert!(
+            matches!(req, Request::Launch { look: l, own_theme: o, .. } if (l, o) == (look, own)),
+            "{golden}"
+        );
+    }
 }
 
 #[test]

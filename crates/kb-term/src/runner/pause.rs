@@ -1180,6 +1180,8 @@ exit 0
             anchor_pid: None,
             stale: true,
             renderer: None,
+            look: None,
+            look_follows: false,
             unresponsive: false,
             ended: None,
             memory: None,

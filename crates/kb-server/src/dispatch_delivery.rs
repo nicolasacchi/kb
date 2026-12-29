@@ -373,6 +373,13 @@ impl DeliveryRunner for LiveRunner {
     fn call<'a>(&'a self, req: &'a RunnerRequest) -> BoxFuture<'a, Result<RunnerReply, CallError>> {
         Box::pin(async move {
             let runner = crate::routes::terms::runner_for(&self.0).await;
+            let with_look;
+            let req = if matches!(req, RunnerRequest::Launch { .. }) {
+                with_look = crate::terminal::look::with_last(&self.0, req.clone()).await;
+                &with_look
+            } else {
+                req
+            };
             runner.call(req).await.map_err(|e| match e {
                 RunnerError::Unavailable | RunnerError::Timeout => CallError::Unavailable,
                 RunnerError::TooLarge | RunnerError::BadReply => CallError::BadReply,
@@ -1828,6 +1835,8 @@ impl DeliveryService {
             id: None,
             rules: None,
             model: None,
+            look: None,
+            own_theme: false,
         }
     }
 

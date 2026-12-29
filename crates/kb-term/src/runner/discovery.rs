@@ -24,6 +24,7 @@ use serde::Serialize;
 use crate::runner::grid::OWNER_OPTION;
 use crate::runner::ids::valid_id;
 use crate::runner::kill::is_no_server_answer;
+use crate::runner::look::{FOLLOWS_OPTION, LOOK_OPTION};
 use crate::runner::memory;
 use crate::runner::meta::{clean_label, clean_title};
 use crate::runner::persist::PASTE_ONLY_OPTION;
@@ -70,6 +71,10 @@ pub struct SessionEntry {
     /// The terminal's renderer (`@kb_renderer`): `Some(Fullscreen)` only;
     /// absent means classic.
     pub renderer: Option<crate::wire::Renderer>,
+    /// The terminal's look (`@kb_look`); absent for one that never got one.
+    pub look: Option<crate::wire::Look>,
+    /// Its program was started on a theme that follows the look.
+    pub look_follows: bool,
     /// The holder did not answer inside the probe window (BPH-S1): it may be
     /// alive. `stale` is true as well, for readers that predate the split.
     pub unresponsive: bool,
@@ -86,6 +91,8 @@ impl Serialize for SessionEntry {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeMap;
         let extras = usize::from(self.renderer.is_some())
+            + usize::from(self.look.is_some())
+            + usize::from(self.look_follows)
             + usize::from(self.unresponsive)
             + usize::from(self.ended.is_some())
             + usize::from(self.memory.is_some())
@@ -108,6 +115,12 @@ impl Serialize for SessionEntry {
         map.serialize_entry("stale", &self.stale)?;
         if let Some(renderer) = &self.renderer {
             map.serialize_entry("renderer", renderer)?;
+        }
+        if let Some(look) = &self.look {
+            map.serialize_entry("look", look)?;
+        }
+        if self.look_follows {
+            map.serialize_entry("look_follows", &true)?;
         }
         if self.unresponsive {
             map.serialize_entry("unresponsive", &true)?;
@@ -155,6 +168,8 @@ pub fn session_entry_info(entry: &SessionEntry) -> crate::wire::SessionInfo {
         anchor_pid: entry.anchor_pid,
         stale: entry.stale,
         renderer: entry.renderer,
+        look: entry.look,
+        look_follows: entry.look_follows,
         unresponsive: entry.unresponsive,
         ended: entry.ended.clone(),
         memory: entry.memory.clone(),
@@ -299,6 +314,12 @@ pub(crate) fn gone_entry(sessions_dir: &Path, id: &str) -> SessionEntry {
             .and_then(|l| l.renderer.as_deref())
             .and_then(crate::wire::Renderer::parse)
             .filter(|r| *r == crate::wire::Renderer::Fullscreen),
+        look: launch
+            .as_ref()
+            .and_then(|l| l.look.as_deref())
+            .and_then(crate::wire::Look::parse),
+        // No program runs: nothing follows.
+        look_follows: false,
         unresponsive: false,
         ended: Some(exit.map(|r| r.info).unwrap_or_else(|| {
             crate::wire::EndedInfo::new(
@@ -354,7 +375,7 @@ const LAST_FIELD_END: &str = "\nkb-term:end-of-field\n";
 /// directory name can shift another field. The label and the title are free
 /// text too, and they are part of the pane facts' one line: neither can
 /// stand on a line of its own.
-const DESCRIBED_OPTIONS: [&str; 9] = [
+const DESCRIBED_OPTIONS: [&str; 11] = [
     "@kb_harness",
     "@kb_started",
     "@kb_resume_sid",
@@ -362,6 +383,8 @@ const DESCRIBED_OPTIONS: [&str; 9] = [
     "@kb_conf_version",
     OWNER_OPTION,
     "@kb_renderer",
+    LOOK_OPTION,
+    FOLLOWS_OPTION,
     PASTE_ONLY_OPTION,
     "@kb_cwd",
 ];
@@ -400,6 +423,8 @@ async fn describe<S: Supervisor>(runner: &Runner<S>, id: &str) -> Description {
         anchor_pid: None,
         stale: true,
         renderer: None,
+        look: None,
+        look_follows: false,
         unresponsive: false,
         ended: None,
         memory: None,
@@ -463,6 +488,8 @@ fn read_description(stdout: &str, entry: &mut SessionEntry) -> bool {
     entry.renderer = value()
         .and_then(|s| crate::wire::Renderer::parse(&s))
         .filter(|r| *r == crate::wire::Renderer::Fullscreen);
+    entry.look = value().and_then(|s| crate::wire::Look::parse(&s));
+    entry.look_follows = value().as_deref() == Some("1");
     let paste_only = value().as_deref() == Some("1");
     // What is left is `<cwd> LAST_FIELD_END <pane facts>`, split from the end.
     if let Some((cwd, facts)) = fields
@@ -721,6 +748,8 @@ __OPTIONS__
   *'#{pane_pid}'*)
     if [ -e '__DIR__/no-pane' ]; then exit 1; fi
     printf '4242\t0\t\t132\t37\t1\thost-1\t%s\t%s\t%s\n' '__PINNED__' '__LABEL__' '__TITLE__' ;;
+  *' #{pane_id}') echo '%0' ;;
+  ' list-clients '*) if [ -e '__DIR__/clients' ]; then cat '__DIR__/clients'; fi ;;
   *'#{@kb_pinned}'*) printf '%s\t%s\n' '__PINNED__' '__LABEL__' ;;
   *' #{window_width} #{window_height}') echo '132 37' ;;
   ' display-message -p #{bracket_paste_flag}') echo 1 ;;
@@ -779,6 +808,11 @@ exit 0
                 .lines()
                 .map(ToString::to_string)
                 .collect()
+        }
+
+        /// What every holder answers to `list-clients`.
+        pub(crate) fn set_clients(&self, lines: &str) {
+            std::fs::write(self.dir.path().join("clients"), format!("{lines}\n")).unwrap();
         }
 
         /// From now on no holder answers.
@@ -948,6 +982,8 @@ mod tests {
             ("@kb_conf_version", "2"),
             ("@kb_owner_grid", "kb-term"),
             ("@kb_renderer", "fullscreen"),
+            ("@kb_look", "light"),
+            ("@kb_look_follows", "1"),
             ("@kb_paste_only", "1"),
             ("@kb_label", "release"),
             ("@kb_pinned", "1"),
@@ -973,6 +1009,8 @@ mod tests {
                 anchor_pid: Some(99),
                 stale: false,
                 renderer: Some(crate::wire::Renderer::Fullscreen),
+                look: Some(crate::wire::Look::Light),
+                look_follows: true,
                 unresponsive: false,
                 ended: None,
                 memory: None,
@@ -1004,6 +1042,7 @@ mod tests {
         assert_eq!(d.entry.conf_version, 0);
         assert_eq!(d.entry.grid_owner, None);
         assert_eq!(d.entry.renderer, None);
+        assert_eq!((d.entry.look, d.entry.look_follows), (None, false));
         assert_eq!(d.entry.meta, Some(TermMeta::default()));
         assert_eq!((d.entry.cols, d.entry.rows), (Some(132), Some(37)));
 
@@ -1131,6 +1170,8 @@ mod tests {
             anchor_pid: Some(99),
             stale: false,
             renderer: None,
+            look: None,
+            look_follows: false,
             unresponsive: false,
             ended: None,
             memory: None,
@@ -1167,6 +1208,8 @@ mod tests {
             anchor_pid: Some(99),
             stale: false,
             renderer: None,
+            look: None,
+            look_follows: false,
             unresponsive: false,
             ended: None,
             memory: None,
@@ -1205,6 +1248,8 @@ mod tests {
             anchor_pid: None,
             stale: true,
             renderer: None,
+            look: None,
+            look_follows: false,
             unresponsive: false,
             ended: None,
             memory: None,
@@ -1239,6 +1284,8 @@ mod tests {
                 started_unix: 1_700_000_000,
                 resume_sid: Some("sid-9".to_string()),
                 renderer: None,
+                look: Some("light".to_string()),
+                own_theme: false,
             },
         )
         .unwrap();
@@ -1269,6 +1316,7 @@ mod tests {
         assert_eq!(d.entry.harness.as_deref(), Some("omp"));
         assert_eq!(d.entry.cwd.as_deref(), Some("/work/proj"));
         assert_eq!(d.entry.resume_sid.as_deref(), Some("sid-9"));
+        assert_eq!(d.entry.look, Some(crate::wire::Look::Light));
         let ended = d.entry.ended.expect("a gone row says why");
         assert_eq!(ended.reason, crate::wire::EndReason::OomKill);
         assert_eq!(ended.at_unix, Some(1_700_000_500));
@@ -1345,6 +1393,8 @@ mod tests {
                 started_unix: 5,
                 resume_sid: None,
                 renderer: None,
+                look: None,
+                own_theme: false,
             },
         )
         .unwrap();

@@ -379,7 +379,7 @@ exemption), absent from the public-mirror allowlist. GETs use `gate_read`
 `GET /api/term-prompts`, `GET /api/term-prompts/{project}`, `GET /api/term-launches`,
 `GET /api/term-push`, `GET /api/term-rules`); mutations use
 `gate` (`/files`, `/files/keep`, `PUT`/`DELETE /api/terms/commands`,
-`PUT`/`DELETE /api/terms/{id}/go-on`, the POST,
+`PUT`/`DELETE /api/terms/{id}/go-on`, `PUT /api/terms/{id}/look`, the POST,
 PATCH and DELETE of the prompt queue and of the saved launches, `POST
 /api/term-pulls/merge`, the POSTs and the
 DELETE of the push devices, the PUT of their quiet hours, the PUT of the rules for
@@ -402,7 +402,9 @@ that never carries prompt text or the full cwd. A launch's `renderer` is a
 closed enum (`classic`|`fullscreen`) validated at the route AND again at the
 runner (Claude and omp only, never with a handoff into Claude), never a free-form
 env or setting: the profile owns `CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN`,
-`CLAUDE_CODE_NO_FLICKER` and the omp overlay. One text goes with a launch: the
+`CLAUDE_CODE_NO_FLICKER` and the omp overlay. The look (`light`|`dark`) is the same
+kind of closed enum, and what it adds to a launch (a theme setting for that one
+session) comes from the profile. One text goes with a launch: the
 operator's own standing rules (2026-12, `terminal::rules`), which the daemon takes
 from its store, never from the launch request. The runner writes them to a file
 that only its user can read and names that file to the tool's option for its system

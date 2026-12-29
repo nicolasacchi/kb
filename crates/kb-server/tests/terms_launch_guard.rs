@@ -167,7 +167,7 @@ fn spawn_fake_with(
                                 "pong": true,
                                 "launch_renderers": ["classic", "fullscreen", "wide"],
                                 "fullscreen_harnesses": ["claude", "omp", "codex", "other"],
-                                "capabilities": ["launch_id", "launch_rules"],
+                                "capabilities": ["launch_id", "launch_look", "launch_rules"],
                             }
                         }),
                     },
@@ -794,6 +794,7 @@ async fn list_reports_launch_renderers_only_from_a_runner_that_has_them() {
         serde_json::json!(["claude", "omp"]),
         "{l}"
     );
+    assert_eq!(l["launch_look"], true, "{l}");
     // Old runner (pong only) and a failing ping: the keys are absent and the
     // list is still 200 with its facts.
     for ping in [PingMode::Old, PingMode::Err] {
@@ -808,6 +809,7 @@ async fn list_reports_launch_renderers_only_from_a_runner_that_has_them() {
         let l = list_terms(addr).await;
         assert!(l.get("launch_renderers").is_none(), "{l}");
         assert!(l.get("fullscreen_harnesses").is_none(), "{l}");
+        assert!(l.get("launch_look").is_none(), "{l}");
         assert_eq!(l["live_count"], 1, "{l}");
     }
 }
@@ -1053,6 +1055,64 @@ async fn an_idea_starts_a_session_in_its_folder_and_says_which() {
     assert_eq!(states, ["started", "open"]);
     let (_, v) = ideas(addr, Method::GET, "?project=other", Value::Null, false).await;
     assert_eq!(v["ideas"], json!([]));
+}
+
+/// The look of a page goes with its launch, and with the next one that no page
+/// asks for. Until a page named one there is none.
+#[tokio::test]
+async fn a_launch_carries_the_look_of_the_page_and_a_later_one_the_last() {
+    use reqwest::Method;
+    use serde_json::{json, Value};
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake_with(tmp.path(), vec![], ListMode::Rows, PingMode::New);
+    let (_t, addr) = boot(fake.socket.clone(), Some(20), false).await;
+    let sent = || {
+        let req = fake.launch_reqs.lock().unwrap().last().unwrap().clone();
+        (req["look"].clone(), req["own_theme"].clone())
+    };
+    let plain = r#"{"harness":"claude","cwd":"/work/proj"}"#;
+    let (status, v) = launch(addr, plain).await;
+    assert_eq!(status, 201, "{v}");
+    assert_eq!(sent(), (Value::Null, Value::Null), "nothing is invented");
+
+    let bad = r#"{"harness":"claude","cwd":"/work/proj","look":"sepia"}"#;
+    let (status, v) = launch(addr, bad).await;
+    assert_eq!((status, fake.launches()), (400, 1), "{v}");
+
+    let own = r#"{"harness":"claude","cwd":"/work/proj","look":"dark","own_theme":true}"#;
+    assert_eq!(launch(addr, own).await.0, 201);
+    assert_eq!(sent(), (json!("dark"), json!(true)));
+
+    let light = r#"{"harness":"codex","cwd":"/work/proj","look":"light"}"#;
+    assert_eq!(launch(addr, light).await.0, 201);
+    assert_eq!(sent(), (json!("light"), Value::Null));
+
+    // An idea in line starts by itself, long after the page.
+    let add = json!({"project": "proj", "title": "One search", "cwd": "/work/proj"});
+    let (_, one) = ideas(addr, Method::POST, "", add, false).await;
+    let path = format!("/{}/start", one["id"].as_str().unwrap());
+    let (status, v) = ideas(addr, Method::POST, &path, json!({"harness": "omp"}), false).await;
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(sent(), (json!("light"), Value::Null));
+}
+
+/// A runner from before the look refuses a field it does not know, so it is
+/// not sent one: the terminal starts as it always did.
+#[tokio::test]
+async fn a_runner_from_before_the_look_is_not_told() {
+    for ping in [PingMode::Old, PingMode::ClaudeOnly, PingMode::Err] {
+        let tmp = tempfile::tempdir().unwrap();
+        let fake = spawn_fake_with(tmp.path(), vec![], ListMode::Rows, ping);
+        let (_t, addr) = boot(fake.socket.clone(), Some(20), false).await;
+        let body = r#"{"harness":"claude","cwd":"/work/proj","look":"light","own_theme":true}"#;
+        let (status, v) = launch(addr, body).await;
+        assert_eq!(status, 201, "{v}");
+        let sent = fake.launch_reqs.lock().unwrap().last().unwrap().clone();
+        assert!(
+            sent.get("look").is_none() && sent.get("own_theme").is_none(),
+            "{sent}"
+        );
+    }
 }
 
 /// An agent writes ideas down and closes them with its token; it starts none.

@@ -516,6 +516,160 @@ async fn meta_route_maps_an_unknown_terminal_and_an_older_runner() {
     }
 }
 
+fn put_look(addr: std::net::SocketAddr, id: &str, body: &str) -> reqwest::RequestBuilder {
+    client()
+        .put(format!("{}/api/terms/{id}/look", base_url(addr)))
+        .header("Content-Type", "application/json")
+        .body(body.to_string())
+}
+
+/// The gate row of `PUT /api/terms/{id}/look`, then what it refuses itself. The
+/// runner is dialled for none of it.
+#[tokio::test]
+async fn look_route_refusals_never_dial_the_runner() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path(), Default::default());
+    let (_tmp, addr) = boot(enabled_terminal(), &fake, true).await;
+    let own = origin_header(addr);
+    let token = format!("Bearer {FIXTURE_TOKEN}");
+    let light = "{\"look\":\"light\"}";
+    for (headers, refusal) in [
+        (vec![("Origin", own.as_str())], "terminal-intent-required"),
+        (vec![("x-kb-intent", "terminal")], "terminal-origin-refused"),
+        (
+            vec![
+                ("Origin", "http://x.artifacts.localhost"),
+                ("x-kb-intent", "terminal"),
+            ],
+            "origin-refused",
+        ),
+        (
+            vec![
+                ("Origin", own.as_str()),
+                ("x-kb-intent", "terminal"),
+                ("Authorization", token.as_str()),
+            ],
+            "terminal-token-refused",
+        ),
+    ] {
+        let mut req = put_look(addr, TERM_ID, light);
+        for (name, value) in headers {
+            req = req.header(name, value);
+        }
+        let resp = req.send().await.unwrap();
+        assert_eq!(resp.status().as_u16(), 403, "{refusal}");
+        let (_s, text) = body_text(resp).await;
+        assert_problem(&text, refusal);
+    }
+    for (id, body) in [
+        ("BAD_ID", light),
+        (TERM_ID, ""),
+        (TERM_ID, "{}"),
+        (TERM_ID, "{\"look\":\"sepia\"}"),
+        (TERM_ID, "{\"look\":\"dark\",\"bg\":\"black\"}"),
+    ] {
+        let resp = put_look(addr, id, body)
+            .header("Origin", own.as_str())
+            .header("x-kb-intent", "terminal")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), 400, "{id} {body}");
+    }
+    assert_eq!(fake.conns.load(Ordering::SeqCst), 0);
+}
+
+/// One request is one runner op with the word alone, and the answer is the
+/// runner's; a runner from before it is a typed refusal.
+#[tokio::test]
+async fn look_route_relays_the_word_and_names_an_older_runner() {
+    let too_old = "bad request: unknown variant `set_look`, expected one of `list`, `launch`";
+    for (reply, status, want) in [
+        (
+            ok_reply("{\"look\":\"dark\",\"changed\":false}"),
+            200,
+            serde_json::json!({"look": "dark", "changed": false}),
+        ),
+        (
+            err_reply("not-found", "no session abcd1234"),
+            404,
+            serde_json::json!("urn:kb:errors:terminal-not-found"),
+        ),
+        (
+            err_reply("bad-request", too_old),
+            409,
+            serde_json::json!("urn:kb:errors:terminal-runner-too-old"),
+        ),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let replies = [("set_look".to_string(), reply)].into();
+        let fake = spawn_fake(tmp.path(), replies);
+        let (_tmp, addr) = boot(enabled_terminal(), &fake, false).await;
+        let resp = put_look(addr, TERM_ID, "{\"look\":\"dark\"}")
+            .header("Origin", origin_header(addr))
+            .header("x-kb-intent", "terminal")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), status);
+        assert_eq!(resp.headers()["cache-control"], "no-store");
+        let answer: serde_json::Value = resp.json().await.unwrap();
+        let got = if status == 200 {
+            &answer
+        } else {
+            &answer["type"]
+        };
+        assert_eq!(*got, want);
+        assert_eq!(
+            fake.reqs.lock().unwrap().as_slice(),
+            [serde_json::json!({"op": "set_look", "id": TERM_ID, "look": "dark"})]
+        );
+    }
+}
+
+/// The pages read the list again once per change of the look, and not for a
+/// look that was there already.
+#[tokio::test]
+async fn look_route_emits_only_for_a_change() {
+    let mut last = Vec::new();
+    for changed in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut replies = std::collections::HashMap::new();
+        let look = format!("{{\"look\":\"light\",\"changed\":{changed}}}");
+        replies.insert("set_look".to_string(), ok_reply(&look));
+        let meta = "{\"label\":\"x\",\"pinned\":false}";
+        replies.insert("set_meta".to_string(), ok_reply(meta));
+        let fake = spawn_fake(tmp.path(), replies);
+        let (_tmp, addr) = boot(enabled_terminal(), &fake, false).await;
+        let mut stream = client()
+            .get(format!("{}/api/events?types=term.state", base_url(addr)))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(stream.status().as_u16(), 200);
+        let resp = put_look(addr, TERM_ID, "{\"look\":\"light\"}")
+            .header("Origin", origin_header(addr))
+            .header("x-kb-intent", "terminal")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), 200);
+        // A write that always emits closes the window.
+        let end = set_meta(addr, "efgh5678", "{\"label\":\"x\"}").await;
+        assert_eq!(end.status().as_u16(), 200);
+        let mut raw = String::new();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !(raw.contains("efgh5678") && raw.ends_with("\n\n")) {
+            match tokio::time::timeout_at(deadline, stream.chunk()).await {
+                Ok(Ok(Some(b))) => raw.push_str(&String::from_utf8_lossy(&b)),
+                other => panic!("the stream ended early ({other:?}): {raw}"),
+            }
+        }
+        last.push(raw.contains(TERM_ID));
+    }
+    assert_eq!(last, [false, true]);
+}
+
 /// One accepted write is one `term.state` (the event every page reads the
 /// terminals list again on), and it carries no label; a refused one is none.
 #[tokio::test]

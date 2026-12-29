@@ -18,7 +18,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use tokio::io::unix::AsyncFd;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 use crate::runner::RunnerError;
 
@@ -31,7 +31,8 @@ const DA2_REPLY: &[u8] = b"\x1b[>1;10;0c";
 /// change omp's capability profile).
 const XTVERSION_NAME: &str = "kb-term";
 
-/// Responder configuration: fixed profile colours, theme direction.
+/// What a client answers about colours: the pair and its direction. The ONE
+/// place where the two looks have colours; everything else says the word.
 #[derive(Debug, Clone)]
 pub struct ResponderCfg {
     /// Foreground `#RRGGBB` (OSC 10 reply).
@@ -53,6 +54,33 @@ impl Default for ResponderCfg {
 }
 
 impl ResponderCfg {
+    /// The light pair (the web's own light terminal); [`Default`] is the
+    /// dark one. A program only needs to know which kind of background it
+    /// draws on, so the pair does not follow the style the viewer picked.
+    pub fn light() -> Self {
+        ResponderCfg {
+            fg: "#1c1b19".to_string(),
+            bg: "#f3f1ec".to_string(),
+            dark: false,
+        }
+    }
+
+    /// The pair as two colour reports (OSC 10, OSC 11) a client can store
+    /// for a pane.
+    pub fn reports(&self) -> [String; 2] {
+        [self.osc10_head() + "\x07", self.osc11_head() + "\x07"]
+    }
+
+    /// What a terminal says when its look changed. tmux passes it to every
+    /// program that asked to be told (mode 2031), and to no other.
+    pub fn changed_message(&self) -> &'static [u8] {
+        if self.dark {
+            b"\x1b[?997;1n"
+        } else {
+            b"\x1b[?997;2n"
+        }
+    }
+
     /// OSC 10 reply bytes without the terminator (caller appends one).
     fn osc10_head(&self) -> String {
         format!("\x1b]10;rgb:{}", hex16(&self.fg))
@@ -114,6 +142,11 @@ impl Responder {
             ignoring: false,
             queries: 0,
         }
+    }
+
+    /// Answer with these colours from now on.
+    pub fn set_cfg(&mut self, cfg: ResponderCfg) {
+        self.cfg = cfg;
     }
 
     /// Number of queries answered so far (for client stats).
@@ -364,6 +397,9 @@ struct PumpShared {
 pub struct PumpHandle {
     tx: mpsc::Sender<Vec<u8>>,
     shared: Arc<PumpShared>,
+    /// The colours the client answers with; the reader looks at them before
+    /// every answer.
+    colours: Arc<watch::Sender<ResponderCfg>>,
     /// Reader task handle (shared across clones; `close` aborts it).
     reader: Arc<std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>>,
     /// Writer task handle (shared across clones; `close` aborts it).
@@ -385,6 +421,16 @@ impl PumpHandle {
             .map_err(|_| RunnerError::BusyPty("client writer busy".to_string()))?
             .map_err(|_| RunnerError::BusyPty("client pty closed".to_string()))?;
         Ok(())
+    }
+
+    /// Answer with other colours from now on.
+    pub fn set_colours(&self, colours: ResponderCfg) {
+        self.colours.send_replace(colours);
+    }
+
+    /// The colours the client answers with.
+    pub fn colours(&self) -> ResponderCfg {
+        self.colours.borrow().clone()
     }
 
     /// Bytes read (and discarded) from the master so far.
@@ -464,6 +510,7 @@ pub fn spawn_pump(
         closed_errno: AtomicI32::new(0),
     });
     let (tx, mut rx) = mpsc::channel::<Vec<u8>>(64);
+    let (colours, mut new_colours) = watch::channel(cfg.clone());
     // Writer task: one per client, whole items only (see
     // `pump_writer_items_are_atomic_under_concurrent_reply`).
     let writer = tokio::spawn(async move {
@@ -504,6 +551,9 @@ pub fn spawn_pump(
                         .fetch_add(n as u64, Ordering::Relaxed);
                     *read_shared.last_output.lock().unwrap() = Some(Instant::now());
                     let mut out = Vec::new();
+                    if new_colours.has_changed().unwrap_or(false) {
+                        responder.set_cfg(new_colours.borrow_and_update().clone());
+                    }
                     let before = responder.queries_answered();
                     responder.feed(&buf[..n], &mut out);
                     let added = responder.queries_answered() - before;
@@ -544,6 +594,7 @@ pub fn spawn_pump(
     PumpHandle {
         tx,
         shared,
+        colours: Arc::new(colours),
         reader: Arc::new(std::sync::Mutex::new(Some(reader))),
         writer: Arc::new(std::sync::Mutex::new(Some(writer))),
     }
@@ -641,6 +692,44 @@ mod tests {
             feed_all(dark.clone(), b"\x1b]11 ; ?\x1b\\"),
             b"\x1b]11;rgb:1e1e/1e1e/1e1e\x1b\\"
         );
+    }
+
+    /// Both looks: what is asked, what is reported for the pane and what is
+    /// said on a change are the same colours and the same direction.
+    #[test]
+    fn a_look_answers_reports_and_says_the_same() {
+        for (cfg, fg, bg, digit) in [
+            (
+                ResponderCfg::default(),
+                "d4d4/d4d4/d4d4",
+                "1e1e/1e1e/1e1e",
+                1,
+            ),
+            (ResponderCfg::light(), "1c1c/1b1b/1919", "f3f3/f1f1/ecec", 2),
+        ] {
+            let want = [
+                format!("\x1b]10;rgb:{fg}\x07"),
+                format!("\x1b]11;rgb:{bg}\x07"),
+            ];
+            assert_eq!(cfg.reports(), want);
+            assert_eq!(
+                feed_all(cfg.clone(), b"\x1b]10;?\x07\x1b]11;?\x07"),
+                want.concat().as_bytes()
+            );
+            let said = format!("\x1b[?997;{digit}n");
+            assert_eq!(cfg.changed_message(), said.as_bytes());
+            assert_eq!(feed_all(cfg, b"\x1b[?996n"), said.as_bytes());
+        }
+    }
+
+    #[test]
+    fn new_colours_are_used_from_the_next_query_on() {
+        let mut r = Responder::new(ResponderCfg::default());
+        let mut out = Vec::new();
+        r.feed(b"\x1b[?996n\x1b[?99", &mut out);
+        r.set_cfg(ResponderCfg::light());
+        r.feed(b"6n", &mut out);
+        assert_eq!(out, b"\x1b[?997;1n\x1b[?997;2n");
     }
 
     #[test]

@@ -762,6 +762,8 @@ mod tests {
                 started_unix: 1_700_000_000,
                 resume_sid: None,
                 renderer: None,
+                look: None,
+                own_theme: false,
             },
         )
         .unwrap();

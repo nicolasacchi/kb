@@ -276,14 +276,14 @@ fn compose(doc: &Doc, cwd: &str) -> Option<String> {
     Some(out)
 }
 
-/// Whether the runner takes rules; `None` when it did not answer.
-async fn runner_takes(state: &Arc<KbHandles>) -> Option<bool> {
+/// Whether the runner lists `capability`; `None` when it did not answer.
+pub(super) async fn runner_takes(state: &Arc<KbHandles>, capability: &str) -> Option<bool> {
     let runner = crate::routes::terms::runner_for(state).await;
     let Ok(RunnerReply::Ok { data }) = runner.call(&RunnerRequest::Ping {}).await else {
         return None;
     };
     let listed = data["capabilities"].as_array();
-    Some(listed.is_some_and(|names| names.iter().any(|n| n == CAPABILITY)))
+    Some(listed.is_some_and(|names| names.iter().any(|n| n == capability)))
 }
 
 /// The `rules` of a launch of `harness` in `cwd`. A launch never fails for them:
@@ -301,7 +301,7 @@ pub(crate) async fn for_launch(
     let cwd = cwd.to_string();
     let read = tokio::task::spawn_blocking(move || load_doc(&paths).map(|doc| compose(&doc, &cwd)));
     let rules = read.await.ok()?.ok()??;
-    if runner_takes(state).await == Some(true) {
+    if runner_takes(state, CAPABILITY).await == Some(true) {
         return Some(rules);
     }
     tracing::warn!("term-rules: the runner takes no rules, launched without");
@@ -359,7 +359,7 @@ pub async fn list(
     let read = tokio::task::spawn_blocking(move || load_doc(&paths).map(Doc::into_rules));
     match read.await.unwrap_or(Err(StoreError::Io)) {
         Ok(mut rules) => {
-            rules.runner_takes = runner_takes(&state).await;
+            rules.runner_takes = runner_takes(&state, CAPABILITY).await;
             answer(&rules)
         }
         Err(e) => refused(e),
@@ -403,7 +403,7 @@ pub async fn write(
     });
     match task.await.unwrap_or(Err(StoreError::Io)) {
         Ok(mut rules) => {
-            rules.runner_takes = runner_takes(&state).await;
+            rules.runner_takes = runner_takes(&state, CAPABILITY).await;
             answer(&rules)
         }
         Err(e) => refused(e),

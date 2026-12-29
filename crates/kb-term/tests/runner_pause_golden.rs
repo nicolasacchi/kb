@@ -227,6 +227,8 @@ fn list_rows_match_session_entry_serialisation() {
             anchor_pid: info.anchor_pid,
             stale: info.stale,
             renderer: info.renderer,
+            look: info.look,
+            look_follows: info.look_follows,
             unresponsive: info.unresponsive,
             ended: info.ended.clone(),
             memory: info.memory.clone(),

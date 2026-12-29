@@ -37,6 +37,7 @@ pub mod input_turn;
 pub mod keys_allow;
 pub mod launch_guard;
 pub mod launches;
+pub mod look;
 pub mod looked;
 pub mod media;
 pub(crate) mod open_terms;
@@ -110,6 +111,9 @@ pub struct TerminalState {
     /// The ONE daemon-wide lock around every load-modify-write of the ideas
     /// (`ideas::change`), held like `prompts_lock`.
     pub(crate) ideas_lock: tokio::sync::Mutex<()>,
+    /// The look a page named last, for the launches no page asks for. In memory
+    /// only; see [`look`].
+    pub(crate) last_look: look::LastLook,
     /// Wakes the task that starts the ideas in line, and why it starts none. In
     /// memory only; see [`idea_queue`].
     pub(crate) idea_queue: idea_queue::IdeaQueueState,

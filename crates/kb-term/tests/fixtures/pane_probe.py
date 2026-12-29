@@ -11,6 +11,8 @@ Modes:
   paste-on    send ?2004h, log input
   paste-off   (no bracketed paste), log input
   tick        print a line every 100ms for 1.5s (timestamped), then log input
+  look        ask to be told about light and dark (?2031h), ask OSC 11 ? now,
+              after every message and after a typed q; log input
   flood       write 20MB then exit
 
 Run with `python3 -I`. Synthetic content only; no real session data.
@@ -95,6 +97,22 @@ def main():
         # Stop timestamp (wall clock, the same source the Enter test uses).
         log("stop %.6f" % time.time())
         read_loop(8.0)
+    elif mode == "look":
+        send(ESC + b"[?2031h" + ESC + b"]11;?\x07")
+        end = time.time() + 60.0
+        while time.time() < end:
+            ready, _, _ = select.select([0], [], [], 0.05)
+            if not ready:
+                continue
+            try:
+                data = os.read(0, 65536)
+            except OSError:
+                return
+            if not data:
+                return
+            log(data.hex())
+            if b"[?997;" in data or b"q" in data:
+                send(ESC + b"]11;?\x07")
     elif mode == "flood":
         chunk = b"x" * 65536
         for _ in range(320):  # 320 * 64KiB = 20MB

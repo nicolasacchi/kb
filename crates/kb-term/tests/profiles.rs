@@ -34,6 +34,7 @@ fn request<'a>(
         extra_passthrough: &[],
         rules: None,
         model: None,
+        auto_theme: false,
     }
 }
 
@@ -60,6 +61,7 @@ fn profiles_env_is_allowlist_only() {
                 "CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN".to_string(),
                 "1".to_string()
             ),
+            ("CLAUDE_CODE_TMUX_TRUECOLOR".to_string(), "1".to_string()),
             ("HOME".to_string(), "/home/u".to_string()),
             ("KB_TERM_ID".to_string(), "abc123".to_string()),
         ]
@@ -84,6 +86,8 @@ fn profiles_extra_passthrough_rejects_forbidden_names() {
         "PI_IMAGE_PROTOCOL",
         "CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN",
         "CLAUDE_CODE_NO_FLICKER",
+        "CLAUDE_CODE_TMUX_TRUECOLOR",
+        "KB_TERM_AUTO_THEME",
     ] {
         let mut req = request("claude", dir.path(), &env);
         let names = vec![bad.to_string()];
@@ -207,8 +211,12 @@ fn profiles_golden_plan_per_harness_fresh() {
             "claude",
             vec!["claude"],
             with_entry(
-                shared_env(),
-                "CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN",
+                with_entry(
+                    shared_env(),
+                    "CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN",
+                    "1".to_string(),
+                ),
+                "CLAUDE_CODE_TMUX_TRUECOLOR",
                 "1".to_string(),
             ),
         ),
@@ -251,8 +259,12 @@ fn profiles_golden_plan_per_harness_resume() {
             "claude",
             vec!["claude", "-r", "sid-1"],
             with_entry(
-                shared_env(),
-                "CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN",
+                with_entry(
+                    shared_env(),
+                    "CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN",
+                    "1".to_string(),
+                ),
+                "CLAUDE_CODE_TMUX_TRUECOLOR",
                 "1".to_string(),
             ),
         ),
@@ -528,6 +540,7 @@ fn profiles_claude_fullscreen_renderer_golden() {
         full.env,
         vec![
             ("CLAUDE_CODE_NO_FLICKER".to_string(), "1".to_string()),
+            ("CLAUDE_CODE_TMUX_TRUECOLOR".to_string(), "1".to_string()),
             ("HOME".to_string(), "/home/x".to_string()),
             ("KB_TERM_ID".to_string(), "abc123".to_string()),
             ("LANG".to_string(), "C.UTF-8".to_string()),
@@ -583,6 +596,69 @@ fn profiles_omp_fullscreen_renderer_is_three_overlay_keys() {
     }
     // The approved pins are still all there, under their own sections.
     assert!(kb_term::doctor::overlay_missing_keys(&want).is_empty());
+}
+
+/// A theme that follows the look is one more setting of the session itself:
+/// two arguments for Claude, one more section of kb's own overlay for omp, and
+/// nothing for a harness that has no such theme.
+#[test]
+fn profiles_auto_theme_is_a_setting_of_the_session_alone() {
+    let env = base_env();
+    let settings = ["--settings", r#"{"theme":"auto"}"#].map(str::to_string);
+    for harness in profiles::HARNESSES {
+        let dir = tempfile::tempdir().unwrap();
+        let overlay = || std::fs::read_to_string(dir.path().join("omp-overlay.yml")).ok();
+        for sid in [None, Some("sid-1")] {
+            let mut req = request(harness, dir.path(), &env);
+            req.resume_sid = sid;
+            let plain = profiles::plan(&req).unwrap();
+            let pins = overlay();
+            req.auto_theme = true;
+            let auto = profiles::plan(&req).unwrap();
+            assert_eq!(auto.env, plain.env, "{harness}");
+            let added = auto.argv.strip_prefix(plain.argv.as_slice()).unwrap();
+            match harness {
+                "claude" => assert_eq!(added, settings),
+                _ => assert!(added.is_empty(), "{harness}: {added:?}"),
+            }
+            let want = pins.map(|p| p + "theme:\n  dark: titanium\n  light: light\n");
+            assert_eq!(overlay(), want, "{harness}");
+            assert_eq!(
+                profiles::follows_look(harness, false),
+                matches!(harness, "claude" | "omp")
+            );
+        }
+    }
+    // The full-screen keys and the themes do not meet.
+    let dir = tempfile::tempdir().unwrap();
+    let mut req = request("omp", dir.path(), &env);
+    req.auto_theme = true;
+    req.renderer = Some(Renderer::Fullscreen);
+    let plan = profiles::plan(&req).unwrap();
+    let both = std::fs::read_to_string(plan.overlay_path.unwrap()).unwrap();
+    assert!(both.starts_with("tui:\n  screen: fullscreen\n"), "{both}");
+    assert!(both.ends_with("  light: light\n"), "{both}");
+    assert!(kb_term::doctor::overlay_missing_keys(&both).is_empty());
+}
+
+/// A handoff starts `kb`, which starts the harness: omp reads the overlay as
+/// ever, and Claude's `kb` is told in the environment.
+#[test]
+fn profiles_auto_theme_of_a_handoff_goes_through_kb() {
+    let env = base_env();
+    for (harness, told, promised) in [("claude", true, false), ("omp", false, true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut req = request(harness, dir.path(), &env);
+        req.handoff_from = Some("sid-1");
+        let plain = profiles::plan(&req).unwrap();
+        req.auto_theme = true;
+        let auto = profiles::plan(&req).unwrap();
+        assert_eq!(auto.argv, plain.argv);
+        let name = profiles::AUTO_THEME_ENV;
+        assert!(plain.env.iter().all(|(k, _)| k != name));
+        assert_eq!(auto.env.iter().any(|(k, _)| k == name), told, "{harness}");
+        assert_eq!(profiles::follows_look(harness, true), promised);
+    }
 }
 
 /// A fullscreen renderer is for claude and omp, and never for a handoff into
