@@ -1762,7 +1762,12 @@ fn read_harness_census(
     Ok(merged)
 }
 
-fn recall_outcomes_check(kbs: &[KbLite], base: &str, config: Option<&PathBuf>) -> HookCheck {
+fn recall_outcomes_check(
+    kbs: &[KbLite],
+    base: &str,
+    config: Option<&PathBuf>,
+    daemon: &Result<DaemonStamp, String>,
+) -> HookCheck {
     if !daemon_base_is_loopback(base) {
         return HookCheck::skip(
             "recall-outcomes",
@@ -1778,7 +1783,30 @@ fn recall_outcomes_check(kbs: &[KbLite], base: &str, config: Option<&PathBuf>) -
             "daemon is up but the state dir could not be resolved — sessions census unread",
         );
     };
-    match read_harness_census(&paths, kbs) {
+    recall_outcomes_report(&paths, kbs, base, daemon)
+}
+
+/// The census of `paths` (the state dir THIS host can read). A loopback daemon
+/// may still keep its state elsewhere (a container with its own volume): the
+/// local sessions database is then a leftover and says nothing about it, so it
+/// is not read. Same marker comparison as `backup_age_report`.
+fn recall_outcomes_report(
+    paths: &kb_core::paths::KbPaths,
+    kbs: &[KbLite],
+    base: &str,
+    daemon: &Result<DaemonStamp, String>,
+) -> HookCheck {
+    if decide_state_ownership(daemon, paths.read_state_instance().as_deref())
+        == StateOwnership::Elsewhere
+    {
+        return HookCheck::skip(
+            "recall-outcomes",
+            format!(
+                "the daemon at {base} keeps its state elsewhere (its state-instance marker differs from this host's <state>/), so this host's sessions database was not read; `kb slo status --kb <sessions corpus>` asks the daemon itself"
+            ),
+        );
+    }
+    match read_harness_census(paths, kbs) {
         Ok(rows) => decide_recall_outcomes(&rows),
         Err(e) => HookCheck::warn(
             "recall-outcomes",
@@ -2849,10 +2877,15 @@ pub async fn hooks(
             "kb daemon unreachable — cannot compare derived memory-<slug> to GET /api/kbs",
         )),
     }
+    // What the daemon says about itself: read by the recall census and the
+    // backup age, which both look at this host's state dir.
+    let identity = fetch_identity(&client, &base)
+        .await
+        .map_err(|e| format!("{e:#}"));
     // Recall census. Skip, do not fail, when the daemon is down — a down
     // daemon is not evidence that a harness recorded no markers.
     match &kbs {
-        Ok(list) => checks.push(recall_outcomes_check(list, &base, config)),
+        Ok(list) => checks.push(recall_outcomes_check(list, &base, config, &identity)),
         Err(_) => checks.push(HookCheck::skip(
             "recall-outcomes",
             "kb daemon unreachable — not reading the sessions census",
@@ -2884,9 +2917,6 @@ pub async fn hooks(
         .as_ref()
         .ok()
         .map(|l| l.iter().map(|k| k.name.clone()).collect());
-    let identity = fetch_identity(&client, &base)
-        .await
-        .map_err(|e| format!("{e:#}"));
     checks.extend(backup_age_checks(
         now,
         config,
@@ -4528,6 +4558,43 @@ mod tests {
         );
         assert!(!checks.iter().any(|c| c.id.starts_with("backup-age:")));
         assert_eq!(strict_exit_code(&checks, true), 0);
+    }
+
+    /// The census reads the same state dir, so the same mismatch is a SKIP and
+    /// never "none carry a recall census" about a database the daemon does not
+    /// use. With equal markers, or none to compare, the local one is read.
+    #[tokio::test]
+    async fn recall_outcomes_does_not_judge_a_state_dir_that_is_not_the_daemons() {
+        let (_t, paths) = leftover_state(Some(MARKER_A));
+        for (body, elsewhere) in [
+            (
+                r#"{"name":"kb","state_instance":"fedcba9876543210fedcba9876543210"}"#,
+                true,
+            ),
+            (
+                r#"{"name":"kb","state_instance":"0123456789abcdef0123456789abcdef"}"#,
+                false,
+            ),
+            (r#"{"name":"kb"}"#, false),
+        ] {
+            let base = fake_identity_daemon(body);
+            let daemon = fetch_identity(&reqwest::Client::new(), &base)
+                .await
+                .map_err(|e| format!("{e:#}"));
+            let c = recall_outcomes_report(&paths, &[], &base, &daemon);
+            assert_eq!(c.id, "recall-outcomes");
+            assert_eq!(
+                c.detail.contains("keeps its state elsewhere"),
+                elsewhere,
+                "{body}: {}",
+                c.detail
+            );
+            if elsewhere {
+                assert_eq!(c.status, CheckStatus::Skip);
+                assert!(c.detail.contains("kb slo status"), "{}", c.detail);
+                assert!(!c.detail.contains("none carry"), "{}", c.detail);
+            }
+        }
     }
 
     /// A local state dir with NO marker at all (a dead leftover from an old

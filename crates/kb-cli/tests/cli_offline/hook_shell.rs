@@ -197,6 +197,13 @@ fn wake_hook_shell_tests() {
     run("test-wake-slate.sh");
 }
 
+/// WAKEBUDGET - Claude Code replaces a longer hook text with a preview, so the
+/// session start and the prompt text stay under its limit.
+#[test]
+fn wake_and_recall_hooks_fit_what_claude_code_shows() {
+    run("test-wake-budget.sh");
+}
+
 /// v0.44 F7b, reworked in v0.45 N4 - the five harness adapters land through
 /// the REAL `kb sessions capture` (which scrubs) and write nothing to the
 /// corpus without it.

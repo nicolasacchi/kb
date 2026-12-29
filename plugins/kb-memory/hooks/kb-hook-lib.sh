@@ -1228,3 +1228,69 @@ hook_capture_record() {
   printf '%s' "$body" | KB_STATUS_MIN_INTERVAL_SECS=0 bash "$_hook_lib_dir/kb-beat.sh" claude status >/dev/null 2>&1 || true
   return 0
 }
+
+# jq functions of the size guard in kb-wake.sh and kb-recall.sh (WAKEBUDGET).
+# No single quote may appear in this text.
+#   units               length in UTF-16 units, as JavaScript counts: an emoji is 2
+#   lines_within($n)    the leading lines that fit in $n units
+#   fit_posts($room; $intro)
+#       a text that ends with a slate digest, shortened to $room units. Posts stay
+#       or go WHOLE (a line that starts with five spaces continues its post), and
+#       a last line counts the ones that went. What asks for an action stays
+#       longest: HAND, then answers to the own asks, WARN, TAKE, NOW, and last the
+#       lines that only count. The NOW lines a digest repeats at its end always
+#       go. All before the first post is one piece; when that does not fit, the
+#       result is the last line alone, which starts with $intro.
+# shellcheck disable=SC2034 # read by the hooks that source this file
+HOOK_FIT_JQ='
+  def units: length + ([explode[] | select(. > 65535)] | length);
+  def lines_within($n):
+    reduce split("\n")[] as $l ({left: ($n + 1), out: [], full: false};
+      ($l | units + 1) as $c
+      | if .full or $c > .left then .full = true
+        else .left -= $c | .out += [$l] end)
+    | .out | join("\n") | sub("\n+\\z"; "");
+  def cut_line($intro):
+    . as $gone
+    | [ ("HAND", "ASK", "WARN", "TAKE", "NOW") as $k
+        | ([$gone[] | select(.k == $k) | .count] | add // 0)
+        | select(. > 0)
+        | "\(.) \($k)" + (if $k == "ASK" then " (yours, answered)" else "" end) ]
+    | if length == 0 then "\($intro) to fit: run `kb slate open` for the rest."
+      else "\($intro) to fit. Not shown: \(join(", ")). Run `kb slate open` for the rest."
+      end;
+  def fit_posts($room; $intro):
+    reduce split("\n")[] as $l ({sec: 0, seen: {}, out: [{p: 0, sec: 0, lines: []}]};
+      if $l == "" then
+        .sec += 1 | if (.out | length) == 1 then .out[0].lines += [""] else . end
+      elif $l | startswith("     ") then .out[-1].lines += [$l]
+      else
+        ([$l | capture("^(?<k>NOW|WARN|HAND|ASK|TAKE) .*?#(?<n>[0-9]+)")] | first) as $post
+        | if $post then
+            (if $post.k == "NOW" and .seen[$post.n] then "repeat" else $post.k end) as $k
+            | .seen[$post.n] = true
+            | .out += [{k: $k, sec, lines: [$l],
+                p: ({HAND: 1, ASK: 2, WARN: 3, TAKE: 4, NOW: 5}[$k] // 6)}]
+          elif (.out | length) == 1 then .out[0] |= (.lines += [$l]) | .out[0].sec = .sec
+          else .out += [{p: 6, sec, lines: [$l]}] end
+      end)
+    | [ .out | to_entries[] | .value + {i: .key}
+        | .text = (.lines | join("\n") | sub("\n+\\z"; ""))
+        # Short posts may share one entry: each has its own "#12 [who age]".
+        | .count = ([1, ([.text | scan("#[0-9]+ \\[")] | length)] | max)
+        | select(.text != "" and .k != "repeat") ] as $all
+    | reduce ($all | sort_by(.p, .i))[] as $e
+        ({left: ($room - ($all | cut_line($intro) | units)), in: [], full: false};
+         ($e.sec | tostring) as $s
+         | (($e.text | units) + 1 + (if .open[$s] then 0 else 1 end)) as $c
+         | if .full then .
+           elif $c <= .left then .left -= $c | .open[$s] = true | .in += [$e]
+           elif $e.p == 0 then .full = true
+           else . end)
+    | (.in | sort_by(.i)) as $in
+    | ($all - $in | cut_line($intro)) as $last
+    | reduce $in[] as $e ({text: "", sec: null};
+        .text += (if .sec == null or .sec == $e.sec then "" else "\n" end) + $e.text + "\n"
+        | .sec = $e.sec)
+    | .text + $last;
+'

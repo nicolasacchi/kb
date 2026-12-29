@@ -256,6 +256,8 @@ hook_dir="${0%/*}"
   hook_export_identity() { :; }
   # No library, no rule for the URL: an overridden daemon gets no token.
   hook_kb_daemon_env() { [ -z "${KB_DAEMON_URL:-}" ] || export KB_CONFIG_DIR=/nonexistent/kb; }
+  # No library, no size guard: the block goes out as it is.
+  HOOK_FIT_JQ=""
 }
 hook_deadline_init
 hook_kb_daemon_env
@@ -650,6 +652,33 @@ if [ -n "$slate_delta" ]; then
 fi
 
 [ -n "$block" ] || exit 0
+
+# WAKEBUDGET: Claude Code replaces an additionalContext of more than 10,000
+# characters with a file path and a short preview (see kb-wake.sh). Five
+# memories stay far below that, but the slate shows its NOW and WARN posts in
+# full whatever its budget is. So on Claude the block stays at or under 9,500
+# UTF-16 units: whole posts go and a last line counts them (fit_posts in
+# kb-hook-lib.sh); a block that is too long before its first post is cut at a
+# line end. 4,750 characters can never be more than that, so a normal block costs
+# no program. Claude is named by KB_HARNESS, or by the variables it gives to its
+# hooks; codex runs this file too.
+is_claude=0
+case "${KB_HARNESS:-}" in
+  claude) is_claude=1 ;;
+  '') [ -z "${CLAUDE_PLUGIN_ROOT:-}${CLAUDE_PROJECT_DIR:-}" ] || is_claude=1 ;;
+esac
+if [ "$is_claude" = "1" ] && [ -n "${HOOK_FIT_JQ:-}" ] && [ "${#block}" -gt 4750 ]; then
+  shortened="$(jq -rn --arg ctx "$block" --argjson max 9500 "$HOOK_FIT_JQ"'
+    if ($ctx | units) <= $max then $ctx
+    else
+      ($ctx | fit_posts($max; "Shortened")) as $fit
+      | if $fit | startswith("Shortened to fit") | not then $fit
+        else
+          "Shortened to fit: run `kb slate open` for the rest." as $cut
+          | ($ctx | lines_within($max - ($cut | units) - 1)) + "\n" + $cut
+        end
+    end' 2>/dev/null)" && [ -n "$shortened" ] && block="$shortened"
+fi
 
 # KB_HOOK_FMT=plain prints the block bare (no hookSpecificOutput envelope).
 # No shipped harness registers it: the shell tests and the bench probe use it

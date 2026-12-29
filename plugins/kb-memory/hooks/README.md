@@ -10,7 +10,7 @@ opencode, Grok Build) and a full extension-based wiring for omp
 | Hook | Event | What it does |
 |---|---|---|
 | `kb-recall.sh` | `UserPromptSubmit` | Injects the top memories for the prompt as turn context, through one `kb turn` call that also carries the turn-1 counts and the slate lane (see "`KB_TURN` and the shared deadline"); with `KB_TURN=0`, or against an older `kb` or daemon, through `kb recall <prompt> --cwd <payload cwd>`, `kb context` and `kb slate`. Silent on no hits / daemon down. **Project-scoped recall**: passing `--cwd` (never `--scope all`) lets the CLI resolve its own default "auto" scope — global corpora plus the caller repo's own `memory-<slug>` corpus, derived from the payload's `cwd` rather than this hook's process cwd (some harnesses run hooks with an unrelated `$PWD`). Outside a repo, or against a daemon too old to know "auto", the CLI degrades to the old fleet-wide behavior on its own. **Also works unchanged as a codex `UserPromptSubmit` hook** (same `.prompt` stdin field, same `hookSpecificOutput.additionalContext` output). `KB_HOOK_FMT=plain` prints the block as plain stdout instead of the JSON envelope (the shell tests and the bench probe use it; no shipped harness registers it), and the hook reads an array-shaped `.prompt` (`[{"type":"text","text":…}]`) as well as the string form. **CT-A3**: alongside each hit's human-readable line, it appends a machine-readable `<!--kb-recall/1 kb=<kb-name> id=<hex12>[ pos=<n>]-->` marker (the `pos=` rank pair is MR1; see [`KB_RECALL_LAYOUT`](#kb_recall_layout--the-shape-of-the-injected-block-mr1)), folded into that hit's block — the `memory_recalls` ledger's capture-side parse (`kb_core::sessions::view::derive_memory_recalls`) prefers this marker and falls back to the free-text line only when it's absent (older captures, a hand-edited transcript). **CT-D1**: on the **first** `UserPromptSubmit` of a session id it ALSO asks for `kb context`'s COUNTS line (the `context` lane of `kb turn`, else one `kb context "<prompt>" --cwd … --session …` call) and APPENDS it ("3 prior sessions · 2 open comments · 5 memories") plus "run `kb context`" beneath the ordinary recall block. The scent is **additive, never a replacement** (ruling 2026-08-22): recall has pushed memory titles on every turn since v0.9 and invariant #11's R0/R3 governs EPISODIC material — so transcripts stay counts-and-pointers-only ("pulled on demand, never auto-injected") while turn 1 keeps the memory titles it always had. Either half may be empty: an empty recall window with prior sessions/comments emits the scent alone, and both empty exits silently as before. First-turn proxy = an ATOMIC `set -o noclobber` create of `~/.cache/kb/context-scent-<sid>`, so it fires exactly once per session id. EVERY miss degrades to the plain recall block — no session id, an unwritable cache dir, a resumed session, a daemon too old to serve `/api/context`, or an empty corpus (`"no prior context"` is never injected). Turns 2..n never enter the branch and are byte-identical to pre-CT-D1. **MR1**: the SHAPE of the block is selected by `KB_RECALL_LAYOUT` (`v1` \| `v2`, the default \| `v2-last`) — see the section below. Tests: `tests/test-recall-scent.sh`, `tests/test-recall-layout.sh`, plus `tests/test-recall-{flagged,warns,drift}.sh`. |
-| `kb-wake.sh` | `SessionStart` | Re-injects the memory protocol + a compact index of recent memories (`kb recall '' --cwd <payload cwd>`, project-scoped like `kb-recall.sh` — no more `--scope all`). **MI-W0.3**: also surfaces (and consumes) the `~/.cache/kb/distill-pending` ledger — up to the 3 newest grok sessions queued by `kb-capture-grok.sh` that committed without a successful `kb remember`, dropping entries older than 14 days. See "Grok distill-pending relay" below. **v0.44 F10**: appends the first line of `kb chores --line` (at most once per UTC day, kept by the CLI; nothing when nothing is due, the daemon is down or the CLI predates the verb; 3s bound). In a kb terminal (`KB_TERM_ID` set) whose `kb-term` knows `turn`, one sentence says how to run builds, big copies and benchmarks one after the other; when the `kb` knows `tell`, another says how to send the operator one line on his phone. With `KB_SESSIONS_DIR` set it also starts `kb-capture.sh --sweep`, detached, for a turn whose capture never ran. Tests: `tests/test-wake-chores.sh`, `tests/test-wake-turn.sh`, `tests/test-wake-tell.sh`. |
+| `kb-wake.sh` | `SessionStart` | Re-injects the memory protocol + a compact index of recent memories (`kb recall '' --cwd <payload cwd>`, project-scoped like `kb-recall.sh` — no more `--scope all`). **MI-W0.3**: also surfaces (and consumes) the `~/.cache/kb/distill-pending` ledger — up to the 3 newest grok sessions queued by `kb-capture-grok.sh` that committed without a successful `kb remember`, dropping entries older than 14 days. See "Grok distill-pending relay" below. **v0.44 F10**: appends the first line of `kb chores --line` (at most once per UTC day, kept by the CLI; nothing when nothing is due, the daemon is down or the CLI predates the verb; 3s bound). In a kb terminal (`KB_TERM_ID` set) whose `kb-term` knows `turn`, one sentence says how to run builds, big copies and benchmarks one after the other; when the `kb` knows `tell`, another says how to send the operator one line on his phone. With `KB_SESSIONS_DIR` set it also starts `kb-capture.sh --sweep`, detached, for a turn whose capture never ran. On Claude Code the whole text stays at or under 9,500 characters (see "What Claude Code shows"). When the memories cannot be read, one line says so. Tests: `tests/test-wake-chores.sh`, `tests/test-wake-turn.sh`, `tests/test-wake-tell.sh`, `tests/test-wake-budget.sh`. |
 | `kb-capture.sh` | `Stop`, `StopFailure` | Captures the conversation transcript into the `[kb.sessions]` corpus (set `KB_SESSIONS_DIR`) via `kb sessions capture` (scrubbed). A failed capture is spooled privately and replayed, never embedded raw - see "A failed capture is spooled" below. In a session a person attends it hands the capture to a detached worker and returns at once - see "Stop does not wait for the capture" below. A worker that finds the transcript and its subagent files unchanged since a worker last landed them captures nothing. Tests: `tests/test-capture-stop-handover.sh`, `tests/test-capture-detached.sh`. |
 | `kb-capture-codex.sh` | `Stop` (codex) | Capture adapter for OpenAI Codex CLI: translates the rollout JSONL named by `transcript_path` into a Claude-shaped session capture (commits, file edits from `patch_apply_end`, web searches, usage) so the digest, `kb why`, and `kb recollect` work across harnesses. Also runs as a CLI backfill: `kb-capture-codex.sh <rollout.jsonl>…`. Lossy by design (outputs capped, reasoning dropped); the raw rollout path rides an `adapter-meta` line. Same `KB_SESSIONS_DIR` gate + atomic overwrite-per-session contract as `kb-capture.sh`. Design + e2e evidence: [docs/research/kb-memory-for-foreign-harnesses-2026-07.html](../../../docs/research/kb-memory-for-foreign-harnesses-2026-07.html). |
 | `kb-capture-opencode.sh` | `session.idle` (opencode plugin) | Capture adapter for opencode: takes a session id (or an `opencode export` JSON file), translates message/part rows into Claude-shaped JSONL, writes the same capture envelope. Wired by `~/.config/opencode/plugin/kb-memory.ts` (recall via `chat.message` + `experimental.chat.system.transform`, capture on `session.idle`, `shell.env` sets `NO_PROXY` so agent-initiated `kb` calls reach loopback under opencode's VPN proxy alias). CLI backfill: `kb-capture-opencode.sh <sessionID\|export.json>…`. A user message is marked `isMeta` when it is a pushed slate delta (its text opens with the delta's untrusted-data frame) or all of its text parts are `synthetic`, so a push never counts as a human turn (AH6). |
@@ -47,7 +47,8 @@ registering anywhere `kb-memory` is already installed. Design:
 [docs/research/kb-slate-design-2026-09.html](../../../docs/research/kb-slate-design-2026-09.html)
 §12 (harness reach) + §16 (SL3).
 
-- **The HYBRID block** (`kb-wake.sh`, session start): `timeout 4 kb slate open --hybrid --budget 2000
+- **The HYBRID block** (`kb-wake.sh`, session start; shortened on Claude Code
+  when the whole text would be too long): `timeout 4 kb slate open --hybrid --budget 2000
   --session-id <sid> --cwd <payload cwd> --json`, appended (blank-line
   separated) after the memory index and the distill-pending block. Takes
   `.text` for the injected block and `.head_seq`, written to
@@ -1759,6 +1760,41 @@ helpers. The distill nudges no longer post a slate ask (SLATE2: the ask lane
 holds questions only). Every hook sources it fail-open, so a standalone copy
 without the file runs unbounded as before. `tests/test-hook-deadlines.sh`
 asserts the worst case (every lane hung) against that budget.
+
+In `kb-wake.sh` the recall (8 s) and the slate (4 s) run at the same time; the
+skew probe (2 s) and the chores line (3 s) follow, 13 s in all. A recall that
+fails or runs out of time is named in one line (`kb: the memories could not be
+read at this start ...`), because silence would read as "there are none". No
+memories at all, or no `kb` on `PATH`, still says nothing.
+
+## What Claude Code shows
+
+Claude Code measures each `additionalContext` by itself. Above 10,000 characters
+it saves the text to a file and gives the model the path and a preview of up to
+2,000 characters ([hooks reference](https://code.claude.com/docs/en/hooks),
+"JSON output"). A session start with ten memories and a busy slate was longer,
+so none of its memories arrived, while the daemon had logged them as served and
+the prompt hook held them back. The two hooks therefore stay at or under 9,500
+UTF-16 units (an emoji counts as two), on Claude Code only:
+
+- `kb-wake.sh` keeps the protocol, the terminal sentences, the memories and the
+  short lines. The slate gets the room that is left. Its posts stay or go whole:
+  work handed over stays longest, then answers to the session's own asks,
+  warnings, and the `NOW` posts, newest first. The `NOW` lines the digest repeats
+  at its end always go. A last line counts what is missing, for example
+  ``Slate shortened to fit. Not shown: 1 WARN, 6 NOW. Run `kb slate open` for the
+  rest.`` The cursor is at the head all the same, so the prompt hook does not
+  show those posts later.
+  When that is not enough, memories go as whole entries, the last one first, and
+  one line counts them. A memory left out this way is still in the daemon's
+  served ledger, so the per-session dedup holds it back until a compact or a
+  clear; `kb recall` finds it.
+- `kb-recall.sh` shortens the slate in its block by the same rule. Five memories
+  are far below the limit.
+
+A text that fits is not changed, and no other harness is limited. The rule lives
+in `kb-hook-lib.sh`; a standalone copy of a hook without that file has no limit.
+`tests/test-wake-budget.sh` covers both hooks.
 
 ## Environment variables
 

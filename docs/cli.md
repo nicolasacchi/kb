@@ -122,7 +122,9 @@ kb doctor --hooks [--repo PATH]     v0.38 CT-C6: the provenance-chain
                                     marker, or an unreachable one, still
                                     reports the local state plus a
                                     `backup-age-origin` SKIP saying it was
-                                    not verified.
+                                    not verified. `recall-outcomes` makes
+                                    the same comparison and is a SKIP when
+                                    the daemon's state is elsewhere.
                                     Read-only,
                                     PASS/WARN/FAIL/SKIP + a one-line fix per
                                     link (FAIL = a configured invariant is
