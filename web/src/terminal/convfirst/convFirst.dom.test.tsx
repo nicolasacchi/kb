@@ -22,13 +22,14 @@ vi.mock("../TerminalPanel.lazy", async () => {
   const { useLayoutEffect } = await import("react");
   const { acquireEngine, releaseEngine } = await import("../enginePool");
   const { fakeEngine } = await import("../enginePool.testkit");
+  const { mintOrTake } = await import("../ticketStash");
   return {
     __esModule: true,
     default: function Terminal(p: { termId: string; conversation?: { show: () => void; first: boolean } }) {
       useLayoutEffect(() => {
         const { token, reused } = acquireEngine(p.termId, "desktop", () => fakeEngine(p.termId));
         if (!reused) {
-          void fetch(`/api/terms/${p.termId}/ticket`, { method: "POST" });
+          void mintOrTake(p.termId);
           new WebSocket(`ws://kb.test/api/terms/${p.termId}/ws`);
         }
         return () => releaseEngine(p.termId, token);
@@ -54,6 +55,7 @@ import { mkLive, mkTerm } from "../hub/switchTestKit";
 import { getOpenAs, resetOpenAsForTest, setOpenAs } from "../openAs";
 import { CAPTION } from "../phone/planSend";
 import { SETTLE_MS } from "../pressGuards";
+import { __resetTicketStash } from "../ticketStash";
 import { ASK_MS, NOTHING_TO_SHOW } from "./useOpenView";
 
 const SID = "sid-1";
@@ -85,6 +87,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   localStorage.clear();
   resetOpenAsForTest();
+  __resetTicketStash();
   clearConvPlaces();
   resetConvTailBackoff();
   media(false);
@@ -107,7 +110,7 @@ beforeEach(() => {
       const { pathname } = new URL(String(input), "http://kb.test");
       if (init?.method === "POST") {
         wire.posts.push({ op: pathname.split("/").pop()!, body: typeof init.body === "string" ? (JSON.parse(init.body) as Record<string, unknown>) : null });
-        return json({});
+        return json(pathname.endsWith("/ticket") ? { ticket: `ticket-${wire.posts.length}`, expires_in: 30, term: "t1" } : {});
       }
       if (pathname === "/api/terms") return json({ terms: [wire.term] });
       if (pathname === "/api/sessions/live-status") return json({ sessions: wire.live });
@@ -286,6 +289,21 @@ describe("agents open as conversations", () => {
     expect(wire.sockets).toBe(1);
     // One terminal was opened the other way: the setting is what it was.
     expect(getOpenAs()).toBe("conversation");
+  });
+
+  it("Show terminal asks for the ticket at once, before the terminal's panel is there; its connection spends that one", async () => {
+    await open();
+    nothingConnected();
+    await act(async () => {
+      screen.getByTestId("convpanel-show-terminal").click();
+      // Still inside the press: nothing was drawn for it yet.
+      expect(terminal()).toBeNull();
+      expect(sent("ticket")).toHaveLength(1);
+    });
+    await settle();
+    expect(terminal()).not.toBeNull();
+    expect(sent("ticket")).toHaveLength(1);
+    expect(wire.sockets).toBe(1);
   });
 
   it("a message goes in one request, and a command that opens no menu is run by its own Enter", async () => {

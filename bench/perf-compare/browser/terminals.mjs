@@ -88,6 +88,11 @@ export class Terminal {
     return this.marker;
   }
 
+  /** What a reader typed, printed back as a shell does. Printable characters only: a line has no other. */
+  echo(typed) {
+    this.write(Buffer.from(typed.replace(/[^\x20-\x7e]/g, ""), "utf8"));
+  }
+
   bytes(from, to) {
     if (this.chunks.length > 1) this.chunks = [Buffer.concat(this.chunks)];
     return this.chunks.length === 0 ? Buffer.alloc(0) : this.chunks[0].subarray(from, to);
@@ -203,8 +208,9 @@ export class Viewer {
 
   /** A client frame. */
   onText(text) {
-    const { t } = JSON.parse(text);
+    const { t, data } = JSON.parse(text);
     if (t === "ping") this.socket.text({ t: "pong" });
+    else if (t === "input" && typeof data === "string") this.term.echo(data);
     else if (t === "park" && this.canPark && this.live && this.parked === null) {
       this.parked = { offset: this.term.head, seq: this.term.seq };
     } else if (t === "unpark" && this.parked !== null) {

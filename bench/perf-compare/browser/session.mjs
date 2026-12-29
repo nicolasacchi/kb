@@ -24,8 +24,26 @@ export async function until(test, what, timeoutMs) {
   }
 }
 
+/**
+ * The longest run of requests that waited for each other, or could have: each was asked for after the one
+ * before it was there. `spans`: `{ from, to }` of each request.
+ */
+export function longestChain(spans) {
+  let length = 0;
+  let free = -Infinity;
+  for (const { from, to } of [...spans].sort((a, b) => a.to - b.to)) {
+    if (from < free) continue;
+    length += 1;
+    free = to;
+  }
+  return length;
+}
+
 export class Session {
-  /** `cell`: `{ device, rtt, daemon }`, where `daemon` is what `MockDaemon` takes. */
+  /**
+   * `cell`: `{ device, rtt, daemon, prefs }`, where `daemon` is what `MockDaemon` takes and `prefs` are more of
+   * the browser's stored settings.
+   */
   static async open(browser, cell, { devices, phoneCpu, timeoutMs }) {
     const s = new Session();
     s.phone = cell.device === "phone";
@@ -45,8 +63,10 @@ export class Session {
       s.page.setDefaultTimeout(ACTION_TIMEOUT_MS);
       s.page.on("pageerror", (e) => s.errors.push(String(e.message).slice(0, 300)));
       await s.page.addInitScript((prefs) => {
+        // The empty page between two loads has no storage, and asking for it is an error.
+        if (window.location.protocol === "about:") return;
         for (const [k, v] of Object.entries(prefs)) window.localStorage.setItem(k, v);
-      }, PREFS);
+      }, { ...PREFS, ...cell.prefs });
       await s.page.addInitScript(installProbe);
       s.cdp = await s.context.newCDPSession(s.page);
       await s.cdp.send("Performance.enable");
@@ -91,6 +111,41 @@ export class Session {
 
   watch(options) {
     return this.page.evaluate((o) => window.__kbPerf.watch(o), { restMs: REST_MS, timeoutMs: this.timeoutMs, ...options });
+  }
+
+  /**
+   * A page load of `path`, from its start to the settled screen, with what the browser's cache holds by now.
+   * Traffic is that of the whole load, also what comes after the right screen.
+   */
+  async openLink(path, watch) {
+    // The page before it lets go of its connections first.
+    await this.page.goto("about:blank");
+    await this.calm(500);
+    const net = this.daemon.mark();
+    const options = JSON.stringify({ own: "", restMs: REST_MS, timeoutMs: this.timeoutMs, ...watch, from: "load" });
+    // Runs before the page's own scripts, before or after the probe.
+    await this.cdp.send("Page.enable");
+    const { identifier } = await this.cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+      source: `{ const o = ${options}; if (window.__kbPerf) window.__kbPerf.watch(o); else window.__kbPerfArmed = o; }`,
+    });
+    try {
+      await this.page.goto(this.origin + path, { waitUntil: "commit" });
+      const at = await this.result();
+      await this.calm(500);
+      const { paintMs, fetched } = await this.page.evaluate(() => window.__kbPerf.loaded());
+      const d = this.daemon.since(net);
+      return {
+        ...at,
+        paintMs,
+        chain: longestChain(fetched.filter((r) => r.from < at.rightMs)),
+        kib: (d.httpBytes + d.wsBytes) / 1024,
+        requests: d.requests,
+        sockets: d.sockets,
+        tickets: d.tickets,
+      };
+    } finally {
+      await this.cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+    }
   }
 
   /** Wait for a screen without a click: `what` is "terminal" (then `id` names it) or "conversation". */

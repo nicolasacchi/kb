@@ -309,6 +309,17 @@ vi.mock("./cellProbe", () => ({ measureCellRatio: () => ({ ...probe }) }));
 let gate: { ready: Promise<boolean>; done: Promise<void> } = { ready: Promise.resolve(true), done: Promise.resolve() };
 vi.mock("./fonts", async (orig) => ({ ...(await orig<typeof import("./fonts")>()), fontGate: () => gate }));
 
+// The real stash. A new engine asks for its ticket at once: one more request, which only the tests about it
+// (`ahead.on`) want among the ones they count and answer.
+const ahead = vi.hoisted(() => ({ on: false }));
+vi.mock("./ticketStash", async (orig) => {
+  const real = await orig<typeof import("./ticketStash")>();
+  return {
+    ...real,
+    mintAhead: (id: string) => (ahead.on ? real.mintAhead(id) : (signal?: AbortSignal) => real.mintOrTake(id, signal)),
+  };
+});
+
 const readThemeMock = vi.fn();
 vi.mock("./theme", () => ({ readTheme: (...a: unknown[]) => readThemeMock(...a) }));
 
@@ -371,6 +382,7 @@ beforeEach(() => {
   roCallbacks = [];
   rig = rigFetch();
   __resetTicketStash();
+  ahead.on = false;
   Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get: () => box.w });
   Object.defineProperty(HTMLElement.prototype, "clientHeight", { configurable: true, get: () => box.h });
   (globalThis as { ResizeObserver?: unknown }).ResizeObserver = class {
@@ -1914,8 +1926,10 @@ describe("FUMINPANEL: the panel's wiring to the session machine", () => {
     }
   });
 
+  const minted = (): number => rig.urls().filter((u) => u.endsWith("/api/terms/abcd1234/ticket")).length;
+
   it("TERMPERF: the session's mint spends the ticket pre-minted for this terminal, then mints its own", async () => {
-    const minted = (): number => rig.urls().filter((u) => u.endsWith("/api/terms/abcd1234/ticket")).length;
+    ahead.on = true;
     rig.reply(200, { ticket: "pre-minted", expires_in: 30, term: "abcd1234" });
     premintTicket("abcd1234");
     await mountPanel();
@@ -1925,6 +1939,29 @@ describe("FUMINPANEL: the panel's wiring to the session machine", () => {
     rig.reply(200, { ticket: "own", expires_in: 30, term: "abcd1234" });
     expect((await lastSession!.effects.mintTicket("abcd1234")).ticket).toBe("own");
     expect(minted()).toBe(2);
+  });
+
+  it("the ticket is asked for while the fonts still load; no connection starts before they are in, and it spends that ticket", async () => {
+    ahead.on = true;
+    let loaded: (inTime: boolean) => void = () => {};
+    gate = { ready: new Promise((r) => (loaded = r)), done: new Promise(() => undefined) };
+    rig.reply(200, { ticket: "early", expires_in: 30, term: "abcd1234" });
+    await mountPanel();
+    expect(minted()).toBe(1);
+    expect(sessionStart).not.toHaveBeenCalled();
+    loaded(true);
+    await settle(4);
+    expect(sessionStart).toHaveBeenCalledTimes(1);
+    expect((await lastSession!.effects.mintTicket("abcd1234")).ticket).toBe("early");
+    expect(minted()).toBe(1);
+  });
+
+  it("a refused early ticket is the connection's answer: the daemon is not asked twice", async () => {
+    ahead.on = true;
+    rig.reply(404);
+    await mountPanel();
+    await expect(lastSession!.effects.mintTicket("abcd1234")).rejects.toMatchObject({ status: 404 });
+    expect(minted()).toBe(1);
   });
 });
 

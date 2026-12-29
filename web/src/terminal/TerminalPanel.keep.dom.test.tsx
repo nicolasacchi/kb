@@ -168,13 +168,13 @@ vi.mock("./theme", () => ({ readTheme: () => ({ background: "#111111" }) }));
 vi.mock("../components/ConfirmProvider", () => ({ useConfirm: () => async () => true, useConfirmOptional: () => async () => true }));
 vi.mock("../lib/toast", () => ({ toast: { err: vi.fn(), ok: vi.fn(), info: vi.fn() } }));
 const tickets = vi.hoisted(() => ({ minted: [] as string[] }));
-vi.mock("./ticketStash", () => ({
-  premintTicket: () => {},
-  mintOrTake: async (id: string) => {
+vi.mock("./ticketStash", () => {
+  const mint = async (id: string) => {
     tickets.minted.push(id);
     return { ticket: `ticket-${tickets.minted.length}` };
-  },
-}));
+  };
+  return { premintTicket: () => {}, mintOrTake: mint, mintAhead: (id: string) => () => mint(id) };
+});
 
 import { TermEngine, type EngineView } from "./engine";
 import { POOL_LIMITS, clearPool, openTerminals, prepareTerminal } from "./enginePool";

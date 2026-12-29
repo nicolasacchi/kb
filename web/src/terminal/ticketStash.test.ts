@@ -2,12 +2,15 @@
 // is still safe to spend, and never the reason a connect fails.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { TicketResult } from "../api/terms";
+import { TermsApiError, type TicketResult } from "../api/terms";
 
 const mint = vi.hoisted(() => vi.fn<(termId: string, signal?: AbortSignal) => Promise<TicketResult>>());
-vi.mock("../api/terms", () => ({ mintTicket: mint }));
+vi.mock("../api/terms", async (orig) => ({
+  ...(await orig<typeof import("../api/terms")>()),
+  mintTicket: mint,
+}));
 
-import { __resetTicketStash, mintOrTake, premintTicket, takeTicket } from "./ticketStash";
+import { __resetTicketStash, mintAhead, mintOrTake, premintTicket, takeTicket } from "./ticketStash";
 
 const ticket = (name: string, expiresIn = 30): TicketResult => ({ ticket: name, expires_in: expiresIn, term: "t" });
 
@@ -60,15 +63,29 @@ describe("ticketStash", () => {
     premintTicket("short");
     premintTicket("long");
     await flush();
-    vi.advanceTimersByTime(1_999);
+    vi.advanceTimersByTime(5_999);
     expect(takeTicket("short")).not.toBeNull();
-    vi.advanceTimersByTime(18_001);
+    vi.advanceTimersByTime(14_001);
     expect(takeTicket("long")).toBeNull();
   });
 
-  it("a ticket that would already be too old when it arrives is never handed out", async () => {
-    mint.mockResolvedValueOnce(ticket("A", 10));
+  it("a short life set by the operator still gives a usable ticket, for half of that life", async () => {
+    mint.mockResolvedValueOnce(ticket("A", 10)).mockResolvedValueOnce(ticket("B", 10));
     premintTicket("t1");
+    premintTicket("t2");
+    await flush();
+    vi.advanceTimersByTime(4_999);
+    await expect(takeTicket("t1")).resolves.toEqual(ticket("A", 10));
+    vi.advanceTimersByTime(1);
+    expect(takeTicket("t2")).toBeNull();
+  });
+
+  it("a ticket that is already too old when it arrives is never handed out", async () => {
+    const a = deferred();
+    mint.mockReturnValueOnce(a.promise);
+    premintTicket("t1");
+    vi.advanceTimersByTime(6_000);
+    a.resolve(ticket("A", 10));
     await flush();
     expect(takeTicket("t1")).toBeNull();
   });
@@ -184,5 +201,81 @@ describe("mintOrTake", () => {
     const got = mintOrTake("t1");
     a.reject(new Error("offline"));
     await expect(got).rejects.toBe(gone);
+  });
+});
+
+describe("mintAhead", () => {
+  it("asks at once, spends that ticket first, and mints for every later connection", async () => {
+    mint.mockResolvedValueOnce(ticket("A")).mockResolvedValueOnce(ticket("B"));
+    const next = mintAhead("t1");
+    expect(mint).toHaveBeenCalledTimes(1);
+    await expect(next()).resolves.toEqual(ticket("A"));
+    expect(mint).toHaveBeenCalledTimes(1);
+    const signal = new AbortController().signal;
+    await expect(next(signal)).resolves.toEqual(ticket("B"));
+    expect(mint).toHaveBeenLastCalledWith("t1", signal);
+  });
+
+  it("uses the ticket a press asked for", async () => {
+    mint.mockResolvedValueOnce(ticket("pressed"));
+    premintTicket("t1");
+    await expect(mintAhead("t1")()).resolves.toEqual(ticket("pressed"));
+    expect(mint).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["before", "after"])("a refusal that comes %s the first call is that call's answer, asked once", async (when) => {
+    const a = deferred();
+    const refused = new TermsApiError(404, null, "terminal disabled");
+    mint.mockReturnValueOnce(a.promise).mockResolvedValueOnce(ticket("B"));
+    const next = mintAhead("t1");
+    if (when === "before") {
+      a.reject(refused);
+      await flush();
+    }
+    const got = next();
+    if (when === "after") a.reject(refused);
+    await expect(got).rejects.toBe(refused);
+    expect(mint).toHaveBeenCalledTimes(1);
+    await expect(next()).resolves.toEqual(ticket("B"));
+  });
+
+  const PASSING: [string, unknown][] = [
+    ["no network", new TypeError("Failed to fetch")],
+    ["a bad gateway", new TermsApiError(502, null, "502")],
+    ["a full ticket table", new TermsApiError(429, null, "429")],
+  ];
+  describe.each(PASSING)("a request that failed for a passing reason: %s", (_name, error) => {
+    it.each(["before", "after"])("%s the first call, that call mints again at once", async (when) => {
+      const a = deferred();
+      mint.mockReturnValueOnce(a.promise).mockResolvedValueOnce(ticket("B"));
+      const next = mintAhead("t1");
+      if (when === "before") {
+        a.reject(error);
+        await flush();
+      }
+      const signal = new AbortController().signal;
+      const got = next(signal);
+      if (when === "after") a.reject(error);
+      await expect(got).resolves.toEqual(ticket("B"));
+      expect(mint).toHaveBeenCalledTimes(2);
+      expect(mint).toHaveBeenLastCalledWith("t1", signal);
+    });
+  });
+
+  it("a ticket that got too old meanwhile is not spent", async () => {
+    mint.mockResolvedValueOnce(ticket("old")).mockResolvedValueOnce(ticket("new"));
+    const next = mintAhead("t1");
+    await flush();
+    vi.advanceTimersByTime(20_000);
+    await expect(next()).resolves.toEqual(ticket("new"));
+  });
+
+  it("two that open one after the other share the ticket: the one that connects spends it, the other never can", async () => {
+    mint.mockResolvedValueOnce(ticket("A")).mockResolvedValueOnce(ticket("B"));
+    const left = mintAhead("t1");
+    const shown = mintAhead("t1");
+    expect(mint).toHaveBeenCalledTimes(1);
+    await expect(shown()).resolves.toEqual(ticket("A"));
+    await expect(left()).resolves.toEqual(ticket("B"));
   });
 });

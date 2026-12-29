@@ -9,6 +9,8 @@ const TAIL_HELD = 200;
 /** One minute of the page's three-second poll. */
 const TAIL_POLLS = 20;
 const AWAY_MS = 10_000;
+/** Typed one after the other on an empty line. The first letter is in no other line of the terminal. */
+const KEYS = "qwertyuiopasdfghjklzxcvbnm";
 const STREAM = { seconds: 10, perSecond: 50, lines: 60 };
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -97,6 +99,37 @@ async function stream(s) {
         longestMs: frames.longestMs,
         heapGrowthMib: after.heapMib - before.heapMib,
         ...after,
+      },
+    },
+  ];
+}
+
+/** The address of a terminal, opened twice: by a browser that has nothing of kb, and again with its cache filled. */
+async function link(s, name, id, watch) {
+  const out = [];
+  for (const cache of ["empty", "filled"]) out.push({ scenario: `${name}-${cache}`, values: await s.openLink(`/terminals/${id}`, watch) });
+  return out;
+}
+
+/** One key at a time, from the press to the frame that shows its letter. */
+async function keyEcho(s) {
+  await s.load("/terminals/t1", "[data-kb-term]");
+  await s.see("terminal", s.terminal("t1").marker, "t1");
+  await s.page.locator("[data-kb-term]").click();
+  await s.rest();
+  const trips = [];
+  for (let i = 0; i < KEYS.length; i += 1) {
+    trips.push(await s.measure({ what: "terminal", marker: KEYS.slice(0, i + 1), own: "t1:", from: "key" }, () => s.page.keyboard.press(KEYS[i])));
+  }
+  return [
+    {
+      scenario: "key-echo",
+      values: {
+        echoMs: median(trips.map((t) => t.rightMs)),
+        worstEchoMs: Math.max(...trips.map((t) => t.rightMs)),
+        scriptMs: sum(trips, "scriptMs") / trips.length,
+        taskMs: sum(trips, "taskMs") / trips.length,
+        trips: trips.map((t) => t.rightMs),
       },
     },
   ];
@@ -196,10 +229,33 @@ async function tail(s) {
   ];
 }
 
-/** What `run.mjs` can run: the scenario function and the conditions it is run under. */
+/**
+ * What `run.mjs` can run: the scenario function, and what it is run over (`over`). What is not named there is
+ * a desktop, a short history and no delay. `prefs`: stored settings of the browser.
+ */
 export const GROUPS = {
-  switch: { run: switches, daemon: () => ({}), conditions: "all" },
-  stream: { run: stream, daemon: () => ({}), conditions: "desktop" },
-  conversation: { run: conversation, daemon: () => ({ turns: CONVERSATION_TURNS }), conditions: "desktop" },
-  tail: { run: tail, daemon: () => ({ turns: 40, tailHeld: TAIL_HELD }), conditions: "desktop" },
+  switch: { run: switches, daemon: () => ({}), over: ["device", "history", "rtt"] },
+  "deep-link": { run: (s) => link(s, "link-terminal", "t1", s.screenOf("t1")), daemon: () => ({}), over: ["device", "rtt"] },
+  "deep-link-conversation": {
+    run: (s) => link(s, "link-conversation", "c1", { what: "conversation", marker: turnMarker(s.daemon.capture.newest) }),
+    daemon: () => ({ turns: CONVERSATION_TURNS }),
+    over: ["device", "rtt"],
+    prefs: { "kb.term.openAs": "conversation" },
+  },
+  "key-echo": { run: keyEcho, daemon: () => ({}), over: ["rtt"] },
+  stream: { run: stream, daemon: () => ({}), over: [] },
+  conversation: { run: conversation, daemon: () => ({ turns: CONVERSATION_TURNS }), over: [] },
+  tail: { run: tail, daemon: () => ({ turns: 40, tailHeld: TAIL_HELD }), over: [] },
 };
+
+/** Every condition to run. `o`: the picked groups (`only`), devices, histories and round trips (`rtts`). */
+export function conditions(o) {
+  const cells = [];
+  for (const group of o.only) {
+    const { over } = GROUPS[group];
+    for (const device of over.includes("device") ? o.device : ["desktop"])
+      for (const history of over.includes("history") ? o.history : ["small"])
+        for (const rtt of over.includes("rtt") ? o.rtts : [0]) cells.push({ group, device, history, rtt });
+  }
+  return cells;
+}

@@ -64,7 +64,7 @@ function gitSha(): string {
 // in an IIFE. Two guards: scripts/ci/check-annotate-bundle.cjs (a structural
 // parse of dist/annotate.js, run by ci.yml's e2e job after the build -- it is NOT part of
 // `npm run build`, whose only check of the output is scripts/check-main-chunk.mjs for the
-// mermaid- and KaTeX-out-of-the-shell check below) and the behavioural
+// check of what stays out of the shell, below) and the behavioural
 // tests/e2e/annotator-bundle-isolation.spec.ts (e2e job only) — keep the
 // source IIFE.
 export default defineConfig({
@@ -149,8 +149,25 @@ export default defineConfig({
         // A package the eager Markdown stack starts to import must leave
         // MATH_ONLY_PKG; the same script fails the build on a KaTeX chunk
         // (found by its parse-error text) in the shell's static closure.
+        //
+        // TERMLINKFAST - react-vendor comes FIRST. A group also takes what its
+        // modules import, whatever group that would match, so while `markdown`
+        // came before it React itself lived in the markdown chunk (react-markdown
+        // imports it) and every page loaded 150 KB of Markdown code to get it.
+        //
+        // xterm has a chunk of its own so that an edit of the terminal's panel
+        // does not make every device load it again. Only the lazy panel imports
+        // it. Its script files only: xterm.css stays in the panel's stylesheet,
+        // before the rules that override it. Same script for both: it fails when
+        // Markdown or xterm is in the shell's static closure, or when the panel's
+        // own code is in xterm's chunk.
         codeSplitting: {
           groups: [
+            {
+              name: "react-vendor",
+              test: /node_modules[\\/](?:react-router[^\\/]*|react-dom|react|scheduler)[\\/]/,
+              priority: 50,
+            },
             {
               name: "codemirror",
               test: /node_modules[\\/](?:.*[\\/])?@(?:codemirror|lezer)[\\/]/,
@@ -167,8 +184,8 @@ export default defineConfig({
               priority: 20,
             },
             {
-              name: "react-vendor",
-              test: /node_modules[\\/](?:react-router[^\\/]*|react-dom|react|scheduler)[\\/]/,
+              name: "xterm",
+              test: /node_modules[\\/]@xterm[\\/].*\.m?js$/,
               priority: 10,
             },
           ],

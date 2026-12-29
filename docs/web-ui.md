@@ -233,8 +233,11 @@ the atlas canvas is lazy even within the gallery. The persistent chrome
 (Spine, rails, command palette, the SSE SharedWorker wiring)
 stays eager so the initial paint and the realtime stream never flash. Vite
 also vendor-splits `node_modules` into long-cache chunks (`codemirror`,
-`markdown`, `react-vendor`, `tanstack`) via `manualChunks` in
-`web/vite.config.ts`. The upshot: the initial entry chunk is ~85 KB
+`markdown`, `react-vendor`, `tanstack`, `xterm`) via `codeSplitting` groups in
+`web/vite.config.ts`. `react-vendor` has the highest priority, because a group also
+takes what its modules import: with `markdown` first, React sat in the Markdown
+chunk and every page loaded that. `npm run build` fails when mermaid, KaTeX,
+Markdown or xterm is in the shell's static files. The upshot: the initial entry chunk is ~85 KB
 (was ~1.3 MB) and the heavy editors/renderer (CodeMirror, react-markdown)
 load only on the detail/notes routes that use them.
 

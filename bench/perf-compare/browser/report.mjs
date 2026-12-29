@@ -8,6 +8,7 @@ import { pathToFileURL } from "node:url";
 
 /** A metric: its column title, and whether less or more of it is better (null: neither, it is only told). */
 const M = {
+  paintMs: ["First drawing, ms", "less"],
   ownMs: ["A screen of it, ms", "less"],
   rightMs: ["Right screen, ms", "less"],
   worstMs: ["Slowest right screen, ms", "less"],
@@ -17,11 +18,16 @@ const M = {
   styleMs: ["Style, ms", "less"],
   taskMs: ["Main thread, ms", "less"],
   kib: ["Received, KiB", "less"],
+  requests: ["Requests", "less"],
+  chain: ["One after the other", "less"],
   sockets: ["Sockets opened", "less"],
+  tickets: ["Tickets", "less"],
   openSockets: ["Sockets open after", null],
   heapMib: ["Heap, MiB", "less"],
   buffersMib: ["Buffers, MiB", null],
   heapGrowthMib: ["Heap growth, MiB", "less"],
+  echoMs: ["Key to letter, ms", "less"],
+  worstEchoMs: ["Slowest letter, ms", "less"],
   lagMs: ["Last output shown after, ms", "less"],
   behindLines: ["Lines behind at the end", "less"],
   fps: ["Frames per second", "more"],
@@ -36,7 +42,12 @@ const M = {
 };
 
 const COST = ["scriptMs", "layoutMs", "styleMs"];
+const LINK = ["paintMs", "rightMs", "settledMs", "requests", "chain", "kib", "tickets", "sockets"];
 const SCENARIOS = {
+  "link-terminal-empty": ["A terminal's address, nothing in the browser's cache", LINK],
+  "link-terminal-filled": ["A terminal's address again, cache filled", LINK],
+  "link-conversation-empty": ["The address of a terminal that opens as its conversation, nothing in the cache", LINK],
+  "link-conversation-filled": ["The address of a terminal that opens as its conversation, cache filled", LINK],
   "first-open": ["First open of a terminal, from the hub", ["rightMs", "settledMs", ...COST, "kib", "sockets", "heapMib", "buffersMib"]],
   "switch-new": ["Switch to a terminal never opened", ["rightMs", "settledMs", ...COST, "kib", "sockets", "openSockets"]],
   "switch-back": ["Switch back to a terminal seen ten seconds ago", ["ownMs", "rightMs", "settledMs", ...COST, "kib", "sockets", "openSockets"]],
@@ -44,6 +55,7 @@ const SCENARIOS = {
     "Ten switches between three terminals (times and costs per switch, traffic for all ten)",
     ["ownMs", "rightMs", "worstMs", "settledMs", ...COST, "kib", "sockets", "openSockets", "heapMib", "buffersMib"],
   ],
+  "key-echo": ["One key at a time, typed and shown (26 keys)", ["echoMs", "worstEchoMs", "scriptMs", "taskMs"]],
   stream: ["Ten seconds of output, conversation closed", ["lagMs", "behindLines", ...COST, "taskMs", "fps", "over50", "longestMs", "heapGrowthMib"]],
   "conversation-open": ["A conversation of 600 turns under one prompt: opened", ["rightMs", "settledMs", ...COST, "kib", "mounted"]],
   "conversation-top": ["The same conversation: scrolled up to the prompt", ["topMs", ...COST, "kib", "mounted"]],
@@ -113,7 +125,7 @@ const DOUBTS = [
   "  the output scenario say more about the software renderer than about a real screen.",
   "- Differences under about one frame (17 ms) are below what the harness can see.",
   "- The round trips are simulated and exact. TLS and bandwidth are not simulated, so a real remote connection is slower.",
-  "- **Reliable on any machine:** bytes received, sockets opened, turns in the page. They count what the bundle does.",
+  "- **Reliable on any machine:** bytes received, requests, sockets opened, turns in the page. They count what the bundle does.",
   "- Heap is measured after a forced collection and moves by a few percent between rounds.",
 ].join("\n");
 

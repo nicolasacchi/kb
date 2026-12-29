@@ -3,7 +3,8 @@
 Two harnesses that measure a base and a head side by side:
 
 - `browser/` runs two built SPA bundles in Chromium against one mock daemon with
-  real WebSockets: opening and switching terminals, output, the conversation view
+  real WebSockets: opening and switching terminals, a terminal's own address, the
+  echo of a key, output, the conversation view
   and its live tail.
 - `hooks/` runs the kb-memory shell hooks of two checkouts against a fake `kb`.
 
@@ -18,7 +19,16 @@ gh workflow run perf-compare.yml -f base=main -f head=my-branch -f runs=5
 
 [`perf-compare.yml`](../../.github/workflows/perf-compare.yml) builds both bundles,
 runs everything, writes one table per scenario into the job summary and keeps the
-raw JSON for 90 days. Failed rounds leave a screenshot beside the raw JSON.
+raw JSON for 90 days. Everything takes about three hours. `-f only=` runs some of the
+scenarios and leaves the rest and the hooks out:
+
+```bash
+gh workflow run perf-compare.yml -f base=main -f head=my-branch -f runs=5 \
+  -f only=deep-link,deep-link-conversation,key-echo
+```
+
+The harness is that of the branch the workflow starts on. Add `--ref my-branch` when
+the branch changes the harness itself. Failed rounds leave a screenshot beside the raw JSON.
 
 ## Start it by hand
 
@@ -47,20 +57,30 @@ which takes hours. Close other programs first: a busy machine measures itself.
 | Switch to a new one | A click on a terminal this tab has not shown yet |
 | Switch back | Back to the first one after ten seconds, in which it printed new lines |
 | Ten switches | Round and round between three terminals, each with one new line to show |
+| A terminal's address | A page load of `/terminals/<id>`: with an empty browser cache, then with a filled one |
+| The same, as a conversation | The same two loads where the browser opens agents as their conversation |
+| Key echo | 26 keys, one at a time, each printed back by the terminal |
 | Output | Ten seconds of about 200 KiB a second, conversation closed |
 | Conversation | 600 turns under one prompt: opened, scrolled up to the prompt, read down |
 | Live tail | 20 polls (one minute) while 200 turns are ahead of the last capture |
 
 The four switch scenarios run with 200 and 20,000 lines of history, on a desktop
 and as a phone (touch, small screen, processor slowed down four times), and with 0,
-40 and 150 ms per round trip. The other three run once, on a desktop without delay.
+40 and 150 ms per round trip. The two address scenarios run on both devices and with
+the three delays, key echo on a desktop with the three delays, all with 200 lines. The
+other three run once, on a desktop without delay.
 
 **The clock** starts at the click and stops at the first frame that shows the right
 screen: a line the harness knows, read from the terminal's own text. In the switch
 scenarios that line is the newest one, so a kept but old screen is not the right
 one. The table shows both: *A screen of it* is any line of that terminal, *Right
 screen* the newest. *Settled* means connected, fitted, with no notice over it, and
-nothing moved for a quarter of a second.
+nothing moved for a quarter of a second. For an address the clock starts with the page
+load, and for key echo at the press.
+
+**One after the other** is the longest chain of requests, up to the right screen, in
+which each was asked for after the one before it had arrived. Each link costs at least
+one round trip. What the browser's cache answered is not counted.
 
 **The mock terminal** follows the protocol in [`docs/kb-term.md`](../../docs/kb-term.md):
 single-use tickets, the seed, resume by offset, park and unpark. `--tap older` runs
@@ -97,6 +117,9 @@ time. `HOME`, the XDG directories and the git configuration are throwaway ones.
   are synthetic. Only the difference between the two columns means something.
 - **Not how smooth output looks.** Without a graphics card the terminal is drawn in
   software. Frame counts and main-thread time then follow the renderer.
+- **Not how fast a key is answered.** The mock prints a key back at once, over
+  connections that never wait to fill a packet. Only the page's share and the round
+  trip are in it, not the daemon, the runner or the program.
 - **Not what a phone does.** It is a desktop engine with a small touch screen and a
   slower clock. Safari, memory limits and suspended tabs are not in it.
 - **Not one run against another.** Another runner is another machine. Bytes,

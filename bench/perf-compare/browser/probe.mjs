@@ -9,16 +9,20 @@
 // next one. So the time taken is that of the NEXT frame, for both bundles.
 
 export function installProbe() {
-  const P = { clickAt: null, result: null, frames: null };
+  const P = { clickAt: null, startsAt: "click", result: null, frames: null };
   window.__kbPerf = P;
-  // The first click after a watch was armed is where its clock starts.
-  window.addEventListener(
-    "click",
-    (e) => {
-      if (P.clickAt === null) P.clickAt = e.timeStamp;
-    },
-    true,
-  );
+  // The first click (or key) after a watch was armed is where its clock starts.
+  for (const [from, type] of [["click", "click"], ["key", "keydown"]]) {
+    window.addEventListener(
+      type,
+      (e) => {
+        if (P.clickAt === null && P.startsAt === from) P.clickAt = e.timeStamp;
+      },
+      true,
+    );
+  }
+  // Page loads of the same files must all be told, and a load asks for more than the 250 a page keeps by default.
+  performance.setResourceTimingBufferSize(5000);
 
   const DESKTOP = "[data-kb-term]";
   const PHONE = "[data-kb-term-viewport]";
@@ -88,11 +92,12 @@ export function installProbe() {
    *   what      "terminal" or "conversation"
    *   marker    text that only the right screen shows
    *   own       terminal only: text any screen of this terminal shows, the newest or an older one
-   *   from      "click" (the next click starts the clock) or "now"
+   *   from      "click" or "key" (the next one starts the clock), "now", or "load" (the start of this page load)
    *   restMs    how long nothing may move before it counts as settled
    */
   P.watch = ({ what, marker, own, from, restMs, timeoutMs }) => {
-    P.clickAt = from === "now" ? performance.now() : null;
+    P.startsAt = from;
+    P.clickAt = from === "now" ? performance.now() : from === "load" ? 0 : null;
     const armed = performance.now();
     const at = { ownMs: null, rightMs: null, settledMs: null };
     let sawOwn = false;
@@ -138,6 +143,13 @@ export function installProbe() {
       requestAnimationFrame(frame);
     });
   };
+
+  /** This page load so far: its first drawing, and when each file or answer that came over the line was asked for and there. */
+  P.loaded = () => ({
+    paintMs: performance.getEntriesByName("first-contentful-paint")[0]?.startTime ?? null,
+    // Nothing is transferred for what the browser's cache answers.
+    fetched: performance.getEntriesByType("resource").filter((r) => r.transferSize > 0).map((r) => ({ from: r.startTime, to: r.responseEnd })),
+  });
 
   /** Start counting frames; `framesStop` answers how many there were and how long the longest ones took. */
   P.framesStart = () => {
@@ -187,4 +199,7 @@ export function installProbe() {
       P.framesStart();
       requestAnimationFrame(step);
     });
+
+  // A watch over a page load is asked for before the page exists (`Session.openLink`).
+  if (window.__kbPerfArmed) P.watch(window.__kbPerfArmed);
 }

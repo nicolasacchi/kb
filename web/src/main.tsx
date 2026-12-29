@@ -7,6 +7,7 @@ import { UI_PROBE } from "@kb/ui/probe";
 import { LiveTailPortalProvider } from "./context/LiveTailPortalContext";
 import { applyPrefs, loadPrefs } from "./api/prefs";
 import { queryClient, startSseInvalidationBridge } from "./api/queryClient";
+import { startTerminalLink } from "./terminal/openLink";
 import { seedPhoneDirectFromUrl } from "./terminal/phone/directSeed";
 import ErrorBoundary from "./components/ErrorBoundary";
 import { installClientErrorBeacon } from "./lib/clientErrorBeacon";
@@ -101,6 +102,10 @@ applyPrefs(loadPrefs());
 // One SSE → query-invalidation bridge for the app's lifetime (the
 // subscriptions wire onto every daemon source, current and future).
 startSseInvalidationBridge();
+
+// The address of a terminal: its code and its list are asked for now, side by side, not one after the other
+// as the page draws.
+startTerminalLink(window.location, queryClient);
 
 const root = document.getElementById("root");
 if (!root) throw new Error("#root missing");

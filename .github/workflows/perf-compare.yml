@@ -8,7 +8,7 @@
 # WHAT RUNS WHERE
 #   build     both SPA bundles, each from its own checkout with its own `npm ci`
 #   browser   the scenarios, base and head taking turns ON ONE RUNNER; the legs only split the
-#             scenarios, so no table row ever compares two machines
+#             scenarios, so no table row ever compares two machines. With `only` there is one leg.
 #   hooks     each ref's own hooks/hooks.json against a fake `kb`, on one runner
 #   report    one Markdown table per scenario in the job summary, from the legs' raw JSON
 #
@@ -36,9 +36,14 @@ on:
         required: false
         default: "5"
         type: string
+      only:
+        description: "Only these scenario groups, separated by commas, and no hooks (empty: everything, about 3 hours)"
+        required: false
+        default: ""
+        type: string
 
 concurrency:
-  group: ${{ github.workflow }}-${{ inputs.base }}-${{ inputs.head }}
+  group: ${{ github.workflow }}-${{ inputs.base }}-${{ inputs.head }}-${{ inputs.only }}
   cancel-in-progress: true
 
 permissions: {}
@@ -58,12 +63,18 @@ jobs:
       base: ${{ steps.labels.outputs.base }}
       head: ${{ steps.labels.outputs.head }}
     steps:
-      - name: Check the number of rounds
+      - name: Check the number of rounds and the picked scenarios
         env:
           RUNS: ${{ inputs.runs }}
+          ONLY: ${{ inputs.only }}
         run: |
           if [[ ! "$RUNS" =~ ^([1-9]|1[0-9]|20)$ ]]; then
             echo "::error::runs must be a whole number from 1 to 20"
+            exit 1
+          fi
+          # Which names exist is the harness's to say (run.mjs); here only their form.
+          if [[ -n "$ONLY" && ! "$ONLY" =~ ^[a-z-]+(,[a-z-]+)*$ ]]; then
+            echo "::error::only takes scenario groups separated by commas, without spaces"
             exit 1
           fi
 
@@ -128,17 +139,15 @@ jobs:
       # A leg that fails says nothing about the others, and the report takes what there is.
       fail-fast: false
       matrix:
-        include:
-          - leg: desktop-small
-            args: "--only switch --device desktop --history small"
-          - leg: desktop-large
-            args: "--only switch --device desktop --history large"
-          - leg: phone-small
-            args: "--only switch --device phone --history small"
-          - leg: phone-large
-            args: "--only switch --device phone --history large"
-          - leg: output-and-conversation
-            args: "--only stream,conversation,tail"
+        include: >-
+          ${{ fromJSON(inputs.only != '' && '[{ "leg": "picked", "args": "" }]' || '[
+          { "leg": "desktop-small", "args": "--only switch --device desktop --history small" },
+          { "leg": "desktop-large", "args": "--only switch --device desktop --history large" },
+          { "leg": "phone-small", "args": "--only switch --device phone --history small" },
+          { "leg": "phone-large", "args": "--only switch --device phone --history large" },
+          { "leg": "links-and-keys", "args": "--only deep-link,deep-link-conversation,key-echo" },
+          { "leg": "output-and-conversation", "args": "--only stream,conversation,tail" }
+          ]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -168,11 +177,13 @@ jobs:
       - name: Run the scenarios
         env:
           LEG_ARGS: ${{ matrix.args }}
+          ONLY: ${{ inputs.only }}
           RUNS: ${{ inputs.runs }}
           BASE_LABEL: ${{ needs.build.outputs.base }}
           HEAD_LABEL: ${{ needs.build.outputs.head }}
         run: |
           read -ra leg <<< "$LEG_ARGS"
+          if [[ -n "$ONLY" ]]; then leg=(--only "$ONLY"); fi
           node bench/perf-compare/browser/run.mjs \
             --base "$RUNNER_TEMP/bundles/base/web/dist" --base-label "$BASE_LABEL" \
             --head "$RUNNER_TEMP/bundles/head/web/dist" --head-label "$HEAD_LABEL" \
@@ -192,6 +203,7 @@ jobs:
     permissions:
       contents: read
     name: shell hooks
+    if: ${{ inputs.only == '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:

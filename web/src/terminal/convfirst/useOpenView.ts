@@ -16,6 +16,7 @@ import { useConvTurns } from "../../hooks/useConvTurns";
 import { useLiveSessions } from "../../hooks/useLiveSessions";
 import { toast } from "../../lib/toast";
 import { rememberReader } from "../convview/readerMemory";
+import { prepareTerminal } from "../enginePool";
 import { askFocus } from "../focusIntent";
 import { chooseView, conversationSession, useOpenAs, viewOf } from "../openAs";
 import { prefetchTerminalPanel } from "../prefetchPanel";
@@ -140,6 +141,9 @@ export function useOpenView({ termId, row, launched }: { termId: string; row: Te
   const showTerminal = useCallback(
     (why?: string): void => {
       chooseView(termId, "terminal");
+      // Its ticket, or the wake of a kept one, need not wait for the panel's code. After the choice: before it
+      // this terminal opens as its conversation, and nothing is made ready for that.
+      prepareTerminal(termId);
       // The terminal itself was asked for, not the view over it that may have been open when it was left.
       rememberReader(termId, false);
       if (keyboardHere(termId)) askFocus(termId);

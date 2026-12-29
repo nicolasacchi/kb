@@ -9,6 +9,8 @@ import { LiveTail } from "./conversation.mjs";
 import { MockDaemon } from "./daemon.mjs";
 import { startLink } from "./link.mjs";
 import { render, stat, verdict } from "./report.mjs";
+import { GROUPS, conditions } from "./scenarios.mjs";
+import { longestChain } from "./session.mjs";
 import { decodeFrame, encodeFrame } from "./websocket.mjs";
 
 const dist = mkdtempSync(join(tmpdir(), "kb-perf-selftest-"));
@@ -170,6 +172,33 @@ test("an older tap offers no park and ignores one", () =>
     await c.take((f) => f.some((x) => x.t === "output"));
     await c.close();
   }));
+
+test("what is typed comes back as output, letters only", () =>
+  withDaemon({}, async (daemon, origin) => {
+    const t1 = daemon.terminals.get("t1");
+    const c = await Client.open(origin, "t1");
+    await c.take((f) => size(f) >= t1.head);
+    const from = t1.head;
+    c.ws.send(JSON.stringify({ t: "input", data: "q\u001b\r" }));
+    const [echo] = await c.take((f) => f.length > 0);
+    assert.deepEqual([echo.offset, echo.bytes.toString("utf8"), t1.head], [from, "q", from + 1]);
+    await c.close();
+  }));
+
+test("requests side by side are one step, requests that follow each other are as many", () => {
+  assert.equal(longestChain([]), 0);
+  assert.equal(longestChain([{ from: 0, to: 10 }, { from: 1, to: 30 }, { from: 2, to: 20 }]), 1);
+  // One long request beside three that wait for each other, in no order.
+  assert.equal(longestChain([{ from: 21, to: 30 }, { from: 0, to: 100 }, { from: 0, to: 10 }, { from: 10, to: 20 }]), 3);
+});
+
+test("a group runs over what it names, and only over that", () => {
+  const all = { only: Object.keys(GROUPS), device: ["desktop", "phone"], history: ["small", "large"], rtts: [0, 40, 150] };
+  const count = {};
+  for (const { group } of conditions(all)) count[group] = (count[group] ?? 0) + 1;
+  assert.deepEqual(count, { switch: 12, "deep-link": 6, "deep-link-conversation": 6, "key-echo": 3, stream: 1, conversation: 1, tail: 1 });
+  assert.deepEqual(conditions({ ...all, only: ["key-echo"], rtts: [40] }), [{ group: "key-echo", device: "desktop", history: "small", rtt: 40 }]);
+});
 
 test("the line costs a round trip per request", () =>
   withDaemon({}, async (daemon) => {

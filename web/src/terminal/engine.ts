@@ -45,7 +45,7 @@ import { TermSession, type SessionState } from "./session";
 import type { HistoryState } from "./shortHistory";
 import { scrollKey } from "./termWheel";
 import { readTheme } from "./theme";
-import { mintOrTake } from "./ticketStash";
+import { mintAhead } from "./ticketStash";
 import type { ProfileFrame } from "./wire";
 
 const TRANSIENT_MS = 2_000;
@@ -253,6 +253,8 @@ export class TermEngine implements PooledEngine {
     readonly termId: string,
     readonly kind: EngineKind,
   ) {
+    // Asked for before the fonts are: the first connection waits for whichever takes longer, not for both.
+    const mint = mintAhead(termId);
     this.session = new TermSession({
       termId,
       profile: kind === "phone" ? "phone" : undefined,
@@ -285,7 +287,7 @@ export class TermEngine implements PooledEngine {
           return { send: (d) => ws.send(d), close: (code = 1000) => ws.close(code) };
         },
         // TERMPERF: a ticket minted when the operator pressed this terminal's switcher row is spent first.
-        mintTicket: mintOrTake,
+        mintTicket: (_id, signal) => mint(signal),
         now: () => Date.now(),
         setTimer: (fn, ms) => window.setTimeout(fn, ms),
         clearTimer: (h) => window.clearTimeout(h as number),

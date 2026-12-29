@@ -2,7 +2,8 @@
 // Compare two built SPA bundles against one mock daemon. See ../README.md.
 //
 //   node bench/perf-compare/browser/run.mjs --base <dist> --head <dist> --out <dir>
-//        [--runs 5] [--only switch,stream,conversation,tail] [--device desktop,phone]
+//        [--runs 5] [--only switch,deep-link,deep-link-conversation,key-echo,stream,conversation,tail]
+//        [--device desktop,phone]
 //        [--history small,large] [--rtt 0,40,150] [--tap current|older] [--phone-cpu 4]
 //        [--timeout 60] [--base-label main] [--head-label my-branch]
 //
@@ -13,7 +14,7 @@ import { cpus } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { render } from "./report.mjs";
-import { GROUPS, HISTORY_LINES } from "./scenarios.mjs";
+import { GROUPS, HISTORY_LINES, conditions } from "./scenarios.mjs";
 import { Session } from "./session.mjs";
 
 // Playwright is a dependency of the end-to-end suite; this folder has none of its own.
@@ -78,19 +79,6 @@ function options() {
   };
 }
 
-/** Every condition to run: the switch scenarios over the whole grid, the others on a desktop with a short history and no delay. */
-function conditions(o) {
-  const cells = [];
-  for (const group of o.only) {
-    if (GROUPS[group].conditions !== "all") {
-      cells.push({ group, device: "desktop", history: "small", rtt: 0 });
-      continue;
-    }
-    for (const device of o.device) for (const history of o.history) for (const rtt of o.rtts) cells.push({ group, device, history, rtt });
-  }
-  return cells;
-}
-
 const o = options();
 mkdirSync(o.out, { recursive: true });
 const raw = {
@@ -117,7 +105,7 @@ async function round(browser, cell, side, n) {
   try {
     s = await Session.open(
       browser,
-      { device, rtt, daemon: { dist: o.dist[side], lines: HISTORY_LINES[history], park: o.tap === "current", ...GROUPS[group].daemon() } },
+      { device, rtt, prefs: GROUPS[group].prefs, daemon: { dist: o.dist[side], lines: HISTORY_LINES[history], park: o.tap === "current", ...GROUPS[group].daemon() } },
       { devices, phoneCpu: o.phoneCpu, timeoutMs: o.timeoutMs },
     );
     // Round 0 warms up the machine and the file cache. It is kept in the raw data and in no table.
