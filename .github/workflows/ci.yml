@@ -15,7 +15,7 @@ on:
   # It lands in the same concurrency group as a push (keyed on
   # github.ref); since BPH-A3 a non-PR run is never cancelled, so a
   # dispatch queues behind (or is replaced as the one pending run by) a
-  # push on that ref. A pull_request run is keyed on refs/pull/N/merge and
+  # push on that ref. A pull_request run is keyed on its PR number and
   # is therefore in a DIFFERENT group — deliberately, so dispatching on a
   # branch can never cancel that branch's open PR checks.
   workflow_dispatch:
@@ -38,8 +38,13 @@ on:
 # killed every run before it finished and nothing was deployable for ~20 h.
 # Do NOT use `queue: max` here (it would test every commit in turn and build a
 # backlog); the single pending slot is what batches.
+#
+# A pull request's group is keyed on its NUMBER, not on github.ref: a
+# pull_request run that starts after its PR was merged has github.ref =
+# refs/heads/main, so it landed in main's group and cancelled main's own run
+# (2026-12-29, run 52567790400: no image for that commit).
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
