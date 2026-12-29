@@ -100,8 +100,7 @@ async function settle(page: Page, concrete = page.locator("#root > *").first()) 
 
 const nowSecs = () => Math.floor(Date.now() / 1000);
 
-function grant(id: string, label: string, over: Record<string, unknown> = {}) {
-  const now = nowSecs();
+function grant(now: number, id: string, label: string, over: Record<string, unknown> = {}) {
   return {
     id,
     label,
@@ -121,8 +120,7 @@ function grant(id: string, label: string, over: Record<string, unknown> = {}) {
   };
 }
 
-function overview(pausedAll: boolean, withSessions = false) {
-  const now = nowSecs();
+function overview(now: number, pausedAll: boolean, withSessions = false) {
   return {
     state: "mounted",
     problems: [],
@@ -142,8 +140,8 @@ function overview(pausedAll: boolean, withSessions = false) {
     edge_warning: false,
     budget_built: true,
     grants: [
-      grant("abcd1234", "acme-bot", withSessions ? { sessions: true } : {}),
-      grant("beef0001", "old-bot", {
+      grant(now, "abcd1234", "acme-bot", withSessions ? { sessions: true } : {}),
+      grant(now, "beef0001", "old-bot", {
         state: "expired",
         expires: now - 86400,
         last_call_at: null,
@@ -155,6 +153,9 @@ function overview(pausedAll: boolean, withSessions = false) {
 }
 
 async function seed(page: Page, withSessions = false) {
+  // Taken before the page opens. The page counts ages from a clock it reads when it mounts and then every 15 s, so
+  // an age counted from the moment of the answer could be a second short, and "3 min ago" read "2 min ago".
+  const now = nowSecs();
   let pausedAll = false;
   const posts: { path: string; intent: string | undefined; origin: string | undefined }[] = [];
   await page.route(
@@ -170,8 +171,7 @@ async function seed(page: Page, withSessions = false) {
         pausedAll = path === "/api/guest/pause";
         return json({ changed: true, grant: "*", seq: 9 });
       }
-      if (path === "/api/guest") return json(overview(pausedAll, withSessions));
-      const now = nowSecs();
+      if (path === "/api/guest") return json(overview(now, pausedAll, withSessions));
       const sessionRows = withSessions
         ? [{ seq: 4, at: now - 30, grant: "abcd1234", verb: "session", net: "203.0.113.0/24", bytes_out: 2048, status: 200, doc: "0123456789abcdef", rel: "alpha" }]
         : [];

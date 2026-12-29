@@ -449,8 +449,9 @@ subdomain inside an iframe in the parent SPA (`iframe.rs`,
 
 - `/_kb/runtime.js` (always) — scroll, table of contents, links, keys and
   reading mode.
-- `/_kb/probe.js` (always) — detects multi-page navigation and
-  notifies the SPA via `postMessage`.
+- `/_kb/probe.js` (always, after the runtime) — tells the SPA via
+  `postMessage` that the frame is ready, and which page of a multi-page
+  artifact it shows.
 - `/_kb/annotate.js` (when `?cm=on`) — the kb-comments annotator.
 
 What **breaks** in the iframe:

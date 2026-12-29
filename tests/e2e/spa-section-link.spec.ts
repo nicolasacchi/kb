@@ -88,6 +88,21 @@ test("?sec= lands on a page that is slow to draw", async ({ page }) => {
   ).toBeInViewport({ timeout: 10_000 });
 });
 
+test("?sec= lands when the frame's runtime loads late", async ({ page }) => {
+  const ids = await discoverHeadingIds(page, 4);
+  const target = ids[ids.length - 1];
+  // The pane posts the section when the probe says the frame is ready. Until
+  // the runtime has run nobody in the frame listens, so the probe must wait.
+  await page.route("**/_kb/runtime.js", async (route) => {
+    await new Promise((r) => setTimeout(r, 500));
+    await route.continue();
+  });
+  await page.goto(`${BASE}/a/canon/kitchen-sink.html?sec=${target}`);
+  await expect(
+    page.frameLocator(".detail__frame").locator(`#${target}`),
+  ).toBeInViewport({ timeout: 10_000 });
+});
+
 test("TocSpy row copies a ?sec= permalink", async ({ page, context }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"], {
     origin: BASE,

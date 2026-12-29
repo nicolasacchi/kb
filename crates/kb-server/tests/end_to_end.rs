@@ -1870,14 +1870,14 @@ async fn artifact_html_injects_runtime_script_alongside_probe() {
         body.contains(r#"<script src="/_kb/runtime.js""#),
         "every artifact HTML serve must inject the runtime script"
     );
-    // Defer ordering: probe must appear before runtime so its
-    // postMessage probes land first (the parent SPA uses kb-probe as
-    // the ready ping before posting kb:scroll-to).
+    // Deferred scripts run in document order: the runtime must be listening
+    // before the probe says "ready", because the parent SPA answers kb-probe
+    // at once (kb:scroll-to, kb:scroll-to-id, kb:reading-seed).
     let probe_idx = body.find("/_kb/probe.js").expect("probe injected");
     let runtime_idx = body.find("/_kb/runtime.js").expect("runtime injected");
     assert!(
-        probe_idx < runtime_idx,
-        "probe must be injected before runtime"
+        runtime_idx < probe_idx,
+        "runtime must be injected before probe"
     );
 }
 

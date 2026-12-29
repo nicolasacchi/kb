@@ -219,9 +219,9 @@ fn probe_js(target_origin: &str) -> String {
 ///
 /// 2. Listen for `message` from the parent; on `{kind:'kb:scroll-to', y}`,
 ///    call `scrollTo` inside a `requestAnimationFrame` so layout has
-///    settled before the jump. The parent waits for the existing
-///    `kb-probe` ready ping before posting, so DOMContentLoaded has
-///    already fired by the time we land here.
+///    settled before the jump. The parent waits for the
+///    `kb-probe` ready ping before posting, and the probe is injected after
+///    this script, so the listener is there when the answer comes.
 ///
 /// 3. Say when the end of the document was in view (`reached_end` in
 ///    `kb:reading`, sticky). Scrolling to the end is enough. Where the reader
@@ -1117,8 +1117,8 @@ pub async fn serve(
             Err(RenderError::Failed(e)) => return error_to_problem_json(&e),
         };
         // Then, when the SPA toggled annotate mode, inject the v0.2 annotator
-        // (data block + deferred script), after the probe and the runtime:
-        // defer ordering preserves run order (probe → runtime → annotator).
+        // (data block + deferred script), after the runtime and the probe:
+        // defer ordering preserves run order (runtime → probe → annotator).
         // A historical render never carries the annotator: anchors are
         // cssPath/snippet on the ORIGINAL DOM (#6), so a comment authored
         // against an old body would anchor to a DOM the file no longer has.
@@ -1368,12 +1368,12 @@ fn render_entry(input: RenderInput) -> Result<String, RenderError> {
         }
     };
 
-    // First inject the probe (preserves v0.0.1 behaviour). Then
-    // the v0.6+ H3 runtime (scroll capture + resume — unconditional,
-    // same shape as the probe). One pass each keeps the helper
-    // single-purpose.
-    let probed = inject_script(working_html, PROBE_PATH).map_err(RenderError::Failed)?;
-    inject_script(&probed, RUNTIME_PATH).map_err(RenderError::Failed)
+    // The runtime goes before the probe. The parent answers the probe's
+    // `kb-probe` at once (scroll place, `?sec=`, reading seed), and between
+    // two deferred scripts the browser may handle messages: with the probe
+    // first, an answer could arrive while nobody listened and was lost.
+    let with_runtime = inject_script(working_html, RUNTIME_PATH).map_err(RenderError::Failed)?;
+    inject_script(&with_runtime, PROBE_PATH).map_err(RenderError::Failed)
 }
 
 /// A JS string literal for an inline `<script>` ([`inline_script_json`]).

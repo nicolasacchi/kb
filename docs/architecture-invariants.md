@@ -3278,7 +3278,9 @@ exact `isOriginOfArtifact` gate (#8/#19). The reading-flow return (the ContextBa
 chip / `u` / browser Back) rides a per-tab sessionStorage stack
 (`web/src/lib/flowStack.ts`, `kb:flow:v1` — no URL params, #35) whose popped
 scroll offset enters the pane's kb-probe seed ladder BETWEEN the `?sec=`/`?turn=`
-deep links and the server's resume value.
+deep links and the server's resume value. The pane answers `kb-probe` at once and
+some answers are sent only once, so `runtime.js` is injected BEFORE `probe.js`:
+in the other order an answer can reach a frame that does not listen yet.
 
 *Citation-door amendment (OL IDEA6):* the citation is the door. A `<code>`
 citation inside an artifact opens kb-code at that ref. The parent SPA computes
