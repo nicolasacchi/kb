@@ -24,6 +24,8 @@ import {
   encodePark,
   encodePing,
   encodeUnpark,
+  INPUT_PIECE_MAX,
+  inputPieces,
   KNOWN_CLIENT_KEYS,
   KNOWN_SERVER_KEYS,
   MAX_OFFSET,
@@ -187,5 +189,59 @@ describe("park and unpark", () => {
     expect(KNOWN_CLIENT_KEYS.unpark).toEqual(["t"]);
     expect(KNOWN_SERVER_KEYS.hello).toContain("park");
     expect(KNOWN_SERVER_KEYS.seed).toEqual(expect.arrayContaining(["mseq", "partial"]));
+  });
+});
+
+describe("inputPieces", () => {
+  const OPEN = "\x1b[200~";
+  const CLOSE = "\x1b[201~";
+  const bytes = (piece: string): number => new TextEncoder().encode(encodeInput(piece)).length;
+
+  it("a short input is one piece, the empty one too", () => {
+    for (const data of ["", "x", `${OPEN}a\rb${CLOSE}`, "a".repeat(INPUT_PIECE_MAX)]) expect(inputPieces(data)).toEqual([data]);
+  });
+
+  it("200 KB come back whole and in order, each frame below the relay's 64 KiB", () => {
+    const lines = Array.from({ length: 5_000 }, (_, i) => `line ${i} ${"x".repeat(30)}`).join("\r");
+    const data = `${OPEN}${lines}${CLOSE}`;
+    expect(data.length).toBeGreaterThan(200_000);
+    const pieces = inputPieces(data);
+    expect(pieces.length).toBeGreaterThan(20);
+    expect(pieces.join("")).toBe(data);
+    expect(pieces[0].startsWith(OPEN)).toBe(true);
+    expect(pieces.at(-1)!.endsWith(CLOSE)).toBe(true);
+    for (const p of pieces) expect(p.length).toBeLessThanOrEqual(INPUT_PIECE_MAX);
+  });
+
+  it("also when JSON escapes every character", () => {
+    for (const ch of ["\x01", '"', "\\", "\ud800", "\u20ac"]) {
+      const data = ch.repeat(40_000);
+      const pieces = inputPieces(data);
+      expect(pieces.join("")).toBe(data);
+      for (const p of pieces) expect(bytes(p)).toBeLessThan(64 * 1024);
+    }
+  });
+
+  it("never cuts an emoji, wherever the cut would fall", () => {
+    for (const lead of ["", "a"]) {
+      const pieces = inputPieces(lead + "\u{1f600}".repeat(10_000));
+      expect(pieces.length).toBeGreaterThan(2);
+      for (const p of pieces) expect(p.replace(/\u{1f600}/gu, "")).toBe(p === pieces[0] ? lead : "");
+    }
+  });
+
+  it("never cuts the closing mark, wherever the cut would fall", () => {
+    for (let n = INPUT_PIECE_MAX - OPEN.length - 8; n <= INPUT_PIECE_MAX; n += 1) {
+      const data = `${OPEN}${"a".repeat(n)}${CLOSE}`;
+      const pieces = inputPieces(data);
+      expect(pieces.join("")).toBe(data);
+      expect(pieces.at(-1)!.endsWith(CLOSE), String(n)).toBe(true);
+    }
+  });
+
+  it("a cut does not stand behind a line break, which would read as an Enter; only line breaks still go", () => {
+    const pieces = inputPieces(`${"a".repeat(INPUT_PIECE_MAX - 2)}\r\rb`);
+    expect(pieces).toEqual(["a".repeat(INPUT_PIECE_MAX - 2), "\r\rb"]);
+    expect(inputPieces("\r".repeat(INPUT_PIECE_MAX + 5)).map((p) => p.length)).toEqual([INPUT_PIECE_MAX, 5]);
   });
 });

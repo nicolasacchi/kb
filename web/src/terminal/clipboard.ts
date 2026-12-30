@@ -7,7 +7,8 @@ export const TYPED_WINDOW_MS = 10_000;
 
 /**
  * Decide the clipboard text for one OSC 52 payload, or null when it must
- * NOT be written (read query, stale/no prior typing, malformed base64).
+ * NOT be written (read query, stale/no prior typing, malformed base64, or an
+ * empty text: a program does not empty the clipboard).
  */
 export function osc52ClipboardText(
   data: string,
@@ -20,7 +21,8 @@ export function osc52ClipboardText(
   if (parts.length < 2) return null;
   try {
     // The payload is UTF-8, and `atob` gives one character per byte.
-    return new TextDecoder().decode(Uint8Array.from(atob(parts[1]), (c) => c.charCodeAt(0)));
+    const text = new TextDecoder().decode(Uint8Array.from(atob(parts[1]), (c) => c.charCodeAt(0)));
+    return text === "" ? null : text;
   } catch {
     return null;
   }

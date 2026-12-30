@@ -18,11 +18,16 @@ export interface KeyLike {
  * What a key does about the clipboard:
  * - "copy": copy the selection, send nothing (Ctrl/Cmd+C WITH a selection;
  *   Ctrl/Cmd+Shift+C always);
- * - "paste": leave the key to the browser's paste event, send nothing
- *   (Ctrl/Cmd+Shift+V always; a plain Ctrl/Cmd+V is the browser's too);
+ * - "paste": leave the key to the browser's paste event, send nothing (Ctrl/Cmd+V, with or without
+ *   Shift). Left to xterm, a plain Ctrl+V is sent as 0x16 and cancelled, and the browser never
+ *   pastes; and browsers take pictures out of a Ctrl+Shift+V, so the plain key is the one that
+ *   brings a picture;
  * - "pass": everything else, notably Ctrl+C WITHOUT a selection, which is ^C.
+ *
+ * `keepsV`: the program has a use of its own for the key without Shift (vim, nano, less: a full
+ * screen program that did not ask for the mouse), so that one passes.
  */
-export function clipboardAction(ev: KeyLike, hasSelection: boolean): "copy" | "paste" | "pass" {
+export function clipboardAction(ev: KeyLike, hasSelection: boolean, keepsV = false): "copy" | "paste" | "pass" {
   if (ev.type !== "keydown" || ev.altKey) return "pass";
   const mod = ev.ctrlKey || ev.metaKey;
   if (!mod) return "pass";
@@ -31,7 +36,7 @@ export function clipboardAction(ev: KeyLike, hasSelection: boolean): "copy" | "p
     if (ev.shiftKey) return "copy";
     return hasSelection ? "copy" : "pass";
   }
-  if (k === "v" && ev.shiftKey) return "paste";
+  if (k === "v") return keepsV && !ev.shiftKey ? "pass" : "paste";
   return "pass";
 }
 

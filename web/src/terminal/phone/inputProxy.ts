@@ -198,6 +198,16 @@ export function encodeDiff(d: { del: number; ins: string }): string {
   return "\x7f".repeat(d.del) + newlinesToCr(d.ins);
 }
 
+/**
+ * An inserted text of several lines: a line break and something visible, more than the one break at its end (a
+ * keyboard may commit a word and Enter together). Nobody types that in one go: it comes from the clipboard strip
+ * of the keyboard, which fires no paste event.
+ */
+export function isLinesInsert(ins: string): boolean {
+  const body = ins.replace(/(?:\r\n|\r|\n)$/, "");
+  return /[\r\n]/.test(body) && /\S/.test(body);
+}
+
 /** Control characters shown as visible escapes (the debug strip never holds a raw control). */
 export function escapeCtl(s: string): string {
   let out = "";
@@ -274,6 +284,8 @@ export interface ProxyCoreOptions {
   confirm?: ConfirmFn | null;
   /** PHINPREF: a one-line notice for the operator (a multi-line paste was flattened); absent = silent. */
   onNotice?: (msg: string) => void;
+  /** The program takes a paste as one piece now (bracketed paste). For text of several lines that comes without a paste event; absent = no. */
+  bracketed?: () => boolean;
 }
 
 /** What the operator is told when a multi-line paste is flattened (no bracketed paste in this pane). */
@@ -356,6 +368,21 @@ export function createProxyCore(opts: ProxyCoreOptions): ProxyCore {
     mirror = rest;
   };
 
+  /** One paste: bracketed where the program takes it so, else as one line, with a word about it. False when it was not sent. */
+  const sendPaste = (text: string, bracketed: boolean, type: string, inputType: string): boolean => {
+    // PHINPREF: without bracketed paste a CR in the body is Enter, which would submit line by line.
+    // Same rule as the desktop initial-input paste: trailing newline dropped, interior breaks to a space.
+    let flattened = false;
+    if (!bracketed && /[\r\n]/.test(text)) {
+      text = initialInputText(text);
+      flattened = true;
+    }
+    const body = newlinesToCr(text);
+    if (body === "") return true;
+    if (flattened) opts.onNotice?.(FLATTENED_PASTE_NOTICE);
+    return emit(bracketed ? `\x1b[200~${body}\x1b[201~` : body, type, inputType, text, 0, false, body);
+  };
+
   /** Diff the element's value against the mirror and send the delta. */
   const flush = (
     value: string,
@@ -372,8 +399,13 @@ export function createProxyCore(opts: ProxyCoreOptions): ProxyCore {
     const ins = variant.sentinel === "zwsp" ? d.ins.split(ZWSP).join("") : d.ins;
     // PHIN2: Ctrl rides a discrete insertion only; composed text goes out plain and the latch stays armed.
     const ctrl = ctrlOk && ins !== "" && opts.mods?.consume() === true;
-    const bytes = "\x7f".repeat(d.del) + (ctrl ? applyCtrl(newlinesToCr(ins)).out : newlinesToCr(ins));
-    if (!emit(bytes, type, inputType, data, 0, comp)) return;
+    if (type === "input" && !comp && !ctrl && d.del === 0 && isLinesInsert(ins)) {
+      // Typed, each line break would be an Enter: several messages instead of one text.
+      if (!sendPaste(ins, opts.bracketed?.() === true, type, inputType)) return;
+    } else {
+      const bytes = "\x7f".repeat(d.del) + (ctrl ? applyCtrl(newlinesToCr(ins)).out : newlinesToCr(ins));
+      if (!emit(bytes, type, inputType, data, 0, comp)) return;
+    }
     mirror = next;
     if (settleAfter) settle();
   };
@@ -478,17 +510,7 @@ export function createProxyCore(opts: ProxyCoreOptions): ProxyCore {
       return true;
     },
     onPaste(text, bracketed) {
-      // PHINPREF: without bracketed paste a CR in the body is Enter, which would submit line by line.
-      // Same rule as the desktop initial-input paste: trailing newline dropped, interior breaks to a space.
-      let flattened = false;
-      if (!bracketed && /[\r\n]/.test(text)) {
-        text = initialInputText(text);
-        flattened = true;
-      }
-      const body = newlinesToCr(text);
-      if (body === "") return true;
-      if (flattened) opts.onNotice?.(FLATTENED_PASTE_NOTICE);
-      emit(bracketed ? `\x1b[200~${body}\x1b[201~` : body, "paste", "", text, 0, false, body);
+      sendPaste(text, bracketed, "paste", "");
       return true;
     },
     reset() {

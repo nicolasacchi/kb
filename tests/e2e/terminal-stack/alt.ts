@@ -14,6 +14,8 @@ export interface AltOpts {
   frames2026?: boolean;
   osc52?: string;
   reassertMouse?: boolean;
+  /** Ask for every mouse move too (`?1003h`), as the full-screen agents do. */
+  anyMotion?: boolean;
   noReset?: boolean;
 }
 
@@ -28,6 +30,7 @@ export function altHarness(o: AltOpts = {}): Harness {
   if (o.frames2026) args.push("--frames2026");
   if (o.osc52 !== undefined) args.push("--osc52", o.osc52);
   if (o.reassertMouse) args.push("--reassert-mouse");
+  if (o.anyMotion) args.push("--any-motion");
   if (o.noReset) args.push("--no-reset");
   return {
     out,

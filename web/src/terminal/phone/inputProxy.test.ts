@@ -829,3 +829,92 @@ describe("KBDSUGG: the password attribute set and the platform split", () => {
     expect(r.sets).toEqual([SENTINEL, SENTINEL]);
   });
 });
+
+describe("text of several lines from the keyboard's clipboard strip", () => {
+  /** A core whose element really changes: `insert` is what the browser does with a text that comes at the caret. */
+  function strip(opts: { bracketed?: () => boolean; variant?: ProxyVariant; accept?: () => boolean } = {}) {
+    const sent: string[] = [];
+    const notices: string[] = [];
+    const mods = createStickyMods(() => 0);
+    const el = { value: "" };
+    const core = createProxyCore({
+      send: (d) => {
+        if (opts.accept && !opts.accept()) return false;
+        sent.push(d);
+        return true;
+      },
+      variant: opts.variant ?? DEFAULT_VARIANT,
+      setValue: (v) => {
+        el.value = v;
+      },
+      mods,
+      onNotice: (m) => notices.push(m),
+      ...(opts.bracketed ? { bracketed: opts.bracketed } : {}),
+    });
+    el.value = core.initialValue;
+    const insert = (text: string, isComposing = false): void => {
+      el.value += text;
+      core.onInput({ value: el.value, inputType: "insertText", data: text, isComposing });
+    };
+    return { core, sent, notices, mods, el, insert };
+  }
+
+  it("goes as one paste where the program takes one, and the next key brings nothing of it again", () => {
+    const r = strip({ bracketed: () => true });
+    r.insert("one\ntwo\r\nthree\n");
+    expect(r.sent).toEqual(["\x1b[200~one\rtwo\rthree\r\x1b[201~"]);
+    expect(r.notices).toEqual([]);
+    expect(r.el.value).toBe("");
+    r.insert("x");
+    expect(r.sent.slice(1)).toEqual(["x"]);
+  });
+
+  it("goes as one line elsewhere, never as an Enter, and says so; also when nobody can tell", () => {
+    for (const bracketed of [() => false, undefined]) {
+      const r = strip({ bracketed });
+      r.insert("one\n  two\n");
+      expect(r.sent).toEqual(["one two"]);
+      expect(r.notices).toHaveLength(1);
+      r.insert("x");
+      expect(r.sent).toEqual(["one two", "x"]);
+    }
+  });
+
+  it("the resting value of the sentinel variant is no part of it", () => {
+    const r = strip({ bracketed: () => true, variant: { send: "every", sentinel: "zwsp", attrs: "textarea" } });
+    r.insert("one\ntwo");
+    expect(r.sent).toEqual(["\x1b[200~one\rtwo\x1b[201~"]);
+    expect(r.el.value).toBe(SENTINEL);
+  });
+
+  it("a line break alone, or at the end of one line, is still Enter", () => {
+    const r = strip({ bracketed: () => true });
+    r.insert("\n");
+    r.insert("word\n");
+    r.insert("word\r\n");
+    r.insert("\n\n");
+    expect(r.sent).toEqual(["\r", "word\r", "word\r", "\r\r"]);
+    expect(r.notices).toEqual([]);
+  });
+
+  it("a composition and a latched Ctrl keep their own way", () => {
+    const composed = strip({ bracketed: () => true });
+    composed.core.onCompositionStart();
+    composed.insert("one\ntwo", true);
+    expect(composed.sent).toEqual(["one\rtwo"]);
+    const ctrl = strip({ bracketed: () => true });
+    ctrl.mods.tap();
+    ctrl.insert("c\nd");
+    expect(ctrl.sent).toEqual(["\x03\rd"]);
+  });
+
+  it("one that was not sent comes again with the next key, once", () => {
+    let live = false;
+    const r = strip({ bracketed: () => true, accept: () => live });
+    r.insert("one\ntwo");
+    expect(r.sent).toEqual([]);
+    live = true;
+    r.insert("x");
+    expect(r.sent).toEqual(["\x1b[200~one\rtwox\x1b[201~"]);
+  });
+});

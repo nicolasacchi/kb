@@ -214,6 +214,43 @@ export function encodeInput(data: string): string {
 }
 
 /**
+ * Most UTF-16 units in one input frame. JSON escapes a unit to 6 bytes at most, so a frame stays below the
+ * 64 KiB above which the relay drops it without a word.
+ */
+export const INPUT_PIECE_MAX = 8192;
+
+const PASTE_END = "\x1b[201~";
+
+/** One half of a surrogate pair stands at `i`: the first (0xd800) or the second (0xdc00). */
+const isHalf = (s: string, i: number, half: 0xd800 | 0xdc00): boolean => (s.charCodeAt(i) & 0xfc00) === half;
+
+/**
+ * What the reader typed or pasted, as the texts of the frames it goes out in: joined they are `data` again, and a
+ * short input is one. A cut never goes through a surrogate pair or the mark that closes a bracketed paste. Nor does
+ * it stand right behind a line break: the server reads each frame by itself, and one that ends so is an Enter to it.
+ */
+export function inputPieces(data: string): string[] {
+  const out: string[] = [];
+  let at = 0;
+  while (data.length - at > INPUT_PIECE_MAX) {
+    let end = at + INPUT_PIECE_MAX;
+    // Any whole mark in these ten units has the cut inside it.
+    const from = end - PASTE_END.length + 1;
+    const mark = data.slice(from, end + PASTE_END.length - 1).indexOf(PASTE_END);
+    if (mark >= 0) end = from + mark;
+    if (isHalf(data, end - 1, 0xd800) && isHalf(data, end, 0xdc00)) end -= 1;
+    let before = end;
+    while (before > at && data[before - 1] === "\r") before -= 1;
+    // Nothing but line breaks: they go as they are.
+    if (before > at) end = before;
+    out.push(data.slice(at, end));
+    at = end;
+  }
+  out.push(data.slice(at));
+  return out;
+}
+
+/**
  * Encode xterm `onBinary` bytes as an input frame. xterm binary payloads
  * are UTF-8 key sequences (kitty keys with Unicode); decode them and use
  * the pinned string frame. (Previously the Uint8Array reached

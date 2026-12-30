@@ -133,6 +133,15 @@ class AltTui(unittest.TestCase):
             s.pump(b"ALT rows=30 cols=100")
             self.assertEqual(s.out.count(b"?1000h") > before, expect, flags)
 
+    def test_any_motion_asks_for_moves_and_resets_that_on_exit(self) -> None:
+        s = self.start("--any-motion")
+        self.assertIn(b"?1003h", s.out)
+        s.send(ESC + b"[<35;12;5M" + b"q")
+        s.pump(b"ALT-EXIT")
+        self.assertIn(b"EVT move 12,5", s.out)
+        self.assertIn(b"?1003l", s.out)
+        self.assertNotIn(b"?1003", self.start().out)
+
     def test_frames2026_wraps_every_repaint(self) -> None:
         s = self.start("--frames2026")
         self.assertIn(ESC + b"[?2026h", s.out)

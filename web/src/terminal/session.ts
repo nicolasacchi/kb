@@ -98,6 +98,7 @@ import {
   encodePark,
   encodePing,
   encodeUnpark,
+  inputPieces,
   parseTextFrame,
   WireProtocolError,
   type ImageDefFrame,
@@ -589,7 +590,8 @@ export class TermSession {
   /**
    * Send one keystroke payload. Returns false (and does not queue)
    * when the stream is not live or parked — the caller drops it with a
-   * transient caption. Binary (xterm `onBinary`) bytes are UTF-8
+   * transient caption. A large paste goes as several frames, in order and at once.
+   * Binary (xterm `onBinary`) bytes are UTF-8
    * decoded to the pinned string frame. `held`: it was typed while the terminal
    * was still shown and had to wait for input before it, so parking does not
    * refuse it.
@@ -599,7 +601,8 @@ export class TermSession {
       this.cb.onTransient?.("input dropped (not live)");
       return false;
     }
-    this.socket.send(typeof data === "string" ? encodeInput(data) : encodeBinaryInput(data));
+    if (typeof data === "string") for (const piece of inputPieces(data)) this.socket.send(encodeInput(piece));
+    else this.socket.send(encodeBinaryInput(data));
     this.typedGen = this.socketGen;
     this.typedAt = this.fx.now();
     return true;

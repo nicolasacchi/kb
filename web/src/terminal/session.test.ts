@@ -542,6 +542,18 @@ describe("TermSession", () => {
     expect(s.sent).toEqual(['{"t":"input","data":"x"}']);
   });
 
+  it("a large paste goes as several frames at once, in order; one that is not live sends none of it", async () => {
+    const h = setup();
+    const paste = `\x1b[200~${"a line of text\r".repeat(14_000)}end\x1b[201~`;
+    expect(h.session.sendInput(paste)).toBe(false);
+    const s = await goLive(h);
+    expect(s.sent).toEqual([]);
+    expect(h.session.sendInput(paste)).toBe(true);
+    expect(s.sent.length).toBeGreaterThan(1);
+    for (const f of s.sent) expect(f.length).toBeLessThan(64 * 1024);
+    expect(s.sent.map((f) => (JSON.parse(f) as { data: string }).data).join("")).toBe(paste);
+  });
+
   it("the first-frame watchdog budget exceeds the tap's 3000ms join wait", async () => {
     const h = setup();
     h.session.start();

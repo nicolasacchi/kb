@@ -20,6 +20,24 @@ describe("clipboardAction", () => {
     expect(clipboardAction(key({ metaKey: true }), false)).toBe("pass");
   });
 
+  it("Ctrl/Cmd+V pastes, with a selection or without one", () => {
+    expect(clipboardAction(key({ ctrlKey: true, key: "v" }), true)).toBe("paste");
+    expect(clipboardAction(key({ ctrlKey: true, key: "v" }), false)).toBe("paste");
+    expect(clipboardAction(key({ metaKey: true, key: "v" }), false)).toBe("paste");
+    expect(clipboardAction(key({ ctrlKey: true, key: "v", type: "keyup" }), false)).toBe("pass");
+  });
+
+  it("a program that keeps the key gets Ctrl/Cmd+V, never Ctrl/Cmd+Shift+V; nobody pastes with Alt", () => {
+    expect(clipboardAction(key({ ctrlKey: true, key: "v" }), false, true)).toBe("pass");
+    expect(clipboardAction(key({ metaKey: true, key: "v" }), false, true)).toBe("pass");
+    expect(clipboardAction(key({ ctrlKey: true, shiftKey: true, key: "V" }), false, true)).toBe("paste");
+    expect(clipboardAction(key({ ctrlKey: true }), true, true)).toBe("copy");
+    for (const keeps of [false, true]) {
+      expect(clipboardAction(key({ ctrlKey: true, altKey: true, key: "v" }), false, keeps)).toBe("pass");
+      expect(clipboardAction(key({ ctrlKey: true, altKey: true, shiftKey: true, key: "V" }), false, keeps)).toBe("pass");
+    }
+  });
+
   it("Ctrl/Cmd+Shift+C always copies, Ctrl/Cmd+Shift+V always pastes", () => {
     expect(clipboardAction(key({ ctrlKey: true, shiftKey: true }), false)).toBe("copy");
     expect(clipboardAction(key({ ctrlKey: true, shiftKey: true, key: "C" }), true)).toBe("copy");
@@ -33,7 +51,7 @@ describe("clipboardAction", () => {
     expect(clipboardAction(key({ ctrlKey: true, type: "keyup" }), true)).toBe("pass");
     expect(clipboardAction(key({ ctrlKey: true, type: "keypress" }), true)).toBe("pass");
     expect(clipboardAction(key({ ctrlKey: true, key: "d" }), true)).toBe("pass");
-    expect(clipboardAction(key({ ctrlKey: true, key: "v" }), true)).toBe("pass");
+    expect(clipboardAction(key({ key: "v" }), true)).toBe("pass");
   });
 });
 

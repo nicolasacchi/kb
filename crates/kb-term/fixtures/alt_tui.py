@@ -15,6 +15,7 @@ screen, so a test asserts on what the PROGRAM received:
     EVT wheel-down 12,5            SGR wheel report (button 65)
     EVT click 3,4                  left press;  EVT release 3,4 on the release
     EVT drag 3,4                   motion with a button held
+    EVT move 3,4                   motion without one (--any-motion)
     EVT mouse <b> c,r <M|m>        any other button / modifier combination
     EVT paste 5b hello             bracketed paste: byte count and the text
     EVT key pgup|pgdn|up|down|left|right|home|end|enter|esc|tab|x   keys
@@ -26,6 +27,8 @@ Flags
   --frames2026      wrap every repaint in ?2026h ... ?2026l
   --osc52 TEXT      on key `c` emit OSC 52 (clipboard "c") carrying TEXT
   --reassert-mouse  re-emit the mouse/paste enables on every SIGWINCH repaint
+  --any-motion      also ask for motion without a button (?1003h), as the
+                    full-screen agents do
   --no-reset        on exit leave the mouse modes SET (still leaves ?1049): the
                     behaviour of a program that died without cleaning up
   --gate FILE       wait (main screen, prints ALT-WAIT) until FILE exists before
@@ -47,6 +50,8 @@ import tty
 ESC = "\x1b"
 ENABLE = f"{ESC}[?1000h{ESC}[?1002h{ESC}[?1006h{ESC}[?2004h"
 RESET_MOUSE = f"{ESC}[?1000l{ESC}[?1002l{ESC}[?1006l"
+ANY_MOTION = f"{ESC}[?1003h"
+RESET_ANY_MOTION = f"{ESC}[?1003l"
 RESET_PASTE = f"{ESC}[?2004l"
 
 KEYS = {
@@ -167,6 +172,8 @@ class Decoder:
             return f"wheel-up {pos}"
         if base == 65 and final == "M":
             return f"wheel-down {pos}"
+        if base == 35 and final == "M":
+            return f"move {pos}"
         if base & 32 and final == "M":
             return f"drag {pos}"
         if base == 0 and final == "M":
@@ -179,6 +186,7 @@ class Decoder:
 class Tui:
     def __init__(self, a: argparse.Namespace) -> None:
         self.a = a
+        self.enable = ENABLE + (ANY_MOTION if a.any_motion else "")
         self.events: list = []
         self.count = 0
         self.ready = False
@@ -197,7 +205,7 @@ class Tui:
         if self.a.frames2026:
             parts.append(f"{ESC}[?2026h")
         if reassert:
-            parts.append(ENABLE)
+            parts.append(self.enable)
         parts.append(f"{ESC}[2J{ESC}[H")
         parts.append(f"ALT rows={rows} cols={cols} evts={self.count}")
         if self.ready:
@@ -223,7 +231,7 @@ class Tui:
             old = termios.tcgetattr(fd)
             tty.setraw(fd)
         signal.signal(signal.SIGWINCH, self._on_winch)
-        out(f"{ESC}[?1049h{ENABLE}")
+        out(f"{ESC}[?1049h{self.enable}")
         self.paint()
         self.ready = True
         self.paint()
@@ -261,7 +269,7 @@ class Tui:
         finally:
             tail = ""
             if not a.no_reset:
-                tail += RESET_MOUSE
+                tail += (RESET_ANY_MOTION if a.any_motion else "") + RESET_MOUSE
             tail += RESET_PASTE + f"{ESC}[?1049l"
             out(tail)
             if old is not None:
@@ -275,6 +283,7 @@ def main() -> int:
     p.add_argument("--frames2026", action="store_true")
     p.add_argument("--osc52", default=None, metavar="TEXT")
     p.add_argument("--reassert-mouse", action="store_true")
+    p.add_argument("--any-motion", action="store_true")
     p.add_argument("--no-reset", action="store_true")
     p.add_argument("--gate", default=None, metavar="FILE")
     p.add_argument("--history", type=int, default=0, metavar="N")

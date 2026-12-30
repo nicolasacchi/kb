@@ -256,3 +256,57 @@ test("g2: a program that re-asserts its mouse modes on resize brings the wheel b
   await page.mouse.wheel(0, -120);
   await expect.poll(has(page, /^wheel-up 20,10$/), { timeout: 30_000 }).toBe(true);
 });
+
+// COPYKEYS: the clipboard under a program that asks for every mouse move (the full-screen agents do). Real keys and
+// a real clipboard: a synthetic paste event would not show that the key itself reached the program.
+test("h: a Shift-drag selection survives the mouse moves, and Ctrl+C copies it instead of stopping the program", async ({ page, request, context }) => {
+  test.setTimeout(240_000);
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  const c = await prepare(page, request, { anyMotion: true });
+  await openThenEnterAlt(page, c);
+  // Row 2 always reads ALT-READY.
+  const from = await cellCenter(page, 1, 2);
+  const to = await cellCenter(page, 12, 2);
+  // Left of the cell's middle, from where a selection would begin with the next cell.
+  await page.mouse.move(from.x - 2, from.y);
+  await expect.poll(has(page, /^move 1,2$/), { timeout: 30_000, message: "moves without a button reach the program" }).toBe(true);
+  await page.keyboard.down("Shift");
+  await page.mouse.down();
+  await page.mouse.move(to.x, to.y, { steps: 6 });
+  await page.mouse.up();
+  await page.keyboard.up("Shift");
+  for (const row of [6, 9, 14]) {
+    const at = await cellCenter(page, 30, row);
+    await page.mouse.move(at.x, at.y);
+  }
+  await page.keyboard.press("Control+c");
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText()), { timeout: 10_000 }).toBe("ALT-READY");
+  // Copied and cleared: the moves are the program's again.
+  await expect
+    .poll(async () => {
+      const at = await cellCenter(page, 40, 16);
+      await page.mouse.move(at.x, at.y);
+      const back = await cellCenter(page, 41, 17);
+      await page.mouse.move(back.x, back.y);
+      return has(page, /^move 41,17$/)();
+    }, { timeout: 30_000 })
+    .toBe(true);
+  expect((await evtLines(page)).filter((l) => /^key ctrl-/i.test(l)), "the program got no control key").toEqual([]);
+  expect(sentInput(c).filter((d) => d.includes("\x03")), "no ^C left the viewer").toEqual([]);
+  expect(c.errs).toEqual([]);
+});
+
+test("i: the real Ctrl+V key is one bracketed paste for the program, and no 0x16", async ({ page, request, context }) => {
+  test.setTimeout(240_000);
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  const c = await prepare(page, request, { anyMotion: true });
+  await openThenEnterAlt(page, c);
+  await page.evaluate(() => navigator.clipboard.writeText("from the clipboard"));
+  await focusTerminal(page);
+  await page.keyboard.press("Control+v");
+  await expect.poll(has(page, /^paste 18b from the clipboard$/), { timeout: 30_000 }).toBe(true);
+  expect((await evtLines(page)).filter((l) => l.startsWith("paste "))).toHaveLength(1);
+  expect((await evtLines(page)).filter((l) => /^key ctrl-/i.test(l)), "the program got no control key").toEqual([]);
+  expect(sentInput(c).filter((d) => d.includes("\x16")), "no 0x16 left the viewer").toEqual([]);
+  expect(c.errs).toEqual([]);
+});

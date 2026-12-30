@@ -18,12 +18,13 @@ import { ImageAddon } from "@xterm/addon-image";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { UnicodeGraphemesAddon } from "@xterm/addon-unicode-graphemes";
 import { bellNeedsAttention, sanitizeOscTitle } from "../lib/termAttention";
-import { toast } from "../lib/toast";
+import { dismissToast, toast } from "../lib/toast";
 import { altStateOf, attachAltState, type AltHandle } from "./altState";
 import { LEAVE_HINT, isLeaveKey, leaveTerminal } from "./barFocus";
-import { osc52ClipboardText, tryWriteClipboardText, writeClipboardText } from "./clipboard";
+import { osc52ClipboardText, tryWriteClipboardText } from "./clipboard";
 import { convCopyAction } from "./convview/convCopy";
 import { readerMove, type ReaderMove } from "./convview/readerKeys";
+import { cleanCopy } from "./copyText";
 import { noteAsleep, type EngineKind, type PooledEngine } from "./enginePool";
 import { FIT_MIN_INLINE } from "./fit";
 import { TERM_FONT_FAMILY, fontGate } from "./fonts";
@@ -50,7 +51,9 @@ import { mintAhead } from "./ticketStash";
 import type { ProfileFrame } from "./wire";
 
 const TRANSIENT_MS = 2_000;
-/** How long the hint about selecting under a program's mouse stays. */
+/** How to select while the program has the mouse. */
+const MOUSE_HINT = "Shift-drag to select (Option-drag on Mac)";
+/** How long that hint stays. */
 const MOUSE_HINT_MS = 6_000;
 /** A terminal that is shown again reconnects this long before the panel says so: usually it is back by then. */
 export const QUIET_WAKE_MS = 300;
@@ -252,6 +255,11 @@ export class TermEngine implements PooledEngine {
   /** Drops a link that waits for its double-click interval. */
   private cancelOpen: (() => void) | null = null;
   private unbindLinks: (() => void) | null = null;
+  private unbindMoves: (() => void) | null = null;
+  /** How many texts the program put on the clipboard: only the newest may be offered. */
+  private programCopies = 0;
+  /** The toast that offers a text the browser did not let the program copy. */
+  private copyOffer: number | undefined;
   private transientTimer: number | null = null;
   private quietTimer: number | null = null;
 
@@ -412,6 +420,7 @@ export class TermEngine implements PooledEngine {
     }
     this.view = null;
     this.wantsHistory = false;
+    this.dropCopyOffer();
     this.stopTimers();
     this.patch({ transient: null, quiet: false });
   }
@@ -550,6 +559,7 @@ export class TermEngine implements PooledEngine {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.dropCopyOffer();
     this.stopTimers();
     this.forgetSocket();
     this.session.dispose();
@@ -688,7 +698,29 @@ export class TermEngine implements PooledEngine {
   private writeClipboard(data: string): void {
     if (this.view === null) return;
     const text = osc52ClipboardText(data, this.typedAt, Date.now());
-    if (text !== null) void writeClipboardText(text);
+    if (text === null) return;
+    // An older offer would put an older text over this one.
+    this.dropCopyOffer();
+    this.programCopies += 1;
+    const nth = this.programCopies;
+    void tryWriteClipboardText(text).then((ok) => {
+      if (ok || this.view === null || nth !== this.programCopies) return;
+      // The program says "copied". The browser wants a press for it, so the toast has one.
+      this.copyOffer = toast.info("The program copied text, but the browser did not allow it.", {
+        label: "Copy",
+        onClick: () => {
+          this.copyOffer = undefined;
+          void tryWriteClipboardText(text).then((done) => {
+            if (!done) toast.err("Could not copy to the clipboard");
+          });
+        },
+      });
+    });
+  }
+
+  private dropCopyOffer(): void {
+    if (this.copyOffer !== undefined) dismissToast(this.copyOffer);
+    this.copyOffer = undefined;
   }
 
   private putInto(term: Terminal, host: HTMLElement): void {
@@ -701,6 +733,8 @@ export class TermEngine implements PooledEngine {
     this.unbindLinks?.();
     this.unbindLinks = null;
     this.cancelOpen = null;
+    this.unbindMoves?.();
+    this.unbindMoves = null;
     this.pictures?.dispose();
     this.pictures = null;
     this.alt?.dispose();
@@ -778,6 +812,7 @@ export class TermEngine implements PooledEngine {
     this.wireParser(term);
     this.wireKeys(term);
     this.wireLinks(term);
+    this.keepSelection(term);
     term.onScroll(() => this.onScrolled(term));
     term.onWriteParsed(() => this.patch({ behind: scrolledUp(term.buffer.active) }));
     term.onTitleChange((t) => this.patch({ progTitle: sanitizeOscTitle(t) }));
@@ -825,7 +860,7 @@ export class TermEngine implements PooledEngine {
       this.mouseHinted = true;
       // The header's caption slot says it, not the status sentence: that one is a chip over the
       // grid's top right corner, where the full-screen program has just started to draw.
-      this.caption("Shift-drag to select (Option-drag on Mac)", MOUSE_HINT_MS);
+      this.caption(MOUSE_HINT, MOUSE_HINT_MS);
     });
   }
 
@@ -887,16 +922,21 @@ export class TermEngine implements PooledEngine {
       // A selection that the Conversation view hides wholly is not one the reader can mean: Ctrl/Cmd+C
       // drops it and is ^C.
       if (covered && isPlainCopy(ev) && selectionCovered(term, this.view?.coveredTo() ?? null)) term.clearSelection();
-      // Copy only with a selection (else Ctrl/Cmd+C stays ^C); Ctrl/Cmd+Shift+C
-      // always copies and +V leaves the paste to the browser's paste event.
-      const action = clipboardAction(ev, term.hasSelection());
+      // Copy only with a selection (else Ctrl/Cmd+C stays ^C); Ctrl/Cmd+Shift+C is never ^C. Ctrl/Cmd+V,
+      // with or without Shift, is left to the browser's paste event (a preventDefault would stop that
+      // too): files go to `useTerminalPaste`, text to xterm. A full-screen program without the mouse
+      // (vim, nano, less) keeps the key without Shift.
+      const { alt, mouse } = altStateOf(term);
+      const action = clipboardAction(ev, term.hasSelection(), alt && mouse === "none");
       if (action === "copy") {
         if (ev.type === "keydown") {
           ev.preventDefault();
           const sel = term.getSelection();
           // Copied: clear the selection once the write LANDED, so the next
           // Ctrl/Cmd+C has none and is ^C. A refused write keeps it and says so.
-          if (sel) this.copy(sel, () => term.clearSelection());
+          if (sel) this.copy(cleanCopy(sel, term.getSelectionPosition?.()?.start.x ?? 0), () => term.clearSelection());
+          else if (mouse === "none") this.caption("Nothing is selected", TRANSIENT_MS);
+          else this.caption(`Nothing is selected. ${MOUSE_HINT}`, MOUSE_HINT_MS);
         }
         return false;
       }
@@ -910,6 +950,21 @@ export class TermEngine implements PooledEngine {
       if (ok) onDone?.();
       else if (this.view !== null) toast.err("Could not copy to the clipboard");
     });
+  }
+
+  /**
+   * A program that asked for every mouse move (?1003, the full-screen agents) gets a report for each, and xterm takes
+   * a report for typing, which clears the selection: a text selected with Shift-drag was gone before Ctrl+C, and the
+   * key stopped the agent. While something is selected, moves without a button stay with the reader. A click, the
+   * wheel and a key go through, and clear it.
+   */
+  private keepSelection(term: Terminal): void {
+    const el = term.element;
+    const onMove = (e: MouseEvent): void => {
+      if (e.buttons === 0 && term.hasSelection() && altStateOf(term).mouse !== "none") e.stopPropagation();
+    };
+    el?.addEventListener("mousemove", onMove, true);
+    this.unbindMoves = () => el?.removeEventListener("mousemove", onMove, true);
   }
 
   private wireLinks(term: Terminal): void {

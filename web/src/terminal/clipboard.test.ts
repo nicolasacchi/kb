@@ -25,6 +25,10 @@ describe("osc52ClipboardText", () => {
     expect(osc52ClipboardText("?", 1000, 2000)).toBeNull();
   });
 
+  it("an empty text → null: a program does not empty the clipboard", () => {
+    expect(osc52ClipboardText("c;", 1000, 2000)).toBeNull();
+  });
+
   it("malformed base64 / missing field → null, never throws", () => {
     expect(osc52ClipboardText("c;!!!", 1000, 2000)).toBeNull();
     expect(osc52ClipboardText("c", 1000, 2000)).toBeNull();
