@@ -3030,7 +3030,12 @@ pub(crate) fn render_doctor(digest: &Value, posts: &[Value]) -> Vec<String> {
 }
 
 pub async fn doctor(ctx: &Ctx) -> Result<()> {
-    let digest = get(ctx, "", &[("all", "1".to_string())]).await?;
+    let mut digest = get(ctx, "", &[("all", "1".to_string())]).await?;
+    // The daemon's caps count only what the default digest does not fold.
+    let capped = get(ctx, "", &[]).await?;
+    for key in ["ask_total", "hand_total"] {
+        digest[key] = capped[key].clone();
+    }
     let posts = get(ctx, "/posts", &[]).await?;
     let posts = posts.as_array().cloned().unwrap_or_default();
     let findings = render_doctor(&digest, &posts);

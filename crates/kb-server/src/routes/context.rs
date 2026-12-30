@@ -689,7 +689,10 @@ async fn slate_items_in_play(state: &Arc<KbHandles>, memory_project: Option<&str
     };
     let d = kb_core::slate::project(&posts, now_unix, &policy, &presence, &opts);
 
-    let mut n = d.ask_total + d.hand_total;
+    // As the board counts them: an ask or a hand folded for its age is not in
+    // play.
+    let unfolded = crate::routes::slates::unfolded;
+    let mut n = unfolded(&d.sections.ask) + unfolded(&d.sections.hand);
     for t in &d.sections.take {
         if t.liveness == Some(kb_core::slate::Liveness::Live) {
             n += 1;

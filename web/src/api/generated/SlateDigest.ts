@@ -15,9 +15,10 @@ export type SlateDigest = { slug: string, head_seq: number,
  * calling [`render`] on itself, and `render(&digest) == digest.text`
  * is a pinned test.
  */
-text: string, header: Header, sections: Sections, now_total: number, warn_total: number, hand_total: number, ask_total: number, take_total: number, found_idea_total: number, tried_total: number, found_idea_folded: number, hand_truncated: boolean, ask_truncated: boolean, take_truncated: boolean, found_idea_truncated: boolean, tried_truncated: boolean, dropped: DroppedCounts, budget_exceeded: boolean, 
+text: string, header: Header, sections: Sections, now_total: number, warn_total: number, hand_total: number, ask_total: number, take_total: number, found_idea_total: number, tried_total: number, found_idea_folded: number, now_folded: number, ask_folded: number, hand_folded: number, hand_truncated: boolean, ask_truncated: boolean, take_truncated: boolean, found_idea_truncated: boolean, tried_truncated: boolean, dropped: DroppedCounts, budget_exceeded: boolean, 
 /**
- * The NOW lines repeated verbatim, without author or age — the last
- * line(s) of every non-empty digest (§5 "the echo line").
+ * The NOW lines repeated without author or age, the last line(s) of the
+ * digest (§5 "the echo line"). Empty for three or more NOW lines, except
+ * where nothing folds (`--all`).
  */
 echo: Array<string>, };

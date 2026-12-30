@@ -921,7 +921,12 @@ reader search. On the way in, a guest drop whose parsed text carries raw HTML
   never per read (#24). *SLATE2 (2026-11):* the same rule covers the hygiene
   round: an aged `found`/`idea` (14 days, `FOUND_FOLD_AGE_SECS`, chain-root
   age; pinned or marked never) folds into a count line at read time and
-  `--all` shows it, a `drop` tombstones the whole edit chain (every version
+  `--all` shows it (*2026-12:* so do a `now` of 48 hours by its own post time,
+  except the newest, an `ask` of 7 days whose asker is not live, except one to
+  the operator, and an unacknowledged `hand` of 14 days; never a `warn` or a
+  pinned post. One switch, `ProjectOpts::fold_aged`, which deltas and
+  `displaced` keep off; a folded post still takes an answer, a done or an
+  accept by number, and fills no cap), a `drop` tombstones the whole edit chain (every version
   stays in the ledger and in `history`), and the tidy kinds (`drop`, `done`,
   `mark`) are exempt from the per-session post rate window. The one thing that does
   age out of `meta.json` is the read marker (`cursors`, D27): one not advanced

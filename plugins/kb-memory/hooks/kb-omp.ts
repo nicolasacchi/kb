@@ -5073,7 +5073,7 @@ export default function kbMemoryOmp(pi: {
       void lookThenCapture(info, ctx, "turn");
 
       // D28 — re-inject the hybrid block (NOW / WARN / unacknowledged
-      // HAND in full, counts for the rest) beside the memories: after a
+      // HAND in full, live takes, counts for the rest) beside the memories: after a
       // compaction the model has forgotten who is on what, and the
       // slate is the only place that says so.
       const argv = ["slate", "open", "--hybrid", "--budget", "1500", "--json", "--harness", "omp"];

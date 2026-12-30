@@ -176,6 +176,10 @@ pub struct BoardResponse {
     // SLATE2: aged found/idea posts left out of `sections.found_idea`
     // (`?all=1` lists them). 0 when nothing folded.
     pub folded_found_idea: usize,
+    // The same for old status lines, asks of ended sessions and old hands.
+    pub folded_now: usize,
+    pub folded_ask: usize,
+    pub folded_hand: usize,
 }
 
 /// `GET …/delta` — the per-prompt lane. No echo line (rules matrix "Echo
@@ -604,6 +608,12 @@ pub(crate) fn facts_opts(slug: &SlateSlug) -> ProjectOpts {
     }
 }
 
+/// How many NOW, ASK or HAND posts of a [`facts_opts`] section the default
+/// digest and the board list, rather than fold for their age.
+pub(crate) fn unfolded(section: &[Projected]) -> usize {
+    section.iter().filter(|p| !p.folds).count()
+}
+
 /// Everything a read handler needs, loaded once. `loopback` decides the
 /// scrub floor; the posts are scrubbed BEFORE anything projects them, so
 /// no surface can leak a full `cwd` by forgetting to call the scrubber.
@@ -723,10 +733,10 @@ fn summarize(
 ) -> SlateSummary {
     let d = slate::project(&loaded.posts, now_unix, policy, presence, &facts_opts(slug));
     let mut counts = SlateCounts {
-        now: d.now_total,
+        now: unfolded(&d.sections.now),
         warn: d.warn_total,
-        hand_unack: d.hand_total,
-        ask_open: d.ask_total,
+        hand_unack: unfolded(&d.sections.hand),
+        ask_open: unfolded(&d.sections.ask),
         tried: d.tried_total,
         ..SlateCounts::default()
     };
@@ -831,8 +841,8 @@ pub async fn get(
         q.since,
         loaded.meta.cursors.clone(),
     );
-    // SLATE2: aged found/idea posts fold into a count line unless the caller
-    // asked for `?all=1` (the board always projects `all`, so the fold keys
+    // Aged posts fold into count lines (`ProjectOpts::fold_aged`) unless the
+    // caller asked for `?all=1` (the board always projects `all`, so the fold keys
     // on the explicit flag alone).
     opts.fold_aged = !flag(q.all.as_ref());
     let digest = slate::project(&loaded.posts, now_unix, &policy, &presence, &opts);
@@ -846,6 +856,9 @@ pub async fn get(
                 topics: topics_of(&loaded.posts),
                 sections: board_sections(&digest, &loaded.posts),
                 folded_found_idea: digest.found_idea_folded,
+                folded_now: digest.now_folded,
+                folded_ask: digest.ask_folded,
+                folded_hand: digest.hand_folded,
             },
         );
     }
@@ -1806,7 +1819,8 @@ fn commit_post(
 /// The four COUNT caps (§7): open warns ≤5, open asks ≤20, open hands ≤10,
 /// live takes per SESSION ≤3. Measured off the membership projection, not
 /// off raw records, so a dropped warn and a superseded ask free their slot
-/// the moment they leave the board. An `edit` (a post carrying
+/// the moment they leave the board, and so does an ask or a hand that folded
+/// for its age: a new one is not refused because of dead ones. An `edit` (a post carrying
 /// `supersedes`) is exempt: it REPLACES one open item with another and is
 /// net-zero against every one of these.
 fn check_count_caps(
@@ -1823,7 +1837,11 @@ fn check_count_caps(
     if !matches!(body.kind, Kind::Warn | Kind::Ask | Kind::Hand | Kind::Take) {
         return Ok(());
     }
-    let d = slate::project(posts, now_unix, policy, presence, &facts_opts(slug));
+    let opts = ProjectOpts {
+        fold_aged: true,
+        ..facts_opts(slug)
+    };
+    let d = slate::project(posts, now_unix, policy, presence, &opts);
     let full = |code: &'static str, what: &str, have: usize, cap: usize, remedy: &str| {
         SlateError::new(
             code,

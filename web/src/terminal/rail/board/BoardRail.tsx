@@ -8,11 +8,13 @@
 // No xterm import (registerTabs.ts keeps this out of the terminal chunk).
 
 import { useId, useMemo, useState, type FormEvent, type ReactElement } from "react";
+import { Link } from "react-router-dom";
 import { StateCard } from "@kb/ui/StateCard";
 import type { SlateBoardCard } from "../../../api/slateTypes";
 import SlateCard from "../../../components/slate/SlateCard";
 import { SPA_PROV, useSlateBoard, useSlatePost } from "../../../hooks/useSlates";
 import { toast } from "../../../lib/toast";
+import { foldedText } from "../../../lib/slateFolded";
 import { orderCards } from "../../../lib/slateLanes";
 import { usePhonePanel } from "../../../hooks/useIsMobile";
 import { PresumedCaption } from "../../BindingChip";
@@ -170,6 +172,8 @@ export function BoardRail(): ReactElement {
   }
 
   const sec = board.sections;
+  // Only the kinds this tab lists: a section must not say "None" over folded posts.
+  const folded = foldedText({ folded_found_idea: 0, folded_now: board.folded_now, folded_ask: board.folded_ask });
   const card = (c: SlateBoardCard, extra?: { onAnswer?: (c: SlateBoardCard) => void }): ReactElement => (
     <SlateCard card={bare(c)} mobile={phone} repo={slug} actions={extra} />
   );
@@ -179,6 +183,11 @@ export function BoardRail(): ReactElement {
       <p className="kb-boardrail__asof" data-testid="board-asof">
         {boardAsOf(board)}
       </p>
+      {folded ? (
+        <p className="kb-boardrail__asof" data-testid="board-folded">
+          {folded} folded. <Link to={`/slates/${encodeURIComponent(slug)}?older=1`}>Show them on the board</Link>
+        </p>
+      ) : null}
       <Section id="asks" title="Asks" cards={asks}>
         {asks.map((c) => {
           const open = isOpenAsk(c);

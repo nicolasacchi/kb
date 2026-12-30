@@ -113,6 +113,21 @@ describe("BoardRail", () => {
     expect(screen.getByTestId("board-sec-mine").textContent).toContain("doing the thing");
   });
 
+  it("names the old status lines and asks the board folded, and links to them", async () => {
+    boardReply = { status: 200, body: { ...board(), folded_now: 2, folded_ask: 1, folded_hand: 4, folded_found_idea: 3 } };
+    mount();
+    const line = await screen.findByTestId("board-folded");
+    expect(line.textContent).toBe("2 older status lines, 1 older ask folded. Show them on the board");
+    expect(line.querySelector("a")?.getAttribute("href")).toBe("/slates/demo?older=1");
+  });
+
+  it("says nothing about folding when nothing it lists is folded", async () => {
+    boardReply = { status: 200, body: { ...board(), folded_hand: 4, folded_found_idea: 3 } };
+    mount();
+    await screen.findByTestId("board-sec-asks");
+    expect(screen.queryByTestId("board-folded")).toBeNull();
+  });
+
   it("This session's posts: exact rows carry no caveat, fallback rows say probably yours, a colliding session's post is absent", async () => {
     boardReply = {
       status: 200,

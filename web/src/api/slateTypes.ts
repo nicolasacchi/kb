@@ -197,6 +197,8 @@ export type SlateProjected = {
   /// Unacknowledged hands only: the newest later post by another session
   /// that names this one. Never an acceptance.
   mentioned_by?: HandMention;
+  /// The newest NOW only, when it is itself 48 hours old or more.
+  may_be_over?: boolean;
 };
 
 /// `slate::AnswerBrief` — the newest answer on an ask (AW1).
@@ -335,6 +337,10 @@ export type SlateDigestResponse = {
   tried_total: number;
   /// Aged found/idea posts folded out of the section (0 under `?all=1`).
   found_idea_folded: number;
+  /// The same for old NOW lines, asks of ended sessions and old hands.
+  now_folded: number;
+  ask_folded: number;
+  hand_folded: number;
   hand_truncated: boolean;
   ask_truncated: boolean;
   take_truncated: boolean;
@@ -342,7 +348,7 @@ export type SlateDigestResponse = {
   tried_truncated: boolean;
   dropped: SlateDroppedCounts;
   budget_exceeded: boolean;
-  /// Every NOW line repeated verbatim, author- and age-less.
+  /// The NOW lines repeated without author and age; empty for three or more.
   echo: string[];
 };
 
@@ -399,6 +405,11 @@ export type SlateBoardResponse = {
   /// Aged found/idea posts left out of `sections.found_idea`; `?all=1`
   /// lists them. SLATE2.
   folded_found_idea: number;
+  /// Old status lines, asks of ended sessions and old hands, left out the same
+  /// way. Absent from an older daemon.
+  folded_now?: number;
+  folded_ask?: number;
+  folded_hand?: number;
 };
 
 // ── errors ───────────────────────────────────────────────────────────────

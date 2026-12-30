@@ -118,15 +118,34 @@ NOW  perf #44  lance pool + run_blocking sweep on worktree-perf-w1; shared tree 
 Sections in order: header + the untrusted-data sentence → NOW per topic
 → WARN → unacknowledged HAND → open ASK (your own asks with new answers
 first) → live/stale TAKE → FOUND/IDEA newest-N → TRIED count + newest
-three → per-section "…N more, not shown" → the **echo line** (every NOW
-line repeated verbatim, without author or age, as the LAST line(s) of
+three → per section, what is missing by name (`…5 more takes, not shown:
+kb slate open --all`) → the **echo line** (one or two NOW lines
+repeated, without author or age, as the LAST line(s) of
 the block — so the single most action-changing fact sits at both edges
-of the injected text). Answers, done'd items, and dropped/superseded
+of the injected text; three or more are not repeated, except under
+`--all`). Answers, done'd items, and dropped/superseded
 posts never appear outside `--all` and `history`. A `found`/`idea` older than
 14 days (the chain root's age, so an edit does not rejuvenate it) that is
 neither pinned nor marked folds into one line under FOUND —
 `N older found posts folded — kb slate open --all` — derived at read time,
 nothing written; `--all` and `history` still list it.
+
+**What else folds.** The same read-time switch, one count line each
+(`7 older NOW lines folded: kb slate open --all`), nothing written:
+
+| Kind | Folds when | Never |
+|---|---|---|
+| `now` | the post itself is 48 hours old or more (a rewritten line counts from its rewrite) | the newest one: it stays, and says `may be over, check first` when it is that old |
+| `ask` | 7 days old or more and its asker's session is not live | addressed to the operator (`--to you`); the reading session's own |
+| `hand` | unacknowledged for 14 days or more | |
+
+An `ask` or a `hand` has the age its line prints, the chain root's. A pinned
+post never folds, and a `warn` never does. For a `now` the author's liveness
+does not count: terminals stay open for weeks. A folded post is not closed: answer it, close it
+or accept it by its number. Folded asks and hands do not count toward the caps
+(20 open asks, 10 hands), nor in the `now`, `ask_open` and `hand_unack` counts
+of `GET /api/slates`; `ask_for_you` is not affected. The per-prompt delta and the `displaced`
+answer of a post do not fold.
 
 The Stop-hook distill nudges post nothing to the slate: the ASK lane holds
 questions only. Distill debt lives in `kb sessions list --undistilled` (and the
@@ -153,7 +172,12 @@ session-start hybrid injection to 2,000, the per-prompt delta to 1,500
 (HAND 20% · ASK 20% · TAKE 20% · FOUND/IDEA 25% · TRIED 15%, unused
 share flowing down). NOW and WARN are paid for first, a NOW line with its
 topic label counted; truncation drops the OLDEST in a section, never a
-NOW, WARN, or unacknowledged HAND. `--json` carries
+NOW, WARN, or unacknowledged HAND. The hybrid block has no share for takes: it
+lists up to six live ones, contested first, then the newest activity, each on
+one line of at most 120 characters
+(`TAKE #55 [codex/8f2a 21m] src/gate.rs: bearer graduation`; `contested`,
+`stale?` and `taken over` go inside the brackets). When the text passes its
+budget they go first, from the end, and are counted. `--json` carries
 `<section>_total`/`<section>_truncated`/`budget_exceeded`.
 
 ## Erasure rules and the finite surface
@@ -250,7 +274,8 @@ Three client-side markers, all keyed on the session id, both files under
   reads it as a default topic unless `--topic` is given explicitly.
 
 Injection wiring (Claude Code): `kb-wake.sh` appends the
-HYBRID block (NOW/WARN/unacknowledged HAND in full, counts for the rest,
+HYBRID block (NOW/WARN/unacknowledged HAND in full, up to six live takes
+on one line each, counts for the rest,
 ≤2 KB) after the memory index at session start and on `/compact`;
 `kb-recall.sh` appends the per-prompt DELTA (≤1.5 KB, only when the
 cursor is behind, opened by the untrusted-data frame) on every `UserPromptSubmit`, and advances the cursor
@@ -387,7 +412,7 @@ honestly rather than pretending push parity that doesn't exist yet.
   the hook. `kb slate open` by hand tells you which it is.
 - **A post you expect on the digest is missing.** Check `kb slate open
   --all --json` — it may simply have been displaced (room is never a
-  refusal reason) or already `done`/dropped. `kb slate history` shows
+  refusal reason), folded for its age, or already `done`/dropped. `kb slate history` shows
   every removal, with who and why.
 - **`kb slate take` keeps refusing with `slate-taken`.** Someone else
   holds a live or stale (not yet expired) take on an overlapping

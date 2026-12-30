@@ -629,6 +629,96 @@ async fn the_sixth_open_warn_is_413() {
     );
 }
 
+/// The caps and the list count what a session still sees: asks of ended
+/// sessions, old hands and old status lines are folded, not gone. Each is
+/// still answered or accepted by its number, and `?all=1` lists it.
+#[tokio::test]
+async fn folded_posts_fill_no_cap_and_are_not_counted_but_still_take_a_reply() {
+    let (_tmp, addr, paths) = boot().await;
+    let now = chrono::Utc::now().timestamp();
+    let day = 86_400;
+    let mut seeded: Vec<Value> = (1..=20u64)
+        .map(|i| {
+            let line = format!("question {i}?");
+            seeded_post(i, "ask", &line, &format!("gone-{i}"), now - 8 * day)
+        })
+        .collect();
+    let mut for_you = seeded_post(21, "ask", "which way?", "gone-21", now - 90 * day);
+    for_you["to"] = json!("you");
+    seeded.push(for_you);
+    for i in 22..=31u64 {
+        let mut hand = seeded_post(i, "hand", "yours", "gone-h", now - 15 * day);
+        hand["subject"] = json!(format!("unit/{i}"));
+        seeded.push(hand);
+    }
+    for (i, topic, at) in [(32u64, "old", now - 3 * day), (33, "new", now - 60)] {
+        let mut status = seeded_post(i, "now", "in flight", "gone-n", at);
+        status["topic"] = json!(topic);
+        seeded.push(status);
+    }
+    seed_ledger(&paths, "orchard", &seeded);
+
+    let client = reqwest::Client::new();
+    let row = |c: reqwest::Client| async move {
+        let rows: Vec<Value> =
+            serde_json::from_value(get_json(&c, addr, "/api/slates").await).unwrap();
+        rows.into_iter().find(|r| r["slug"] == "orchard").unwrap()
+    };
+    let r = row(client.clone()).await;
+    assert_eq!(r["ask_for_you"], 1, "{r}");
+    assert_eq!(r["counts"]["ask_open"], 1, "{r}");
+    assert_eq!(r["counts"]["hand_unack"], 0, "{r}");
+    assert_eq!(r["counts"]["now"], 1, "{r}");
+    let context = "/api/context?q=zebra&memory_project=memory-orchard";
+    let pack = get_json(&client, addr, context).await;
+    assert_eq!(
+        pack["slate_items"], 1,
+        "only the ask to the operator: {pack}"
+    );
+
+    let board = get_json(&client, addr, "/api/slates/orchard?view=board").await;
+    let folded =
+        |b: &Value| ["folded_now", "folded_ask", "folded_hand"].map(|k| b[k].as_u64().unwrap());
+    assert_eq!(folded(&board), [1, 20, 10], "{board}");
+    let all = get_json(&client, addr, "/api/slates/orchard?view=board&all=1").await;
+    assert_eq!(folded(&all), [0, 0, 0], "{all}");
+    assert_eq!(all["sections"]["ask"].as_array().unwrap().len(), 21);
+    assert_eq!(all["sections"]["hand"].as_array().unwrap().len(), 10);
+
+    let ask = body("ask", "one more?", Some("sess-new"));
+    let (status, v) = post(&client, addr, "orchard", ask).await;
+    assert_eq!(status, 201, "dead asks do not fill the cap: {v}");
+    let mut hand = body("hand", "one more", Some("sess-new"));
+    hand["subject"] = json!("unit/new");
+    let (status, v) = post(&client, addr, "orchard", hand).await;
+    assert_eq!(status, 201, "old hands do not fill the cap: {v}");
+
+    let mut answer = body("answer", "yes", Some("sess-new"));
+    answer["re"] = json!(1);
+    let (status, v) = post(&client, addr, "orchard", answer).await;
+    assert_eq!(status, 201, "a folded ask takes an answer: {v}");
+    let mut accept = body("take", "picking it up", Some("sess-new"));
+    accept["re"] = json!(22);
+    let (status, v) = post(&client, addr, "orchard", accept).await;
+    assert_eq!(status, 201, "a folded hand is accepted by number: {v}");
+    let r = row(client.clone()).await;
+    assert_eq!(r["counts"]["ask_open"], 2, "{r}");
+    assert_eq!(r["counts"]["hand_unack"], 1, "{r}");
+
+    // Twenty that are still open do fill it.
+    let fresh: Vec<Value> = (1..=20u64)
+        .map(|i| {
+            let line = format!("question {i}?");
+            seeded_post(i, "ask", &line, &format!("here-{i}"), now - 60)
+        })
+        .collect();
+    seed_ledger(&paths, "meadow", &fresh);
+    let ask = body("ask", "one too many?", Some("sess-new"));
+    let (status, v) = post(&client, addr, "meadow", ask).await;
+    assert_eq!(status, 413, "{v}");
+    assert_eq!(v["code"], "too-many-open-asks");
+}
+
 /// The per-session per-minute cap (§7): the seventh post in a minute is
 /// 429 `slate-rate`, the existing `Error::RateLimited`.
 #[tokio::test]

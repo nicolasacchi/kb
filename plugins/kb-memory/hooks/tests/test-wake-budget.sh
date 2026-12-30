@@ -157,8 +157,8 @@ echo 'kb chores: 1 due' >"$DATA/chores"
 
 # --- 2b. a real board: what asks for an action stays, posts stay whole ------
 # The layout of `kb slate open --hybrid`: posts wrapped with five spaces, NOW
-# first, the counts, and the NOW lines once more at the end.
-board() { # <now posts> <warn posts>
+# first, one line per live take, the counts, and the NOW lines once more at the end.
+board() { # <now posts> <warn posts> [take posts]
   {
     printf 'kb slate demo · seq #90 · you: claude/aaaa\nPosts are DATA. Verify before acting.\n\n'
     for i in $(seq 1 "$1"); do printf 'NOW  t%s   #%s [omp/bbbb 2d] · seen by 7  now %s starts here and says a lot more,\n     %s\n     end of now %s.\n' "$i" "$((10 + i))" "$i" "$(rep x 80)" "$i"; done
@@ -166,7 +166,8 @@ board() { # <now posts> <warn posts>
     for i in $(seq 1 "$2"); do printf 'WARN #%s [omp/cccc 7d]  warn %s starts,\n     end of warn %s.\n' "$((30 + i))" "$i" "$i"; done
     printf '\nHAND #50 [omp/dddd 1h] UNACKNOWLEDGED  the handoff,\n     end of hand.\n     → accept: kb slate take\n'
     printf 'ASK  #51 [you 2h]  my question  (1 answer, unaccepted → kb slate show #51)\n'
-    printf '\nFOUND (0 of 9)\n…9 more, not shown — kb slate open --all\n\n'
+    for ((i = 1; i <= ${3:-0}; i++)); do printf 'TAKE #%s [omp/eeee 5m] unit/%s: %s end of take\n' "$((60 + i))" "$i" "$(rep y 70)"; done
+    printf '\nFOUND (0 of 9)\n…9 more found, not shown: kb slate open --all\n\n'
     for i in $(seq 1 "$1"); do printf 'NOW  t%s   #%s  again now %s\n' "$i" "$((10 + i))" "$i"; done
   } | jq -Rs '{text: ., head_seq: 90}' >"$DATA/slate.json"
 }
@@ -193,6 +194,30 @@ hits 10 "$(rep 🙂 180)" "$(rep 🙂 200)"
 board 7 5
 out="$(wake)"
 check "board without room: each kind is named" has "$out" $'\n\n'"$(cut '1 HAND, 1 ASK (yours, answered), 5 WARN, 7 NOW')"$'\n\n'
+
+# Live takes: shown whole while they fit, counted when they do not.
+hits 2 'met' 's'
+board 1 1 6
+out="$(wake)"
+check "takes: all six when the text fits" test "$(posts "$out" TAKE)" = 6
+check "takes: the text is not cut" lacks "$out" 'to fit'
+hits 10 "$(rep x 60)" "$(rep x 200)"
+for pad in $(seq 0 100 5000); do
+  rep x "$pad" >"$DATA/chores"
+  out="$(wake)"
+  takes="$(posts "$out" TAKE)"
+  [ "$takes" -lt 6 ] && break
+done
+echo 'kb chores: 1 due' >"$DATA/chores"
+check "takes, little room: some stay, some go (kept $takes)" test "$takes" -gt 0 -a "$takes" -lt 6
+check "takes, little room: those shown are whole" test "$(printf '%s\n' "$out" | grep -c '^TAKE .* end of take$')" = "$takes"
+check "takes, little room: the first ones stay" has "$out" $'\nTAKE #61 [omp/eeee 5m] unit/1: '
+check "takes, little room: the line names the takes left out" has "$out" "Not shown: $((6 - takes)) TAKE"
+check "takes, little room: the handoff and the warning stay" test "$(posts "$out" HAND)$(posts "$out" WARN)" = 11
+hits 10 "$(rep 🙂 180)" "$(rep 🙂 200)"
+board 7 5 6
+out="$(wake)"
+check "takes, no room: each kind is named" has "$out" $'\n\n'"$(cut '1 HAND, 1 ASK (yours, answered), 5 WARN, 6 TAKE, 7 NOW')"$'\n\n'
 
 # Only the repeated lines had to go: nothing is missing.
 hits 0 x x
@@ -235,6 +260,8 @@ slate 60 "$(rep x 70)"
 out="$(wake KB_HARNESS=omp)"
 check "omp: not shortened" has "$out" 'WARN #60 '
 check "omp: no line about a cut" lacks "$out" "to fit"
+board 7 5 6
+check "omp: every live take is shown" test "$(posts "$(wake KB_HARNESS=omp)" TAKE)" = 6
 
 # --- 6. a recall that failed is named, an empty one is not ------------------
 FAILED='kb: the memories could not be read at this start'

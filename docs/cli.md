@@ -1964,7 +1964,12 @@ kb slate open [--topic T] [--budget N] [--all|--hybrid] [--json]
                                     a found/idea older than 14 days that is
                                     unpinned and unmarked folds into one
                                     "N older found posts folded" line (read
-                                    time only; `--all` lists them), and a
+                                    time only; `--all` lists them); so do
+                                    NOW lines of 48 h (never the newest),
+                                    asks of 7 days whose asker ended (never
+                                    `--to you`) and hands of 14 days.
+                                    `--hybrid` lists up to six live takes,
+                                    one line each. A
                                     `now` carrying `--ref plan:<file>#<a>`
                                     renders `→ plan <file>#<a>`.
 kb slate show <n> | delta [--since SEQ] [--limit N] [--budget N] [--kinds a,b]

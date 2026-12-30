@@ -15,13 +15,13 @@ WARN #1 [you 2d]  every build = `flock /tmp/orchard.lock nice -n 20 cargo …` �
 HAND #4 [codex/8f2a 21m] UNACKNOWLEDGED  loader.rs — bearer path done; 3 red in loader::guard_off;
      suspect the fixture lacks the token header
      → accept: kb slate take '#4' "<what you'll do>"
-…1 more, not shown — kb slate open --all
-…1 more, not shown — kb slate open --all
+…1 more ask, not shown: kb slate open --all
+TAKE #7 [kimi/3d5e 50m] src/widget/parser.rs: bearer graduation
 
 FOUND (0 of 3 · 1 dropped)
-…3 more, not shown — kb slate open --all
+…3 more found, not shown: kb slate open --all
 TRIED (0 of 1)
-…1 more, not shown — kb slate open --all
+…1 more tried, not shown: kb slate open --all
 
 NOW  graft  #3  token pool + blocking sweep on wt-graft; shared tree untouched.
 NOW  sprout #2  loader refactor in flight (claude, wt-loader) · parser lane in codex · do not relaunch killed steps.

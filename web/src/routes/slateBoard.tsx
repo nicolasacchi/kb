@@ -19,6 +19,7 @@ import { toast } from "../lib/toast";
 import { fetchIdentity } from "../api/client";
 import { isEditableTarget } from "../lib/keymap";
 import { clearSlateDraft } from "../lib/slateDraft";
+import { foldedText } from "../lib/slateFolded";
 import {
   COLUMN_IDS,
   columnsOf,
@@ -64,7 +65,7 @@ export default function SlateBoardRoute() {
   const [params, setParams] = useSearchParams();
   const topic = params.get("topic");
   const historyOpen = params.get("history") === "1";
-  // SLATE2: `?older=1` lists the aged found/idea posts the board folds.
+  // SLATE2: `?older=1` lists the aged posts the board folds.
   const older = params.get("older") === "1";
   const isMobile = useIsMobile();
   const confirm = useConfirm();
@@ -91,6 +92,7 @@ export default function SlateBoardRoute() {
     topic ?? undefined,
     older,
   );
+  const folded = board ? foldedText(board) : "";
   const history = useSlateHistory(slug, historyOpen);
 
   // `pin` is a UI convenience shown when the identity IS the operator; the
@@ -425,13 +427,9 @@ export default function SlateBoardRoute() {
         />
       )}
 
-      {board && ((board.folded_found_idea ?? 0) > 0 || older) && (
+      {board && (folded || older) && (
         <p className="slate-board__folded">
-          {older
-            ? "Showing older found posts. "
-            : `${board.folded_found_idea} older found ${
-                board.folded_found_idea === 1 ? "post" : "posts"
-              } folded. `}
+          {older ? "Showing older posts. " : `${folded} folded. `}
           <button
             type="button"
             className="slate-board__folded-btn"

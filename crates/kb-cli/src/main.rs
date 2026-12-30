@@ -5320,7 +5320,7 @@ enum SlateAction {
         #[arg(long)]
         all: bool,
         /// The session-start block: NOW/WARN/unacknowledged HAND in full,
-        /// counts for the rest.
+        /// up to six live takes on one line each, counts for the rest.
         #[arg(long)]
         hybrid: bool,
     },

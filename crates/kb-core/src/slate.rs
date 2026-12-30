@@ -68,6 +68,24 @@ pub const TRIED_MAX_SHOWN: usize = 3;
 /// default digest and board. Derived at read time, never written; pinned and
 /// marked posts never fold; `--all` shows everything.
 pub const FOUND_FOLD_AGE_SECS: i64 = 14 * 86_400;
+/// A `now` folds when its OWN post time is this old (a rewritten status line
+/// is fresh, so never the chain root's). The newest `now` of the view always
+/// stays, and says [`MAY_BE_OVER`] when it is this old itself.
+pub const NOW_FOLD_AGE_SECS: i64 = 48 * 3_600;
+/// An open `ask` whose asker's session is not live folds at this age (the
+/// chain root's, the one its line prints). One addressed to `you` never does.
+pub const ASK_FOLD_AGE_SECS: i64 = 7 * 86_400;
+/// An unacknowledged `hand` folds at this age (the chain root's).
+pub const HAND_FOLD_AGE_SECS: i64 = 14 * 86_400;
+/// What the newest `now` says when it is old enough to fold.
+const MAY_BE_OVER: &str = "may be over, check first";
+/// The echo repeats the NOW lines only when there are at most this many.
+const ECHO_MAX_NOW: usize = 2;
+/// The hybrid block lists this many live takes, one physical line each of at
+/// most [`HYBRID_TAKE_LINE_MAX_CHARS`], the subject at most half of it.
+pub const HYBRID_TAKES_MAX: usize = 6;
+pub const HYBRID_TAKE_LINE_MAX_CHARS: usize = 120;
+const HYBRID_TAKE_SUBJECT_MAX_CHARS: usize = 60;
 /// Marks needed to earn the *whole* tier without a pin (§4 affordance map).
 pub const WHOLE_TIER_MARKS: usize = 2;
 
@@ -137,10 +155,10 @@ pub const UNTRUSTED_SENTENCE: &str = concat!(
 /// `opencode_adapter_frame_marker_is_the_delta_frame_first_line`).
 pub const DELTA_FRAME: &str = untrusted_core!();
 
-/// `kb context`'s exact truncation wording (`commands/context.rs:154-162`)
-/// plus the slate's own remedy — the rules matrix pins this string.
-fn more_line(hidden: usize) -> String {
-    format!("…{hidden} more, not shown — kb slate open --all")
+/// One truncated section: how many of `what` are missing, and the verb that
+/// lists them.
+fn more_line(hidden: usize, what: &str) -> String {
+    format!("…{hidden} more {what}, not shown: kb slate open --all")
 }
 
 // ---------------------------------------------------------------------------
@@ -2266,6 +2284,15 @@ pub struct Projected {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub mentioned_by: Option<HandMention>,
+    /// The newest NOW only, when it is itself old enough to fold: rendered
+    /// `may be over, check first`. Never set where nothing folds (`--all`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub may_be_over: bool,
+    /// NOW, ASK and HAND: [`ProjectOpts::fold_aged`] folds this post into a
+    /// count line. Set whether or not the switch is on, so a reader of the
+    /// full membership can count the unfolded ones. Not on the wire.
+    #[serde(skip)]
+    pub folds: bool,
 }
 
 impl Projected {
@@ -2276,6 +2303,24 @@ impl Projected {
             && self.age_secs >= FOUND_FOLD_AGE_SECS
             && !self.pinned
             && self.marks == 0
+    }
+
+    /// An open ask nobody waits for any more. `reader` is the session asking
+    /// for the digest: it is live whatever its last beat says.
+    fn folds_as_dead_ask(&self, reader: Option<&str>) -> bool {
+        self.kind == Kind::Ask
+            && self.age_secs >= ASK_FOLD_AGE_SECS
+            && self.author_ended
+            && !self.pinned
+            && self.to.as_deref() != Some("you")
+            && (reader.is_none() || self.who.session_id.as_deref() != reader)
+    }
+
+    fn folds_as_old_hand(&self) -> bool {
+        self.kind == Kind::Hand
+            && self.acknowledged == Some(false)
+            && self.age_secs >= HAND_FOLD_AGE_SECS
+            && !self.pinned
     }
 
     /// The never-truncated, never-displaced set as ONE predicate (rules
@@ -2374,9 +2419,10 @@ pub struct DroppedCounts {
 
 /// Which block the caller wants (§5, D7). `Full` is `kb slate open`;
 /// `Hybrid` is the session-start injection: NOW, WARN, unacknowledged
-/// HAND and answers to the session's OWN asks in full, counts for the
-/// rest. Both carry the echo line; the per-prompt delta does not (rules
-/// matrix "Echo line placement").
+/// HAND and answers to the session's OWN asks in full, up to
+/// [`HYBRID_TAKES_MAX`] live takes on one line each, counts for the rest.
+/// Both carry the echo line; the per-prompt delta does not (rules matrix
+/// "Echo line placement").
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Mode {
     #[default]
@@ -2412,11 +2458,15 @@ pub struct ProjectOpts {
     /// never scores, never hides. Empty (the default) leaves every
     /// rendered line byte-identical to v0.41.
     pub cursors: BTreeMap<String, CursorRow>,
-    /// SLATE2 — fold aged `found`/`idea` posts ([`FOUND_FOLD_AGE_SECS`])
-    /// into [`SlateDigest::found_idea_folded`] instead of listing them.
-    /// Independent of `all` (the board is never BUDGET-truncated yet still
-    /// folds), and off by default so membership projections (deltas, facts)
-    /// never lose a post to the clock.
+    /// SLATE2 — fold aged `found`/`idea` posts ([`FOUND_FOLD_AGE_SECS`]),
+    /// old NOW lines ([`NOW_FOLD_AGE_SECS`]), asks of ended sessions
+    /// ([`ASK_FOLD_AGE_SECS`]) and old unacknowledged hands
+    /// ([`HAND_FOLD_AGE_SECS`]) into the digest's `*_folded` counts instead of
+    /// listing them, and leave out the echo of three or more NOW lines.
+    /// Never a WARN, never a pinned post. Independent of `all` (the board is
+    /// never BUDGET-truncated yet still folds), and off by default so
+    /// membership projections (deltas, facts, `displaced`) never lose a post
+    /// to the clock.
     pub fold_aged: bool,
 }
 
@@ -2466,6 +2516,14 @@ pub struct SlateDigest {
     // a single line.)
     #[serde(default)]
     pub found_idea_folded: usize,
+    // The same switch and the same rule for the other three sections: folded
+    // out of the section and out of its total.
+    #[serde(default)]
+    pub now_folded: usize,
+    #[serde(default)]
+    pub ask_folded: usize,
+    #[serde(default)]
+    pub hand_folded: usize,
     pub hand_truncated: bool,
     pub ask_truncated: bool,
     pub take_truncated: bool,
@@ -2473,13 +2531,17 @@ pub struct SlateDigest {
     pub tried_truncated: bool,
     pub dropped: DroppedCounts,
     pub budget_exceeded: bool,
-    /// The NOW lines repeated verbatim, without author or age — the last
-    /// line(s) of every non-empty digest (§5 "the echo line").
+    /// The NOW lines repeated without author or age, the last line(s) of the
+    /// digest (§5 "the echo line"). Empty for three or more NOW lines, except
+    /// where nothing folds (`--all`).
     pub echo: Vec<String>,
     /// Every post NOT on the board, with the post that hid it and why.
     /// The delta's raw material; not part of `DigestResponse`.
     #[serde(skip)]
     pub hidden: BTreeMap<u64, HideEntry>,
+    /// The hybrid block's one-line takes ([`take_line`]), for [`render`].
+    #[serde(skip)]
+    compact_takes: bool,
 }
 
 impl SlateDigest {
@@ -2649,7 +2711,32 @@ pub fn project(
     sort_section(&mut warn);
     sort_section(&mut hand);
     sort_asks(&mut ask, opts.session_id.as_deref());
-    sort_section(&mut take);
+    let hybrid = opts.mode == Mode::Hybrid;
+    if hybrid {
+        for p in take.iter_mut().filter(|p| p.subject.is_none()) {
+            // `take #n` on a hand inherits the hand's subject.
+            p.subject =
+                p.re.and_then(|n| d.by_seq.get(&n))
+                    .and_then(|hand| hand.subject.clone());
+        }
+        take.sort_by(|a, b| {
+            b.contested
+                .cmp(&a.contested)
+                .then(a.silence_secs.cmp(&b.silence_secs))
+                .then(b.seq.cmp(&a.seq))
+        });
+    } else {
+        sort_section(&mut take);
+    }
+    mark_folds(&d, opts, &mut now, &mut ask, &mut hand);
+    let fold = |items: &mut Vec<Projected>| {
+        let before = items.len();
+        if opts.fold_aged {
+            items.retain(|p| !p.folds);
+        }
+        before - items.len()
+    };
+    let (now_folded, ask_folded, hand_folded) = (fold(&mut now), fold(&mut ask), fold(&mut hand));
     let mut found_idea_folded = 0usize;
     if opts.fold_aged {
         let before = found_idea.len();
@@ -2704,6 +2791,9 @@ pub fn project(
         found_idea_total: totals.5,
         tried_total: totals.6,
         found_idea_folded,
+        now_folded,
+        ask_folded,
+        hand_folded,
         hand_truncated: false,
         ask_truncated: false,
         take_truncated: false,
@@ -2713,12 +2803,43 @@ pub fn project(
         budget_exceeded: false,
         echo: Vec::new(),
         hidden,
+        compact_takes: hybrid,
     };
-    digest.echo = echo_lines(&digest.sections.now);
+    // Past two lines the echo is a second copy, not a reminder. It goes with
+    // the fold switch: `--all` and `displaced` stay as they were.
+    if !opts.fold_aged || digest.sections.now.len() <= ECHO_MAX_NOW {
+        digest.echo = echo_lines(&digest.sections.now);
+    }
     apply_budget(&mut digest, opts);
     digest.text = render(&digest);
     digest.budget_exceeded = !opts.all && digest.text.chars().count() > opts.budget;
     digest
+}
+
+/// Decide which NOW, ASK and HAND posts [`ProjectOpts::fold_aged`] folds.
+/// The author's liveness counts for an ask alone: a terminal stays open for
+/// weeks, so a status line goes by its own age.
+fn mark_folds(
+    d: &Derived<'_>,
+    opts: &ProjectOpts,
+    now: &mut [Projected],
+    ask: &mut [Projected],
+    hand: &mut [Projected],
+) {
+    let newest = now.iter().map(|p| p.seq).max();
+    for p in now {
+        let at = d.by_seq.get(&p.seq).map_or(d.now_unix, |post| post.at);
+        let old = d.now_unix - at >= NOW_FOLD_AGE_SECS;
+        let is_newest = Some(p.seq) == newest;
+        p.folds = old && !is_newest && !p.pinned;
+        p.may_be_over = old && is_newest && opts.fold_aged;
+    }
+    for p in ask {
+        p.folds = p.folds_as_dead_ask(opts.session_id.as_deref());
+    }
+    for p in hand {
+        p.folds = p.folds_as_old_hand();
+    }
 }
 
 /// D27 — the sessions (other than the author's) whose reported cursor has
@@ -2861,6 +2982,8 @@ fn build_projected(
         mentioned_by: (acknowledged == Some(false))
             .then(|| hand_mention(d, p))
             .flatten(),
+        may_be_over: false,
+        folds: false,
     }
 }
 
@@ -3111,6 +3234,9 @@ fn item_text(p: &Projected) -> String {
             s.push_str(&format!("  → {ptr}"));
         }
     }
+    if p.may_be_over {
+        s.push_str(&format!(" · {MAY_BE_OVER}"));
+    }
     if p.kind == Kind::Ask {
         if let Some(to) = p.to.as_deref().filter(|t| *t != "any") {
             s.push_str(&format!("  → {}", flat(to)));
@@ -3124,6 +3250,42 @@ fn item_text(p: &Projected) -> String {
         ));
     }
     s
+}
+
+/// `TAKE #55 [codex/8f2a 21m] src/gate.rs: bearer graduation`, the hybrid
+/// block's take: ONE physical line, never wrapped. `fit_posts` in
+/// kb-hook-lib.sh cuts whole posts by this shape: the line starts with
+/// `TAKE ` and carries `#n [`.
+fn take_line(p: &Projected) -> String {
+    let mut s = format!("TAKE #{} [{} {}", p.seq, p.who.tag, fmt_age(p.age_secs));
+    if p.contested {
+        s.push_str(" · contested");
+    }
+    if p.liveness == Some(Liveness::Stale) {
+        s.push_str(" · stale?");
+    }
+    if p.taken_over_by.is_some() {
+        s.push_str(" · taken over");
+    }
+    s.push_str("] ");
+    let line = flat(&p.line);
+    let subject = flat(p.subject.as_deref().unwrap_or_default());
+    // Many a take's line opens with its subject; say it once.
+    let what = line
+        .strip_prefix(subject.as_str())
+        .filter(|rest| !rest.starts_with(|c: char| c.is_alphanumeric() || "/._-".contains(c)))
+        .map_or(line.as_str(), |rest| {
+            rest.trim_start_matches(|c: char| c.is_whitespace() || "—–:-".contains(c))
+        });
+    s.push_str(&truncate_chars_ellipsis(
+        &subject,
+        HYBRID_TAKE_SUBJECT_MAX_CHARS,
+    ));
+    if !subject.is_empty() && !what.is_empty() {
+        s.push_str(": ");
+    }
+    s.push_str(what);
+    truncate_chars_ellipsis(&s, HYBRID_TAKE_LINE_MAX_CHARS)
 }
 
 /// `plan:/some/dir/status.md#Anchor` → `plan status.md#Anchor`: the first
@@ -3160,13 +3322,17 @@ fn echo_lines(now: &[Projected]) -> Vec<String> {
     let w = topic_width(now);
     now.iter()
         .map(|p| {
-            format!(
+            let mut s = format!(
                 "NOW  {:<w$} #{}  {}",
                 topic_label(p.topic.as_deref()),
                 p.seq,
                 flat(&p.line),
                 w = w
-            )
+            );
+            if p.may_be_over {
+                s.push_str(&format!(" · {MAY_BE_OVER}"));
+            }
+            s
         })
         .collect()
 }
@@ -3279,6 +3445,7 @@ pub fn render(d: &SlateDigest) -> String {
     if !s.now.is_empty() {
         out.push(String::new());
         render_kind_section("NOW ", &s.now, &mut out, Some(tw));
+        push_folded(&mut out, d.now_folded, "NOW line");
     }
     if !s.warn.is_empty() {
         out.push(String::new());
@@ -3290,14 +3457,25 @@ pub fn render(d: &SlateDigest) -> String {
         || d.hand_truncated
         || d.ask_truncated
         || d.take_truncated
+        || d.hand_folded > 0
+        || d.ask_folded > 0
     {
         out.push(String::new());
         render_kind_section("HAND", &s.hand, &mut out, None);
-        push_more(&mut out, d.hand_truncated, d.hand_total, s.hand.len());
+        let more = d.hand_total.saturating_sub(s.hand.len());
+        push_more(&mut out, d.hand_truncated, more, "hand", "hands");
+        push_folded(&mut out, d.hand_folded, "hand");
         render_kind_section("ASK ", &s.ask, &mut out, None);
-        push_more(&mut out, d.ask_truncated, d.ask_total, s.ask.len());
-        render_kind_section("TAKE", &s.take, &mut out, None);
-        push_more(&mut out, d.take_truncated, d.take_total, s.take.len());
+        let more = d.ask_total.saturating_sub(s.ask.len());
+        push_more(&mut out, d.ask_truncated, more, "ask", "asks");
+        push_folded(&mut out, d.ask_folded, "ask");
+        if d.compact_takes {
+            out.extend(s.take.iter().map(take_line));
+        } else {
+            render_kind_section("TAKE", &s.take, &mut out, None);
+        }
+        let more = d.take_total.saturating_sub(s.take.len());
+        push_more(&mut out, d.take_truncated, more, "take", "takes");
     }
     if !s.found_idea.is_empty()
         || !s.tried.is_empty()
@@ -3314,19 +3492,16 @@ pub fn render(d: &SlateDigest) -> String {
                 d.dropped.found_idea,
                 &mut out,
             );
-            push_more(
-                &mut out,
-                d.found_idea_truncated,
-                d.found_idea_total,
-                s.found_idea.len(),
-            );
+            let more = d.found_idea_total.saturating_sub(s.found_idea.len());
+            push_more(&mut out, d.found_idea_truncated, more, "found", "found");
         }
         if d.found_idea_folded > 0 {
             out.push(folded_line(d.found_idea_folded));
         }
         if !s.tried.is_empty() || d.tried_truncated {
             render_counted_section("TRIED", &s.tried, d.tried_total, d.dropped.tried, &mut out);
-            push_more(&mut out, d.tried_truncated, d.tried_total, s.tried.len());
+            let more = d.tried_total.saturating_sub(s.tried.len());
+            push_more(&mut out, d.tried_truncated, more, "tried", "tried");
         }
     }
     if !d.echo.is_empty() {
@@ -3347,9 +3522,17 @@ fn folded_line(n: usize) -> String {
     format!("{n} older found {noun} folded — kb slate open --all")
 }
 
-fn push_more(out: &mut Vec<String>, truncated: bool, total: usize, shown: usize) {
-    if truncated && total > shown {
-        out.push(more_line(total - shown));
+/// The count line of one of the other folded sections, or nothing.
+fn push_folded(out: &mut Vec<String>, n: usize, what: &str) {
+    if n > 0 {
+        let s = if n == 1 { "" } else { "s" };
+        out.push(format!("{n} older {what}{s} folded: kb slate open --all"));
+    }
+}
+
+fn push_more(out: &mut Vec<String>, truncated: bool, hidden: usize, one: &str, many: &str) {
+    if truncated && hidden > 0 {
+        out.push(more_line(hidden, if hidden == 1 { one } else { many }));
     }
 }
 
@@ -3406,15 +3589,17 @@ fn fit_section(
 
 fn apply_budget(d: &mut SlateDigest, opts: &ProjectOpts) {
     // D7's hybrid: now, warn, unacknowledged hands and answers to the
-    // session's OWN asks in full; counts for the rest.
-    if opts.mode == Mode::Hybrid {
+    // session's OWN asks in full; the first live takes on one line each;
+    // counts for the rest.
+    let hybrid = opts.mode == Mode::Hybrid;
+    if hybrid {
         let own = opts.session_id.as_deref().map(|s| session_short(Some(s)));
         d.sections.ask.retain(|p| {
             own.as_deref() == Some(p.who.session_short.as_str()) && p.answers.unwrap_or(0) > 0
         });
         d.ask_truncated = d.sections.ask.len() < d.ask_total;
-        d.take_truncated = d.take_total > 0;
-        d.sections.take.clear();
+        d.sections.take.truncate(HYBRID_TAKES_MAX);
+        d.take_truncated = d.sections.take.len() < d.take_total;
         d.found_idea_truncated = d.found_idea_total > 0;
         d.sections.found_idea.clear();
         d.tried_truncated = d.tried_total > 0;
@@ -3428,7 +3613,12 @@ fn apply_budget(d: &mut SlateDigest, opts: &ProjectOpts) {
     // truncation removes after NOW itself.
     let header = header_line(d).chars().count() + UNTRUSTED_SENTENCE.chars().count() + 4;
     let echo: usize = d.echo.iter().map(|e| e.chars().count() + 1).sum();
-    let fixed = header + now_cost(&d.sections.now) + block_cost(&d.sections.warn) + echo;
+    let mut folded: Vec<String> = Vec::new();
+    push_folded(&mut folded, d.now_folded, "NOW line");
+    push_folded(&mut folded, d.hand_folded, "hand");
+    push_folded(&mut folded, d.ask_folded, "ask");
+    let folded: usize = folded.iter().map(|l| l.chars().count() + 1).sum();
+    let fixed = header + now_cost(&d.sections.now) + block_cost(&d.sections.warn) + echo + folded;
     let base = opts.budget.saturating_sub(fixed);
 
     let mut carry = 0usize;
@@ -3443,6 +3633,8 @@ fn apply_budget(d: &mut SlateDigest, opts: &ProjectOpts) {
         let used = match idx {
             0 => fit_section(&mut d.sections.hand, &mut d.hand_truncated, allowance, None),
             1 => fit_section(&mut d.sections.ask, &mut d.ask_truncated, allowance, None),
+            // The hybrid takes have no share: they fit in what is left, below.
+            2 if hybrid => 0,
             2 => fit_section(&mut d.sections.take, &mut d.take_truncated, allowance, None),
             3 => fit_section(
                 &mut d.sections.found_idea,
@@ -3458,6 +3650,11 @@ fn apply_budget(d: &mut SlateDigest, opts: &ProjectOpts) {
             ),
         };
         carry = allowance.saturating_sub(used);
+    }
+    // The takes give way first, from the end; NOW, WARN and HAND never do.
+    while hybrid && !d.sections.take.is_empty() && render(d).chars().count() > opts.budget {
+        d.sections.take.pop();
+        d.take_truncated = true;
     }
 }
 
@@ -5803,6 +6000,486 @@ mod tests {
         assert_eq!(d.found_idea_folded, 1, "the chain root's age governs");
     }
 
+    // --- the same fold for status lines, dead asks and old hands -------------
+
+    const HOUR: i64 = 3_600;
+    const DAY: i64 = 86_400;
+
+    fn folded(posts: &[Post], presence: &[Presence]) -> SlateDigest {
+        project(posts, NOW, &LivePolicy::default(), presence, &fold_opts())
+    }
+
+    fn seqs(items: &[Projected]) -> Vec<u64> {
+        let mut v: Vec<u64> = items.iter().map(|p| p.seq).collect();
+        v.sort_unstable();
+        v
+    }
+
+    /// One status line per topic: a newer NOW of the SAME topic replaces it.
+    fn now_at(seq: u64, topic: &str, ago: i64) -> Post {
+        Post {
+            topic: Some(topic.into()),
+            ..stored(
+                seq,
+                Kind::Now,
+                &format!("status of {topic}"),
+                ago,
+                prov("omp", Some("aaaa1111"), Origin::Agent),
+            )
+        }
+    }
+
+    fn pin(seq: u64, target: u64) -> Post {
+        Post {
+            re: Some(target),
+            pin: Some(true),
+            ..stored(
+                seq,
+                Kind::Mark,
+                "keep",
+                60,
+                prov("claude", None, Origin::Human),
+            )
+        }
+    }
+
+    fn beat(session: &str) -> Presence {
+        Presence {
+            session_id: session.into(),
+            last_activity_unix: NOW - 30,
+            source: StateSource::Hook,
+        }
+    }
+
+    #[test]
+    fn a_now_folds_at_48_hours_when_a_newer_one_exists() {
+        let ledger = [
+            now_at(1, "old", 49 * HOUR),
+            now_at(2, "edge", 48 * HOUR),
+            now_at(3, "young", 47 * HOUR),
+            now_at(4, "fresh", HOUR),
+        ];
+        let d = folded(&ledger, &[]);
+        assert_eq!(seqs(&d.sections.now), [3, 4]);
+        assert_eq!((d.now_folded, d.now_total), (2, 2));
+        assert!(
+            d.text
+                .contains("\n2 older NOW lines folded: kb slate open --all\n"),
+            "{}",
+            d.text
+        );
+        assert!(!d.text.contains("may be over"), "{}", d.text);
+        // Its author's terminal is still open: it folds all the same.
+        let live = folded(&ledger, &[beat("aaaa1111")]);
+        assert_eq!(seqs(&live.sections.now), [3, 4]);
+        // One reads singular.
+        let one = folded(&ledger[1..], &[]);
+        assert!(
+            one.text
+                .contains("\n1 older NOW line folded: kb slate open --all\n"),
+            "{}",
+            one.text
+        );
+    }
+
+    #[test]
+    fn a_pinned_now_stays_and_a_rewritten_one_counts_from_its_rewrite() {
+        let ledger = [
+            now_at(1, "pinned", 30 * DAY),
+            now_at(2, "rewritten", 30 * DAY),
+            now_at(3, "gone", 30 * DAY),
+            Post {
+                supersedes: Some(2),
+                ..now_at(4, "rewritten", 47 * HOUR)
+            },
+            now_at(5, "fresh", HOUR),
+            pin(6, 1),
+        ];
+        let d = folded(&ledger, &[]);
+        assert_eq!(seqs(&d.sections.now), [1, 4, 5]);
+        assert_eq!(d.now_folded, 1);
+    }
+
+    #[test]
+    fn the_only_now_stays_and_says_it_may_be_over() {
+        let ledger = [now_at(1, "v7", 30 * DAY)];
+        let d = folded(&ledger, &[]);
+        assert_eq!(seqs(&d.sections.now), [1]);
+        assert_eq!(d.now_folded, 0);
+        assert!(
+            d.text
+                .contains("]  status of v7 · may be over, check first\n"),
+            "{}",
+            d.text
+        );
+        assert!(
+            d.echo[0].ends_with(" · may be over, check first"),
+            "{:?}",
+            d.echo
+        );
+        assert_eq!(render(&d), d.text);
+        // Not with the fold off.
+        assert!(!project_now(&ledger).text.contains("may be over"));
+    }
+
+    fn ask_at(seq: u64, to: Option<&str>, ago: i64, session: &str) -> Post {
+        Post {
+            to: to.map(str::to_string),
+            ..stored(
+                seq,
+                Kind::Ask,
+                &format!("question {seq}?"),
+                ago,
+                prov("claude", Some(session), Origin::Agent),
+            )
+        }
+    }
+
+    #[test]
+    fn an_ask_of_an_ended_asker_folds_after_seven_days() {
+        let ledger = [
+            ask_at(1, None, 8 * DAY, "ended111"),
+            ask_at(2, Some("omp"), 7 * DAY, "ended222"),
+            ask_at(3, None, 7 * DAY - 60, "ended333"),
+            ask_at(4, None, 8 * DAY, "live4444"),
+            ask_at(5, Some("you"), 90 * DAY, "ended555"),
+            ask_at(6, None, 90 * DAY, "ended666"),
+            pin(7, 6),
+        ];
+        let d = folded(&ledger, &[beat("live4444")]);
+        assert_eq!(seqs(&d.sections.ask), [3, 4, 5, 6]);
+        assert_eq!((d.ask_folded, d.ask_total), (2, 4));
+        assert!(
+            d.text
+                .contains("\n2 older asks folded: kb slate open --all\n"),
+            "{}",
+            d.text
+        );
+        // The session that reads the digest is live, beat or not.
+        let own = project(
+            &ledger,
+            NOW,
+            &LivePolicy::default(),
+            &[],
+            &ProjectOpts {
+                session_id: Some("ended111".into()),
+                ..fold_opts()
+            },
+        );
+        assert!(seqs(&own.sections.ask).contains(&1));
+        // Folding hides nothing from the ledger: #1 still takes an answer.
+        let answer = PostBody {
+            re: Some(1),
+            ..body(Kind::Answer, "yes")
+        };
+        assert!(validate_post(&answer, 7, &ledger).is_ok());
+        assert!(!d.hidden.contains_key(&1));
+    }
+
+    #[test]
+    fn an_unacknowledged_hand_folds_after_fourteen_days() {
+        let hand = |seq: u64, ago: i64| Post {
+            subject: Some(format!("unit/{seq}")),
+            ..stored(
+                seq,
+                Kind::Hand,
+                "yours",
+                ago,
+                prov("omp", Some("bbbb2222"), Origin::Agent),
+            )
+        };
+        let mut ledger = vec![
+            hand(1, 14 * DAY),
+            hand(2, 14 * DAY - 60),
+            hand(3, 40 * DAY),
+            pin(4, 3),
+        ];
+        let d = folded(&ledger, &[beat("bbbb2222")]);
+        assert_eq!(seqs(&d.sections.hand), [2, 3]);
+        assert_eq!((d.hand_folded, d.hand_total), (1, 2));
+        assert!(
+            d.text
+                .contains("\n1 older hand folded: kb slate open --all\n"),
+            "{}",
+            d.text
+        );
+        // The folded one is accepted by number, as ever.
+        let accept = PostBody {
+            re: Some(1),
+            ..body(Kind::Take, "picking it up")
+        };
+        assert!(validate_post(&accept, 4, &ledger).is_ok());
+        assert!(check_take(&accept, &ledger, NOW, &LivePolicy::default(), &[]).is_ok());
+        ledger.push(Post::mint(accept, 5, NOW - 5));
+        let after = folded(&ledger, &[]);
+        assert_eq!(after.hand_folded, 0);
+        assert_eq!(after.hidden[&1].by, 5);
+    }
+
+    #[test]
+    fn a_warn_never_folds_and_the_fold_is_off_for_all_and_the_delta() {
+        let ledger = [
+            stored(
+                1,
+                Kind::Warn,
+                "one build at a time",
+                400 * DAY,
+                prov("claude", Some("ended111"), Origin::Agent),
+            ),
+            now_at(2, "a", 9 * DAY),
+            now_at(3, "b", 8 * DAY),
+            now_at(4, "c", 7 * DAY),
+            ask_at(5, None, 30 * DAY, "ended111"),
+            Post {
+                subject: Some("gate".into()),
+                ..stored(
+                    6,
+                    Kind::Hand,
+                    "yours",
+                    30 * DAY,
+                    prov("omp", Some("ended222"), Origin::Agent),
+                )
+            },
+        ];
+        assert_eq!(seqs(&folded(&ledger, &[]).sections.warn), [1]);
+        let all = project(
+            &ledger,
+            NOW,
+            &LivePolicy::default(),
+            &[],
+            &ProjectOpts {
+                all: true,
+                ..opts()
+            },
+        );
+        assert_eq!(all.shown_seqs().len(), 6);
+        assert_eq!((all.now_folded, all.ask_folded, all.hand_folded), (0, 0, 0));
+        assert!(!all.text.contains("folded"), "{}", all.text);
+        assert!(!all.text.contains("may be over"), "{}", all.text);
+        assert_eq!(all.echo.len(), 3, "--all keeps the echo it had");
+        // The delta reports membership, whatever the caller's switch says.
+        let mut st = ProjectState::new(NOW, &LivePolicy::default(), &[], &fold_opts());
+        let batch = project_append(&mut st, &ledger);
+        assert_eq!(batch.posts.len(), 6);
+        assert!(!batch.text.contains("may be over"), "{}", batch.text);
+    }
+
+    #[test]
+    fn the_echo_is_there_for_one_and_two_now_lines_and_not_for_three() {
+        let ledger = [
+            now_at(1, "a", HOUR),
+            now_at(2, "b", HOUR),
+            now_at(3, "c", HOUR),
+        ];
+        for n in 1..=3usize {
+            let d = folded(&ledger[..n], &[]);
+            let expect = if n <= 2 { n } else { 0 };
+            assert_eq!(d.echo.len(), expect, "{n} NOW lines");
+            let lines = d.text.lines().filter(|l| l.starts_with("NOW ")).count();
+            assert_eq!(lines, n + expect, "{}", d.text);
+        }
+        // What counts is what is SHOWN: here two of four are folded.
+        let aged = [
+            now_at(1, "a", 9 * DAY),
+            now_at(2, "b", 9 * DAY),
+            now_at(3, "c", HOUR),
+            now_at(4, "d", HOUR),
+        ];
+        assert_eq!(folded(&aged, &[]).echo.len(), 2);
+    }
+
+    // --- the hybrid block's live takes ---------------------------------------
+
+    fn take_at(seq: u64, subject: &str, line: &str, ago: i64, session: &str) -> Post {
+        Post {
+            subject: Some(subject.into()),
+            ..stored(
+                seq,
+                Kind::Take,
+                line,
+                ago,
+                prov("omp", Some(session), Origin::Agent),
+            )
+        }
+    }
+
+    fn hybrid(posts: &[Post], budget: usize) -> SlateDigest {
+        let o = ProjectOpts {
+            mode: Mode::Hybrid,
+            budget,
+            ..fold_opts()
+        };
+        project(posts, NOW, &LivePolicy::default(), &[], &o)
+    }
+
+    fn take_lines(d: &SlateDigest) -> Vec<&str> {
+        d.text.lines().filter(|l| l.starts_with("TAKE ")).collect()
+    }
+
+    #[test]
+    fn the_hybrid_block_shows_six_live_takes_and_counts_the_rest() {
+        let mut ledger: Vec<Post> = (1..=8u64)
+            .map(|i| {
+                take_at(
+                    i,
+                    &format!("unit/{i}"),
+                    &"long words ".repeat(18),
+                    (30 - i as i64) * 60,
+                    &format!("{i}{i}{i}{i}aaaa"),
+                )
+            })
+            .collect();
+        // Silent for more than eight hours: expired, so not shown.
+        ledger.insert(0, take_at(0, "unit/0", "gone home", 9 * HOUR, "zzzz0000"));
+        let d = hybrid(&ledger, BUDGET_HYBRID);
+        let lines = take_lines(&d);
+        assert_eq!(lines.len(), 6, "{}", d.text);
+        for (l, n) in lines.iter().zip([8, 7, 6, 5, 4, 3]) {
+            assert!(l.chars().count() <= HYBRID_TAKE_LINE_MAX_CHARS, "{l}");
+            assert!(
+                l.starts_with(&format!("TAKE #{n} [omp/{n}{n}{n}{n} ")),
+                "{l}"
+            );
+            assert!(l.contains(&format!("] unit/{n}: long words ")), "{l}");
+        }
+        assert!(
+            d.text
+                .contains("\n…2 more takes, not shown: kb slate open --all\n"),
+            "{}",
+            d.text
+        );
+        assert!(!d.text.contains("gone home"), "{}", d.text);
+        assert!(!d.budget_exceeded);
+        assert_eq!(render(&d), d.text);
+    }
+
+    #[test]
+    fn hybrid_takes_put_the_contested_first_and_name_the_subject_once() {
+        let ledger = [
+            take_at(
+                1,
+                "src/gate",
+                "src/gate — the bearer path",
+                40 * 60,
+                "aaaa1111",
+            ),
+            take_at(2, "src/gate/x.rs", "the same file", 30 * 60, "bbbb2222"),
+            Post {
+                subject: Some("handed/unit".into()),
+                ..stored(
+                    3,
+                    Kind::Hand,
+                    "yours",
+                    20 * 60,
+                    prov("claude", Some("cccc3333"), Origin::Agent),
+                )
+            },
+            Post {
+                subject: None,
+                re: Some(3),
+                ..take_at(4, "", "picking\nit up", 10 * 60, "dddd4444")
+            },
+            take_at(5, "quiet", "left alone", 50 * 60, "eeee5555"),
+        ];
+        let d = hybrid(&ledger, BUDGET_HYBRID);
+        assert_eq!(
+            take_lines(&d),
+            [
+                "TAKE #2 [omp/bbbb 30m · contested] src/gate/x.rs: the same file",
+                "TAKE #1 [omp/aaaa 40m · contested] src/gate: the bearer path",
+                "TAKE #4 [omp/dddd 10m] handed/unit: picking it up",
+                "TAKE #5 [omp/eeee 50m · stale?] quiet: left alone",
+            ],
+            "{}",
+            d.text
+        );
+        // The full digest keeps its own shape.
+        assert!(folded(&ledger, &[])
+            .text
+            .contains(" CONTESTED  the same file"));
+    }
+
+    #[test]
+    fn over_budget_the_hybrid_takes_go_first_and_from_the_end() {
+        let mut ledger = vec![
+            now_at(1, "v7", HOUR),
+            stored(
+                2,
+                Kind::Warn,
+                "one build at a time",
+                HOUR,
+                prov("claude", None, Origin::Human),
+            ),
+            Post {
+                subject: Some("gate".into()),
+                ..stored(
+                    3,
+                    Kind::Hand,
+                    "yours",
+                    HOUR,
+                    prov("omp", Some("ffff0000"), Origin::Agent),
+                )
+            },
+        ];
+        for i in 4..=7u64 {
+            ledger.push(take_at(
+                i,
+                &format!("unit/{i}"),
+                &"words ".repeat(30),
+                (30 - i as i64) * 60,
+                &format!("{i}{i}{i}{i}aaaa"),
+            ));
+        }
+        let whole = hybrid(&ledger, BUDGET_HYBRID);
+        assert_eq!(seqs(&whole.sections.take), [4, 5, 6, 7]);
+        let cut = hybrid(&ledger, whole.text.chars().count() - 100);
+        assert_eq!(seqs(&cut.sections.take), [6, 7], "{}", cut.text);
+        assert!(cut.take_truncated && !cut.budget_exceeded);
+        assert!(
+            cut.text.contains("\n…2 more takes, not shown: "),
+            "{}",
+            cut.text
+        );
+        let none = hybrid(&ledger, 10);
+        assert!(none.sections.take.is_empty());
+        assert!(
+            none.text.contains("\n…4 more takes, not shown: "),
+            "{}",
+            none.text
+        );
+        for d in [&cut, &none] {
+            assert_eq!(seqs(&d.sections.now), [1]);
+            assert_eq!(seqs(&d.sections.warn), [2]);
+            assert_eq!(seqs(&d.sections.hand), [3]);
+        }
+    }
+
+    #[test]
+    fn a_truncated_section_says_what_is_missing() {
+        assert_eq!(
+            more_line(5, "takes"),
+            "…5 more takes, not shown: kb slate open --all"
+        );
+        let mut ledger = vec![
+            ask_at(1, None, HOUR, "aaaa1111"),
+            ask_at(2, None, HOUR, "aaaa1111"),
+            found_with(3, None, "a finding", 600),
+        ];
+        ledger.push(Post {
+            kind: Kind::Tried,
+            refs: Vec::new(),
+            ..found_with(4, None, "a dead end", 500)
+        });
+        let d = hybrid(&ledger, BUDGET_HYBRID);
+        for line in [
+            "\n…2 more asks, not shown: ",
+            "\n…1 more found, not shown: ",
+            "\n…1 more tried, not shown: ",
+        ] {
+            assert!(d.text.contains(line), "{line}\n{}", d.text);
+        }
+    }
+
     // --- SLATE2: `now` points at the plan -----------------------------------
 
     #[test]
@@ -5955,7 +6632,8 @@ mod tests {
         assert_eq!(seqs, sorted);
         assert_eq!(*seqs.first().unwrap(), 42);
         assert!(
-            d.text.contains("more, not shown — kb slate open --all"),
+            d.text
+                .contains("more found, not shown: kb slate open --all"),
             "{}",
             d.text
         );

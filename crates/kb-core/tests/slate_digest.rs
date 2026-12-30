@@ -269,7 +269,8 @@ fn slate_displaced_golden() {
 }
 
 /// D7's hybrid block: now, warn, unacknowledged hands and answers to the
-/// session's OWN asks in full; counts for the rest; the echo line stays.
+/// session's OWN asks in full; the live takes on one line each; counts for
+/// the rest; the echo line stays (two NOW lines).
 #[test]
 fn slate_hybrid_block_golden() {
     let posts = load("plain");
@@ -279,7 +280,8 @@ fn slate_hybrid_block_golden() {
         ..opts_for("plain")
     };
     let d = slate::project(&posts, NOW, &LivePolicy::default(), &[], &opts);
-    assert!(d.sections.take.is_empty() && d.sections.found_idea.is_empty());
+    assert_eq!(d.sections.take.len(), 1);
+    assert!(d.sections.found_idea.is_empty() && d.sections.tried.is_empty());
     assert!(!d.echo.is_empty(), "the hybrid block carries the echo line");
     insta::assert_snapshot!("digest_plain_hybrid", d.text);
 }
@@ -297,6 +299,22 @@ fn slate_all_mode_shows_everything() {
     assert_eq!(d.sections.found_idea.len(), d.found_idea_total);
     assert_eq!(d.sections.tried.len(), d.tried_total);
     assert!(!d.found_idea_truncated && !d.tried_truncated);
+}
+
+/// `--all` reads as it did before anything folded by age: the very snapshots
+/// of the fixtures no budget cuts, echo of three NOW lines included.
+#[test]
+fn slate_all_mode_text_equals_the_unfolded_goldens() {
+    for name in FIXTURES.iter().filter(|n| **n != "over-budget") {
+        let posts = load(name);
+        let opts = ProjectOpts {
+            all: true,
+            ..opts_for(name)
+        };
+        let policy = LivePolicy::default();
+        let d = slate::project(&posts, NOW, &policy, &presence_for(name), &opts);
+        insta::assert_snapshot!(format!("digest_{}", name.replace('-', "_")), d.text);
+    }
 }
 
 // ---------------------------------------------------------------------------

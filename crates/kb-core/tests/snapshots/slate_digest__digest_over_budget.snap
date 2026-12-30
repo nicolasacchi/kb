@@ -19,10 +19,10 @@ FOUND (8 of 12)
      [kimi/3d5e 34m]  the pair table is rebuilt on every parse — src/widget/parser.rs:9 · #8
      [codex/8f2a 35m]  the retry budget is per process, not per request — src/widget/loader.rs:31 ·
      #7 [claude/4b7e 36m]  the token pool is a process singleton — src/store/pool.rs:7
-…4 more, not shown — kb slate open --all
+…4 more found, not shown: kb slate open --all
 TRIED (3 of 4)
      #18 [claude/4b7e 9m]  caching the epoch in memory · #17 [kimi/3d5e 10m]  one worktree per lane
      · #16 [codex/8f2a 11m]  parsing the pair table lazily
-…1 more, not shown — kb slate open --all
+…1 more tried, not shown: kb slate open --all
 
 NOW  sprout #1  orchard: the long lane

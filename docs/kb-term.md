@@ -2207,7 +2207,7 @@ slates, files and prompts is always rendered as text, never as HTML.
 | Changes | files touched grouped by directory, commits, checks and the verdict; an edited file expands to its working-tree diff against HEAD (below); **Review all** shows every changed file of the folder; doors to kb-code only when the kb has a `code_url` | the file list as of the last capture; a diff is fetched on demand |
 | Files | Upload; lists of what the session showed, what changed in the folder, what is attached, the pictures of the conversation (omp) and what is kept in kb; Browse folders and Add link or text as closed folds ([below](#files-and-keep-in-kb)) | the terminal's folders: 30 s stale-time plus Refresh; what is in kb: also when a page is indexed |
 | Knowledge | memories injected into and written by the session, a project memory search, a Remember composer, similar past sessions, docs opened or cited; paste a memory into the terminal; Flag on a memory row | per lane, each captioned |
-| Board | the project's slate: open asks first (answerable in place, posted as you through the existing slate append), takes, warnings, the NOW line, this session's own posts | live through `slate.updated` |
+| Board | the project's slate: open asks first (answerable in place, posted as you through the existing slate append), takes, warnings, the NOW line, this session's own posts; one line counts the old status lines and asks left out ([slate.md](slate.md)) and links to them | live through `slate.updated` |
 | Commands | the command palette list (below) | the catalogue query, refreshed by `term.commands` |
 
 "This session's posts" on the Board matches the author's full session id exactly

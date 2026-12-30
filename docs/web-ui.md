@@ -537,7 +537,9 @@ It is attribution, never a read receipt, and it is never a rank term.
   it has more than four rows: then it scrolls away with the rest.
 - Five columns below it — **HANDS · ASKS · TAKES · FOUND + IDEA · TRIED** —
   each a `role="region"` with its name. An empty column takes no room; one line
-  names the empty ones. A **swimlane** toggle turns them into
+  names the empty ones. Old posts are left out and counted below the columns
+  ("7 older status lines, 1 older ask folded"), with a button that shows them;
+  [slate.md](slate.md) says when a post folds. A **swimlane** toggle turns them into
   a grid with one row per topic plus a general lane (`—`), and keeps all five.
 - Inside a column: **pinned first, then marks descending, then newest** — the
   same order the digest uses, so the two never disagree.

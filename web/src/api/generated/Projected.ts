@@ -77,4 +77,9 @@ seen_by: Array<string>,
  * that names this one (`re`, a `post:#n` ref, or `#n` in its text),
  * rendered `mentioned by claude/4b7e, 14 min ago`.
  */
-mentioned_by?: HandMention, };
+mentioned_by?: HandMention, 
+/**
+ * The newest NOW only, when it is itself old enough to fold: rendered
+ * `may be over, check first`. Never set where nothing folds (`--all`).
+ */
+may_be_over?: boolean, };
