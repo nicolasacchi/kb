@@ -14,6 +14,7 @@
 // (one, or two side by side), not one per terminal it holds.
 
 import { THEME_APPLIED_EVENT } from "@kb/ui/themes/apply";
+import { onBackAgain } from "./backAgain";
 import { bindNetworkKicks } from "./networkKicks";
 import { opensAsConversation } from "./openAs";
 import { premintTicket } from "./ticketStash";
@@ -44,6 +45,8 @@ export interface PooledEngine {
   sleep(): void;
   /** Resume now (one mint, one socket) if asleep; otherwise probe as `kick()` does. */
   wake(): void;
+  /** The daemon answers again: try now if a try is waiting. May come often. */
+  nudge(): void;
   setTheme(): void;
   dispose(): void;
 }
@@ -113,9 +116,14 @@ function bindPage(): void {
     for (const e of everyEntry()) e.engine.setTheme();
   };
   const unbindKicks = bindNetworkKicks(window, document, wakeShown, onHidden);
+  const unbindBack = onBackAgain(() => {
+    if (pageHidden()) return;
+    for (const e of everyEntry()) if (e.shown) e.engine.nudge();
+  });
   window.addEventListener(THEME_APPLIED_EVENT, onTheme);
   unbindPage = () => {
     unbindKicks();
+    unbindBack();
     window.removeEventListener(THEME_APPLIED_EVENT, onTheme);
   };
 }

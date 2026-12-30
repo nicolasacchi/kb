@@ -484,7 +484,15 @@ seed was taken at.
   resumes from the end of what it queued once most of that is parsed.
 - **Client timers:** the browser's reconnect delay is `min(10 s, 250 ms * 2^n)`
   with jitter, and the attempt count resets only after a connection stayed up for
-  5 s. A first-frame watchdog of 6 s covers the time between socket open and the
+  5 s. While the terminal is on screen the delay is 1.5 s at most for the first two
+  minutes without a connection; after that the limit doubles with each try, up to
+  the same 10 s. The next try starts at once when the network, the event stream or
+  any answered request says that the daemon is back, and when you press a key or the
+  terminal itself: one try at a time, and at least 1 s from the start of one to the
+  start of the next. Each try costs one ticket, so a terminal on screen has at most
+  about 30 unspent ones (of 1,024). A refusal stays a refusal: nothing of this
+  retries it. The message counts down to the real next try; a screen reader hears
+  only that the terminal is reconnecting. A first-frame watchdog of 6 s covers the time between socket open and the
   first frame. The relay pings the browser every 25 s.
 - **Liveness probe:** the relay's 25 s ping covers only the browser leg. A tap
   advertises the `pong` capability on `hello`; after more than 8 s without a frame,
@@ -517,8 +525,17 @@ seed was taken at.
   only those on screen reconnect by themselves. While
   nobody looks at a terminal, its program cannot write the clipboard, move the grid or
   show a notice in the page. For the first 300 ms of a return the page does not say
-  "reconnecting"; keys typed before the stream is live are refused, as on any connect. A
-  reload keeps nothing.
+  "reconnecting"; keys typed before the stream is live are not sent, as on any connect
+  (the next entry says what happens to them). A reload keeps nothing.
+- **Typed without a connection:** text that you type or paste while a terminal that was
+  live has no connection is kept, at most 4 KB, and shown in the corner of the terminal.
+  Once the connection is back you choose: **Send** puts it into the prompt without Enter,
+  **Discard** drops it. Nothing goes by itself, because the program may be on another
+  screen by then. Enter, control keys and escape sequences are not kept; an Enter leaves a
+  space. Where the program does not take a paste as one piece, line breaks and tabs become
+  spaces. The text is in the memory of the browser tab only, with its terminal: it is
+  there again when you come back to that terminal, and gone after a reload. A connection
+  that is frozen but not closed takes keys as ever.
 - **Quiet viewers:** a tap that says `park: true` in `hello` is told `{"t":"park"}` when
   its terminal leaves the screen, and `{"t":"unpark"}` when it is back. It sends nothing in
   between, so that socket may stay open until the terminal is let go of. When much was
@@ -4824,7 +4841,8 @@ are put back if the launch fails, so the terminal stays an honest ended row.
 kb-term doctor [--json] [--strict]
 kb-term attach <ID> [--watch] [--runner-sock PATH] [--no-labels-dim]
 kb-term new <HARNESS> [--resume SID] [--cwd DIR] [--cols N] [--rows N]
-                      [--attach | --no-attach] [--runner-sock PATH]
+                      [--look light|dark] [--attach | --no-attach]
+                      [--runner-sock PATH]
 kb-term ls [--json] [--memory] [--runner-sock PATH]
 kb-term load [--json] [--runner-sock PATH]
 kb-term label <ID> <LABEL> [--runner-sock PATH]
@@ -5237,7 +5255,9 @@ the 10 s window above).
 A program in a terminal can ask what its background is, and can ask to be told
 when that changes. A terminal in kb has a **look** for this, `light` or `dark`:
 a caller names it at launch, at a resume and with `PUT /api/terms/{id}/look` later.
-The web app does all three ([Terminal colours](#terminal-colours) says when). Only the
+The web app does all three ([Terminal colours](#terminal-colours) says when), and
+`kb-term new --look light|dark` names it at launch from a shell on the host (without
+the flag: no look, everything is dark). Only the
 word travels. The colours each word stands for are in one place in the runner
 (`ResponderCfg` in `crates/kb-term/src/responder.rs`):
 
@@ -5280,7 +5300,7 @@ background it draws.
   page speaks.
 - **Older versions.** A runner that has this lists `launch_look`. An older one is
   never sent a look at launch and answers the PUT with 409
-  `terminal-runner-too-old`. An older daemon sends none: everything is dark, as
+  `terminal-runner-too-old`; `kb-term new --look` says so and starts nothing. An older daemon sends none: everything is dark, as
   before.
 - **Colours of Claude.** Inside tmux Claude uses 256 colours unless told
   otherwise, and the soft backgrounds of its light diffs turn grey there. The

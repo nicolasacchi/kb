@@ -116,6 +116,13 @@ fn cli() -> Command {
                         .help("grid rows (runner default when omitted)"),
                 )
                 .arg(
+                    Arg::new("look")
+                        .long("look")
+                        .value_name("LOOK")
+                        .value_parser(["light", "dark"])
+                        .help("tell the program its background is light or dark (default: say nothing)"),
+                )
+                .arg(
                     Arg::new("attach")
                         .long("attach")
                         .action(ArgAction::SetTrue)
@@ -388,6 +395,9 @@ fn main() {
                 cwd: sub.get_one::<String>("cwd").cloned(),
                 cols: sub.get_one::<u16>("cols").copied(),
                 rows: sub.get_one::<u16>("rows").copied(),
+                look: sub
+                    .get_one::<String>("look")
+                    .and_then(|s| kb_term::wire::Look::parse(s)),
                 attach: !sub.get_flag("no-attach"),
                 runner_sock: sub.get_one::<String>("runner-sock").cloned(),
             };

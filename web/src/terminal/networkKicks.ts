@@ -1,6 +1,8 @@
 /**
  * The three "the network may be back" triggers that skip a pending reconnect
  * backoff: `online`, a bfcache `pageshow`, and the tab turning visible.
+ * What the page learns from its own traffic (the event stream is back, a request
+ * got through) is `backAgain.ts`.
  * Pure DOM-event binding (no xterm import) so it is unit-testable.
  */
 export interface KickWindow {

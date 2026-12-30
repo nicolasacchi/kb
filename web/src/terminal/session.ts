@@ -79,6 +79,12 @@
 //     the seed and is skipped. (Not one below the resume offset: such a tap can
 //     send bytes ahead of a marker that lies among them, and a connection cut
 //     between the two still owes that marker.)
+//   * A terminal on screen waits QUICK_MAX_BACKOFF_MS at most between two tries for
+//     the first QUICK_MS without a connection, then longer and longer again; one in
+//     a hidden tab has the plain growth from the start. A sign that the network is
+//     back, or a key or press of the reader (`nudge`), brings the next try forward,
+//     never closer than NUDGE_GAP_MS to the one before it. One try runs at a time,
+//     and each costs one ticket.
 //   * At most QUEUE_MAX_BYTES wait for the terminal. Past that the connection
 //     is closed and resumed, from what was queued, once most of it is parsed.
 //   * Mint failures: an edge-auth lapse (401, a redirect, an untyped 403)
@@ -204,6 +210,12 @@ const FIRST_FRAME_WATCHDOG_MS = 6000;
 const LIVE_BEFORE_RESET_MS = 5000;
 const BASE_BACKOFF_MS = 250;
 const MAX_BACKOFF_MS = 10_000;
+/** The longest wait of a terminal on screen ... */
+export const QUICK_MAX_BACKOFF_MS = 1500;
+/** ... while it has been without a connection for less than this. Then the wait doubles from there. */
+export const QUICK_MS = 120_000;
+/** A try that was asked for (`nudge`) starts no sooner than this after the start of the one before it. */
+export const NUDGE_GAP_MS = 1000;
 /** FUTERMLIVE: silence longer than this makes a visibility/online kick probe a live socket. */
 const PROBE_AFTER_SILENCE_MS = 8000;
 /** FUTERMLIVE: no frame this long after a ping means the socket is half-open. */
@@ -230,11 +242,11 @@ type QueueItem = Uint8Array | (() => void);
 const noop = (): void => {};
 
 /**
- * Reconnect delay for the given attempt: `min(10 s, 250 ms * 2^attempt)`
+ * Reconnect delay for the given attempt: `min(max, 250 ms * 2^attempt)`
  * with +/-20% jitter (`random()` in [0,1); 0.5 gives exactly the base).
  */
-export function nextDelay(attempt: number, random: () => number): number {
-  const base = Math.min(MAX_BACKOFF_MS, BASE_BACKOFF_MS * 2 ** Math.max(0, attempt));
+export function nextDelay(attempt: number, random: () => number, max: number = MAX_BACKOFF_MS): number {
+  const base = Math.min(max, BASE_BACKOFF_MS * 2 ** Math.max(0, attempt));
   return Math.round(base * (1 + (random() - 0.5) * 0.4));
 }
 
@@ -286,6 +298,16 @@ export class TermSession {
   private watchdog: unknown = null;
   private liveResetTimer: unknown = null;
   private reconnectTimer: unknown = null;
+  /** When `reconnectTimer` is due. */
+  private nextTryAt = 0;
+  /** The caption counts a second down. */
+  private countTimer: unknown = null;
+  /** When the newest try started. */
+  private lastTryAt = -Infinity;
+  /** Since when a terminal on screen looks for a connection; null once it was live. */
+  private cutAt: number | null = null;
+  /** Tries after QUICK_MS: each one doubles the wait. */
+  private slowTries = 0;
   private probeTimer: unknown = null;
   private hiddenTimer: unknown = null;
   // The tab is currently hidden (set by setHidden); a released session must not wake while true.
@@ -331,8 +353,9 @@ export class TermSession {
       caption = this.endedGone ? "ended" : this.exitCode === null ? "exited" : `exited (code ${this.exitCode})`;
     } else if (this.phase === "expired") caption = "signed out, reload";
     else if (this.phase === "reconnecting") {
-      const nextMs = Math.min(MAX_BACKOFF_MS, BASE_BACKOFF_MS * 2 ** this.attempt);
-      caption = `reconnecting in ${Math.max(1, Math.ceil(nextMs / 1000))}s`;
+      // No timer: the try is under way.
+      const left = this.reconnectTimer === null ? null : this.nextTryAt - this.fx.now();
+      caption = left === null ? "reconnecting now" : `reconnecting in ${Math.max(1, Math.ceil(left / 1000))}s`;
       if (this.preHelloFails >= PRE_HELLO_FAILS_CAPTION) caption = `cannot reach terminal, retrying (${caption})`;
       else if (this.reconnectReason !== null) caption += ` (${this.reconnectReason})`;
     } else caption = this.phase;
@@ -377,9 +400,32 @@ export class TermSession {
       this.probe();
       return;
     }
-    this.fx.clearTimer(this.reconnectTimer);
-    this.reconnectTimer = null;
+    this.tryNow();
+  }
+
+  /**
+   * The network may be back (the event stream is, or a request got through), or the
+   * reader pressed a key or the terminal itself: do not wait out the delay. Any number
+   * of these may come, so the try keeps NUDGE_GAP_MS from the one before it. Nothing
+   * for a terminal that is not on screen, and nothing where no try is waiting: what
+   * the server refused stays refused, and a try under way goes on.
+   */
+  nudge(): void {
+    if (this.disposed || this.parked || this.hidden || this.reconnectTimer === null) return;
+    const now = this.fx.now();
+    const at = this.lastTryAt + NUDGE_GAP_MS;
+    if (at <= now) this.tryNow();
+    else if (at < this.nextTryAt) {
+      this.armReconnect(at - now);
+      this.emit();
+    }
+  }
+
+  /** The try that was waited for. */
+  private tryNow(): void {
+    this.clearReconnect();
     this.attempt += 1;
+    this.emit();
     void this.connect();
   }
 
@@ -429,6 +475,7 @@ export class TermSession {
    */
   setHidden(hidden: boolean): void {
     if (this.disposed) return;
+    if (this.hidden && !hidden) this.quickAgain();
     this.hidden = hidden;
     if (this.hiddenTimer !== null) {
       this.fx.clearTimer(this.hiddenTimer);
@@ -450,6 +497,7 @@ export class TermSession {
     if (this.disposed || this.parked === parked) return;
     this.parked = parked;
     if (!parked) {
+      this.quickAgain();
       if (this.parkSent && this.phase === "live") this.socket?.send(encodeUnpark());
       this.parkSent = false;
       return;
@@ -631,6 +679,7 @@ export class TermSession {
     const from = this.epoch !== null && this.applied > 0 ? this.applied : undefined;
     const abort = new AbortController();
     this.mintAbort = abort;
+    this.lastTryAt = this.fx.now();
     let ticket: string;
     try {
       const result = await this.fx.mintTicket(this.termId, abort.signal);
@@ -717,13 +766,49 @@ export class TermSession {
     this.phase = "reconnecting";
     this.clearWatchdog();
     this.clearLiveReset();
-    const delay = nextDelay(this.attempt, () => this.fx.random());
-    this.reconnectTimer = this.fx.setTimer(() => {
-      this.reconnectTimer = null;
-      this.attempt += 1;
-      void this.connect();
-    }, delay);
+    this.armReconnect(this.delay());
     this.emit();
+  }
+
+  private delay(): number {
+    const random = (): number => this.fx.random();
+    // Nobody looks at the page.
+    if (this.hidden) return nextDelay(this.attempt, random);
+    const now = this.fx.now();
+    this.cutAt ??= now;
+    if (now - this.cutAt >= QUICK_MS) this.slowTries += 1;
+    return nextDelay(this.attempt, random, Math.min(MAX_BACKOFF_MS, QUICK_MAX_BACKOFF_MS * 2 ** this.slowTries));
+  }
+
+  /** QUICK_MS counts from the next failure on: it was live, or it is back on screen (the time away is no wait of the reader's). */
+  private quickAgain(): void {
+    this.cutAt = null;
+    this.slowTries = 0;
+  }
+
+  private armReconnect(ms: number): void {
+    this.clearReconnect();
+    this.nextTryAt = this.fx.now() + ms;
+    this.reconnectTimer = this.fx.setTimer(() => this.tryNow(), ms);
+    this.armCountdown();
+  }
+
+  /** The caption says how long is left: say it again when that is a second less. */
+  private armCountdown(): void {
+    const left = this.nextTryAt - this.fx.now();
+    if (left <= 1000 || this.hidden) return;
+    this.countTimer = this.fx.setTimer(() => {
+      this.countTimer = null;
+      this.emit();
+      this.armCountdown();
+    }, left - (Math.ceil(left / 1000) - 1) * 1000);
+  }
+
+  private clearReconnect(): void {
+    if (this.reconnectTimer !== null) this.fx.clearTimer(this.reconnectTimer);
+    this.reconnectTimer = null;
+    if (this.countTimer !== null) this.fx.clearTimer(this.countTimer);
+    this.countTimer = null;
   }
 
   /** Ended/blocked phases never reconnect. Read through a method so the
@@ -862,10 +947,7 @@ export class TermSession {
     this.clearProbe();
     this.clearWatchdog();
     this.clearLiveReset();
-    if (this.reconnectTimer !== null) {
-      this.fx.clearTimer(this.reconnectTimer);
-      this.reconnectTimer = null;
-    }
+    this.clearReconnect();
   }
 
   private markLive(): void {
@@ -882,6 +964,8 @@ export class TermSession {
       return;
     }
     this.clearLiveReset();
+    // A link that comes and goes is quick again after each cut.
+    this.quickAgain();
     const gen = this.socketGen;
     // `attempt` resets only after the connection stayed live ≥ 5 s.
     this.liveResetTimer = this.fx.setTimer(() => {

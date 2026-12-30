@@ -92,6 +92,21 @@ export type SlateBoardResult = {
   retry: () => void;
 };
 
+/// What a project without a slate has instead of a board. Not a failure: it is kept like any other answer (nothing
+/// asks again when a panel is opened), and the first post brings a `slate.updated`, which reads it again.
+const NO_SLATE = null;
+
+async function boardOrNone(
+  read: Promise<SlateBoardResponse>,
+): Promise<SlateBoardResponse | typeof NO_SLATE> {
+  try {
+    return await read;
+  } catch (e) {
+    if (e instanceof SlateApiError && e.status === 404 && e.code === "slate-unknown") return NO_SLATE;
+    throw e;
+  }
+}
+
 /// The board itself (`?view=board`). Never budget-truncated — the board
 /// scrolls, and truncation is a digest concern.
 export function useSlateBoard(
@@ -113,14 +128,18 @@ export function useSlateBoard(
             ...(all ? ["all"] : []),
           ]
         : slateKey(slug),
-    queryFn: ({ signal }) => fetchSlateBoard(slug, { topic, all }, signal),
+    queryFn: ({ signal }) => boardOrNone(fetchSlateBoard(slug, { topic, all }, signal)),
     staleTime: Infinity,
     enabled: !!slug,
   });
   return {
-    board: q.data,
+    board: q.data ?? undefined,
     loading: q.isPending,
-    error: q.error ? String(q.error) : null,
+    error: q.error
+      ? String(q.error)
+      : q.data === NO_SLATE
+        ? `slate-unknown: no slate "${slug}"`
+        : null,
     retry: () => void q.refetch(),
   };
 }

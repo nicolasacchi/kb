@@ -177,6 +177,32 @@ describe("BoardRail", () => {
     expect(await screen.findByText("No slate for this project")).toBeTruthy();
   });
 
+  it("no slate is an answer: another mount and the tab's badge do not ask again, a first post does", async () => {
+    boardReply = problem(404, "slate-unknown", "Not Found");
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const ui = (
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <TermRailContext.Provider value={{ termId: "t1", harness: "claude", sid: SID }}>
+            <BoardRail />
+          </TermRailContext.Provider>
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    const reads = (): number => vi.mocked(fetch).mock.calls.filter(([u]) => String(u).includes("/api/slates/demo")).length;
+    render(ui);
+    await screen.findByText("No slate for this project");
+    cleanup();
+    render(ui);
+    expect(screen.getByText("No slate for this project")).toBeTruthy();
+    expect(reads()).toBe(1);
+    // What the event of the first post does (api/queryClient.ts).
+    boardReply = { status: 200, body: full() };
+    await qc.invalidateQueries({ queryKey: ["slate", "demo"] });
+    expect(await screen.findByTestId("board-sec-asks")).toBeTruthy();
+    expect(reads()).toBe(2);
+  });
+
   it("while the session detail loads or failed, no empty-slate card is shown", async () => {
     detailMock.mockReturnValue({ detail: null, loading: true });
     mount();

@@ -8,6 +8,9 @@ import {
   TermSession,
   type SessionCallbacks,
   nextDelay,
+  NUDGE_GAP_MS,
+  QUICK_MAX_BACKOFF_MS,
+  QUICK_MS,
   type SessionEffects,
   type SessionSocket,
   type SocketHandlers,
@@ -325,9 +328,10 @@ describe("TermSession", () => {
     expect(params.has("mseq")).toBe(false);
   });
 
-  it("backoff is 250,500,1000,... capped at 10000 (jitter 0) and resets only after >=5s live", async () => {
+  it("in a hidden tab backoff is 250,500,1000,... capped at 10000 (jitter 0) and resets only after >=5s live", async () => {
     const h = setup({ random: () => 0.5 });
     const s = await goLive(h);
+    h.session.setHidden(true);
     s.closeFromServer(1000);
     // attempts 0..7: 250,500,1000,2000,4000,8000,10000,10000.
     const expected = [250, 500, 1000, 2000, 4000, 8000, 10000, 10000];
@@ -1871,5 +1875,150 @@ describe("more output than the terminal can take", () => {
       await parse(34);
       expect(h.mintedTickets).toEqual(["tick-1"]);
     }
+  });
+});
+
+describe("a terminal on screen comes back fast", () => {
+  /** Live, then cut, and no ticket is to be had. */
+  async function cut(): Promise<ReturnType<typeof setup>> {
+    const h = setup();
+    const s = await goLive(h);
+    h.advance(10_000);
+    h.setMintError(new TypeError("Failed to fetch"));
+    s.closeFromServer(1006);
+    return h;
+  }
+  /** The pending wait of `ms` passes and its try fails. */
+  async function failAfter(h: ReturnType<typeof setup>, ms: number): Promise<void> {
+    expect(h.pendingTimer(ms), `a wait of ${ms} ms`).toBeDefined();
+    h.advance(ms);
+    h.fire(ms);
+    await flush();
+  }
+  const attempt = (h: ReturnType<typeof setup>): number => h.session.getState().attempt;
+  const caption = (h: ReturnType<typeof setup>): string => h.session.getState().caption;
+
+  it("waits 1.5 s at most for two minutes, then longer and longer, up to 10 s", async () => {
+    const h = await cut();
+    for (const ms of [250, 500, 1000, 1500, 1500, 1500]) await failAfter(h, ms);
+    h.advance(QUICK_MS);
+    await failAfter(h, QUICK_MAX_BACKOFF_MS);
+    for (const ms of [3000, 6000, 10_000, 10_000]) await failAfter(h, ms);
+  });
+
+  it("once it was live again, the next cut is quick again", async () => {
+    const h = await cut();
+    for (const ms of [250, 500, 1000]) await failAfter(h, ms);
+    h.advance(QUICK_MS);
+    await failAfter(h, 1500);
+    h.setMintError(null);
+    await failAfter(h, 3000);
+    const s = h.sockets[h.sockets.length - 1];
+    s.pushText({ t: "hello", proto: "kb-term/1", session: "s1", epoch: "E1", harness: "omp", bound_sid: null });
+    expect(h.session.getState().phase).toBe("live");
+    s.closeFromServer(1006);
+    expect(h.pendingTimer(1500)).toBeDefined();
+  });
+
+  it.each(["a hidden tab", "another terminal"])("back from %s it is quick again, however long ago the cut was", async (where) => {
+    const h = await cut();
+    for (const ms of [250, 500, 1000]) await failAfter(h, ms);
+    const away = (on: boolean): void => (where === "a hidden tab" ? h.session.setHidden(on) : h.session.setParked(on));
+    away(true);
+    h.advance(10 * QUICK_MS);
+    away(false);
+    // The network is not up yet, as after a laptop's sleep.
+    h.session.kick(true);
+    await flush();
+    await failAfter(h, QUICK_MAX_BACKOFF_MS);
+    expect(h.pendingTimer(QUICK_MAX_BACKOFF_MS)).toBeDefined();
+  });
+
+  it("a nudge tries at once, however many come: one try at a time, one second from start to start", async () => {
+    const h = await cut();
+    for (let i = 0; i < 20; i += 1) h.session.nudge();
+    expect(attempt(h)).toBe(1);
+    expect(caption(h)).toBe("reconnecting now");
+    await flush();
+    // The next one is 500 ms away already.
+    for (let i = 0; i < 20; i += 1) h.session.nudge();
+    expect(attempt(h)).toBe(1);
+    for (const ms of [500, 1000]) await failAfter(h, ms);
+    expect(h.pendingTimer(1500)).toBeDefined();
+    h.session.nudge();
+    h.session.nudge();
+    expect(h.pendingTimer(1500)).toBeUndefined();
+    expect(attempt(h)).toBe(3);
+    await failAfter(h, NUDGE_GAP_MS);
+    expect(attempt(h)).toBe(4);
+    h.advance(NUDGE_GAP_MS + 200);
+    h.session.nudge();
+    expect(attempt(h)).toBe(5);
+  });
+
+  it("a nudge is nothing for a terminal that is hidden, parked, live or refused", async () => {
+    const hidden = await cut();
+    hidden.session.setHidden(true);
+    hidden.session.nudge();
+    expect(attempt(hidden)).toBe(0);
+
+    const parked = await cut();
+    parked.session.setParked(true);
+    parked.session.nudge();
+    expect(parked.session.getState().phase).toBe("sleeping");
+
+    const live = setup();
+    const s = await goLive(live);
+    live.advance(60_000);
+    live.session.nudge();
+    expect(live.mintedTickets).toHaveLength(1);
+    expect(s.sent).toEqual([]);
+
+    for (const [status, phase] of [[401, "expired"], [403, "expired"]] as const) {
+      const h = await cut();
+      h.setMintError(new TermsApiError(status, null, "no"));
+      h.session.nudge();
+      await flush();
+      expect(h.session.getState().phase).toBe(phase);
+      h.setMintError(null);
+      h.advance(60_000);
+      h.session.nudge();
+      await flush();
+      expect(h.session.getState().phase).toBe(phase);
+      expect(h.mintedTickets).toHaveLength(1);
+    }
+  });
+
+  it("the caption counts down to the real next try, and says when it is under way", async () => {
+    const h = await cut();
+    for (const ms of [250, 500, 1000, 1500]) await failAfter(h, ms);
+    h.advance(QUICK_MS);
+    await failAfter(h, 1500);
+    expect(caption(h)).toBe("reconnecting in 3s (offline)");
+    h.advance(1000);
+    h.fire(1000);
+    expect(caption(h)).toBe("reconnecting in 2s (offline)");
+    h.advance(1000);
+    h.fire(1000);
+    expect(caption(h)).toBe("reconnecting in 1s (offline)");
+    // Below a second there is nothing left to count.
+    expect(h.pendingTimer(1000)).toBeUndefined();
+    h.advance(1000);
+    h.fire(3000);
+    expect(caption(h)).toBe("reconnecting now (offline)");
+  });
+
+  it("nothing counts in a hidden tab, nor after dispose", async () => {
+    const h = await cut();
+    for (const ms of [250, 500, 1000]) await failAfter(h, ms);
+    expect(h.pendingTimer(500)).toBeDefined();
+    h.session.dispose();
+    expect(h.timers.filter((t) => !t.cleared && !t.fired)).toEqual([]);
+
+    const away = await cut();
+    away.session.setHidden(true);
+    for (const ms of [250, 500, 1000]) await failAfter(away, ms);
+    expect(away.pendingTimer(2000)).toBeDefined();
+    expect(away.pendingTimer(1000)).toBeUndefined();
   });
 });

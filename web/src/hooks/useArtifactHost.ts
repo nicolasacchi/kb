@@ -112,6 +112,11 @@ export function useArtifactHostSuffix(): string {
   return suffix;
 }
 
+/// What the daemon said of itself, if it has been read already: never a request.
+export function knownIdentity(): Identity | null {
+  return cached;
+}
+
 /// Returns the full `/api/identity` payload, or `null` until the first
 /// fetch resolves. Shares the once-per-session cache with
 /// `useArtifactHostSuffix` — no second request.

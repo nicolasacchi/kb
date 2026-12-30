@@ -81,6 +81,8 @@ export interface InputProxyProps {
   viewport: HTMLElement;
   variant: ProxyVariant;
   send: (data: string) => boolean;
+  /** Keeps what `send` refused while the connection is away. */
+  hold?: ((data: string) => boolean) | undefined;
   handleRef: MutableRefObject<ProxyHandle | null>;
   log?: DebugLog | undefined;
   /** PHIN1: the element gained (true) or lost (false) focus; false again when it unmounts. */
@@ -104,6 +106,8 @@ export function InputProxy(props: InputProxyProps) {
   const elRef = useRef<HTMLTextAreaElement | HTMLInputElement | null>(null);
   const sendRef = useRef(props.send);
   sendRef.current = props.send;
+  const holdRef = useRef(props.hold);
+  holdRef.current = props.hold;
   const termRef = useRef(term);
   termRef.current = term;
   const logRef = useRef(props.log);
@@ -177,6 +181,7 @@ export function InputProxy(props: InputProxyProps) {
     };
     const core: ProxyCore = createProxyCore({
       send: (d) => sendRef.current(d),
+      hold: (d) => holdRef.current?.(d) === true,
       variant,
       log: (e) => logRef.current?.push(e),
       setValue: put,

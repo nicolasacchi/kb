@@ -2,6 +2,7 @@
 // The rules for keeping terminals open: who stays, who sleeps, who goes, and who hears the page.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { QueryClient } from "@tanstack/react-query";
 import { THEME_APPLIED_EVENT } from "@kb/ui/themes/apply";
 
 const premint = vi.hoisted(() => vi.fn<(id: string) => void>());
@@ -22,6 +23,7 @@ import {
   subscribeOpenTerminals,
   type EngineKind,
 } from "./enginePool";
+import { startBackAgain } from "./backAgain";
 import { fakeEngine, type FakeEngine } from "./enginePool.testkit";
 import { mkTerm } from "./hub/switchTestKit";
 import { chooseView, noteTerms, resetOpenAsForTest } from "./openAs";
@@ -378,6 +380,33 @@ describe("the page", () => {
     const a = visit("a");
     window.dispatchEvent(new Event(THEME_APPLIED_EVENT));
     expect(a.log).toEqual(["park", "theme"]);
+  });
+
+  it("the daemon answers again: the terminals on screen are told, the kept ones and a hidden tab are not", async () => {
+    vi.useRealTimers();
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const stop = startBackAgain(client, { subscribe: () => () => undefined });
+    const cutAndBack = async (): Promise<void> => {
+      const down = { queryKey: ["x"], queryFn: () => Promise.reject(new TypeError("Failed to fetch")) };
+      await client.fetchQuery(down).catch(() => undefined);
+      await client.fetchQuery({ queryKey: ["y"], queryFn: () => 1, staleTime: 0 });
+    };
+    const kept = visit("a");
+    const { engine } = show("b");
+    kept.log.length = 0;
+    await cutAndBack();
+    expect(engine.log).toEqual(["nudge"]);
+    expect(kept.log).toEqual([]);
+    turn("hidden");
+    engine.log.length = 0;
+    await cutAndBack();
+    expect(engine.log).not.toContain("nudge");
+    turn("visible");
+    clearPool();
+    engine.log.length = 0;
+    await cutAndBack();
+    expect(engine.log).toEqual([]);
+    stop();
   });
 
   it("with nothing held it listens to nothing", () => {

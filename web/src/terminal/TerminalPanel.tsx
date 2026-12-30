@@ -103,6 +103,7 @@ import { EXPAND_BYTES, EXPAND_TITLE, expandState } from "./expandKey";
 import { TermHeader, type BarAct } from "./TermHeader";
 import { FindNote } from "./FindNote";
 import { LEAVE_HINT, focusBack, focusTerminal, inTerminal, isLeaveKey, leaveAgentLarge, phonePanelFocus } from "./barFocus";
+import { HeldText } from "./HeldText";
 import { TermStateOverlay, announceText, overlayKind } from "./TermStateOverlay";
 import { initialInputDelivered, initialInputText, markInitialInputDelivered } from "./initialInput";
 import type { TerminalPanelProps } from "./TerminalPanel.lazy";
@@ -1092,6 +1093,13 @@ export function TerminalPanel(props: TerminalPanelProps) {
           history={history}
           onNeedHistory={() => engineRef.current?.loadHistory()}
           sendInput={(d) => engineRef.current?.sendInput(d) ?? false}
+          heldInput={{
+            held: facts.held,
+            hold: (d) => engineRef.current?.hold(d) ?? false,
+            send: () => engineRef.current?.sendHeld() ?? null,
+            discard: () => engineRef.current?.discardHeld(),
+          }}
+          onPoke={() => engineRef.current?.nudge()}
           renderDrive={({ measure }) => (
             <DriveDock
               grid={grid}
@@ -1302,6 +1310,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
         className={`kb-term__pane${look.className}`}
         {...look.attrs}
         ref={paneRef}
+        onPointerDown={() => engineRef.current?.nudge()}
         role="region"
         aria-label={`${props.harness} terminal${project ? ` in ${project}` : ""}`}
         onFocus={(e) => {
@@ -1342,6 +1351,13 @@ export function TerminalPanel(props: TerminalPanelProps) {
           onReconnect={() => engineRef.current?.reconnect()}
           onBack={closePanel}
           compact={false}
+        />
+        <HeldText
+          held={facts.held}
+          phase={state.phase}
+          onSend={() => void engineRef.current?.sendHeld()}
+          onDiscard={() => engineRef.current?.discardHeld()}
+          giveFocus={() => termRef.current?.focus()}
         />
       </div>
       {behind && !agentLarge ? (

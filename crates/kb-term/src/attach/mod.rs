@@ -70,6 +70,8 @@ pub struct NewArgs {
     pub cols: Option<u16>,
     /// Grid rows (`None` = the runner default).
     pub rows: Option<u16>,
+    /// What the program is told of its background (`None` = nothing).
+    pub look: Option<crate::wire::Look>,
     /// Attach after launch (unless `--no-attach`).
     pub attach: bool,
     /// Runner socket path (flag/env override).
@@ -1746,6 +1748,13 @@ fn render_ls_rows(rows: &[serde_json::Value]) -> Vec<String> {
     out
 }
 
+/// Whether the runner's answer to `ping` says that a launch may carry a look.
+fn takes_look(pong: &serde_json::Value) -> bool {
+    pong.get("capabilities")
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|c| c.iter().any(|v| v.as_str() == Some("launch_look")))
+}
+
 pub async fn run_new(args: NewArgs) -> u8 {
     let runner_sock = crate::runner_client::resolve_runner_socket(args.runner_sock.as_deref());
     let mut runner = match RunnerClient::connect(&runner_sock).await {
@@ -1805,6 +1814,24 @@ pub async fn run_new(args: NewArgs) -> u8 {
             }
         }
     }
+    // An older runner refuses a launch with a field it does not know: say what
+    // is wrong instead, and start nothing.
+    if args.look.is_some() {
+        match runner.call(&Request::Ping {}).await {
+            Ok(pong) if takes_look(&pong) => {}
+            Ok(_) => {
+                eprintln!("kb-term: the running kb-termd is too old for --look: update it, or leave --look out");
+                return 1;
+            }
+            Err(e) => {
+                eprintln!("kb-term: {e}");
+                return match e {
+                    RunnerClientError::Unreachable(_) => 3,
+                    _ => 1,
+                };
+            }
+        }
+    }
     let data = match runner
         .call(&Request::Launch {
             harness,
@@ -1820,7 +1847,7 @@ pub async fn run_new(args: NewArgs) -> u8 {
             exit_keys: None,
             rules: None,
             model: None,
-            look: None,
+            look: args.look,
             own_theme: false,
         })
         .await
@@ -1866,6 +1893,16 @@ mod tests {
         assert!(!size_changed_since_take((201, 48), Some((201, 48))));
         assert!(size_changed_since_take((201, 48), Some((100, 24))));
         assert!(!size_changed_since_take((201, 48), None));
+    }
+
+    #[test]
+    fn a_look_goes_only_to_a_runner_that_lists_it() {
+        use serde_json::json;
+        assert!(takes_look(
+            &json!({"capabilities": ["memory", "launch_look"]})
+        ));
+        assert!(!takes_look(&json!({"capabilities": ["memory"]})));
+        assert!(!takes_look(&json!({})));
     }
 
     #[test]

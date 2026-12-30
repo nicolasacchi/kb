@@ -286,6 +286,107 @@ async function pass(ms: number): Promise<void> {
 const box = (): HTMLElement => host.querySelector<HTMLElement>("[data-kb-term]")!;
 const overlay = (): string | null => host.querySelector<HTMLElement>('[data-testid="kb-term-overlay"]')?.dataset.overlay ?? null;
 
+const heldText = (): string | null => host.querySelector('[data-testid="kb-term-held-text"]')?.textContent ?? null;
+const heldButton = (which: "send" | "discard"): HTMLButtonElement => host.querySelector<HTMLButtonElement>(`[data-testid="kb-term-held-${which}"]`)!;
+
+describe("typed while the connection is away", () => {
+  /** Live for a while, then cut. */
+  async function cut(id = "aaaa"): Promise<{ term: FakeTerm; ws: FakeWs }> {
+    const t = await openNew(id);
+    await pass(10_000);
+    t.ws.drops(1006);
+    return t;
+  }
+  const type = (term: FakeTerm, ...keys: string[]): void => act(() => keys.forEach((k) => term.typed(k)));
+  async function back(): Promise<FakeWs> {
+    await pass(2_000);
+    const ws = FakeWs.all[FakeWs.all.length - 1];
+    ws.says(HELLO);
+    await settle();
+    return ws;
+  }
+
+  it("a key tries at once, and the text waits: only Send puts it in the prompt, without Enter", async () => {
+    const { term } = await cut();
+    expect(FakeWs.all).toHaveLength(1);
+    type(term, "l", "s", "\u001b[A", "\u0003", "\r");
+    await settle();
+    expect(tickets.minted).toHaveLength(2);
+    expect(heldText()).toBe("ls ");
+    expect(heldButton("send").getAttribute("aria-disabled")).toBe("true");
+    act(() => heldButton("send").click());
+    const ws = await back();
+    await pass(10_000);
+    expect(ws.sent).toEqual([]);
+    expect(heldText()).toBe("ls ");
+    expect(heldButton("send").getAttribute("aria-disabled")).toBe("false");
+    act(() => heldButton("send").click());
+    expect(ws.sent).toEqual(['{"t":"input","data":"ls "}']);
+    expect(heldText()).toBeNull();
+    // Live: keys go as ever.
+    type(term, "x");
+    expect(ws.sent).toHaveLength(2);
+    expect(heldText()).toBeNull();
+  });
+
+  it("a key that is kept is not called dropped, also when it was refused first (the phone)", async () => {
+    const { term } = await cut();
+    const said = (): string => host.querySelector('[data-testid="kb-term-caption"]')?.textContent ?? "";
+    type(term, "\u001b[A");
+    expect(said()).toContain("input dropped");
+    type(term, "l");
+    expect(heldText()).toBe("l");
+    expect(said()).not.toContain("input dropped");
+  });
+
+  it("Discard sends nothing, and neither the box nor its buttons take the focus", async () => {
+    const { term } = await cut();
+    act(() => term.element.querySelector("textarea")!.focus());
+    const typing = document.activeElement;
+    type(term, "x");
+    expect(document.activeElement).toBe(typing);
+    const press = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+    heldButton("discard").dispatchEvent(press);
+    expect(press.defaultPrevented).toBe(true);
+    act(() => heldButton("discard").click());
+    expect(heldText()).toBeNull();
+    expect((await back()).sent).toEqual([]);
+  });
+
+  it("belongs to its terminal: not shown on another one, there again on the way back", async () => {
+    const { term } = await cut();
+    type(term, "one");
+    await openNew("bbbb");
+    expect(heldText()).toBeNull();
+    await look("aaaa");
+    expect(heldText()).toBe("one");
+  });
+
+  it("a link that is frozen but never closed keeps nothing: those keys are on their way", async () => {
+    const { term, ws } = await openNew("aaaa");
+    await pass(60_000);
+    type(term, "x");
+    expect(ws.sent).toContain('{"t":"input","data":"x"}');
+    expect(heldText()).toBeNull();
+  });
+
+  it("the countdown is not said aloud", async () => {
+    await cut();
+    const said = (): string | null | undefined => host.querySelector('[data-testid="kb-term-announce"]')?.textContent;
+    const first = said();
+    await pass(6_000);
+    expect(said()).toBe(first);
+    expect(first).not.toMatch(/\d/);
+  });
+
+  it("a press on the terminal tries at once", async () => {
+    await cut();
+    act(() => void box().dispatchEvent(new MouseEvent("pointerdown", { bubbles: true })));
+    await settle();
+    expect(tickets.minted).toHaveLength(2);
+  });
+});
+
 describe("away and back", () => {
   it("the same Terminal comes back at the same place, with its selection, over the same connection", async () => {
     const a = await openNew("aaaa");
@@ -330,10 +431,11 @@ describe("away and back", () => {
     expect(ws.query.get("epoch")).toBe("E1");
     expect(box().contains(a.term.element)).toBe(true);
     expect(overlay()).toBeNull();
-    // Keys typed before it is live are refused, not kept for later.
+    // Keys typed before it is live never go by themselves.
     act(() => a.term.typed("x"));
     ws.says(HELLO);
     expect(overlay()).toBeNull();
+    expect(heldText()).toBe("x");
     expect(ws.sent).toEqual([]);
     expect(a.term.reset).toHaveBeenCalledTimes(1);
     expect(terms).toHaveLength(2);

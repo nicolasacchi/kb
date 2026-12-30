@@ -13,6 +13,7 @@ import { StateCard } from "@kb/ui/StateCard";
 import { invalidateNow } from "../../api/eventRefresh";
 import type { FileUploadAnswer } from "../../api/generated/FileUploadAnswer";
 import type { KeptFile } from "../../api/generated/KeptFile";
+import { knownIdentity } from "../../hooks/useArtifactHost";
 import { artifactHref } from "../../lib/artifactHref";
 import { toast } from "../../lib/toast";
 import { useDraft } from "../drafts";
@@ -123,7 +124,10 @@ function KeptRow({ termId, kb, f }: { termId: string; kb: string; f: KeptFile })
 
 export function KeptSection({ termId }: { termId: string }): ReactElement {
   const [filter, setFilter] = useDraft(termId, "kept-filter");
+  // The daemon has said that it has no files corpus: the list could only be refused. Refresh asks all the same.
+  const none = knownIdentity()?.terminal?.files === null;
   const q = useInfiniteQuery({
+    enabled: !none,
     queryKey: KEPT_KEY,
     queryFn: ({ pageParam, signal }) => fetchKeptPage(pageParam, signal),
     initialPageParam: null as string | null,
@@ -139,7 +143,9 @@ export function KeptSection({ termId }: { termId: string }): ReactElement {
   const needle = filter.trim().toLowerCase();
   const shown = needle === "" ? rows : rows.filter((r) => r.name.toLowerCase().includes(needle));
   let body: ReactElement;
-  if (q.isPending) {
+  if (none && q.isPending && !q.isFetching) {
+    body = <StateCard kind="degraded" size="inline" title="Keeping files in kb is not configured" />;
+  } else if (q.isPending) {
     body = <StateCard kind="loading" size="inline" title="Loading kept files" />;
   } else if (q.isError) {
     const err = q.error;

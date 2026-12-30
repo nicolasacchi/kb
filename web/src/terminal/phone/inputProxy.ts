@@ -251,6 +251,8 @@ export interface KeyEv {
 export interface ProxyCoreOptions {
   /** One WS input frame; false when it was not sent (not live). */
   send: (data: string) => boolean;
+  /** What `send` refused: true when somebody took it over (the connection is away and the text is kept), so it counts as typed. */
+  hold?: (data: string) => boolean;
   variant: ProxyVariant;
   log?: (e: DebugEvent) => void;
   /** The element's value must become this (sentinel restore / clear). */
@@ -332,6 +334,12 @@ export function createProxyCore(opts: ProxyCoreOptions): ProxyCore {
       return true;
     }
     if (!opts.send(bytes)) {
+      if (opts.hold?.(bytes) === true) {
+        // The element moves on, or the next letter would bring this text a second time. The line mirror does not:
+        // the program has none of it, and an Enter pressed no Enter.
+        log(type, inputType, data, keyCode, comp, "held");
+        return bytes !== "\r";
+      }
       log(type, inputType, data, keyCode, comp, "dropped");
       return false;
     }

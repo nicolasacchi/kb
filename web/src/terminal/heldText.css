@@ -1,0 +1,56 @@
+/* Text typed while the terminal had no connection (HeldText.tsx). Over the pane's top left corner: the grid keeps
+ * its size, the prompt at the bottom stays in view, and the messages that wait have the right corner. It is after
+ * the state card in the document, so it lies over it. Tokens only. */
+.kb-heldtext {
+  position: absolute;
+  top: var(--pad-2);
+  left: var(--pad-2);
+  z-index: var(--z-float);
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-2);
+  box-sizing: border-box;
+  max-width: min(36rem, calc(100% - var(--pad-2) * 2));
+  padding: var(--pad-2);
+  border: 1px solid var(--rule-hi);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel-2);
+  color: var(--ink);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-tight);
+}
+/* Below the bar of a conversation that lies over the terminal. */
+.kb-convview ~ .kb-heldtext {
+  top: calc(var(--ctl-h) + var(--pad-2) * 2);
+}
+.kb-heldtext__note {
+  margin: 0;
+  color: var(--ink-mute);
+}
+.kb-heldtext__text {
+  max-height: 20dvh;
+  margin: 0;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  user-select: text;
+}
+.kb-heldtext__acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--pad-2);
+}
+.kb-heldtext__btn[aria-disabled="true"] {
+  color: var(--ink-mute);
+  cursor: default;
+}
+
+@media (pointer: coarse) {
+  .kb-heldtext__btn {
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+  }
+  .kb-convview ~ .kb-heldtext {
+    top: calc(var(--touch-min) + var(--pad-2) * 2);
+  }
+}

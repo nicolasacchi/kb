@@ -162,7 +162,7 @@ describe("variant persistence", () => {
 });
 
 /** A core wired to a fake element value and a recording socket. */
-function rig(variant: ProxyVariant = DEFAULT_VARIANT, opts: { accept?: () => boolean; onNotice?: (m: string) => void } = {}) {
+function rig(variant: ProxyVariant = DEFAULT_VARIANT, opts: { accept?: () => boolean; hold?: (d: string) => boolean; onNotice?: (m: string) => void } = {}) {
   const sent: string[] = [];
   const log: DebugEvent[] = [];
   const sets: string[] = [];
@@ -174,6 +174,7 @@ function rig(variant: ProxyVariant = DEFAULT_VARIANT, opts: { accept?: () => boo
       return true;
     },
     variant,
+    ...(opts.hold ? { hold: opts.hold } : {}),
     log: (e) => log.push(e),
     setValue: (v) => sets.push(v),
     now: () => clock,
@@ -373,6 +374,22 @@ describe("core: a refused send", () => {
     ok = true;
     r.input("ab");
     expect(r.sent).toEqual(["ab"]);
+  });
+
+  it("text somebody keeps for later is typed: a word that grows letter by letter comes once, and nothing of it is sent again", () => {
+    let ok = false;
+    const kept: string[] = [];
+    const r = rig(DEFAULT_VARIANT, { accept: () => ok, hold: (d) => kept.push(d) > 0 });
+    r.core.onCompositionStart();
+    for (const v of ["h", "he", "hel"]) r.input(v, "insertCompositionText", true);
+    r.core.onCompositionEnd({ data: "hel", value: "hel" });
+    expect(kept).toEqual(["h", "e", "l"]);
+    expect(r.log.map((e) => e.bytes)).toContain("held");
+    r.key("Enter");
+    expect(kept.at(-1)).toBe("\r");
+    ok = true;
+    r.input("p");
+    expect(r.sent).toEqual(["p"]);
   });
 });
 

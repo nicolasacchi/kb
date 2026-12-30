@@ -16,37 +16,48 @@ import { fontGate } from "./fonts";
 import { parseHubUrl } from "./hub/termHub";
 import { getOpenAs, viewOf } from "./openAs";
 import { BESIDE_PARAM } from "./split/splitModel";
+import { termPageCode, termPanelCode } from "./termCode";
 import { termsQueryOptions } from "./useTerms";
 
 const silent = (): void => undefined;
 
 /** The code that may be needed, each a chunk that is loaded elsewhere too. */
 const CODE = {
-  route: (): Promise<unknown> => import("../routes/termPage"),
-  terminal: (): Promise<unknown> => import("./TerminalPanel.lazy"),
+  route: (): Promise<unknown> => termPageCode.load(),
+  terminal: (): Promise<unknown> => termPanelCode.load(),
   conversation: (): Promise<unknown> => import("./convfirst/ConvPanel"),
 };
 export type LinkCode = typeof CODE;
 
-function warmTerminal(code: LinkCode): void {
-  code.terminal().catch(silent);
+/** The longest the first render waits for code. On a slow link the page then shows what it is loading, as before. */
+export const FIRST_RENDER_WAIT_MS = 600;
+
+function warmTerminal(code: LinkCode): Promise<void> {
   // Starts every face of the terminal stack; a face that fails is settled, never thrown.
   fontGate(document.fonts);
+  return code.terminal().then(silent, silent);
 }
 
-/** Once, before the first render. Nothing for any other address, and nothing in safe mode, which adds no extras. */
+/**
+ * Once, before the first render. Nothing (null) for any other address, and nothing in safe mode, which adds no
+ * extras.
+ *
+ * The returned promise never fails and says when to render: the code the first render needs is there (or will not
+ * be), or FIRST_RENDER_WAIT_MS are over. A page that is drawn before its code shows a stand-in, and React keeps a
+ * stand-in for 300 ms at least, also when the code comes 20 ms later.
+ */
 export function startTerminalLink(
   { pathname, search }: Pick<Location, "pathname" | "search">,
   client: QueryClient,
   code: LinkCode = CODE,
-): void {
+): Promise<void> | null {
   const { id } = parseHubUrl(pathname, search);
-  if (id === null || isSafeMode()) return;
-  code.route().catch(silent);
+  if (id === null || isSafeMode()) return null;
+  const route = code.route().then(silent, silent);
   const list = client.fetchQuery(termsQueryOptions);
   if (getOpenAs() === "terminal") {
     list.catch(silent);
-    return warmTerminal(code);
+    return orAfter(Promise.all([route, warmTerminal(code)]).then(silent), FIRST_RENDER_WAIT_MS);
   }
   // Agents open as conversations here. Which terminals are agents with one is in the list, so the terminal's
   // code, several times as much, waits for that.
@@ -54,6 +65,18 @@ export function startTerminalLink(
   const beside = openTermParam(new URLSearchParams(search).get(BESIDE_PARAM));
   void list.then((rows) => {
     const opens = rows.filter((r) => (r.id === id || r.id === beside) && r.ended === undefined);
-    if (opens.some((r) => viewOf(r.id, r) === "terminal")) warmTerminal(code);
+    if (opens.some((r) => viewOf(r.id, r) === "terminal")) void warmTerminal(code);
   }, silent);
+  // Which view opens is known only from the list: the route draws its own frame until then.
+  return orAfter(route, FIRST_RENDER_WAIT_MS);
+}
+
+function orAfter(ready: Promise<void>, ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const late = setTimeout(resolve, ms);
+    void ready.then(() => {
+      clearTimeout(late);
+      resolve();
+    });
+  });
 }

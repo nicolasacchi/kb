@@ -7,6 +7,8 @@ import { UI_PROBE } from "@kb/ui/probe";
 import { LiveTailPortalProvider } from "./context/LiveTailPortalContext";
 import { applyPrefs, followOtherTabs, loadPrefs } from "./api/prefs";
 import { queryClient, startSseInvalidationBridge } from "./api/queryClient";
+import { sse } from "./api/sse";
+import { startBackAgain } from "./terminal/backAgain";
 import { startTerminalLink } from "./terminal/openLink";
 import { seedPhoneDirectFromUrl } from "./terminal/phone/directSeed";
 import ErrorBoundary from "./components/ErrorBoundary";
@@ -106,7 +108,9 @@ startSseInvalidationBridge();
 
 // The address of a terminal: its code and its list are asked for now, side by side, not one after the other
 // as the page draws.
-startTerminalLink(window.location, queryClient);
+const terminalReady = startTerminalLink(window.location, queryClient);
+// A terminal that waits for its next try hears from the page's own traffic that the daemon answers again.
+startBackAgain(queryClient, sse);
 
 const root = document.getElementById("root");
 if (!root) throw new Error("#root missing");
@@ -119,7 +123,8 @@ if (!root) throw new Error("#root missing");
 // the classic boot guard in index.html (before this module runs), the shell boundary below
 // (everything, providers included), and these createRoot handlers. Setting them replaces
 // React's default console logging, so the sink logs (errorSink.ts).
-ReactDOM.createRoot(root, { onUncaughtError, onCaughtError, onRecoverableError }).render(
+const reactRoot = ReactDOM.createRoot(root, { onUncaughtError, onCaughtError, onRecoverableError });
+const render = (): void => reactRoot.render(
   <React.StrictMode>
     <ErrorBoundary
       label="shell"
@@ -139,6 +144,9 @@ ReactDOM.createRoot(root, { onUncaughtError, onCaughtError, onRecoverableError }
     </ErrorBoundary>
   </React.StrictMode>,
 );
+// A terminal's own page waits a moment for its code (openLink.ts); every other page is drawn at once.
+if (terminalReady === null) render();
+else void terminalReady.then(render);
 
 /// Renders nothing; its effect runs after the first commit and stands the boot guard down.
 function BootMark(): null {

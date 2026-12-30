@@ -28,6 +28,7 @@ import { noteAsleep, type EngineKind, type PooledEngine } from "./enginePool";
 import { FIT_MIN_INLINE } from "./fit";
 import { TERM_FONT_FAMILY, fontGate } from "./fonts";
 import { attachGfx, type GfxHandle, type OpenPicture } from "./gfx";
+import { heldToSend, holdInput, type HeldInput } from "./heldInput";
 import { idLinksAtRow, type IdLinkCtx } from "./idLinks";
 import { inflater } from "./inflate";
 import { clipboardAction, isPlainCopy, scrolledUp, selectionCovered } from "./input";
@@ -84,6 +85,8 @@ export interface EngineFacts {
   quiet: boolean;
   /** A caption that clears itself. */
   transient: string | null;
+  /** Text typed while the connection was away. It waits for the reader's Send or Discard. */
+  held: HeldInput | null;
 }
 
 /** The facts before there is an engine, and of one that just started. */
@@ -111,6 +114,7 @@ export const IDLE_FACTS: EngineFacts = {
   everLive: false,
   quiet: false,
   transient: null,
+  held: null,
 };
 
 /** The panel that shows the engine: what needs a mounted one. */
@@ -415,10 +419,43 @@ export class TermEngine implements PooledEngine {
   /** Text the reader typed. False when it is not sent; behind a request that is on its way it waits (`inputLine.ts`). */
   sendInput(data: string): boolean {
     if (this.parked) return false;
+    // Somebody is at the keyboard: no reason to wait longer for the next try.
+    if (this.stream.phase !== "live") this.session.nudge();
     if (lineBusy(this.termId) && this.stream.phase === "live") this.sendInLine(data);
     else if (!this.session.sendInput(data)) return false;
     this.typedAt = Date.now();
     return true;
+  }
+
+  /**
+   * The same keys while the connection is away: what is text is kept (`facts.held`), the rest is dropped as before.
+   * False where nothing is kept: a live stream (it may be a frozen one: those keys are on their way), a terminal
+   * that never was live or takes no input any more.
+   */
+  hold(data: string): boolean {
+    const { phase } = this.stream;
+    if (this.parked || this.disposed || !this.facts.everLive) return false;
+    if (phase === "live" || phase === "ended" || phase === "blocked") return false;
+    this.session.nudge();
+    const held = holdInput(this.facts.held, data);
+    if (held === this.facts.held) this.caption("input dropped (not live)", TRANSIENT_MS);
+    // The phone asks `sendInput` first, which has just said that the key was dropped.
+    else this.patch({ held, transient: null });
+    return true;
+  }
+
+  /** The reader's "Send": into the prompt, without Enter. The text that went, or null when it could not go. */
+  sendHeld(): string | null {
+    const { held } = this.facts;
+    if (held === null || this.terminal === null || this.stream.phase !== "live") return null;
+    const text = heldToSend(held, this.terminal.modes?.bracketedPasteMode === true);
+    if (text !== "" && !this.sendInput(text)) return null;
+    this.patch({ held: null });
+    return held.text;
+  }
+
+  discardHeld(): void {
+    this.patch({ held: null });
   }
 
   private sendInLine(data: string): void {
@@ -487,6 +524,10 @@ export class TermEngine implements PooledEngine {
     this.session.release();
   }
 
+  nudge(): void {
+    this.session.nudge();
+  }
+
   wake(): void {
     if (this.view !== null && this.stream.phase === "sleeping") this.beQuiet();
     this.session.kick(true);
@@ -515,7 +556,7 @@ export class TermEngine implements PooledEngine {
     this.disposeTerminal();
     this.view = null;
     // A panel that is still there shows an empty box.
-    this.patch({ term: null, gfx: null, grid: null, transient: null, quiet: false });
+    this.patch({ term: null, gfx: null, grid: null, transient: null, quiet: false, held: null });
   }
 
   // ------------------------------------------------------------ inside
@@ -746,7 +787,9 @@ export class TermEngine implements PooledEngine {
       const termFocused = document.hasFocus() && !!(active && term.element?.contains(active));
       if (bellNeedsAttention({ hidden: document.hidden, termFocused })) this.view.bell();
     });
-    term.onData((data) => void this.sendInput(data));
+    term.onData((data) => {
+      if (this.stream.phase === "live" || !this.hold(data)) this.sendInput(data);
+    });
     term.onBinary((bytes) => void this.sendInput(bytes));
     this.terminal = term;
     this.grid = { cols: profile.cols, rows: profile.rows };

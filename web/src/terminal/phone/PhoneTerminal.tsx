@@ -16,6 +16,8 @@
 
 import { cloneElement, isValidElement, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { Terminal } from "@xterm/xterm";
+import type { HeldInput } from "../heldInput";
+import { HeldText } from "../HeldText";
 import type { HistoryState } from "../shortHistory";
 import { ReadView } from "./ReadView";
 import { PhoneFindBar } from "./PhoneFindBar";
@@ -180,6 +182,18 @@ export interface PhoneTerminalProps {
    * without it (or with the pref off) the view is the read-only one, untouched.
    */
   sendInput?: (data: string) => boolean;
+  /** What was typed while the connection was away, and what to do with it. Absent: such text is dropped. */
+  heldInput?: PhoneHeld;
+  /** The reader touched the terminal: look for the connection now, if it waits for its next try. */
+  onPoke?: () => void;
+}
+
+export interface PhoneHeld {
+  held: HeldInput | null;
+  hold: (data: string) => boolean;
+  /** The text that went into the prompt, or null when it could not go. */
+  send: () => string | null;
+  discard: () => void;
 }
 
 function safeLocalStorage(): Storage | null {
@@ -611,7 +625,7 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
           onClose,
         }}
       />
-      <div className={`kb-term-phone__watch${props.look?.className ?? ""}`} {...props.look?.attrs} hidden={mode === "read"} ref={setWatch}>
+      <div className={`kb-term-phone__watch${props.look?.className ?? ""}`} {...props.look?.attrs} hidden={mode === "read"} ref={setWatch} onPointerDown={props.onPoke}>
         {altNote !== null ? (
           <span className="kb-term-phone__crop kb-term-phone__note" data-testid="kb-term-phone-alt-note" role="status">
             {altNote}
@@ -640,6 +654,7 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
                 viewport={viewport}
                 variant={variant}
                 send={send}
+                hold={props.heldInput?.hold}
                 mods={mods}
                 line={line}
                 harness={harness || ""}
@@ -678,6 +693,18 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
           compact
         />
         {conv.view}
+        {props.heldInput ? (
+          <HeldText
+            held={props.heldInput.held}
+            phase={stream.phase}
+            onSend={() => {
+              const sent = props.heldInput?.send() ?? null;
+              // The guard of a typed `/bg` reads the line as if it had been typed now.
+              if (sent !== null) line.feed(sent.replace(/\s*\n\s*/g, " "));
+            }}
+            onDiscard={props.heldInput.discard}
+          />
+        ) : null}
       </div>
       {proxyOn && debugLog ? (
         <InputDebugStrip

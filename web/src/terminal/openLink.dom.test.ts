@@ -11,7 +11,7 @@ vi.mock("./fonts", () => ({ fontGate: () => void (fonts.asked += 1) }));
 import { SAFE_KEY } from "../lib/safeMode";
 import { mkTerm } from "./hub/switchTestKit";
 import { resetOpenAsForTest, setOpenAs } from "./openAs";
-import { startTerminalLink, type LinkCode } from "./openLink";
+import { FIRST_RENDER_WAIT_MS, startTerminalLink, type LinkCode } from "./openLink";
 import { termsQueryOptions } from "./useTerms";
 
 const AGENT = mkTerm("t1", { harness: "omp", session_id: "sid-1" });
@@ -28,9 +28,9 @@ const chunk = (name: string) => (): Promise<unknown> => {
   return broken ? Promise.reject(new Error("offline")) : Promise.resolve({});
 };
 const code: LinkCode = { route: chunk("route"), terminal: chunk("terminal"), conversation: chunk("conversation") };
-const start = (url: string): void => {
+const start = (url: string, from: LinkCode = code): Promise<void> | null => {
   const { pathname, search } = new URL(url, "http://kb.test");
-  startTerminalLink({ pathname, search }, client, code);
+  return startTerminalLink({ pathname, search }, client, from);
 };
 const tick = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
 /** The list was read, and what follows from it has been done. */
@@ -90,7 +90,8 @@ describe("a load at a terminal's address", () => {
   });
 
   it.each(["/", "/terminals", "/terminals/_review", "/terminals/t1/more", "/terminals/NOT%20ONE", "/sessions/t1"])("%s starts nothing", async (url) => {
-    start(url);
+    // null: the page is drawn at once.
+    expect(start(url)).toBeNull();
     await tick();
     expect(asked).toEqual([]);
     expect(loads).toEqual([]);
@@ -98,10 +99,47 @@ describe("a load at a terminal's address", () => {
 
   it("safe mode starts nothing", async () => {
     localStorage.setItem(SAFE_KEY, "1");
-    start("/terminals/t1");
+    expect(start("/terminals/t1")).toBeNull();
     await tick();
     expect(asked).toEqual([]);
     expect(loads).toEqual([]);
+  });
+});
+
+describe("the first render", () => {
+  /** Whether it may start, now. */
+  async function ready(p: Promise<void> | null): Promise<boolean> {
+    let done = false;
+    void p?.then(() => (done = true));
+    await vi.advanceTimersByTimeAsync(0);
+    return done;
+  }
+  beforeEach(() => void vi.useFakeTimers());
+  afterEach(() => void vi.useRealTimers());
+
+  it("waits for the route's code and the terminal's", async () => {
+    let arrive: (v: unknown) => void = () => {};
+    const p = start("/terminals/t1", { ...code, terminal: () => new Promise((r) => (arrive = r)) });
+    expect(await ready(p)).toBe(false);
+    arrive({});
+    expect(await ready(p)).toBe(true);
+  });
+
+  it("does not wait long, nor for code that will not come", async () => {
+    const never = (): Promise<unknown> => new Promise(() => {});
+    const slow = start("/terminals/t1", { ...code, route: never });
+    await vi.advanceTimersByTimeAsync(FIRST_RENDER_WAIT_MS - 1);
+    expect(await ready(slow)).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await ready(slow)).toBe(true);
+    broken = true;
+    expect(await ready(start("/terminals/t1"))).toBe(true);
+  });
+
+  it("where a conversation opens, only for the route", async () => {
+    setOpenAs("conversation");
+    const never = (): Promise<unknown> => new Promise(() => {});
+    expect(await ready(start("/terminals/t1", { ...code, conversation: never }))).toBe(true);
   });
 });
 

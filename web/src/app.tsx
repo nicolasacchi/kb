@@ -31,6 +31,7 @@ import { PulseHost } from "./terminal/pulse/PulseHost";
 import { SeenMarks } from "./terminal/review/SeenMarks";
 import { LookedSync } from "./terminal/LookedSync";
 import { PeekHost } from "./terminal/peek";
+import { termPageCode } from "./terminal/termCode";
 import ConfirmProvider from "./components/ConfirmProvider";
 import ErrorBoundary from "./components/ErrorBoundary";
 import HostBoundary from "./components/HostBoundary";
@@ -75,7 +76,7 @@ const DispatchBoardRoute = lazy(() => import("./routes/dispatchBoard"));
 // GSPA1 — the Guests board (keys, what they reached, what left, and pause).
 const GuestsRoute = lazy(() => import("./routes/guests"));
 // BSHELL — the terminal's own page; xterm stays behind TerminalPanel.lazy.
-const TermPageRoute = lazy(() => import("./routes/termPage"));
+const TermPageRoute = lazy(termPageCode.forLazy);
 // HUBDOOR — the Terminals hub list page and the legacy /term/:id redirect.
 const TerminalsPageRoute = lazy(() => import("./routes/terminalsPage"));
 // The terminals that finished a turn, one card under the other.

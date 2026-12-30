@@ -48,7 +48,10 @@ describe("no static xterm imports", () => {
     expect(findXtermImports(slot)).toEqual([]);
     expect(slot).not.toContain("TerminalPanel");
     const pane = nodeFs.readFileSync(here("split/TermPane.tsx"), "utf8");
-    expect(pane).toMatch(/lazy\(\(\) => import\("\.\.\/TerminalPanel\.lazy"\)\)/);
+    expect(pane).toContain("lazy(termPanelCode.forLazy)");
+    const code = nodeFs.readFileSync(here("termCode.ts"), "utf8");
+    expect(code).toMatch(/\(\) => import\("\.\/TerminalPanel\.lazy"\)/);
+    expect(code).not.toMatch(/^import\s+(?!type\b)/m);
     expect(findXtermImports(pane)).toEqual([]);
     expect(nodeFs.readFileSync(here("../routes/termPage.tsx"), "utf8")).not.toContain("TerminalPanel.lazy");
   });

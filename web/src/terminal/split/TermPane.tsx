@@ -29,11 +29,12 @@ import type { MoreItem } from "../phone/moreItem";
 import { TermRestartContext, type TermRestartContextValue } from "../TermRestartContext";
 import TermSwitcher from "../switcher/TermSwitcher";
 import type { TermBinding } from "../binding";
+import { termPanelCode } from "../termCode";
 import { useTermTitle } from "../useTermTitle";
 import { EndedCard } from "../pause/EndedCard";
 import { useIsOnlyPane } from "./paneContext";
 
-const TerminalPanel = lazy(() => import("../TerminalPanel.lazy"));
+const TerminalPanel = lazy(termPanelCode.forLazy);
 
 /** TIDY2: a row stand-in while only a launch hint exists (Restart is then not offered). */
 function placeholderRow(id: string, harness: string): TermRow {

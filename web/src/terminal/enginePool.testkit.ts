@@ -39,6 +39,9 @@ export class FakeEngine implements PooledEngine {
   wake(): void {
     this.log.push("wake");
   }
+  nudge(): void {
+    this.log.push("nudge");
+  }
   setTheme(): void {
     this.log.push("theme");
   }

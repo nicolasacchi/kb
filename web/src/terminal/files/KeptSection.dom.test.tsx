@@ -2,6 +2,11 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+const daemon = vi.hoisted(() => ({ identity: null as unknown }));
+vi.mock("../../hooks/useArtifactHost", async (orig) => ({
+  ...(await orig<typeof import("../../hooks/useArtifactHost")>()),
+  knownIdentity: () => daemon.identity,
+}));
 import { toast } from "../../lib/toast";
 import { FILE_CAP_MESSAGE, FILE_MAX_BYTES, type TransportRequest, type TransportResponse } from "./filesApi";
 import { KEPT_KEY } from "./keptApi";
@@ -47,6 +52,7 @@ function mount(qc = new QueryClient({ defaultOptions: { queries: { retry: false 
 const listCalls = (): string[] => fetchMock.mock.calls.map((c) => String(c[0])).filter((u) => u.includes("/api/terms/files/kept"));
 
 beforeEach(() => {
+  daemon.identity = null;
   routes = () => json(200, page([]));
   fetchMock = vi.fn(async (u: string, init?: RequestInit) => routes(u, init));
   vi.stubGlobal("fetch", fetchMock);
@@ -75,6 +81,24 @@ describe("states", () => {
     mount();
     await waitFor(() => screen.getByText("Keeping files in kb is not configured"));
     expect(screen.queryByText(/Use Refresh/)).toBeNull();
+  });
+
+  it("a daemon that said it has no files corpus is not asked, until Refresh", async () => {
+    daemon.identity = { terminal: { files: null } };
+    mount();
+    expect(screen.getByText("Keeping files in kb is not configured")).toBeTruthy();
+    await flush();
+    expect(listCalls()).toEqual([]);
+    routes = () => json(200, page([item(1)]));
+    await act(async () => fireEvent.click(screen.getByTestId("kept-refresh")));
+    await waitFor(() => screen.getByText("file1.txt"));
+  });
+
+  it("one that has a files corpus is asked", async () => {
+    daemon.identity = { terminal: { files: { kb: "files" } } };
+    mount();
+    await waitFor(() => screen.getByText("Nothing kept in kb yet"));
+    expect(listCalls()).toHaveLength(1);
   });
 
   it("any other failure is an honest error, and Refresh recovers", async () => {
