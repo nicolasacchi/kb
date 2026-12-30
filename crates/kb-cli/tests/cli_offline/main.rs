@@ -15,6 +15,7 @@ mod closed_pipe;
 mod doctor;
 mod doctor_hooks;
 mod doctor_term;
+mod doctor_term_daemon;
 mod doctor_term_files;
 mod doctor_why_hook;
 mod fleet;

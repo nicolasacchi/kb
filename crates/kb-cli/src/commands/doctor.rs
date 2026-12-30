@@ -51,6 +51,10 @@
 //! local `kb-termd` binary (`--ops`, never its socket) whether it answers
 //! `fs_diff` and `fs_recent`. It calls no terminal route (token callers are
 //! refused there by design); an absent runner is a SKIP.
+//!
+//! `term-daemon-url`, `term-daemon-terminals` and `term-daemon-sessions`
+//! (child module `term_daemon`) exist only while `KB_TERM_DAEMON_URL` is set:
+//! both addresses, and whether the second daemon can serve the terminals.
 
 use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
@@ -59,6 +63,7 @@ mod capture;
 mod capture_files;
 mod hook_gc;
 mod term;
+mod term_daemon;
 mod term_files;
 mod unsaved;
 mod why_hook;
@@ -3042,6 +3047,16 @@ pub async fn hooks(
         configured.as_deref(),
         &runner_probe,
     ));
+    // Terminals on a daemon of their own; no row while they are not.
+    checks.extend(
+        term_daemon::checks(
+            &crate::term_lane::TermEnv::from_env(),
+            &base,
+            identity.as_ref().ok(),
+            bearer,
+        )
+        .await,
+    );
 
     if json_out {
         println!("{}", serde_json::to_string_pretty(&to_json(&checks))?);

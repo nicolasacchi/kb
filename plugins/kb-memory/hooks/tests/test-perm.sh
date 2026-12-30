@@ -34,7 +34,7 @@ command -v jq >/dev/null 2>&1 || { echo "jq missing - skipping"; echo "passed=0 
 export HOME="$TMPROOT/home"
 export XDG_CONFIG_HOME="$TMPROOT/xdg-config"
 mkdir -p "$HOME" "$XDG_CONFIG_HOME"
-unset KB_DAEMON_URL KB_PERM KB_PERM_WAIT_SECS KB_PERM_POLL_SECS
+unset KB_DAEMON_URL KB_TERM_DAEMON_URL KB_TERM_TOKEN_FILE KB_PERM KB_PERM_WAIT_SECS KB_PERM_POLL_SECS
 
 FAKE="$TMPROOT/fake"
 mkdir -p "$FAKE/bin"
@@ -189,6 +189,47 @@ if [ "$OUT" = "$ALLOW" ] && grep -qx 'https://other.example/api/dispatch/perm' "
   && grep -qx 'Authorization: Bearer tok-synthetic-123' "$D/headers.1"; then
   ok "the URL stored beside the token is asked, with the token"
 else bad "stored URL (rc=$RC out=$OUT)"; fi
+
+# --- the terminals on a daemon of their own (KB_TERM_DAEMON_URL) ----------------------
+TERM_URL=http://127.0.0.1:4010
+TERM_TOK="$TMPROOT/term-token"
+only_term() { ! cat "$D"/argv.* | grep -E '^https?://' | grep -qv "^$TERM_URL/"; }
+run "$GOOD" FAKE_POLL_SEQ=allow KB_DAEMON_URL=https://other.example KB_TERM_DAEMON_URL="$TERM_URL/"
+if [ "$OUT" = "$ALLOW" ] && [ "$(calls)" -gt 1 ] && only_term; then ok "a second daemon: it alone is asked"
+else bad "second daemon (rc=$RC out=$OUT argv=$(cat "$D"/argv.* 2>/dev/null | grep ^http))"; fi
+if grep -q '^Authorization' "$D"/headers.*; then bad "the other daemon's token went to the second one"; else ok "the token of the other daemon stays away from the second one"; fi
+printf 'tok-term-456\nsecond line\n' >"$TERM_TOK"
+run "$GOOD" FAKE_POLL_SEQ=allow KB_TERM_DAEMON_URL="$TERM_URL" KB_TERM_TOKEN_FILE="$TERM_TOK"
+if grep -qx 'Authorization: Bearer tok-term-456' "$D/headers.1" && ! grep -q 'tok-synthetic-123' "$D"/headers.* && ! grep -q 'tok-term-456' "$D"/argv.*; then
+  ok "KB_TERM_TOKEN_FILE: its first line rides, on no command line"
+else bad "own token ($(tr '\n' '|' <"$D/headers.1"))"; fi
+for t in 'tok-synthetic-123' 'two words' ''; do
+  printf '%s\n' "$t" >"$TERM_TOK"
+  run "$GOOD" FAKE_POLL_SEQ=allow KB_TERM_DAEMON_URL="$TERM_URL" KB_TERM_TOKEN_FILE="$TERM_TOK"
+  if [ "$OUT" = "$ALLOW" ] && ! grep -q '^Authorization' "$D"/headers.*; then ok "a token file with '$t' gives no token"; else bad "token file '$t' was used"; fi
+done
+printf 'tok-term-456\r\n' >"$TERM_TOK"
+run "$GOOD" FAKE_POLL_SEQ=allow KB_TERM_DAEMON_URL="$TERM_URL" KB_TERM_TOKEN_FILE="$TERM_TOK"
+if grep -qx 'Authorization: Bearer tok-term-456' "$D/headers.1"; then ok "a token file with CRLF is read"; else bad "CRLF token file"; fi
+printf 'tok-synthetic-123\n' >"$TERM_TOK"
+printf 'tok-synthetic-123\r\n' >"$XDG_CONFIG_HOME/kb/token"
+run "$GOOD" FAKE_POLL_SEQ=allow KB_TERM_DAEMON_URL="$TERM_URL" KB_TERM_TOKEN_FILE="$TERM_TOK"
+if [ "$OUT" = "$ALLOW" ] && ! grep -q '^Authorization' "$D"/headers.*; then ok "the other daemon's token is known in a CRLF file too"; else bad "the shared token went out through a CRLF file"; fi
+printf 'tok-synthetic-123\n' >"$XDG_CONFIG_HOME/kb/token"
+run "$GOOD" FAKE_POLL_SEQ=allow KB_DAEMON_URL=http://127.0.0.1:4000 KB_TERM_DAEMON_URL=/
+if [ "$OUT" = "$ALLOW" ] && grep -qx 'http://127.0.0.1:4000/api/dispatch/perm' "$D/argv.1"; then ok "a KB_TERM_DAEMON_URL of slashes only is an unset one"; else bad "KB_TERM_DAEMON_URL=/ (out=$OUT)"; fi
+run "$GOOD" FAKE_POLL_SEQ=allow KB_TERM_DAEMON_URL="$TERM_URL" KB_TERM_TOKEN_FILE=token
+if ! grep -q '^Authorization' "$D"/headers.*; then ok "a relative KB_TERM_TOKEN_FILE is not read"; else bad "relative token file"; fi
+# Not even the address stored beside the token, and never the first daemon instead.
+for u in https://other.example https://third.example 'http://127.0.0.1@other.example' 'http://127.0.0.1:4010#@x' http://192.0.2.1:4010; do
+  run "$GOOD" FAKE_POLL_SEQ=allow KB_DAEMON_URL=http://127.0.0.1:4000 KB_TERM_DAEMON_URL="$u" XDG_CACHE_HOME="$TMPROOT/cache-url"
+  if [ "$(calls)" = 0 ] && [ -z "$OUT" ]; then ok "KB_TERM_DAEMON_URL=$u: nobody is asked"; else bad "$u: calls=$(calls) out=$OUT"; fi
+done
+if grep -q KB_TERM_DAEMON_URL "$TMPROOT/cache-url/kb/token-withheld.log" && ! grep -q 192.0.2.1 "$TMPROOT/cache-url/kb/token-withheld.log"; then
+  ok "the refusal names the variable, not the address"
+else bad "refusal log ($(cat "$TMPROOT/cache-url/kb/token-withheld.log" 2>/dev/null))"; fi
+run "$GOOD" FAKE_POLL_SEQ=allow KB_DAEMON_URL=https://other.example KB_TERM_DAEMON_URL=https://other.example/
+if [ "$OUT" = "$ALLOW" ] && grep -qx 'Authorization: Bearer tok-synthetic-123' "$D/headers.1"; then ok "the same address twice is one daemon, with its token"; else bad "same address (out=$OUT)"; fi
 rm -f "$XDG_CONFIG_HOME/kb/token" "$XDG_CONFIG_HOME/kb/daemon-url"
 
 # --- every other path prints NOTHING -----------------------------------------------

@@ -251,6 +251,179 @@ changes a default.
    `status-samples-claude`, `status-samples-omp`); see [cli.md](cli.md). A
    harness you never wired reads as SKIP, not WARN.
 
+## Terminals on a daemon of their own
+
+Some operators cannot turn the terminals on where their memories live: that
+daemon is reached by other people or machines, and a terminal route must never
+be reachable there. The answer is two daemons on one host:
+
+- the **shared** one keeps the memories, the slate, the saved sessions and
+  whatever else it serves, with `[terminal]` off;
+- the **private** one listens on a loopback port, has `[terminal]` on and one
+  corpus: the directory the captures land in. You reach it through an SSH tunnel
+  or on the machine itself.
+
+Nothing is added to the shared daemon for this, and no gate of it changes. The
+sessions in the terminals are told about the second address with one variable,
+`KB_TERM_DAEMON_URL`. Unset (or equal to `KB_DAEMON_URL`), everything goes where
+it always went.
+
+### What goes where
+
+| Call | Made by | Daemon |
+|---|---|---|
+| every beat (`POST /api/sessions/beat`: start, prompt, tool, heartbeat, turn end, blocked, status, not saved) | `kb-beat.sh`, also for `kb-beat-throttle.sh`, `kb-beat-pretool.sh`, `kb-beat-permission.sh`, `kb-status-tee.sh`, the codex, opencode and omp adapters | **both** |
+| a question answered from outside (`/api/dispatch/question`) | `kb-ask.sh` | terminals |
+| a permission or plan request (`/api/dispatch/perm`) | `kb-perm.sh`, `kb-omp.ts` | terminals |
+| the words of the answer being written (`/api/sessions/writing`) | `kb-omp.ts` | terminals |
+| `kb dispatch` in every form | an agent, `kb-omp.ts` outside a kb terminal | terminals |
+| `kb tell` | an agent | terminals |
+| `kb idea` | an agent | terminals |
+| recall, turn and context calls | `kb-recall.sh`, `kb-wake.sh`, `kb-omp.ts` | shared |
+| `kb slate`, the slate harvest | `kb-wake.sh`, `kb-recall.sh`, `kb-slate-harvest.sh`, an agent | shared |
+| `kb remember`, `kb forget`, `kb why`, `kb recollect`, `kb sessions handoff` | an agent, `kb-omp.ts` | shared |
+| the memories of a commit (`/api/sessions/{id}/memories`) | the git trailer hook | shared |
+| the capture of the session | `kb-capture*.sh` | none: a file in `KB_SESSIONS_DIR`, and every daemon that has this directory as a corpus reads it |
+
+Beats go to both because each daemon keeps its own list of live sessions, in
+memory: the shared one for everyone who asks who is at work, the private one to
+know which session runs in which terminal. The shared daemon has no runner, so
+the terminal id in the beat binds nothing there.
+
+`KB_DAEMON_URL` is read by the hooks. The typed verbs of the shared lane go to
+`http://127.0.0.1:4000` unless `--daemon` says otherwise, so keep the shared
+daemon reachable there and give the private one another port.
+
+### What the private daemon needs of a session
+
+| Feature | Beats | The sessions corpus |
+|---|---|---|
+| binding a terminal to its session, `kb tell`, words in progress, agents of a session, asks and permission requests, dispatch into a terminal | yes | no |
+| the live end of the Conversation view | yes (read through the runner) | no |
+| the Conversation view before that, Past conversations, usage of a session, the session page behind a terminal | no | yes |
+| "not saved" and the automatic pause | yes | yes |
+
+The last row is why "no corpora" is one too few. Without the sessions corpus the
+daemon finds no capture of any session in a terminal: after a few turns it
+reports each as not saved and sends a push message for it. Until it has reported
+one, the automatic pause has no proof to ask for and may stop that session.
+
+Two daemons over that one directory are sound. Index, comments, reading state,
+ideas, slates and the dispatch ledger live in each daemon's own state directory;
+the directory itself holds only the captures, which the hooks write. So:
+
+- the two daemons must have **separate** state, config and cache directories
+  (`KB_HOME`, below). A second daemon on the same state directory refuses to
+  start; nothing guards a shared config or cache directory;
+- delete, move or edit the tags of a session on the shared daemon only. The
+  private one follows through its watcher;
+- a comment or a reading mark made on one is not on the other.
+
+### Configuration
+
+The shared daemon, in its `kb.toml`:
+
+```toml
+# no [terminal] section, or:
+[terminal]
+enabled = false
+
+[kb.sessions]
+path = "/srv/kb/sessions"
+default_search_category = "memory-session"
+```
+
+Do not mount `/run/kb-term/runner` into its container.
+
+The private daemon, `~/kb-terminal/config/kb.toml`:
+
+```toml
+[daemon]
+name = "terminal"
+
+[server]
+addr = "127.0.0.1:4010"
+parent_origin = "http://localhost:4010"
+
+[defaults]
+disable_embedder_fallback = true   # no second embedding model in memory
+
+[terminal]
+enabled = true
+
+[dispatch]                         # only for asks and permissions from the board
+enabled = true
+ask_hook = true
+permission_hook = true
+
+[kb.sessions]
+path = "/srv/kb/sessions"          # the same directory as above
+default_search_category = "memory-session"
+```
+
+and its unit, `~/.config/systemd/user/kb-terminal.service`:
+
+```ini
+[Unit]
+Description=kb, terminals only
+
+[Service]
+Environment=KB_HOME=%h/kb-terminal
+# only when the web app is not beside the binary
+#Environment=KB_SPA_DIST=%h/.local/share/kb/web/dist
+ExecStart=%h/.local/bin/kb daemon --config %h/kb-terminal/config/kb.toml
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+```
+
+`KB_HOME` belongs in this unit alone. The runner does not pass it on to a
+terminal.
+
+The runner, in the `env.conf` of step 2 above:
+
+```ini
+[Service]
+Environment="KB_SESSIONS_DIR=/srv/kb/sessions"
+Environment="KB_TERM_DAEMON_URL=http://127.0.0.1:4010"
+```
+
+Restart `kb-termd` after it. Terminals that are already open keep the
+environment they started with: open them again. For sessions outside the
+terminals that should appear in the private daemon too, set the variable in the
+harness's own environment.
+
+### Addresses and tokens
+
+- `KB_TERM_DAEMON_URL` must be a loopback address. Any other is refused, with no
+  exception for a stored one: this daemon answers permission requests. Nothing
+  falls back to the shared daemon then.
+- A daemon that runs on this host needs no token. For one in a container, put its
+  token in a file of its own (mode 0600) and name it with
+  `KB_TERM_TOKEN_FILE=/absolute/path`; the first line is used.
+- No hook and none of `kb tell`, `kb idea`, `kb dispatch` gives the token of one
+  daemon to the other: the private one never gets `~/.config/kb/token` from them,
+  and a `KB_TERM_TOKEN_FILE` with the same value in it is not used. Any other verb
+  pointed at the private daemon by hand (`kb status --daemon ...`) sends
+  `~/.config/kb/token`, as it does to every address you name.
+- A loopback port is open to every account and every host-network container of
+  that machine, and a daemon that sees its callers as loopback takes them for you.
+  With terminals on, that is a shell under your account. Do this only on a
+  machine whose accounts you all trust, and never let a reverse proxy or a tunnel
+  that others use point at the private port.
+- `kb doctor --hooks` shows both addresses and says what is missing
+  (`term-daemon-url`, `term-daemon-terminals`, `term-daemon-sessions`).
+
+### What stays separate
+
+Asks on the slate and memories are on the shared daemon, so the web app of the
+private one does not show them. An idea lives where `kb idea` wrote it: in the
+private one, for a session with the variable set. If one of the two daemons is
+down when a session gets its first prompt, that daemon does not learn this first
+prompt from a later beat. A `kb` older than this variable ignores it, so upgrade
+the CLI together with the plugin.
+
 ## Rollback
 
 Re-run the installer with the previous archive (pin `KB_VERSION`, or the

@@ -21,6 +21,7 @@ mod outbox;
 mod session_identity;
 mod session_marker;
 mod sse;
+mod term_lane;
 
 use anyhow::Result;
 use clap::{Args, Parser, Subcommand};
@@ -560,7 +561,8 @@ enum Cmd {
     /// operator sees it on the Terminals page and starts it with one press. An
     /// agent that is given one reads it with `show` and closes it with `done`.
     Idea {
-        /// Force HTTP against this daemon URL (default 127.0.0.1:4000).
+        /// Force HTTP against this daemon URL (default KB_TERM_DAEMON_URL,
+        /// else 127.0.0.1:4000).
         #[arg(long, global = true)]
         daemon: Option<String>,
         #[arg(long, global = true)]
@@ -579,7 +581,8 @@ enum Cmd {
         /// The terminal it is from. Default: the one you run in (KB_TERM_ID).
         #[arg(long)]
         term: Option<String>,
-        /// Force HTTP against this daemon URL (default 127.0.0.1:4000).
+        /// Force HTTP against this daemon URL (default KB_TERM_DAEMON_URL,
+        /// else 127.0.0.1:4000).
         #[arg(long)]
         daemon: Option<String>,
         #[arg(long)]
@@ -9021,8 +9024,8 @@ async fn run(cli: Cli) -> Result<()> {
             daemon,
         } => {
             use commands::dispatch as dp;
-            let bearer = read_bearer();
-            let (d, b) = (daemon.as_deref(), bearer.as_deref());
+            let lane = term_lane::resolve(daemon, read_bearer())?;
+            let (d, b) = (lane.daemon.as_deref(), lane.bearer.as_deref());
             match action {
                 DispatchAction::Ls {
                     session,
@@ -9115,11 +9118,11 @@ async fn run(cli: Cli) -> Result<()> {
             json,
             action,
         } => {
-            let bearer = read_bearer();
+            let lane = term_lane::resolve(daemon, read_bearer())?;
             use commands::idea as ideas;
             let ctx = ideas::Ctx {
-                daemon: daemon.as_deref(),
-                bearer: bearer.as_deref(),
+                daemon: lane.daemon.as_deref(),
+                bearer: lane.bearer.as_deref(),
                 json,
             };
             match action {
@@ -9143,12 +9146,12 @@ async fn run(cli: Cli) -> Result<()> {
             daemon,
             json,
         } => {
-            let bearer = read_bearer();
+            let lane = term_lane::resolve(daemon, read_bearer())?;
             commands::tell::run(&commands::tell::TellArgs {
                 text: &text.join(" "),
                 term: term.as_deref(),
-                daemon: daemon.as_deref(),
-                bearer: bearer.as_deref(),
+                daemon: lane.daemon.as_deref(),
+                bearer: lane.bearer.as_deref(),
                 json,
             })
             .await

@@ -32,6 +32,10 @@ pub const ALLOWED: &[&str] = &[
     "XDG_CACHE_HOME",
     "XDG_RUNTIME_DIR",
     "KB_DAEMON_URL",
+    // The daemon of the terminals when it is another one, and the PATH of the
+    // file with its token (never a token).
+    "KB_TERM_DAEMON_URL",
+    "KB_TERM_TOKEN_FILE",
     "KB_CACHE_DIR",
     "KB_BIN_DIR",
     "KB_SESSIONS_DIR",
@@ -194,4 +198,29 @@ pub fn shell_unset_prefixes_snippet() -> String {
         "for v in $(env | sed -n 's/^\\([A-Za-z_][A-Za-z0-9_]*\\)=.*/\\1/p' | grep -E '^({})'); do unset \"$v\"; done; ",
         FORBIDDEN_PREFIX.join("|")
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A second daemon for the terminals reaches the hooks in the pane; without
+    /// one the pane env has no name it did not have before.
+    #[test]
+    fn the_address_of_the_terminals_daemon_passes_and_is_never_invented() {
+        let pair = |k: &str, v: &str| (k.to_string(), v.to_string());
+        let one = [pair("KB_DAEMON_URL", "https://kb.example")];
+        assert_eq!(filter_env(&one), one);
+        let two = [
+            pair("KB_DAEMON_URL", "https://kb.example"),
+            pair("KB_TERM_DAEMON_URL", "http://127.0.0.1:4010"),
+            pair("KB_TERM_TOKEN", "never"),
+            pair("KB_TERM_TOKEN_FILE", "/run/kb/term-token"),
+        ];
+        let got: Vec<String> = filter_env(&two).into_iter().map(|(k, _)| k).collect();
+        assert_eq!(
+            got,
+            ["KB_DAEMON_URL", "KB_TERM_DAEMON_URL", "KB_TERM_TOKEN_FILE"]
+        );
+    }
 }

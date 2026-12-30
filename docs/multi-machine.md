@@ -33,7 +33,9 @@ every other machine's `kb` (and browser, for the SPA) at that host's
 `~/.config/kb/token` and pass `--daemon https://kb.<you>.example.com` on each
 command. `KB_DAEMON_URL` is read by `kb status` and the plugin hooks only
 (`crates/kb-cli/src/commands/status.rs`); other verbs default to loopback
-(`crates/kb-cli/src/http.rs`).
+(`crates/kb-cli/src/http.rs`). `kb tell`, `kb idea` and `kb dispatch` go to
+`KB_TERM_DAEMON_URL` when that is set
+([Terminals on a daemon of their own](kb-term-install.md#terminals-on-a-daemon-of-their-own)).
 
 ## Why file-sync (Syncthing / NFS / similar) is rejected for live state
 

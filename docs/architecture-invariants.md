@@ -824,6 +824,17 @@ and a disabled `[guest]` mounts and creates nothing.
 
 **PAUSE amendment (BPH-S2, 2026-12).** *PAUSE (2026-12):* an operator-configured `[terminal.pause] mode = on` is STANDING operator intent for ONE daemon-initiated terminal mutation, the graceful pause of an idle, resume-verified terminal under host memory pressure, issued through the runner's `pause` op and nowhere else. The mode is set only through the operator config route (#13); it is off by default; a token caller, hook, agent or transcript content can neither set nor trigger it, and no decision reads prompt or tool text (enums and counts only). Every act writes a ledger row, a log line, an event and a notification and is reversible by Resume, which never refuses. The manual routes (`pause`, `resume`, `keep`, `memory`) are ordinary KT-tier routes: gate/gate_read, token callers refused, no loopback bypass, no CLI verb. A paused or ended row never counts toward `max_terms`.
 
+**TWOD amendment (2026-12): the terminals can have a daemon of their own.** A
+client-side choice: `KB_TERM_DAEMON_URL` sends the calls of the terminal lane
+(asks, permission requests, words in progress, `kb dispatch|tell|idea`, and a
+second copy of each beat) to a private loopback daemon, so the shared one keeps
+`[terminal]` off. No route is added or relaxed on either. The clients keep three
+rules, in `hook_term_daemon_init` (kb-hook-lib.sh), `termLane` (kb-omp.ts) and
+`crates/kb-cli/src/term_lane.rs`: loopback only, with no stored-URL exception;
+no fallback to the other daemon; the token of one daemon never goes to the other
+(`KB_TERM_TOKEN_FILE` is its own file, and the shared value in it is withheld).
+Lanes and setup: `docs/kb-term-install.md`.
+
 ### 5. `<template id="kb-prompt">` convention
 
 The per-artifact prompt bundle. `kb_core::parser::extract` reads it; the outbound

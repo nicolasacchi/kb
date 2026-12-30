@@ -42,7 +42,8 @@
 # KB_ASK_POLL_SECS (default 1). A KB_DAEMON_URL that is neither loopback nor
 # the one stored in ${XDG_CONFIG_HOME:-~/.config}/kb/daemon-url is never
 # contacted (kb-hook-lib.sh hook_daemon_init): its answer would stand in for
-# the operator's.
+# the operator's. With KB_TERM_DAEMON_URL the question goes to that daemon, and
+# only there (hook_term_daemon_init).
 #
 # Usage: kb-ask.sh   (stdin = the PreToolUse payload)
 set -u
@@ -94,7 +95,7 @@ case "$poll" in '' | *[!0-9.]*) poll=1 ;; esac
 hook_dir="${BASH_SOURCE[0]%/*}"
 [ "$hook_dir" != "${BASH_SOURCE[0]}" ] || hook_dir=.
 . "$hook_dir/kb-hook-lib.sh" 2>/dev/null || exit 0
-hook_daemon_init
+hook_term_daemon_init
 [ -n "$hook_daemon_trusted" ] || exit 0
 base="$hook_daemon/api/dispatch/question"
 

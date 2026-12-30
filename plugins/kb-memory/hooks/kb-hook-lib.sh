@@ -137,6 +137,16 @@ hook_export_identity() {
 # backslash, so no part of the text can move the host.
 HOOK_LOOPBACK_URL_RE='^https?://(localhost|127\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}|\[::1\])(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?$'
 
+# hook_config_dir_init - sets hook_config_dir. A relative XDG_CONFIG_HOME is
+# invalid by the XDG spec, and would resolve inside whatever directory the
+# harness runs in.
+hook_config_dir_init() {
+  case "${XDG_CONFIG_HOME:-}" in
+    /*) hook_config_dir="$XDG_CONFIG_HOME/kb" ;;
+    *) hook_config_dir="${HOME:-/nonexistent}/.config/kb" ;;
+  esac
+}
+
 # hook_daemon_init - resolve KB_DAEMON_URL against the rule. Sets:
 #   hook_daemon          base URL without a trailing slash
 #   hook_daemon_trusted  loopback | stored | "" (neither)
@@ -150,12 +160,7 @@ hook_daemon_init() {
   while [ "${hook_daemon%/}" != "$hook_daemon" ]; do hook_daemon="${hook_daemon%/}"; done
   hook_daemon_trusted=""
   hook_token=""
-  # A relative XDG_CONFIG_HOME is invalid by the XDG spec, and would resolve
-  # inside whatever directory the harness runs in.
-  case "${XDG_CONFIG_HOME:-}" in
-    /*) hook_config_dir="$XDG_CONFIG_HOME/kb" ;;
-    *) hook_config_dir="${HOME:-/nonexistent}/.config/kb" ;;
-  esac
+  hook_config_dir_init
   if [[ "$hook_daemon" =~ $HOOK_LOOPBACK_URL_RE ]]; then
     hook_daemon_trusted="loopback"
   elif [ -r "$hook_config_dir/daemon-url" ]; then
@@ -171,13 +176,69 @@ hook_daemon_init() {
   return 0
 }
 
+# --- a second daemon for the terminals ---------------------------------------
+# KB_TERM_DAEMON_URL names the daemon that serves the web terminals when it is
+# not the one that holds the memories (docs/kb-term-install.md, "Terminals on a
+# daemon of their own"). Unset, or equal to KB_DAEMON_URL, there is one daemon
+# and hook_term_daemon_init IS hook_daemon_init.
+#
+# The rules for the second one are narrower, because it answers permission
+# requests: only a loopback URL is contacted, never one stored in a file, and
+# nothing falls back to the first daemon. Its token is the first line of the
+# file KB_TERM_TOKEN_FILE names (an absolute path; a daemon that runs on this
+# host needs none). The token of one daemon never goes to the other: the shared
+# `token` file is not read as this one's, and a value equal to it is withheld.
+# kb-omp.ts (termLane) and crates/kb-cli/src/term_lane.rs apply the same rules.
+HOOK_TOKEN_RE='^[A-Za-z0-9._~+/=-]{1,512}$'
+
+# hook_term_split - exit 0 when the terminals have a daemon of their own.
+hook_term_split() {
+  local term="${KB_TERM_DAEMON_URL:-}" main="${KB_DAEMON_URL:-http://127.0.0.1:4000}"
+  [ -n "$term" ] || return 1
+  while [ "${term%/}" != "$term" ]; do term="${term%/}"; done
+  while [ "${main%/}" != "$main" ]; do main="${main%/}"; done
+  [ -n "$term" ] && [ "$term" != "$main" ]
+}
+
+# hook_term_daemon_init - hook_daemon_init for the daemon of the terminals. Sets
+# the same variables; hook_daemon_trusted is "" when it must not be contacted.
+hook_term_daemon_init() {
+  local own="" shared=""
+  if ! hook_term_split; then
+    hook_daemon_init
+    return 0
+  fi
+  hook_daemon="$KB_TERM_DAEMON_URL"
+  while [ "${hook_daemon%/}" != "$hook_daemon" ]; do hook_daemon="${hook_daemon%/}"; done
+  hook_daemon_trusted=""
+  hook_token=""
+  hook_config_dir_init
+  if ! [[ "$hook_daemon" =~ $HOOK_LOOPBACK_URL_RE ]]; then
+    hook_token_withheld_note term
+    return 0
+  fi
+  hook_daemon_trusted="loopback"
+  case "${KB_TERM_TOKEN_FILE:-}" in /*) ;; *) return 0 ;; esac
+  [ -f "$KB_TERM_TOKEN_FILE" ] && [ -r "$KB_TERM_TOKEN_FILE" ] || return 0
+  read -r own <"$KB_TERM_TOKEN_FILE" || true
+  own="${own%$'\r'}"
+  [[ "$own" =~ $HOOK_TOKEN_RE ]] || return 0
+  if [ -r "$hook_config_dir/token" ]; then read -r shared <"$hook_config_dir/token" || true; fi
+  # Without the \r of a file saved with CRLF, or the same token looks like another.
+  [ "$own" = "${shared%$'\r'}" ] || hook_token="$own"
+  return 0
+}
+
 # hook_token_withheld_note - the one line an untrusted KB_DAEMON_URL logs: on
 # stderr, and in <cache>/kb/token-withheld.log (overwritten, never appended)
 # for the hooks that must keep stderr silent. The URL itself is left out: it
-# may have been written by a repository.
+# may have been written by a repository. `term`: the same for KB_TERM_DAEMON_URL.
 hook_token_withheld_note() {
   local dir="${XDG_CACHE_HOME:-${HOME:-/nonexistent}/.cache}/kb" line
   line="kb hooks: KB_DAEMON_URL is not a loopback address and is not the URL stored in $hook_config_dir/daemon-url, so the kb token is not sent to it."
+  if [ "${1:-}" = term ]; then
+    line="kb hooks: KB_TERM_DAEMON_URL is not a loopback address, so nothing is sent to it."
+  fi
   printf '%s\n' "$line" >&2
   [ -d "$dir" ] && { printf '%s\n' "$line" >"$dir/token-withheld.log"; } 2>/dev/null
   return 0

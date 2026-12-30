@@ -1972,6 +1972,65 @@ sec_beat claude tool "$SEC_P" KB_BEAT_PATH="@other.example/x"
 SEC_BEAT="$NOLIB/kb-beat.sh" sec_beat claude tool "$SEC_P"
 if [ -f "$SECD/url" ] && ! grep -q '^Authorization' "$SECD/headers"; then ok "beat: without kb-hook-lib.sh the beat goes out and the token stays"; else bad "beat without lib"; fi
 
+# --- the terminals on a daemon of their own: one beat to each ---------------------------
+# One record per call, moved into place when it is whole.
+TWOD="$TMPROOT/twod"
+mkdir -p "$TWOD/bin" "$TWOD/calls"
+cat >"$TWOD/bin/curl" <<SHIM
+#!/usr/bin/env bash
+rec="$TWOD/tmp.\$\$"
+for a in "\$@"; do url="\$a"; done
+{
+  printf 'url %s\n' "\$url"
+  while [ \$# -gt 0 ]; do
+    case "\$1" in
+      -H) case "\$2" in @*) cat "\${2#@}" ;; *) printf '%s\n' "\$2" ;; esac; shift ;;
+      --data-binary) printf 'body '; cat; echo; shift ;;
+    esac
+    shift
+  done
+} >"\$rec"
+mv "\$rec" "$TWOD/calls/\$\$"
+case "\$url" in *"\${TWOD_DOWN:-none}"*) exit 7 ;; esac
+exit 0
+SHIM
+chmod +x "$TWOD/bin/curl"
+printf 'tok-synthetic-term\n' >"$TWOD/token"
+two_beats() { # <expected calls> <event> <payload> <env...>
+  local want="$1" e="$2" p="$3" i
+  shift 3
+  rm -f "$TWOD/calls"/*
+  printf '%s' "$p" | env -u KB_BEAT_DRYRUN PATH="$TWOD/bin:$PATH" XDG_CONFIG_HOME="$SECD/config" \
+    KB_DAEMON_URL="http://127.0.0.1:9" "$@" "$BEAT" claude "$e" >/dev/null 2>&1
+  for i in $(seq 1 50); do
+    [ "$(ls "$TWOD/calls" | wc -l)" -ge "$want" ] && break
+    sleep 0.1
+  done
+  sleep 0.3
+  [ "$(ls "$TWOD/calls" | wc -l)" -eq "$want" ]
+}
+two_rec() { grep -l "^url $1/" "$TWOD/calls"/* 2>/dev/null | head -1; }
+TWO_P='{"session_id":"two-1","cwd":"/w","prompt":"do it"}'
+two_beats 2 prompt "$TWO_P" KB_TERM_ID=abcd1234 KB_TERM_DAEMON_URL=http://127.0.0.1:10/ KB_TERM_TOKEN_FILE="$TWOD/token"
+n=$?
+a="$(two_rec http://127.0.0.1:9)"
+b="$(two_rec http://127.0.0.1:10)"
+if [ "$n" = 0 ] && [ -n "$a" ] && [ -n "$b" ] && [ "$(grep ^body "$a")" = "$(grep ^body "$b")" ]; then
+  ok "beat: with KB_TERM_DAEMON_URL both daemons get the same beat"
+else bad "two beats (n=$n calls: $(cat "$TWOD/calls"/* 2>/dev/null))"; fi
+if grep -qx 'Authorization: Bearer tok-synthetic-beat' "$a" && ! grep -q tok-synthetic-term "$a" \
+  && grep -qx 'Authorization: Bearer tok-synthetic-term' "$b" && ! grep -q tok-synthetic-beat "$b"; then
+  ok "beat: each daemon gets its own token and never the other's"
+else bad "beat tokens"; fi
+two_beats 2 tool "$TWO_P" KB_TERM_DAEMON_URL=http://127.0.0.1:10
+if [ "$?" = 0 ] && ! grep -q '^Authorization' "$(two_rec http://127.0.0.1:10)"; then ok "beat: no token of its own, no token"; else bad "beat without own token"; fi
+two_beats 2 tool "$TWO_P" KB_TERM_DAEMON_URL=http://127.0.0.1:10 TWOD_DOWN=127.0.0.1:9/ \
+  && ok "beat: the first daemon being down does not hold the second beat" || bad "beat with the first daemon down"
+for u in "" http://127.0.0.1:9/ https://other.example 'http://127.0.0.1:10@other.example'; do
+  two_beats 1 tool "$TWO_P" KB_TERM_DAEMON_URL="$u" && [ -n "$(two_rec http://127.0.0.1:9)" ] \
+    && ok "beat: KB_TERM_DAEMON_URL='$u' leaves one beat, to the first daemon" || bad "beat to '$u'"
+done
+
 # --- when it happened, and on which host ----------------------------------------------
 o="$(beat_dryrun claude tool "$SEC_P" KB_BEAT_AT=2026-01-02T03:04:05Z)"
 [ "$(jget "$o" '.at')" = "2026-01-02T03:04:05Z" ] && ok "a tool beat carries the time of the call (KB_BEAT_AT)" || bad "KB_BEAT_AT (got: $o)"

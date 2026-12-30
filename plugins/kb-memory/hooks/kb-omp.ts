@@ -85,7 +85,7 @@
 // symlink's realpath first, so import.meta.dir below IS this hooks
 // directory and the sibling scripts resolve regardless of repo location.
 import { spawn } from "node:child_process";
-import { constants as fsConstants, existsSync, readFileSync } from "node:fs";
+import { constants as fsConstants, existsSync, readFileSync, statSync } from "node:fs";
 import { chmod, copyFile, mkdir, open, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
@@ -123,6 +123,16 @@ const LOOPBACK_URL_RE =
  */
 export function daemonTokenAllowed(base: string, stored: string): boolean {
   return LOOPBACK_URL_RE.test(base) || (stored !== "" && stored.replace(/\/+$/, "") === base);
+}
+
+/**
+ * The base URL of the daemon that serves the terminals when it is not the one
+ * that holds the memories, else null (kb-hook-lib.sh `hook_term_split`).
+ */
+export function termDaemonBase(env: Record<string, string | undefined>): string | null {
+  const term = (env.KB_TERM_DAEMON_URL || "").replace(/\/+$/, "");
+  const main = (env.KB_DAEMON_URL || "http://127.0.0.1:4000").replace(/\/+$/, "");
+  return term && term !== main ? term : null;
 }
 
 /** Prefer the operator's ~/.local/bin binary, else let PATH resolve it. */
@@ -4329,10 +4339,10 @@ export default function kbMemoryOmp(pi: {
   const wordsTarget = () => {
     if (wordsTo && !elapsed(wordsTo.at, Date.now(), 60_000)) return wordsTo;
     wordsTo = null;
-    const base = (process.env.KB_DAEMON_URL || "http://127.0.0.1:4000").replace(/\/+$/, "");
     // Without the token either: what the agent writes goes to the operator's daemon only.
-    if (!daemonTokenAllowed(base, permConfigLine("daemon-url"))) return null;
-    const token = permConfigLine("token");
+    const lane = termLane();
+    if (!lane) return null;
+    const { base, token } = lane;
     wordsTo = {
       at: Date.now(),
       url: `${base}/api/sessions/writing`,
@@ -4615,6 +4625,31 @@ export default function kbMemoryOmp(pi: {
     }
   };
 
+  /**
+   * The daemon that serves the terminals (words, permission and plan requests)
+   * and its token, or null when it must not be contacted. One daemon: the rule
+   * of KB_DAEMON_URL. A second one: kb-hook-lib.sh `hook_term_daemon_init`, that
+   * is loopback only, no fallback, and never the token of the other daemon.
+   */
+  const termLane = (): { base: string; token: string } | null => {
+    const own = termDaemonBase(process.env);
+    if (own === null) {
+      const base = (process.env.KB_DAEMON_URL || "http://127.0.0.1:4000").replace(/\/+$/, "");
+      if (!daemonTokenAllowed(base, permConfigLine("daemon-url"))) return null;
+      return { base, token: permConfigLine("token") };
+    }
+    if (!LOOPBACK_URL_RE.test(own)) return null;
+    let token = "";
+    try {
+      const file = process.env.KB_TERM_TOKEN_FILE;
+      if (file && isAbsolute(file) && statSync(file).isFile()) {
+        token = (readFileSync(file, "utf8").split("\n")[0] || "").trim();
+      }
+    } catch {}
+    if (!/^[A-Za-z0-9._~+\/=-]{1,512}$/.test(token) || token === permConfigLine("token")) token = "";
+    return { base: own, token };
+  };
+
   /** One log line per process for a daemon URL the token rule refuses. */
   let permUrlRefused = false;
   const logPermUrlRefused = () => {
@@ -4622,7 +4657,9 @@ export default function kbMemoryOmp(pi: {
     permUrlRefused = true;
     try {
       pi.logger?.warn?.(
-        "kb: KB_DAEMON_URL is not a loopback address and is not the URL stored beside the kb token, so permission requests are not sent to it.",
+        termDaemonBase(process.env) !== null
+          ? "kb: KB_TERM_DAEMON_URL is not a loopback address, so permission requests are not sent to it."
+          : "kb: KB_DAEMON_URL is not a loopback address and is not the URL stored beside the kb token, so permission requests are not sent to it.",
       );
     } catch {}
   };
@@ -4711,14 +4748,14 @@ export default function kbMemoryOmp(pi: {
     w: PermWatch,
     resolve: PermResolve,
   ): Promise<void> => {
-    const base = (process.env.KB_DAEMON_URL || "http://127.0.0.1:4000").replace(/\/+$/, "");
     // Not even without the token: an `allow` from a server the operator did not
     // choose would approve the call. omp keeps its own prompt.
-    if (!daemonTokenAllowed(base, permConfigLine("daemon-url"))) {
+    const lane = termLane();
+    if (!lane) {
       logPermUrlRefused();
       return;
     }
-    const token = permConfigLine("token");
+    const { base, token } = lane;
     const headers: Record<string, string> = { "Content-Type": "application/json" };
     if (token) headers.Authorization = `Bearer ${token}`;
     const call = async (method: string, url: string, payload?: string) => {

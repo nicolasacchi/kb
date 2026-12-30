@@ -604,6 +604,8 @@ matching key.
 
 | variable | default | meaning |
 |---|---|---|
+| `KB_TERM_DAEMON_URL` | unset | The daemon that serves the terminals, when it is not the one with the memories: beats go to both, asks, permission requests, words in progress, `kb dispatch`, `kb tell` and `kb idea` to this one only. Loopback only. Set it in the runner's environment. See [Terminals on a daemon of their own](kb-term-install.md#terminals-on-a-daemon-of-their-own). |
+| `KB_TERM_TOKEN_FILE` | unset | Absolute path of a file whose first line is the token of that daemon. Only for one that does not see its callers as loopback (a container). |
 | `KB_CAPTURE_LIVE` | unset (off) | `1`/`true`/`yes` turns on mid-session captures: a throttled capture on tool use and compaction, plus ONE interval-bypassing, debounced capture when a `blocked` beat arrives, so a pending question reaches the Conversation and needs-you views. Off by default in the public plugin; each capture costs a re-embed and reindex. |
 | `KB_CAPTURE_MIN_INTERVAL_SECS` | `240` | The throttle between mid-session captures (the blocked capture bypasses it). |
 | `KB_CAPTURE_BLOCKED_DEBOUNCE_SECS` | `20` | Per-session debounce of the blocked-beat capture. |

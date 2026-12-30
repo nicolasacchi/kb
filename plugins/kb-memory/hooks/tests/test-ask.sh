@@ -48,7 +48,7 @@ bad() { FAIL=$((FAIL + 1)); printf 'not ok  - %s\n' "$1"; }
 export HOME="$TMPROOT/home"
 export XDG_CONFIG_HOME="$TMPROOT/config"
 mkdir -p "$HOME" "$XDG_CONFIG_HOME/kb"
-unset KB_ASK_HOOK KB_ASK_WAIT_SECS KB_ASK_POLL_SECS KB_DAEMON_URL
+unset KB_ASK_HOOK KB_ASK_WAIT_SECS KB_ASK_POLL_SECS KB_DAEMON_URL KB_TERM_DAEMON_URL KB_TERM_TOKEN_FILE
 export KB_ASK_POLL_SECS=0.1
 
 LOG="$TMPROOT/log.jsonl"
@@ -283,6 +283,25 @@ if [ -z "$OUT" ] && [ "$RC" -eq 0 ] && [ "$ERRLEN" -eq 0 ] && [ ! -s "$CURL_ARGV
   ok "a KB_DAEMON_URL that is neither loopback nor stored gets no request and no token"
 else
   bad "untrusted daemon (rc=$RC out=$OUT argv=$(tr '\n' ' ' <"$CURL_ARGV"))"
+fi
+
+# The terminals on a daemon of their own: the question goes there and only
+# there, without the token of the other daemon.
+start_fake "{\"polls\":[$ANS_GREEN]}"
+: >"$CURL_ARGV"
+run_ask "$ONE" KB_DAEMON_URL=http://127.0.0.1:9 KB_TERM_DAEMON_URL="$URL"
+if [ "$OUT" = "$GOLD" ] && ! grep -q '127.0.0.1:9/' "$CURL_ARGV" \
+  && [ "$(jq -r '.auth // empty' "$LOG" | grep -c .)" = 0 ]; then
+  ok "KB_TERM_DAEMON_URL is asked instead, without the other daemon's token"
+else
+  bad "second daemon (rc=$RC out=$OUT log=$(head -c 300 "$LOG"))"
+fi
+: >"$CURL_ARGV"
+run_ask "$ONE" KB_TERM_DAEMON_URL=http://203.0.113.1:9
+if [ -z "$OUT" ] && [ "$RC" -eq 0 ] && [ ! -s "$CURL_ARGV" ]; then
+  ok "a KB_TERM_DAEMON_URL off this host: nobody is asked, not even the first daemon"
+else
+  bad "second daemon off host (rc=$RC out=$OUT)"
 fi
 rm -f "$XDG_CONFIG_HOME/kb/token"
 

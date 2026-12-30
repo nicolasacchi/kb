@@ -49,6 +49,10 @@
 #                             is ever contacted (kb-hook-lib.sh hook_daemon_init):
 #                             an `allow` from any other server would approve a
 #                             tool call the operator never saw.
+#   KB_TERM_DAEMON_URL       the daemon of the terminals, when they have one of
+#                             their own: it is asked instead, and only when it is
+#                             a loopback URL (hook_term_daemon_init). Its token:
+#                             KB_TERM_TOKEN_FILE.
 #   KB_PERM_WAIT_SECS        hard deadline of the whole wait (default 120,
 #                             clamped to 5..300). hooks.json gives this hook
 #                             130 s; raise both together.
@@ -117,7 +121,7 @@ poll_secs="${KB_PERM_POLL_SECS:-1}"
 hook_dir="${BASH_SOURCE[0]%/*}"
 [ "$hook_dir" != "${BASH_SOURCE[0]}" ] || hook_dir=.
 . "$hook_dir/kb-hook-lib.sh" 2>/dev/null || exit 0
-hook_daemon_init
+hook_term_daemon_init
 [ -n "$hook_daemon_trusted" ] || exit 0
 base="$hook_daemon/api/dispatch/perm"
 

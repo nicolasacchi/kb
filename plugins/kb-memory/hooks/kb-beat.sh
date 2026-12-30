@@ -62,6 +62,10 @@
 #                                 stored in ${XDG_CONFIG_HOME:-~/.config}/kb/
 #                                 daemon-url (kb-hook-lib.sh hook_daemon_init);
 #                                 any other URL gets the beat without it.
+#   KB_TERM_DAEMON_URL           the daemon of the terminals, when they have one
+#                                 of their own (kb-hook-lib.sh hook_term_split):
+#                                 the same beat goes there TOO, with the token of
+#                                 KB_TERM_TOKEN_FILE. Loopback only.
 #   KB_BEAT_PATH                 beat route path (default
 #                                 /api/sessions/beat). NOTE: the design
 #                                 doc's canonical route is kb-scoped —
@@ -1124,22 +1128,33 @@ else
 fi
 route="${KB_BEAT_PATH:-/api/sessions/beat}"
 case "$route" in /*) ;; *) route=/api/sessions/beat ;; esac
-url="$hook_daemon$route"
 
 # Fire-and-forget: fully detached background subshell (stdio redirected
 # away from THIS process's pipes, or a caller that waits on pipe closure
 # — Claude Code's hook runner, node's child_process — would block on the
 # grandchild curl). Hard timeout matches design §11 ("hook latency").
-(
-  export NO_PROXY="127.0.0.1,localhost${NO_PROXY:+,$NO_PROXY}"
-  export no_proxy="127.0.0.1,localhost${no_proxy:+,$no_proxy}"
-  unset HTTP_PROXY HTTPS_PROXY http_proxy https_proxy ALL_PROXY all_proxy
-  printf '%s' "$body" | hook_curl -fsS --max-time 2 --connect-timeout 1 \
-    -H "Content-Type: application/json" \
-    -X POST --data-binary @- "$url" \
-    && [ "$_fp_pending" -eq 1 ] && { : >"$_fp_marker" 2>/dev/null || true; }
-) </dev/null >/dev/null 2>&1 &
-disown 2>/dev/null || true
+beat_send() {
+  local url="$hook_daemon$route"
+  (
+    export NO_PROXY="127.0.0.1,localhost${NO_PROXY:+,$NO_PROXY}"
+    export no_proxy="127.0.0.1,localhost${no_proxy:+,$no_proxy}"
+    unset HTTP_PROXY HTTPS_PROXY http_proxy https_proxy ALL_PROXY all_proxy
+    printf '%s' "$body" | hook_curl -fsS --max-time 2 --connect-timeout 1 \
+      -H "Content-Type: application/json" \
+      -X POST --data-binary @- "$url" \
+      && [ "$_fp_pending" -eq 1 ] && { : >"$_fp_marker" 2>/dev/null || true; }
+  ) </dev/null >/dev/null 2>&1 &
+  disown 2>/dev/null || true
+}
+beat_send
+
+# Both daemons keep a live list: the one with the memories for every page and
+# agent that asks who is at work, the one with the terminals to know which
+# session runs in which. Two sends of their own: neither waits for the other.
+if command -v hook_term_split >/dev/null 2>&1 && hook_term_split; then
+  hook_term_daemon_init 2>/dev/null
+  [ -z "$hook_daemon_trusted" ] || beat_send
+fi
 
 beat_companion
 beat_save_watch_start

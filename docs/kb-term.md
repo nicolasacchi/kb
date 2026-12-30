@@ -782,8 +782,10 @@ Fixed rules:
   [three keys](#omp-full-screen-renderer).
 - **Pane environment is an allowlist.** Copied from the runner's own environment:
   `HOME`, `USER`, `LOGNAME`, `SHELL`, `PATH`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TZ`,
-  five `XDG_*` names, and the kb names `KB_DAEMON_URL`, `KB_CACHE_DIR`,
-  `KB_BIN_DIR`, `KB_SESSIONS_DIR`, `KB_CAPTURE_SPOOL`, `KB_CAPTURE_LOCKS`. Never
+  five `XDG_*` names, and the kb names `KB_DAEMON_URL`,
+  `KB_TERM_DAEMON_URL`, `KB_TERM_TOKEN_FILE` (a path, never a token;
+  [two daemons](kb-term-install.md#terminals-on-a-daemon-of-their-own)),
+  `KB_CACHE_DIR`, `KB_BIN_DIR`, `KB_SESSIONS_DIR`, `KB_CAPTURE_SPOOL`, `KB_CAPTURE_LOCKS`. Never
   forwarded: outer-terminal identity (`KITTY_*`, `GHOSTTY_*`, `WEZTERM_*`,
   `TERM_PROGRAM`, `LC_TERMINAL`, `ZELLIJ*`, `ITERM_*`, `KONSOLE_*`, `VTE_*`,
   `WT_*`, `STY`), because harnesses derive terminal identity from the

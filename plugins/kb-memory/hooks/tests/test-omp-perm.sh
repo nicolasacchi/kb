@@ -210,7 +210,7 @@ beforeEach(() => {
   planResolveImpl = () => true;
   flags = {};
   Object.assign(daemon, { postStatus: 202, polls: ["pending"], pollStatus: 200, giveupState: "gone", denyMessage: "", i: 0 });
-  for (const k of ["KB_PERM", "KB_PERM_OMP", "KB_PERM_WAIT_SECS", "KB_PERM_POLL_SECS"]) delete process.env[k];
+  for (const k of ["KB_PERM", "KB_PERM_OMP", "KB_PERM_WAIT_SECS", "KB_PERM_POLL_SECS", "KB_TERM_DAEMON_URL", "KB_TERM_TOKEN_FILE"]) delete process.env[k];
   process.env.KB_DAEMON_URL = `http://127.0.0.1:${srv.port}`;
   process.env.HOME = process.env.KB_FAKE_HOME!;
   // The token file lives under XDG_CONFIG_HOME when the runner sets it.
@@ -548,6 +548,27 @@ test("a daemon that is neither loopback nor stored is never asked; the stored on
     rmSync(STORED_FILE, { force: true });
   }
   expect(out).toEqual([]);
+}, 20_000);
+
+test("terminals on a daemon of their own: it alone is asked, never with the other token, and only on loopback", async () => {
+  daemon.polls = ["allow"];
+  process.env.KB_TERM_DAEMON_URL = process.env.KB_DAEMON_URL + "/";
+  process.env.KB_DAEMON_URL = "https://other.example";
+  await makePi().get("tool_approval_requested")(evt({ approvalId: "appr-two-1" }), mkCtx());
+  expect(await until(() => resolves.length === 1)).toBe(true);
+  expect(reqs.length).toBeGreaterThan(0);
+  expect(reqs.every((r) => r.auth === null)).toBe(true);
+
+  reqs.length = 0;
+  warned.length = 0;
+  process.env.KB_DAEMON_URL = `http://127.0.0.1:${srv.port}`;
+  process.env.KB_TERM_DAEMON_URL = "https://term.example";
+  await makePi().get("tool_approval_requested")(evt({ approvalId: "appr-two-2" }), mkCtx());
+  await Bun.sleep(300);
+  expect(reqs).toEqual([]);
+  expect(warned).toHaveLength(1);
+  expect(warned[0]).toContain("KB_TERM_DAEMON_URL");
+  expect(warned[0]).not.toContain("term.example");
 }, 20_000);
 
 test("the existing blocked beat is unchanged for an event without answerable", async () => {

@@ -154,6 +154,12 @@ roots = [
 ]
 
 [[lane.e2e.ignore]]
+file = "crates/kb-cli/src/commands/doctor/term_daemon.rs"
+path = "docs/kb-term-install.md"
+kind = "text"
+reason = "`kb doctor` prints the path as a pointer for the reader, never opens it"
+
+[[lane.e2e.ignore]]
 file = "tests/e2e/global-setup.ts"
 path = "crates/kb-code-server/src/doclens/wire.rs"
 kind = "text"

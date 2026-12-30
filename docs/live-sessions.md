@@ -382,6 +382,8 @@ error" (`plugins/kb-memory/hooks/README.md`).
 | `KB_BEAT_TOOLS_MIN_INTERVAL_SECS` | `180` | Min seconds between tool-start beats while the SAME tool name repeats; a change of name always sends. |
 | `KB_BEAT_HEARTBEAT_MIN_INTERVAL_SECS` | `180` | Min seconds between heartbeat beats for one session (`kb-beat-throttle.sh`; keyed on the time stored in a per-session marker file, since there's no capture artifact to stat here). |
 | `KB_DAEMON_URL` | `http://127.0.0.1:4000` | Daemon base URL the beat POSTs to. A daemon on another machine also needs the one-line `daemon-url` file (below), or the beat goes out without the token. |
+| `KB_TERM_DAEMON_URL` | unset | The daemon of the web terminals, when they have [one of their own](kb-term-install.md#terminals-on-a-daemon-of-their-own): the same beat goes there too. Loopback only. |
+| `KB_TERM_TOKEN_FILE` | unset | Absolute path of a file with the token of THAT daemon. The token below never goes to it. |
 | `KB_BEAT_PATH` | `/api/sessions/beat` | The beat route path. Left overridable so a future repoint doesn't require touching the script. A value that does not start with `/` is ignored. |
 | `KB_BEAT_CONTENT` | unset | `0` omits `last_line` (the `Stop`-carried `last_assistant_message`, capped 240 chars; for omp the text blocks only of `session_stop`'s final message, main agent only) even when available. The daemon keeps it as one secrets-scrubbed line and drops it whole when a token survives the scrub. |
 | `KB_BEAT_ASK` | unset | `0` turns off only omp's ask-form blocked beat; approvals and plan review keep raising theirs. |

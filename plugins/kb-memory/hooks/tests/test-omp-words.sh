@@ -36,6 +36,7 @@ printf 'SYNTH-TOKEN-1\n' >"$TMPROOT/.config/kb/token"
 
 cat >"$TMPROOT/words.test.ts" <<'TS'
 import { afterAll, beforeEach, expect, test } from "bun:test";
+import { writeFileSync } from "node:fs";
 
 const M: any = await import(process.env.KB_OMP_TS!);
 const SID = "omp-session-words-1";
@@ -322,6 +323,8 @@ beforeEach(() => {
   Object.assign(daemon, { status: 200, watched: true });
   delete process.env.KB_LIVE_WORDS;
   delete process.env.KB_BEAT_CONTENT;
+  delete process.env.KB_TERM_DAEMON_URL;
+  delete process.env.KB_TERM_TOKEN_FILE;
   process.env.KB_TERM_ID = "abc123";
   process.env.KB_DAEMON_URL = `http://127.0.0.1:${srv.port}`;
 });
@@ -370,6 +373,40 @@ test("wiring: a daemon the operator did not choose gets nothing, a redirect is n
   expect(await until(() => reqs.length === 1)).toBe(true);
   await Bun.sleep(100);
   expect(reqs.map((r) => r.body.phase)).toEqual(["asking"]);
+});
+
+test("pure: a second daemon is one with another address", () => {
+  const T = "http://127.0.0.1:4010";
+  expect(M.termDaemonBase({})).toBe(null);
+  expect(M.termDaemonBase({ KB_TERM_DAEMON_URL: "" })).toBe(null);
+  expect(M.termDaemonBase({ KB_TERM_DAEMON_URL: "http://127.0.0.1:4000/" })).toBe(null);
+  expect(M.termDaemonBase({ KB_TERM_DAEMON_URL: `${T}/`, KB_DAEMON_URL: T })).toBe(null);
+  expect(M.termDaemonBase({ KB_TERM_DAEMON_URL: `${T}/` })).toBe(T);
+});
+
+test("wiring: with a second daemon the words go to it alone, with its own token or none", async () => {
+  process.env.KB_DAEMON_URL = "http://127.0.0.1:1";
+  process.env.KB_TERM_DAEMON_URL = `http://127.0.0.1:${srv.port}/`;
+  const file = `${process.env.HOME}/term-token`;
+  for (const [text, auth] of [[null, null], ["TERM-TOKEN\nrest\n", "Bearer TERM-TOKEN"], ["SYNTH-TOKEN-1\n", null], ["two words\n", null]] as const) {
+    if (text !== null) {
+      writeFileSync(file, text);
+      process.env.KB_TERM_TOKEN_FILE = file;
+    }
+    reqs.length = 0;
+    stamp += 1_000;
+    await load().get("message_update")(upd("hello "), ctx());
+    expect(await until(() => reqs.length === 2)).toBe(true);
+    expect(reqs.map((r) => r.auth)).toEqual([auth, auth]);
+  }
+  // Off this host: nobody gets the words, not even the first daemon.
+  process.env.KB_DAEMON_URL = `http://127.0.0.1:${srv.port}`;
+  process.env.KB_TERM_DAEMON_URL = "http://daemon.example.com:4010";
+  reqs.length = 0;
+  stamp += 1_000;
+  await load().get("message_update")(upd("hello "), ctx());
+  await Bun.sleep(150);
+  expect(reqs).toEqual([]);
 });
 TS
 

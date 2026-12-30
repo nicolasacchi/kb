@@ -211,7 +211,14 @@ kb doctor --hooks [--repo PATH]     v0.38 CT-C6: the provenance-chain
                                     unset files corpus, an unreachable
                                     daemon or no runner on this host is
                                     a SKIP, never a WARN, so `--strict`
-                                    ignores it. Links: session marker files, the git
+                                    ignores it. With `KB_TERM_DAEMON_URL`
+                                    set, three more: `term-daemon-url` (both
+                                    addresses, and whether a token file is
+                                    used), `term-daemon-terminals` (it
+                                    answers with terminals on, the shared
+                                    daemon has them off) and
+                                    `term-daemon-sessions` (it reads the
+                                    saved sessions). Links: session marker files, the git
                                     Kb-Session trailer hook, the
                                     memory_recalls ledger, the provenance
                                     lint (orphaned origin sessions +
@@ -880,6 +887,9 @@ kb history [--user NAME] [--kb KB] [--kind open|search|comment|all]
 kb idea add "TITLE" [--body TEXT] [--project NAME]
 kb idea list [--project NAME|--all] [--done] [--json]
 kb idea show|done|reopen|drop ID
+                                    (`kb idea`, `kb tell` and `kb dispatch` go to
+                                    `KB_TERM_DAEMON_URL` when it is set and
+                                    `--daemon` is not; loopback only.)
                                     What was proposed for a project and nobody
                                     started yet. `add` writes one down for the
                                     project you are in (its main checkout, also
