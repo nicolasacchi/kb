@@ -131,6 +131,7 @@ const mkCtx = (over: any = {}): any => ({
 });
 
 let flags: Record<string, any> = {};
+const sent: any[][] = [];
 const warned: string[] = [];
 function makePi() {
   const handlers = new Map<string, any>();
@@ -142,7 +143,7 @@ function makePi() {
     registerFlag: () => {},
     getFlag: (n: string) => flags[n],
     appendEntry: () => {},
-    sendMessage: () => {},
+    sendMessage: (...a: any[]) => sent.push(a),
     sendUserMessage: () => {},
     logger: { warn: (m: string) => warned.push(m) },
   });
@@ -205,6 +206,7 @@ beforeEach(() => {
   reqs.length = 0;
   resolves.length = 0;
   planResolves.length = 0;
+  sent.length = 0;
   out.length = 0;
   resolveImpl = () => true;
   planResolveImpl = () => true;
@@ -299,6 +301,61 @@ test("deny -> resolveToolApproval(id, 'deny') exactly once", async () => {
   expect(await until(() => resolves.length >= 1)).toBe(true);
   await Bun.sleep(300);
   expect(resolves).toEqual([["appr-1", "deny"]]);
+}, 20_000);
+
+// omp 19.8.16 and later: the resolver takes the reason as a third argument.
+const withReason = (calls: any[][]) =>
+  mkCtx({
+    resolveToolApproval: (id: string, d: any, o: any) => {
+      calls.push(o === undefined ? [id, d] : [id, d, o]);
+      return true;
+    },
+  });
+
+test("deny with a message: the reason goes with the answer, and nothing is sent beside it", async () => {
+  daemon.polls = ["deny"];
+  daemon.denyMessage = "use the staging copy";
+  const got: any[][] = [];
+  await makePi().get("tool_approval_requested")(evt(), withReason(got));
+  expect(await until(() => got.length >= 1)).toBe(true);
+  await Bun.sleep(300);
+  expect(got).toEqual([["appr-1", "deny", { reason: "use the staging copy" }]]);
+  expect(sent).toEqual([]);
+}, 20_000);
+
+test("allow, and a deny without a message, pass no reason", async () => {
+  for (const [state, answer] of [["allow", "once"], ["deny", "deny"]]) {
+    daemon.polls = [state];
+    daemon.i = 0;
+    const got: any[][] = [];
+    await makePi().get("tool_approval_requested")(evt(), withReason(got));
+    expect(await until(() => got.length >= 1)).toBe(true);
+    await Bun.sleep(300);
+    expect(got).toEqual([["appr-1", answer]]);
+  }
+  expect(sent).toEqual([]);
+}, 20_000);
+
+test("an older omp gets the reason as one steering message, only when the deny was taken", async () => {
+  daemon.polls = ["deny"];
+  daemon.denyMessage = "use the staging copy";
+  await makePi().get("tool_approval_requested")(evt(), mkCtx());
+  expect(await until(() => sent.length >= 1)).toBe(true);
+  await Bun.sleep(300);
+  expect(resolves).toEqual([["appr-1", "deny"]]);
+  expect(sent).toHaveLength(1);
+  expect(sent[0][0].content).toContain("use the staging copy");
+  expect(sent[0][1]).toEqual({ triggerTurn: false, deliverAs: "steer" });
+  expect(out).toEqual([]);
+  // The person at the terminal was first: the reason is about nothing.
+  sent.length = 0;
+  resolves.length = 0;
+  daemon.i = 0;
+  resolveImpl = () => false;
+  await makePi().get("tool_approval_requested")(evt(), mkCtx());
+  expect(await until(() => resolves.length >= 1)).toBe(true);
+  await Bun.sleep(300);
+  expect(sent).toEqual([]);
 }, 20_000);
 
 test("the human answered first: tool_approval_resolved stops the watch, giveup is sent, nothing is resolved", async () => {

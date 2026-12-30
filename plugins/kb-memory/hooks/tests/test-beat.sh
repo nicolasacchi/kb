@@ -1018,6 +1018,23 @@ g="$(beat_dryrun omp turn_end '{"session_id":"s-bgo-9","cwd":"/tmp/proj-bg","bac
 if [ "$(jget "$g" '.detail.background.agent')" = "99" ]; then ok "omp_background_agents_capped_at_99"; else bad "omp_background_agents_capped_at_99 (got: $g)"; fi
 g="$(beat_dryrun omp turn_end '{"session_id":"s-bgo-9","cwd":"/tmp/proj-bg","background_agents":4}' KB_BEAT_BACKGROUND=0)"
 if [ "$(jget "$g" '.detail.background // "none"')" = "none" ]; then ok "omp_KB_BEAT_BACKGROUND_0_omits_it"; else bad "omp_KB_BEAT_BACKGROUND_0_omits_it (got: $g)"; fi
+
+# background_shells: the same strict rule, its own bucket.
+bgs() { # <desc> <json members> <expected detail.background> [env...]
+  local desc="$1" members="$2" want="$3" got
+  shift 3
+  g="$(beat_dryrun omp turn_end "{\"session_id\":\"s-bgs-1\",\"cwd\":\"/tmp/proj-bg\"$members}" "$@")"
+  got="$(jget "$g" '.detail.background // "none" | tostring')"
+  if [ "$(jget "$g" '.event')" = "turn_end" ] && [ "$got" = "$want" ]; then ok "$desc"; else bad "$desc (got: $g)"; fi
+}
+bgs "omp_background_shells_adds_shell" ',"background_shells":2' '{"shell":2}'
+bgs "omp_background_agents_and_shells_give_both" ',"background_agents":3,"background_shells":2' '{"agent":3,"shell":2}'
+bgs "omp_background_shells_capped_at_99" ',"background_shells":500' '{"shell":99}'
+for v in 0 -2 '"2"' 1.5 null '[2]' true; do
+  bgs "omp_background_shells_unusable_value_is_dropped ($v)" ",\"background_shells\":$v" none
+  bgs "omp_background_shells_unusable_value_leaves_agents ($v)" ",\"background_agents\":1,\"background_shells\":$v" '{"agent":1}'
+done
+bgs "omp_KB_BEAT_BACKGROUND_0_omits_shells" ',"background_agents":3,"background_shells":2' none KB_BEAT_BACKGROUND=0
 leak=0
 for ev in tool prompt start end; do
   g="$(beat_dryrun omp "$ev" '{"session_id":"s-bgo-9","cwd":"/tmp/proj-bg","background_agents":4}')"

@@ -144,18 +144,20 @@ chip. `cold` rows never resume.
 - Only agents earn "resumes on its own". A shell-only (or other-only) row stays
   in WAITING, captioned `1 background shell`, because a shell may never wake
   the session.
-- `detail.background` comes from Claude and, since BPH-S4, from omp, whose extension reports
-  the number of its own still-running subagents as `background.agent` (`detail.background_known: true` marks a trustworthy count, a known zero included; nothing
-  when the count cannot be trusted, which the pause policy reads as unknown, not zero; shell and other buckets stay Claude only). The pause
-  policy reads it as a veto ([terminal-pause.md](terminal-pause.md)). omp also sends its end-of-turn event (`session_stop`) only
-  after its async jobs deliver (omp 18.13.3 source, read 2026-11-19; a pending
-  or in-flight job delivery defers the event to the later, fully idle settle,
-  and a job whose delivery was acknowledged or is being waited on does not
-  defer it). `kb-omp.ts` sends `turn_end` only on that event, and not when its
-  own distill nudge continues the turn: the stop after that sends it (pinned by
-  `test-omp-beats.sh`). A live omp is not run in CI, and the installed
-  18.22.2 binary was not source-read. The other harnesses were not probed and
-  send nothing.
+- `detail.background` comes from Claude and from omp. omp's extension reports how
+  many of its own subagents still run (`agent`) and how many background shells do
+  (`shell`): the running jobs omp lists, other than its `task` agents, and the
+  services `bash` started under a name whose process still lives. omp does not
+  list such a service, and it goes on running after omp has ended.
+  `detail.background_known: true` marks a trustworthy count, a known zero
+  included. When omp does not give its job list, or a subagent has no usable id,
+  the marker is left out, which the pause policy reads as unknown, not zero. The
+  pause policy reads every count as a veto ([terminal-pause.md](terminal-pause.md)).
+- omp ends a turn (`session_stop`) while its background shells still run: on omp
+  19.9.0 the end came at once with a `sleep` in the background. `kb-omp.ts` sends
+  `turn_end` only on that event, and not when its own distill nudge continues the
+  turn: the stop after that sends it (pinned by `test-omp-beats.sh`). A live omp
+  is not run in CI. The other harnesses were not probed and send nothing.
 - `KB_BEAT_BACKGROUND=0` omits the field.
 
 Known limits:
@@ -176,6 +178,20 @@ Known limits:
   RESUMING until a tool or prompt beat clears it or the row goes cold (8 h).
 - The counts are a label on the row, never an input to the state: they cannot
   change `derive_state`, the cold horizon, or a lane other than the split above.
+
+### Another session in the same omp
+
+`/new`, `/resume`, `/fork` and an approved plan put omp into another session
+without ending the process. The extension then sends `end` for the old session,
+`start` for the new one and its status, in that order, so the terminal follows at
+once and the old row reads finished; the old session is captured once more. A
+prompt that comes meanwhile is told after the `start`. `/clear` keeps the session,
+so nothing is sent. Going back to an earlier session starts its row again.
+
+While omp's main agent waits for its subagents, their tool calls send the main
+session's throttled heartbeat (no tool name, no path), so a long run does not read
+`stalled?`. This happens only inside an open turn with no question open: a session
+that waits for you stays waiting.
 
 ## After a restart of the daemon
 
@@ -388,7 +404,7 @@ error" (`plugins/kb-memory/hooks/README.md`).
 | `KB_BEAT_CONTENT` | unset | `0` omits `last_line` (the `Stop`-carried `last_assistant_message`, capped 240 chars; for omp the text blocks only of `session_stop`'s final message, main agent only) even when available. The daemon keeps it as one secrets-scrubbed line and drops it whole when a token survives the scrub. |
 | `KB_BEAT_ASK` | unset | `0` turns off only omp's ask-form blocked beat; approvals and plan review keep raising theirs. |
 | `KB_BEAT_PATHS` | unset | `0` removes `detail.tool` / `detail.paths` / `detail.root` / `detail.project` / `detail.worktree` from write-tool beats (see [File presence](#file-presence)). |
-| `KB_BEAT_BACKGROUND` | unset | `0` omits `detail.background` (Claude `Stop`'s `background_tasks`, or omp's in-flight subagent count, counted by closed bucket; see [Resuming on their own](#resuming-on-their-own)) even when available. |
+| `KB_BEAT_BACKGROUND` | unset | `0` omits `detail.background` (Claude `Stop`'s `background_tasks`, or omp's counts of in-flight subagents and background shells, by closed bucket; see [Resuming on their own](#resuming-on-their-own)) even when available. |
 | `KB_BEAT_LEASE_SECS` | `900` | `lease_secs` sent with every beat. |
 | `KB_TERM_ID` | unset | Set by the kb-term launcher, not by you. Echoed as the beat's top-level `term` (lowercase letters and digits, at most 32). The capture hooks save it with the session, so that `kb sessions handoff` finds the session by its terminal ([kb-term.md](kb-term.md#finding-a-session-by-its-terminal)). |
 | `KB_BEAT_DRYRUN` | unset | `1` prints the JSON body to stdout instead of POSTing — no backgrounding, no curl. Used by `tests/test-beat.sh`; also a handy manual sanity check: `echo '{"session_id":"x","cwd":"/tmp"}' | KB_SESSIONS_DIR=/tmp KB_BEAT_DRYRUN=1 plugins/kb-memory/hooks/kb-beat.sh claude start`. |

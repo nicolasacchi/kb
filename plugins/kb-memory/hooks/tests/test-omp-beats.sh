@@ -78,8 +78,8 @@ STUB
 done
 cat >"$TMPROOT/hooks/kb-capture-omp.sh" <<'STUB'
 #!/usr/bin/env bash
-cat >/dev/null 2>&1 || true
-printf 'CALL kb-capture-omp.sh\n' >>"$KB_CAPTURE_CALLS"
+body="$(cat | tr -d '\n')"
+printf 'CALL kb-capture-omp.sh %s\n' "$body" >>"$KB_CAPTURE_CALLS"
 exit 0
 STUB
 chmod +x "$TMPROOT/hooks/kb-capture-omp.sh"
@@ -88,6 +88,8 @@ for h in kb-beat.sh kb-beat-throttle.sh kb-beat-pretool.sh; do
 #!/usr/bin/env bash
 # one atomic append: two stubs run concurrently and piecewise writes interleave
 body="$(cat | tr -d '\n')"
+# A slow start, for the order of what comes after it.
+[ "${2:-}" = start ] && [ -n "${KB_STUB_START_SLEEP:-}" ] && sleep "$KB_STUB_START_SLEEP"
 printf 'CALL %s %s %s\n' "$(basename "$0")" "$*" "$body" >>"$KB_BEAT_CALLS"
 printf 'PPID=%s TERM=%s\n' "$PPID" "${KB_TERM_ID:-}" >>"$KB_BEAT_PPID_LOG"
 exit "${KB_STUB_RC:-0}"
@@ -173,7 +175,11 @@ const subCtx: any = {
   sessionManager: { getSessionId: () => "omp-sub-1", getCwd: () => process.env.KB_TEST_CWD!, getSessionFile: () => "" },
 };
 
-function makePi() {
+// What the extension registered and sent, for the tests that ask.
+// `agent: true` is one more agent of the same omp; without it, a new omp.
+type PiSeen = { commands?: Map<string, any>; user?: string[]; agent?: boolean };
+function makePi(seen: PiSeen = {}) {
+  if (!seen.agent && M.ompProcess) M.ompProcess.main = null;
   const chain: any = {};
   chain.optional = () => chain;
   chain.describe = () => chain;
@@ -187,12 +193,12 @@ function makePi() {
     zod: z,
     on: (e: string, h: any) => handlers.set(e, h),
     registerTool: () => {},
-    registerCommand: () => {},
+    registerCommand: (name: string, options: any) => seen.commands?.set(name, options),
     registerFlag: () => {},
     getFlag: () => undefined,
     appendEntry: () => {},
     sendMessage: () => {},
-    sendUserMessage: () => {},
+    sendUserMessage: (text: any) => seen.user?.push(String(text)),
   });
   return handlers;
 }
@@ -315,9 +321,8 @@ test("beat is not called for kind sub", async () => {
 });
 
 test("turn_end is sent only on session_stop, never on an earlier per-turn event", async () => {
-  // docs/live-sessions.md leans on this: omp emits session_stop only once its
-  // async jobs have delivered, so a turn_end beat on ANY earlier event would
-  // reintroduce the false "waiting on you" row for background work.
+  // docs/live-sessions.md leans on this: a turn_end beat on ANY earlier event
+  // would show "waiting on you" while the turn is still going on.
   await Bun.sleep(600); // let earlier fire-and-forget beats land BEFORE truncating
   writeFileSync(CALLS, "");
   const h = makePi();
@@ -1049,6 +1054,7 @@ async function turnEndPayload(sid: string, evt: any): Promise<any> {
     hasUI: false,
     agent: { kind: "main", id: "m", name: "main", depth: 0 },
     sessionManager: { getSessionId: () => sid, getCwd: () => process.env.KB_TEST_CWD!, getSessionFile: () => "" },
+    getAsyncJobSnapshot: () => ({ running: [], recent: [], delivery: {} }),
   };
   await h.get("session_stop")({ session_file: "", ...evt }, c);
   const l = (await calls()).filter((x) => x.includes("kb-beat.sh omp turn_end"));
@@ -1799,8 +1805,14 @@ const bgMain: any = {
   hasUI: false,
   agent: { kind: "main", id: "m", name: "main", depth: 0 },
   sessionManager: { getSessionId: () => "omp-bg-main", getCwd: () => process.env.KB_TEST_CWD!, getSessionFile: () => "" },
+  getAsyncJobSnapshot: () => ({ running: [], recent: [], delivery: {} }),
 };
-async function bgTurnEnd(running: number, finished: number, extra?: (h: Map<string, any>) => Promise<void>): Promise<any> {
+async function bgTurnEnd(
+  running: number,
+  finished: number,
+  extra?: (h: Map<string, any>) => Promise<void>,
+  main: any = bgMain,
+): Promise<any> {
   await Bun.sleep(600);
   writeFileSync(CALLS, "");
   const h = makePi();
@@ -1809,7 +1821,7 @@ async function bgTurnEnd(running: number, finished: number, extra?: (h: Map<stri
   }
   for (let i = 0; i < finished; i++) await h.get("session_stop")({ session_file: "" }, subOf("sub-" + i));
   if (extra) await extra(h);
-  await h.get("session_stop")({ session_file: "" }, bgMain);
+  await h.get("session_stop")({ session_file: "" }, main);
   const l = (await calls()).filter((x) => x.includes("kb-beat.sh omp turn_end"));
   expect(l.length).toBe(1);
   return payload(l[0]);
@@ -1883,6 +1895,356 @@ test("BPH-S4: SubagentTracker counts ids, caps at 99, ignores main agents and re
   expect(t.count()).toBe(0);
 });
 
+// ---- background shells at the turn end ----------------------------------------
+const withJobs = (running: unknown): any => ({ ...bgMain, getAsyncJobSnapshot: () => ({ running, recent: [], delivery: {} }) });
+const serviceResult = (pid: unknown, toolName = "bash"): any => ({
+  type: "tool_result", toolName, toolCallId: "svc", input: {}, content: [], isError: false,
+  details: { service: { name: "web", state: "ready", ready: true, timedOut: false, pid } },
+});
+
+test("a running bash job is a background shell; a task job is not, and a settled one is not", async () => {
+  const p = await bgTurnEnd(1, 0, undefined, withJobs([
+    { id: "a", type: "bash", status: "running", label: "JOB-LABEL-MARKER" },
+    { id: "b", type: "task", status: "running" },
+    { id: "c", type: "bash", status: "completed" },
+  ]));
+  expect(p.background_shells).toBe(1);
+  expect(p.background_agents).toBe(1);
+  expect(p.background_known).toBe(true);
+  expect(JSON.stringify(p)).not.toContain("JOB-LABEL-MARKER");
+  const none = await bgTurnEnd(0, 0);
+  expect("background_shells" in none).toBe(false);
+});
+
+test("a named service counts while its process lives, across a session switch, and no longer when it is dead", async () => {
+  const live = Bun.spawn(["sleep", "60"]);
+  const dead = Bun.spawnSync(["true"]);
+  try {
+    const p = await bgTurnEnd(0, 0, async (h) => {
+      await h.get("tool_result")(serviceResult(live.pid), subOf("sub-x"));
+      await h.get("session_stop")({ session_file: "" }, subOf("sub-x"));
+      await h.get("tool_result")(serviceResult(dead.pid), bgMain);
+      await h.get("tool_result")(serviceResult(process.pid, "read"), bgMain);
+      await h.get("tool_result")(serviceResult(undefined), bgMain);
+    });
+    expect(p.background_shells).toBe(1);
+    expect(p.background_known).toBe(true);
+    await resetLog();
+    const h = makePi();
+    await h.get("session_start")({}, { ...bgMain, sessionManager: { ...bgMain.sessionManager, getSessionId: () => "omp-bg-old" } });
+    await h.get("tool_result")(serviceResult(live.pid), bgMain);
+    await h.get("session_switch")({ type: "session_switch", reason: "new" }, bgMain);
+    await h.get("session_stop")({ session_file: "" }, bgMain);
+    const ends = (await calls()).filter((l) => l.includes("kb-beat.sh omp turn_end")).map(payload);
+    expect(ends.map((e) => [e.session_id, e.background_shells])).toEqual([["omp-bg-main", 1]]);
+  } finally {
+    live.kill();
+    await live.exited;
+  }
+  const gone = await bgTurnEnd(0, 0, async (h) => {
+    await h.get("tool_result")(serviceResult(live.pid), bgMain);
+  });
+  expect("background_shells" in gone).toBe(false);
+});
+
+test("without omp's job list the count is not said to be known", async () => {
+  const cases: any[] = [
+    undefined,
+    () => null,
+    () => ({}),
+    () => { throw new Error("boom"); },
+  ];
+  for (const getAsyncJobSnapshot of cases) {
+    const p = await bgTurnEnd(1, 0, undefined, { ...bgMain, getAsyncJobSnapshot });
+    expect("background_known" in p).toBe(false);
+    expect("background_shells" in p).toBe(false);
+    expect(p.background_agents).toBe(1); // what is known to run still counts
+  }
+});
+
+test("runningShells: only an owned or a foreign live pid counts, capped at 99", () => {
+  const services = new Set([11, 12]);
+  expect(M.runningShells({ running: [] }, services, (pid: number) => pid === 11)).toEqual({ count: 1, agents: 0, known: true });
+  expect([...services]).toEqual([11]);
+  const jobs = Array.from({ length: 150 }, () => ({ type: "eval", status: "running" }));
+  expect(M.runningShells({ running: jobs }, new Set())).toEqual({ count: 99, agents: 0, known: true });
+  // pid 1 belongs to root: the signal is refused, the process is there.
+  expect(M.runningShells(null, new Set([1]))).toEqual({ count: 1, agents: 0, known: false });
+});
+
+// ---- another session in the same process ------------------------------------
+const swCtx = (sid: string, extra: any = {}, kind = "main"): any =>
+  modelCtx(sid, {
+    sessionManager: { getSessionId: () => sid, getCwd: () => process.env.KB_TEST_CWD!, getSessionFile: () => `/synthetic/${sid}.jsonl` },
+    ...extra,
+  }, kind);
+const beatsOf = (l: string[]) =>
+  l.filter((x) => x.includes("kb-beat.sh omp ")).map((x) => `${x.split(" ")[3]} ${payload(x).session_id}`);
+
+for (const event of ["session_switch", "session_branch"]) {
+  test(`${event}: end of the old session, start of the new one, its status, one capture of the old file`, async () => {
+    await resetLog();
+    const h = makePi();
+    await h.get("session_start")({}, swCtx("omp-sw-a"));
+    await calls();
+    writeFileSync(CALLS, "");
+    writeFileSync(CAPTURE_CALLS, "");
+    const b = swCtx("omp-sw-b", { sessionModes: { getState: () => ({ plan: { status: "active" } }) } });
+    await h.get(event)({ type: event, reason: "new" }, b);
+    const l = await calls();
+    expect(beatsOf(l)).toEqual(["end omp-sw-a", "start omp-sw-b", "status omp-sw-b"]);
+    expect(payload(l[2]).status.permission_mode).toBe("plan");
+    const caps = logLines(await stableRead(CAPTURE_CALLS)).map(payload);
+    expect(caps.map((c) => [c.session_id, c.session_file])).toEqual([["omp-sw-a", "/synthetic/omp-sw-a.jsonl"]]);
+    // The same session again, or a subagent's switch: nothing.
+    writeFileSync(CALLS, "");
+    await h.get(event)({ type: event, reason: "fork" }, b);
+    await h.get(event)({ type: event, reason: "new" }, swCtx("omp-sw-sub", {}, "sub"));
+    expect(await calls()).toEqual([]);
+    // And back to the first one.
+    await h.get(event)({ type: event, reason: "resume" }, swCtx("omp-sw-a"));
+    expect(beatsOf(await calls())).toEqual(["end omp-sw-b", "start omp-sw-a", "status omp-sw-a"]);
+  });
+}
+
+test("a prompt and a tool call that come while the switch is running are told after the start", async () => {
+  await resetLog();
+  const h = makePi();
+  await h.get("session_start")({}, swCtx("omp-sw-c"));
+  await calls();
+  writeFileSync(CALLS, "");
+  process.env.KB_STUB_START_SLEEP = "0.7";
+  try {
+    const d = swCtx("omp-sw-d");
+    await h.get("session_switch")({ type: "session_switch", reason: "new" }, d);
+    await h.get("before_agent_start")({ prompt: "go" }, d);
+    await h.get("tool_call")({ type: "tool_call", toolName: "read", input: {} }, d);
+    await Bun.sleep(900);
+    const l = await calls();
+    const at = (what: string) => l.findIndex((x) => x.includes(what));
+    expect(beatsOf(l).slice(0, 2)).toEqual(["end omp-sw-c", "start omp-sw-d"]);
+    expect(at("kb-beat.sh omp prompt")).toBeGreaterThan(1);
+    expect(at("kb-beat-throttle.sh omp")).toBeGreaterThan(1);
+    expect(at("kb-beat-pretool.sh omp")).toBeGreaterThan(1);
+  } finally {
+    delete process.env.KB_STUB_START_SLEEP;
+  }
+});
+
+test("a start that hangs holds the prompt back for two seconds, not for ever", async () => {
+  await resetLog();
+  const h = makePi();
+  await h.get("session_start")({}, swCtx("omp-sw-h1"));
+  await calls();
+  writeFileSync(CALLS, "");
+  process.env.KB_STUB_START_SLEEP = "20";
+  try {
+    const c = swCtx("omp-sw-h2");
+    await h.get("session_switch")({ type: "session_switch", reason: "new" }, c);
+    await h.get("before_agent_start")({ prompt: "go" }, c);
+    await Bun.sleep(2_500);
+    const l = await calls();
+    expect(beatsOf(l)).toContain("prompt omp-sw-h2");
+  } finally {
+    delete process.env.KB_STUB_START_SLEEP;
+  }
+});
+
+test("the end of a turn that is still being told when the session changes does not bring the old row back", async () => {
+  await resetLog();
+  const h = makePi();
+  const old = nudgeCtx("omp-sw-e");
+  await h.get("session_start")({}, old);
+  await h.get("before_agent_start")({ prompt: "x" }, old);
+  rmSync(NUDGE);
+  try {
+    const stopping = h.get("session_stop")({ session_file: "" }, old);
+    await calls();
+    await h.get("session_switch")({ type: "session_switch", reason: "new" }, swCtx("omp-sw-f"));
+    writeFileSync(NUDGE, "");
+    await stopping;
+    const l = beatsOf(await calls());
+    expect(l).toContain("end omp-sw-e");
+    expect(l).not.toContain("turn_end omp-sw-e");
+  } finally {
+    writeFileSync(NUDGE, "");
+  }
+});
+
+test("a new daemon run after a switch hears only the new session", async () => {
+  await resetLog();
+  const lines = `${process.env.KB_TEST_CWD!}/watch-lines-switch`;
+  const say = (run: string) => writeFileSync(lines, JSON.stringify({ daemon_run: run }) + "\n", { flag: "a" });
+  writeFileSync(lines, "");
+  process.env.KB_WATCH_LINES = lines;
+  try {
+    const h = makePi();
+    await h.get("session_start")({}, swCtx("omp-swr-1"));
+    say("2020-01-01T00:00:00+00:00");
+    await Bun.sleep(500);
+    const c = swCtx("omp-swr-2");
+    await h.get("session_switch")({ type: "session_switch", reason: "new" }, c);
+    await calls();
+    say("2020-01-02T00:00:00+00:00");
+    await Bun.sleep(1_000);
+    const l = beatsOf(await calls()).filter((x) => x.startsWith("resend omp-swr-"));
+    expect(l).toEqual(["resend omp-swr-2"]);
+    await h.get("session_shutdown")({}, c);
+  } finally {
+    delete process.env.KB_WATCH_LINES;
+  }
+});
+
+// ---- after a compaction -------------------------------------------------------
+test("after a compaction the next prompt wakes again, once, and its recall already sees the epoch", async () => {
+  await resetLog();
+  await stableRead(INJECT_CALLS);
+  writeFileSync(INJECT_CALLS, "");
+  const h = makePi();
+  const c = swCtx("omp-compact-1");
+  const names = async () =>
+    logLines(await stableRead(INJECT_CALLS)).map((l) => l.split(" ")[1] + (l.includes("--epoch-only") ? " epoch" : ""));
+  await h.get("before_agent_start")({ prompt: "one" }, c);
+  await h.get("before_agent_start")({ prompt: "two" }, c);
+  expect((await names()).filter((n) => n === "kb-wake.sh").length).toBe(1);
+  writeFileSync(INJECT_CALLS, "");
+  // omp does not wait for every handler of a compaction: the prompt may come at once.
+  const compacting = h.get("session_compact")({ type: "session_compact", fromExtension: false }, c);
+  await h.get("before_agent_start")({ prompt: "three" }, c);
+  await compacting;
+  const l = await names();
+  expect(l[0]).toBe("kb-wake.sh epoch");
+  expect(l.slice(1).sort()).toEqual(["kb-recall.sh", "kb-wake.sh"]);
+  const first = payload(logLines(readFileSync(INJECT_CALLS, "utf8"))[0]);
+  expect(first).toEqual({ session_id: "omp-compact-1", source: "compact" });
+  await h.get("before_agent_start")({ prompt: "four" }, c);
+  expect((await names()).filter((n) => n === "kb-wake.sh").length).toBe(1);
+  // A subagent's compaction is not the session's.
+  writeFileSync(INJECT_CALLS, "");
+  await h.get("session_compact")({ type: "session_compact" }, swCtx("omp-compact-1", {}, "sub"));
+  await h.get("before_agent_start")({ prompt: "five" }, c);
+  expect(await names()).toEqual(["kb-recall.sh"]);
+});
+
+// ---- the main agent waits for its subagents -----------------------------------
+test("a subagent's tool call keeps the main row alive, only while the main turn is open", async () => {
+  await resetLog();
+  const h = makePi();
+  const c = swCtx("omp-wait-1");
+  const sub = subOf("sub-w");
+  const heart = async () => (await calls()).filter((l) => l.includes("kb-beat-throttle.sh omp")).map(payload);
+  const read = { type: "tool_call", toolName: "read", input: { path: "SUB-PATH-MARKER" } };
+  await h.get("session_start")({}, c);
+  await h.get("tool_call")(read, sub); // no prompt yet
+  expect(await heart()).toEqual([]);
+  await h.get("before_agent_start")({ prompt: "x" }, c);
+  await h.get("tool_call")(read, sub);
+  await h.get("tool_call")(read, sub);
+  const one = await heart();
+  expect(one.length).toBe(1); // throttled
+  expect(one[0]).toEqual({ session_id: "omp-wait-1", cwd: c.cwd, model: "synthetic-model-1" });
+  expect((await calls()).filter((l) => l.includes("kb-beat-pretool.sh")).length).toBe(0);
+  process.env.KB_BEAT_HEARTBEAT_MIN_INTERVAL_SECS = "0";
+  try {
+    await h.get("tool_call")(read, sub);
+    expect((await heart()).length).toBe(2);
+    // A question to the operator is open: the row waits, and stays so.
+    await h.get("tool_approval_requested")({ type: "tool_approval_requested", toolName: "bash", toolCallId: "t9", reason: "r" }, c);
+    await h.get("tool_call")(read, sub);
+    expect((await heart()).length).toBe(2);
+    await h.get("tool_approval_resolved")({ type: "tool_approval_resolved", toolCallId: "t9" }, c);
+    await h.get("session_stop")({ session_file: "" }, c);
+    await h.get("tool_call")(read, sub); // the turn is over
+    expect((await heart()).length).toBe(2);
+  } finally {
+    delete process.env.KB_BEAT_HEARTBEAT_MIN_INTERVAL_SECS;
+  }
+});
+
+// omp gives every subagent its own instance of the extension.
+test("a subagent in an instance of its own is counted, keeps the main row alive and hands over its service", async () => {
+  await resetLog();
+  const live = Bun.spawn(["sleep", "60"]);
+  try {
+    const h = makePi();
+    const c = swCtx("omp-inst-1", { getAsyncJobSnapshot: () => ({ running: [] }) });
+    await h.get("session_start")({}, c);
+    await h.get("before_agent_start")({ prompt: "x" }, c);
+    const s = makePi({ agent: true });
+    const sub = subOf("sub-own");
+    await s.get("session_start")({}, sub);
+    await s.get("tool_call")({ type: "tool_call", toolName: "read", input: {} }, sub);
+    await s.get("tool_result")(serviceResult(live.pid), sub);
+    const hearts = (await calls()).filter((l) => l.includes("kb-beat-throttle.sh omp")).map(payload);
+    expect(hearts.map((p) => p.session_id)).toEqual(["omp-inst-1"]);
+    const end = async () => {
+      writeFileSync(CALLS, "");
+      await h.get("session_stop")({ session_file: "" }, c);
+      return payload((await calls()).filter((l) => l.includes("kb-beat.sh omp turn_end"))[0]);
+    };
+    let p = await end();
+    expect([p.background_agents, p.background_shells]).toEqual([1, 1]);
+    await s.get("agent_end")({ type: "agent_end" }, sub);
+    await s.get("session_shutdown")({}, sub);
+    p = await end();
+    expect("background_agents" in p).toBe(false);
+    expect(p.background_shells).toBe(1);
+  } finally {
+    live.kill();
+    await live.exited;
+  }
+});
+
+test("a running task job counts as an agent even when its subagent told nothing", async () => {
+  const p = await bgTurnEnd(0, 0, undefined, withJobs([{ type: "task", status: "running" }, { type: "task", status: "completed" }]));
+  expect(p.background_agents).toBe(1);
+  expect("background_shells" in p).toBe(false);
+});
+
+test("a prompt that waited for a switch is dropped when omp has left its session again", async () => {
+  await resetLog();
+  const h = makePi();
+  await h.get("session_start")({}, swCtx("omp-two-a"));
+  await calls();
+  writeFileSync(CALLS, "");
+  process.env.KB_STUB_START_SLEEP = "0.5";
+  try {
+    const b = swCtx("omp-two-b");
+    await h.get("session_switch")({ type: "session_switch", reason: "new" }, b);
+    await h.get("before_agent_start")({ prompt: "go" }, b);
+    await h.get("session_switch")({ type: "session_switch", reason: "new" }, swCtx("omp-two-c"));
+    await Bun.sleep(1_300);
+    expect(beatsOf(await calls())).toEqual([
+      "end omp-two-a", "start omp-two-b", "end omp-two-b", "start omp-two-c", "status omp-two-c",
+    ]);
+  } finally {
+    delete process.env.KB_STUB_START_SLEEP;
+  }
+});
+
+// ---- /kb-distill ----------------------------------------------------------------
+test("/kb-distill with an option or a session id follows the skill; other text is a focus", async () => {
+  const seen = { commands: new Map<string, any>(), user: [] as string[] };
+  makePi(seen);
+  const distill = seen.commands.get("kb-distill").handler;
+  const id = "0197a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b";
+  for (const args of ["--pending", id, `${id} · ${id}`, "--since 7d"]) {
+    seen.user.length = 0;
+    await distill(args, ctx);
+    expect(seen.user.length).toBe(1);
+    expect(seen.user[0]).toContain("/skills/kb-distill/SKILL.md");
+    expect(seen.user[0]).toContain(args);
+    expect(seen.user[0]).not.toContain("THIS SESSION");
+  }
+  for (const args of ["auth flow", "", "re-check the well-known a--b case"]) {
+    seen.user.length = 0;
+    await distill(args, ctx);
+    expect(seen.user[0]).toContain("THIS SESSION");
+    expect(seen.user[0]).not.toContain("SKILL.md");
+    if (args) expect(seen.user[0]).toContain(`Focus: ${args}`);
+  }
+});
+
 TS
 
 if ( cd "$TMPROOT" && HOME="$TMPROOT" PATH="$TMPROOT/bin:$PATH" KB_OMP_TS="$OMP_TS" KB_STATUS_START_DELAY_MS=0 \
@@ -1927,6 +2289,24 @@ check_hooks_dir "KB_CODE_HOOKS_DIR: a relative value is ignored" \
   "own own" "$(hooks_dir_used "code-hooks" 1)"
 check_hooks_dir "KB_CODE_HOOKS_DIR: ignored without the test flag" \
   "own own" "$(hooks_dir_used "$TMPROOT/code-hooks" "")"
+
+# The real kb-wake.sh: --epoch-only writes the epoch and nothing else, and the
+# skill file /kb-distill names is there.
+EPOCH_HOME="$TMPROOT/epoch"
+mkdir -p "$EPOCH_HOME"
+epoch_only() { # <session id> <source>
+  printf '{"session_id":"%s","source":"%s"}' "$1" "$2" \
+    | HOME="$EPOCH_HOME" XDG_CACHE_HOME="$EPOCH_HOME/cache" PATH="$TMPROOT/bin:$PATH" bash "$HOOKS_DIR/kb-wake.sh" --epoch-only
+}
+: >"$KB_PUSH_CALLS"
+out="$(epoch_only epoch-1 compact)$(epoch_only epoch-2 startup)"
+if [ -z "$out" ] && [ "$(ls "$EPOCH_HOME/cache/kb")" = "recall-epoch-epoch-1" ] \
+   && grep -qE '^[0-9]+$' "$EPOCH_HOME/cache/kb/recall-epoch-epoch-1" && [ ! -s "$KB_PUSH_CALLS" ]; then
+  ok "kb-wake.sh --epoch-only writes the epoch of a compaction, prints nothing and calls no kb"
+else
+  bad "kb-wake.sh --epoch-only (printed [$out], cache: $(ls "$EPOCH_HOME/cache/kb" 2>/dev/null | tr '\n' ' '))"
+fi
+if [ -f "$HOOKS_DIR/../skills/kb-distill/SKILL.md" ]; then ok "the kb-distill skill file is beside the hooks"; else bad "skills/kb-distill/SKILL.md is missing"; fi
 
 echo
 echo "passed=$PASS failed=$FAIL"

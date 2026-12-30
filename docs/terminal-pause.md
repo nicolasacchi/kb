@@ -108,7 +108,7 @@ re-checks the host-side half at the moment of the pause):
 | Harness | Automatic pause | Why |
 |---|---|---|
 | claude | yes | The Stop hook reports `background_tasks`; kb-beat counts them into `detail.background`. |
-| omp | yes, once its extension is the BPH-S4 one | The kb-omp extension counts its own in-flight subagents and reports them as `detail.background.agent` on the turn-end beat, plus `detail.background_known: true` whenever the count is trustworthy, 0 included (BPH-S4). An omp session that predates the extension (omp keeps the old one in memory until restarted) sends no marker, reads as unknown background (`needs_count`) and is never auto-paused. |
+| omp | yes, once its extension is the BPH-S4 one | The kb-omp extension counts its own in-flight subagents and its running background shells and reports them as `detail.background.agent` and `detail.background.shell` on the turn-end beat, plus `detail.background_known: true` whenever the count is trustworthy, 0 included (BPH-S4). An omp session that predates the extension (omp keeps the old one in memory until restarted) sends no marker, reads as unknown background (`needs_count`) and is never auto-paused. |
 | codex, grok, opencode | no, manual only | They report no in-flight count, so kb cannot tell idle from busy. A harness without a count is "unknown background", which is never eligible. Manual Pause works for all of them. |
 
 A harness joins the automatic list only when it reports an equivalent signal.
@@ -123,13 +123,24 @@ finished subagent for some minutes so that it can be asked again: it is not
 counted then, and is counted again from its next event. Subagents never write a
 beat.
 
+Background shells are counted at the turn end: the running jobs in omp's own list
+(`task` jobs are the subagents above), and every service `bash` started under a
+name whose process still lives. A service is not in omp's list and goes on after a
+switch to another session, so the extension keeps its pid.
+
+omp starts the extension once for every agent of the process. A subagent's
+instance hands what it sees to the main agent's, which alone reports. A running
+`task` job in omp's list counts as a subagent even when nothing was handed over.
+
 - 0 in flight, count trusted: no `background`, but `detail.background_known: true`. That is a KNOWN zero; the policy treats it as "0 in flight". An omp turn with no marker is not zero, it is unknown.
 - 4 or 9 in flight (the shapes of the two incident sessions): the beat carries
   `detail.background {agent: 4}` or `{agent: 9}`, capped at 99. The row reads
   Waiting with a count, and the automatic pause vetoes it (`busy`).
-- If the extension cannot trust its count (a subagent without a usable id), it
-  sends neither the count nor the marker for that turn and the policy treats the
-  background state as unknown (veto `needs_count`). A positive count always
+- 1 background shell and no subagent: `detail.background {shell: 1}`, vetoed the
+  same way.
+- If the extension cannot trust its count (a subagent without a usable id, or an
+  omp that does not give its job list), it leaves the marker out for that turn and
+  the policy treats the background state as unknown (veto `needs_count`). A positive count always
   vetoes. Claude is different: its Stop hook always carries the task list, so an
   absent count there means 0. `StopFailure`, which ends a Claude turn after an
   API error, carries no list: after it the background state is unknown too.
@@ -138,7 +149,9 @@ beat.
 Limits worth knowing: the count is only as good as the events omp delivers to
 the extension, and a subagent that dies without a stop event keeps the count up
 until the main session shuts down. That errs towards not pausing, never towards
-pausing a busy session.
+pausing a busy session. Two services are not seen, and can be running while the
+count says zero: one that omp restarted by itself (it has a new pid), and one an
+earlier omp process started. Neither ends with omp.
 
 ## Turn it on
 

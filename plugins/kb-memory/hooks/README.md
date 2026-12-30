@@ -880,7 +880,10 @@ merged code (names and shapes only; none of it has been confirmed on a real omp
 - **Permission capture (DISP44).** After the blocked beat, `tool_approval_requested`
   also starts a background watch (never awaited) that posts the tool and its capped
   arguments to the daemon's perm route and applies the operator's Allow once or Deny to
-  omp's own prompt with one `resolveToolApproval` call. Whenever the extension cuts
+  omp's own prompt with one `resolveToolApproval` call. A deny takes the operator's
+  message along as its reason (omp 19.8.16 and later, whose resolver has a third
+  argument), and the model reads it there; an older omp gets it as one steering
+  message once the deny was taken. An allow passes none. Whenever the extension cuts
   anything before posting (a string over 2000 chars, an array over 50 entries, a key
   over 64 chars, nesting past three levels, or the 16 KiB slim fallback) the body
   carries `truncated: true`; the daemon then treats the argument as incomplete, so no
@@ -917,14 +920,19 @@ merged code (names and shapes only; none of it has been confirmed on a real omp
 - **Kill switches.** `KB_BEAT_ASK=0` turns off only the ask beat (approvals and
   plan review stay); it joins `KB_BEAT`, `KB_BEAT_HEARTBEAT`, `KB_BEAT_TOOLS`,
   `KB_BEAT_CONTENT`, `KB_BEAT_PATHS`, `KB_BEAT_BACKGROUND` and `KB_BEAT_STATUS`.
-  `detail.background` on omp is the extension's own in-flight SUBAGENT count
+  `detail.background.agent` on omp is the extension's own in-flight SUBAGENT count
   (`SubagentTracker` in `kb-omp.ts`: a subagent is in flight from its first event
   to the `agent_end` of its run without `willContinue`, or its own
   `session_stop`/`session_shutdown`; the main agent writes the number on
   `turn_end` as `background_agents`, `kb-beat.sh` turns a positive integer into
   `{agent: N}` capped at 99; zero sends no count; `background_known: true` (strict boolean, omp `turn_end` only) rides beside it whenever the count is trustworthy, 0 included, so a known zero differs from unknown; BPH-S4, pinned
-  by `test-omp-beats.sh` and `test-beat.sh`). The shell and other buckets stay Claude
-  only; omp also sends `session_stop` only after its async jobs deliver.
+  by `test-omp-beats.sh` and `test-beat.sh`). `detail.background.shell` counts the
+  running jobs of `ctx.getAsyncJobSnapshot()` that are no `task`, and the named
+  `bash` services whose pid lives; it travels as `background_shells` under the same
+  rules. A running `task` job counts as an agent even when its subagent told nothing.
+  Without that job list `background_known` is not sent. omp starts the extension once for
+  EVERY agent, so a subagent's instance reaches the main agent's through `ompProcess`. The `other` bucket
+  stays Claude only. omp sends `session_stop` while such jobs still run.
 - **Capture: ask.** The omp `ask` tool is translated to `AskUserQuestion`
   (`arguments.questions[]`, or the legends of `arguments.html`; other keys never
   copied). A non-error result also emits an event-level `toolUseResult`
@@ -1199,7 +1207,9 @@ the wiring here is one in-repo module plus an installer:
   | `session.compacting` | `PreCompact` | freshness capture (started, not awaited), plus the recalled-memories block AND the slate hybrid block spliced into the summarization prompt as `context` lines ("the slate surface" below) |
   | `session_shutdown` | `SessionEnd` | final capture + `kb-beat.sh omp end` + the slate push child is killed |
   | `session_start` | `SessionStart` | `kb-beat.sh omp start` + the slate push child is started (D26) |
-  | `tool_call` | `PostToolUse` | throttled tool heartbeat via `kb-beat-throttle.sh omp`; since OL PRES4 the call's tool name and `input.path` (never the edit body) ride along so an `edit`/`write` reports its file. Both beat scripts start only when they may have something to send: the heartbeat for an `edit` or `write` or after its interval, the tool-start beat on a new tool name or after its interval. The extension remembers both per session in memory; the scripts keep their own markers and still decide |
+  | `session_switch`, `session_branch` | `SessionEnd` + `SessionStart` | when the session id changed: `kb-beat.sh omp end` for the old session, then `start` and a status for the new one, each script waited for at most 2 s (every other beat waits for them), one capture of the old session's file, and the slate push child moves over |
+  | `session_compact` | `SessionStart` (source `compact`) | `kb-wake.sh --epoch-only` at once, so recall may serve earlier memories again, and the whole `kb-wake.sh` with the next prompt (also after a compaction in the middle of a turn) |
+  | `tool_call` | `PostToolUse` | throttled tool heartbeat via `kb-beat-throttle.sh omp`; since OL PRES4 the call's tool name and `input.path` (never the edit body) ride along so an `edit`/`write` reports its file. Both beat scripts start only when they may have something to send: the heartbeat for an `edit` or `write` or after its interval, the tool-start beat on a new tool name or after its interval. The extension remembers both per session in memory; the scripts keep their own markers and still decide. A subagent's call sends only the main session's heartbeat, and only while the main turn is open |
 
 - **`install-omp-hooks.sh`** — symlinks `kb-omp.ts` into
   `${PI_CODING_AGENT_DIR:-${OMP_AGENT_DIR:-~/.omp/agent}}/extensions/kb-memory.ts`,

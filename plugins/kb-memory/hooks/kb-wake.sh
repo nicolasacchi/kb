@@ -6,7 +6,14 @@
 # capture depends on the agent actually calling `kb remember`, so we
 # remind it each session that the verb exists and when to use it. Never
 # blocks; when the memories cannot be read, one line says so in their place.
+#
+# Usage: kb-wake.sh                (stdin = the SessionStart payload)
+#        kb-wake.sh --epoch-only   only write the recall epoch (below) and exit,
+#                                  printing nothing. omp's extension calls it
+#                                  right after a compaction, with source=compact.
 input="$(cat)"
+epoch_only=0
+[ "${1:-}" != "--epoch-only" ] || epoch_only=1
 
 # Loopback daemon must not ride HTTP(S)_PROXY (e.g. opencode's VPN alias).
 export NO_PROXY="127.0.0.1,localhost${NO_PROXY:+,$NO_PROXY}"
@@ -18,7 +25,7 @@ unset HTTP_PROXY HTTPS_PROXY http_proxy https_proxy ALL_PROXY all_proxy
 # `<meta name="kb-session">` so the /sessions visualization can group
 # memories by the conversation that produced them. Best-effort.
 sid="$(printf '%s' "$input" | jq -r '.session_id // empty' 2>/dev/null)"
-if [ -n "$sid" ]; then
+if [ -n "$sid" ] && [ "$epoch_only" = "0" ]; then
   marker_dir="${XDG_CACHE_HOME:-$HOME/.cache}/kb"
   mkdir -p "$marker_dir" 2>/dev/null \
     && printf '%s\n' "$sid" > "$marker_dir/current-session.tmp" 2>/dev/null \
@@ -48,6 +55,7 @@ if [ "$epoch_sid_ok" = "1" ]; then
       ;;
   esac
 fi
+[ "$epoch_only" = "0" ] || exit 0
 
 # The caller's working directory, with the harness's own `$PWD` as the
 # fallback. Read ONCE up here because two consumers need it: the W0.3
