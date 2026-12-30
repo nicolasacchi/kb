@@ -51,6 +51,7 @@ import { toast } from "../../lib/toast";
 import { clearConvPlaces } from "../convview/ConvView";
 import { makeServer, mkTurn, stubView, type FakeServer } from "../convview/convTurnsFixture.testutil";
 import { clearPool, openTerminals } from "../enginePool";
+import { __resetPageFullscreen, togglePageFullscreen } from "../pageFullscreen";
 import { mkLive, mkTerm } from "../hub/switchTestKit";
 import { getOpenAs, resetOpenAsForTest, setOpenAs } from "../openAs";
 import { CAPTION } from "../phone/planSend";
@@ -138,6 +139,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  __resetPageFullscreen();
   clearPool();
   vi.useRealTimers();
   vi.unstubAllGlobals();
@@ -292,6 +294,45 @@ describe("agents open as conversations", () => {
     expect(wire.sockets).toBe(1);
     // One terminal was opened the other way: the setting is what it was.
     expect(getOpenAs()).toBe("conversation");
+  });
+
+  it("full screen is kept from the conversation to its terminal and back; the composer has the key that ends it", async () => {
+    const cover = (): string | undefined => document.querySelector<HTMLElement>("[data-kb-cover]")?.dataset.kbPane;
+    await open();
+    await act(async () => screen.getByTestId("kb-term-fullscreen").click());
+    expect(cover()).toBe("t1");
+    expect(screen.getByTestId("kb-terminal").hasAttribute("data-kb-term-fullscreen")).toBe(true);
+    // The frame is the cover; the panel in it is not one of its own.
+    expect(screen.getByTestId("kb-terminal").hasAttribute("data-kb-cover")).toBe(false);
+    const frame = document.querySelector("[data-kb-cover]");
+    fireEvent.click(screen.getByTestId("convpanel-show-terminal"));
+    await settle();
+    expect(terminal()).not.toBeNull();
+    expect(cover()).toBe("t1");
+    fireEvent.click(screen.getByTestId("to-conversation"));
+    await settle();
+    expect(conversation()).not.toBeNull();
+    expect(document.querySelector("[data-kb-cover]")).toBe(frame);
+    fireEvent.keyDown(composer(), { key: "F11", shiftKey: true });
+    await settle();
+    expect(cover()).toBeUndefined();
+    expect(screen.getByTestId("kb-term-fullscreen").getAttribute("aria-label")).toBe("Full screen");
+  });
+
+  it("an open Change model dialog is the same one when full screen begins and ends under it", async () => {
+    await open();
+    fireEvent.click(screen.getByTestId("kb-term-more"));
+    fireEvent.click(screen.getByTestId("kb-term-more-model"));
+    await settle();
+    const dialog = screen.getByTestId("model-dialog");
+    fireEvent.change(screen.getByTestId("model-other"), { target: { value: "half a na" } });
+    for (const on of [true, false]) {
+      await act(async () => togglePageFullscreen(false));
+      expect(document.querySelector("[data-kb-cover]") !== null).toBe(on);
+      expect(screen.getByTestId("model-dialog")).toBe(dialog);
+      expect(dialog.isConnected && dialog.closest("[inert]") === null).toBe(true);
+      expect((screen.getByTestId("model-other") as HTMLInputElement).value).toBe("half a na");
+    }
   });
 
   it("Show terminal asks for the ticket at once, before the terminal's panel is there; its connection spends that one", async () => {

@@ -6,7 +6,6 @@ import ConfirmProvider, { useConfirm } from "../components/ConfirmProvider";
 import Toasts from "../components/Toasts";
 import { __resetToasts, toast } from "../lib/toast";
 import { coverPage } from "./coverPage";
-import { createFullscreen, type FsDoc, type FsNav, type FsPanel } from "./fullscreen";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -100,37 +99,6 @@ describe("coverPage", () => {
     expect($("late-toasts").hasAttribute("inert")).toBe(false);
     expect($("late-rail").hasAttribute("inert")).toBe(true);
     end();
-    expect(inert()).toEqual(UNCOVERED);
-  });
-});
-
-describe("the maximised overlay", () => {
-  const overlay = (nav: FsNav = {}, doc: object = document) =>
-    createFullscreen({ panel: $("panel") as unknown as FsPanel, doc: doc as FsDoc, nav, onChange: () => {} });
-
-  it("covers the page while it is on; leaving it and closing the panel under it both give the page back", async () => {
-    const ctl = overlay();
-    await ctl.enter();
-    expect(inert()).toEqual(COVERED);
-    await ctl.exit();
-    expect(inert()).toEqual(UNCOVERED);
-    await ctl.enter();
-    expect(inert()).toEqual(COVERED);
-    $("panel").remove();
-    ctl.dispose();
-    expect(inert()).toEqual(UNCOVERED);
-  });
-
-  it("the browser's own full screen leaves the page alone", async () => {
-    const doc = {
-      fullscreenElement: null as unknown,
-      addEventListener: () => {},
-      removeEventListener: () => {},
-    };
-    Object.assign($("panel"), { requestFullscreen: async () => void (doc.fullscreenElement = $("panel")) });
-    const ctl = overlay({ keyboard: { lock: async () => {} } }, doc);
-    await ctl.enter();
-    expect(ctl.active()).toBe(true);
     expect(inert()).toEqual(UNCOVERED);
   });
 });

@@ -24,7 +24,7 @@ import { PhoneFindBar } from "./PhoneFindBar";
 import { PhoneFindContext, type PhoneFind } from "./phoneFind";
 import { phoneFullscreenAvailable } from "../fullscreen";
 import { isCroppedX } from "../cropHint";
-import { useFullscreen } from "../useFullscreen";
+import { FULLSCREEN_FAILED, useFullscreen, useToggleOrSay } from "../useFullscreen";
 import { FONT_STEPS, stepFont } from "./scrollerCore";
 import { readFont } from "./fontSteps";
 import { applyFont, usePhoneScroller, type ScrollTerm } from "./usePhoneScroller";
@@ -58,9 +58,6 @@ import "./phone.css";
 
 const NO_CHIPS: StatusChip[] = [];
 
-/** How long a Full tap waits for the browser to enter full screen before saying it did not. */
-const FULLSCREEN_GRACE_MS = 1500;
-const FULLSCREEN_FAILED = "Full screen is not available here.";
 /** Why Read did not open: another program lies over the agent. */
 const READ_COVERED = "Read is unavailable in a full-screen program";
 /** How long the note about Read or Find on the alternate screen stays: long enough to read two sentences. */
@@ -364,11 +361,11 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
   const [watch, setWatch] = useState<HTMLDivElement | null>(null);
   const [proxyFocused, setProxyFocused] = useState(false);
   const [followGate] = useState(() => createFollowGate({ now: () => performance.now() }));
-  // FUTERMFULL — element fullscreen of the sheet's root, only where the browser
-  // has it (Android Chrome). No overlay here (the 100dvh sheet is the maximum)
+  // FUTERMFULL — the browser's own full screen of the whole page, only where it
+  // has it (Android Chrome). No cover here (the 100dvh sheet is the maximum)
   // and no Escape lock (the phone has no Esc key to hold).
   const [root, setRoot] = useState<HTMLDivElement | null>(null);
-  const fs = useFullscreen(root, "phone", { overlay: false, lockEscape: false });
+  const fs = useFullscreen(root, true);
   // SCROLLPIN: a drag that starts on the chrome never scrolls or rubber-bands the page.
   useTouchGuard(root);
   // The Conversation view (sid, harness and terminal id come from the shell's rail context).
@@ -413,29 +410,13 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
   }, [findOpen, ownScreen, agent]);
   const readAltState = useCallback(() => altStateOf(termRef.current), []);
   const sendAlt = useCallback((bytes: string): void => void sendInput?.(bytes), [sendInput]);
-  const fsOnRef = useRef(false);
-  fsOnRef.current = fs.on;
   useEffect(() => {
     if (fs.on) setFsNote(null);
   }, [fs.on]);
-  const fsTimer = useRef<number | null>(null);
-  useEffect(
-    () => () => {
-      if (fsTimer.current !== null) window.clearTimeout(fsTimer.current);
-    },
-    [],
-  );
+  const toggleOrSay = useToggleOrSay(fs, () => setFsNote(FULLSCREEN_FAILED));
   const toggleFullscreen = (): void => {
-    const entering = !fs.on;
-    if (fsTimer.current !== null) window.clearTimeout(fsTimer.current);
-    fsTimer.current = null;
     setFsNote(null);
-    fs.toggle();
-    if (!entering) return;
-    fsTimer.current = window.setTimeout(() => {
-      fsTimer.current = null;
-      if (!fsOnRef.current) setFsNote(FULLSCREEN_FAILED);
-    }, FULLSCREEN_GRACE_MS);
+    toggleOrSay();
   };
 
   // Attach (open once, else re-parent) and force read-only while mounted.
@@ -751,8 +732,7 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
           }}
           fullscreen={{ available: canFullscreen, on: fs.on, toggle: toggleFullscreen }}
           readMode={conv.offered ? { on: mode === "read", toggle: () => requestMode(mode === "read" ? "watch" : "read") } : undefined}
-          // In full screen only this root is on screen, and the panels are outside it.
-          onPanels={openPanels && !fs.on ? panelsFromMore : undefined}
+          onPanels={openPanels ? panelsFromMore : undefined}
           onRequestEnd={onRequestEnd}
           endRemove={props.endRemove}
           endPending={props.endPending}

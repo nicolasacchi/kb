@@ -733,10 +733,10 @@ describe("who holds the terminal", () => {
     expect(a.ws.closed).toEqual([]);
     expect(openTerminals()).toEqual([{ id: "aaaa", shown: false, asleep: false }]);
 
-    const gone = vi.fn((_byFinger?: boolean) => root.render(<div />));
+    const gone = vi.fn((_byFinger?: boolean, _back?: boolean) => root.render(<div />));
     await look("aaaa", gone);
     await act(async () => host.querySelector<HTMLElement>('[data-testid="kb-term-close"]')!.click());
-    expect(gone.mock.calls).toEqual([[false]]);
+    expect(gone.mock.calls).toEqual([[false, false]]);
     expect(a.ws.closed).toEqual([1000]);
     expect(a.term.dispose).toHaveBeenCalledTimes(1);
     expect(openTerminals()).toEqual([]);
@@ -818,7 +818,7 @@ it("Close says whether a finger pressed it: the terminal that stays gets no keyb
   await openNew("aaaa");
   await look("aaaa", gone);
   act(() => tap(host.querySelector('[data-testid="kb-term-close"]')!));
-  expect(gone.mock.calls).toEqual([[true]]);
+  expect(gone.mock.calls).toEqual([[true, false]]);
 });
 
 describe("the keyboard after the operator opened a terminal (focusIntent.ts)", () => {

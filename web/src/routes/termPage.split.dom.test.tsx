@@ -101,6 +101,7 @@ import { resetAttentionForTest } from "../hooks/useDocumentTitle";
 import { onLayout } from "../terminal/layoutSignal";
 import { setLabel } from "../terminal/hub/termPrefs";
 import { clearPool } from "../terminal/enginePool";
+import { __resetPageFullscreen, pageFullscreen } from "../terminal/pageFullscreen";
 import { FOCUS_INTENT_MS, TYPING_REST_MS, askFocus, dropFocusIntent } from "../terminal/focusIntent";
 import { TERM_FONT_DEFAULT, writeTermFont } from "../terminal/termFont";
 import { __resetPaneRoom } from "../terminal/usePaneRoom";
@@ -206,6 +207,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  __resetPageFullscreen();
   writeTermFont(TERM_FONT_DEFAULT);
   clearPool();
   resetRailTabs();
@@ -650,7 +652,7 @@ describe("the active pane", () => {
     expect(activeId()).toBe("b");
   });
 
-  it("a pane under the other one's full screen can be made the active one: the cover ends with that", async () => {
+  it("a pane under the other one's full screen can be made the active one", async () => {
     await openAt("/terminals/a?beside=b", ["a", "b"]);
     pane("b").setAttribute("inert", "");
     act(() => splitPage()!.activate("b"));
@@ -790,7 +792,7 @@ describe("the page changes under an agent that is open larger", () => {
 
   it.each([
     ["one of two", "/terminals/a?beside=b", ["a", "b"], "/terminals/b"],
-    ["the only one", "/terminals/a", ["a"], "/sessions/s-a"],
+    ["the only one", "/terminals/a", ["a"], "/terminals"],
   ])("its own terminal closes (%s): the agent goes with it, and Back opens neither", async (_what, path, shows, then) => {
     await opened(path, shows);
     press("close a");
@@ -821,6 +823,95 @@ describe("the page changes under an agent that is open larger", () => {
     expect(panels()).toEqual(["b"]);
     await list([row("a"), row("b")]);
     await waitFor(() => expect(view()).not.toBeNull());
+  });
+});
+
+describe("full screen is the page's", () => {
+  /** The pane that covers the window; the browser of these tests has no full screen of its own. */
+  const cover = (): string | undefined => document.querySelector<HTMLElement>("[data-kb-cover]")?.dataset.kbPane;
+  const press = (at: Element, key = "F11"): Promise<void> => act(async () => void fireEvent.keyDown(at, { key, shiftKey: true }));
+  const inert = (id: string): boolean => pane(id).hasAttribute("inert");
+  const switchTo = (id: string): void => void fireEvent.click(document.querySelector(`[data-switch-row][data-term="${id}"]`)!, { detail: 1 });
+
+  it("Shift+F11 puts the active pane over the window, the page behind it out of reach, and gives it back", async () => {
+    await openAt("/terminals/a?beside=b", ["a", "b"]);
+    act(() => input("a").focus());
+    await press(input("a"));
+    expect(cover()).toBe("a");
+    expect([inert("a"), inert("b")]).toEqual([false, true]);
+    expect([...seenTerminals(splitPage(), "a")]).toEqual(["a"]);
+    // The program heard nothing of it, and no terminal was mounted again.
+    expect(life.sent).toEqual([]);
+    expect(life.log).toEqual([]);
+    await press(input("a"));
+    expect(cover()).toBeUndefined();
+    expect(inert("b")).toBe(false);
+  });
+
+  it("the other pane, another terminal and the one that stays when one closes cover the window in turn", async () => {
+    await openAt("/terminals/a?beside=b", ["a", "b"]);
+    act(() => input("a").focus());
+    await press(input("a"));
+    await press(input("a"), "F6");
+    expect([activeId(), cover()]).toEqual(["b", "b"]);
+    expect([inert("a"), inert("b")]).toEqual([true, false]);
+    switchTo("c");
+    expect(where()).toBe("/terminals/a?beside=c");
+    expect(cover()).toBe("c");
+    fireEvent.click(screen.getByLabelText("close c"));
+    expect(where()).toBe("/terminals/a");
+    expect(cover()).toBe("a");
+    expect(document.querySelectorAll("[data-kb-cover]")).toHaveLength(1);
+    switchTo("b");
+    expect(cover()).toBe("b");
+  });
+
+  it("closing the last terminal, and any other way out of the terminal pages, end it", async () => {
+    await openAt("/terminals/a", ["a"]);
+    await press(input("a"));
+    expect(pageFullscreen().on).toBe(true);
+    fireEvent.click(screen.getByLabelText("close a"));
+    await screen.findByText("elsewhere");
+    expect(pageFullscreen().on).toBe(false);
+    act(() => void go("/terminals/a"));
+    await waitFor(() => expect(panels()).toEqual(["a"]));
+    expect(cover()).toBeUndefined();
+    await press(input("a"));
+    expect(cover()).toBe("a");
+    act(() => void go("/slate"));
+    expect(pageFullscreen().on).toBe(false);
+  });
+
+  it("Open beside asks to see both: it ends", async () => {
+    await openAt("/terminals/a", ["a"]);
+    await press(input("a"));
+    fireEvent.click(document.querySelector('[data-switch-row][data-term="b"]')!.closest("li")!.querySelector('[data-testid="switch-beside"]')!);
+    expect(where()).toBe("/terminals/a?beside=b");
+    expect(pageFullscreen().on).toBe(false);
+  });
+
+  it("a terminal that ends keeps it, with a way out over its card; the key works there too", async () => {
+    await openAt("/terminals/a", ["a"]);
+    await press(input("a"));
+    expect(screen.queryByTestId("kb-pane-exit-fullscreen")).toBeNull();
+    listRows = [row("a", { ended: endedOf() }), row("b"), row("c")];
+    await act(async () => void (await qc.invalidateQueries({ queryKey: ["terms"] })));
+    const card = await screen.findByTestId("pause-card");
+    expect(cover()).toBe("a");
+    const out = screen.getByTestId("kb-pane-exit-fullscreen");
+    expect(out.getAttribute("aria-label")).toBe("Exit full screen");
+    fireEvent.click(out);
+    expect(cover()).toBeUndefined();
+    expect(screen.queryByTestId("kb-pane-exit-fullscreen")).toBeNull();
+    await press(card);
+    expect(cover()).toBe("a");
+  });
+
+  it("the reader has the key too", async () => {
+    life.reading.add("a");
+    await openAt("/terminals/a", ["a"]);
+    await press(await within(pane("a")).findByTestId("convview"));
+    expect(cover()).toBe("a");
   });
 });
 

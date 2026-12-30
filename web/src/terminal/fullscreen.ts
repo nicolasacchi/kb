@@ -1,36 +1,31 @@
-// FUTERMFULL — full screen for the terminal panel (desktop) and the phone
-// root. Pure decision logic plus thin DOM glue, injectable for tests.
+// FUTERMFULL — full screen for the page of a terminal. Pure decision logic plus thin DOM glue, injectable for
+// tests; the page's one instance and its hooks are in `pageFullscreen.ts`.
 //
-// Native element fullscreen is used only where Esc can stay with the
-// terminal: when `navigator.keyboard.lock` exists (Chromium) the panel is
-// fullscreened and Escape is locked, so a short Esc reaches the agent and
-// holding it exits natively. Everywhere else (Firefox, desktop Safari, a
-// missing API, a rejected promise) the panel is MAXIMISED by a CSS class. The
-// overlay binds no Escape and never uses CloseWatcher: Esc always reaches the
-// agent, and the exit is the visible button. The page the overlay covers is
-// inert for as long as the class is on (`coverPage.ts`).
+// Two things make it, and they are two different elements. The CSS COVER is on the box that is to fill the
+// window (the active pane's frame, `data-kb-cover`); this module only says when. The browser's own full screen
+// is asked for on the ROOT element, whatever covers: so a view that is swapped, or a pane that is mounted anew,
+// does not end it, and what the app draws beside the cover (messages, dialogs, Ctrl+K) is on screen.
 //
-// State is derived, never stored: `document.fullscreenElement === panel` OR
-// the overlay class. This module sends nothing: it reports the change, and the
-// desktop panel then fits the grid to its new box by itself, entering and
-// leaving alike (`GridControls.tsx`, the automatic take). The phone root's
-// full screen changes no grid.
+// On the desktop the browser's own is used only where Esc can stay with the terminal: when
+// `navigator.keyboard.lock` exists (Chromium) Escape is locked, so a short Esc reaches the agent and holding it
+// exits. Everywhere else (Firefox, desktop Safari, a missing API, a rejected promise) the cover is all there
+// is. It binds no Escape and never uses CloseWatcher: Esc always reaches the agent. The cover begins before the
+// browser is asked, so the page never flashes in between. On the phone it is the browser's own or nothing: the
+// 100dvh sheet is the maximum already, and there is no Esc to hold.
+//
+// The state follows the browser: when it says that nothing is full screen any more (Esc held, Android's Back),
+// the cover ends with it. This module sends nothing: the panel fits its grid by itself (`GridControls.tsx`).
 
-import { coverPage, type CoveringPanel } from "./coverPage";
-
-export const MAX_CLASS = "kb-term--max";
-
-export interface FsPanel extends CoveringPanel {
+/** The element the browser is asked to show full screen. */
+export interface FsRoot {
   requestFullscreen?: (options?: { navigationUI?: "hide" | "show" | "auto" }) => Promise<void>;
-  classList: { add(c: string): void; remove(c: string): void; contains(c: string): boolean };
 }
 
 export interface FsDoc {
-  fullscreenElement: unknown;
+  fullscreenElement?: unknown;
   fullscreenEnabled?: boolean;
   exitFullscreen?: () => Promise<void>;
   addEventListener(type: "fullscreenchange", cb: () => void): void;
-  removeEventListener(type: "fullscreenchange", cb: () => void): void;
 }
 
 export interface FsKeyboard {
@@ -43,60 +38,63 @@ export interface FsNav {
 }
 
 /** Native full screen is wanted only when Escape can be locked (Esc stays with the terminal). */
-export function nativeUsable(nav: FsNav | undefined, doc: Pick<FsDoc, "fullscreenEnabled">, panel: FsPanel): boolean {
-  return (
-    typeof nav?.keyboard?.lock === "function" &&
-    doc.fullscreenEnabled !== false &&
-    typeof panel.requestFullscreen === "function"
-  );
+export function nativeUsable(nav: FsNav | undefined, doc: Pick<FsDoc, "fullscreenEnabled">, root: FsRoot): boolean {
+  return typeof nav?.keyboard?.lock === "function" && doc.fullscreenEnabled !== false && typeof root.requestFullscreen === "function";
 }
 
 /**
- * The phone's button: element fullscreen must exist (Android Chrome); there is
- * no overlay there, the 100dvh sheet already is the maximum (iPhone Safari has
- * no element fullscreen, so no button).
+ * The phone's button: element fullscreen must exist (Android Chrome; iPhone Safari has none, so no button).
  */
 export function phoneFullscreenAvailable(
-  doc: Pick<FsDoc, "fullscreenEnabled"> & { documentElement?: Partial<FsPanel> },
+  doc: Pick<FsDoc, "fullscreenEnabled"> & { documentElement?: Partial<FsRoot> },
 ): boolean {
   return doc.fullscreenEnabled === true && typeof doc.documentElement?.requestFullscreen === "function";
 }
 
+export interface FsState {
+  /** Full screen: the browser's own, or the cover alone. */
+  readonly on: boolean;
+  /** The browser's own. */
+  readonly native: boolean;
+  /** The browser was asked and has not answered: the window's size is not the final one yet. */
+  readonly entering: boolean;
+}
+
+export const FS_OFF: FsState = { on: false, native: false, entering: false };
+
 export interface FsOptions {
-  panel: FsPanel;
+  root: FsRoot;
   doc: FsDoc;
   nav?: FsNav;
-  /** Called with the DERIVED state after every change. */
-  onChange: (on: boolean) => void;
-  /** Phone: native only; when native is unusable `enter` does nothing. Default true. */
-  overlay?: boolean;
-  /** Phone: no Escape lock and native fullscreen whenever the API exists. Default true. */
-  lockEscape?: boolean;
+  /** Called after every change of the state. */
+  onChange: (state: FsState) => void;
 }
 
 export interface FsControl {
-  enter(): Promise<void>;
+  /** `phone`: the browser's own or nothing, and no hold on Escape. */
+  enter(phone: boolean): Promise<void>;
   exit(): Promise<void>;
-  /** The derived state. */
-  active(): boolean;
-  /** Leave everything: native fullscreen, the key lock and the overlay class. */
-  dispose(): void;
+  /** The other one of the two; nothing while the browser has not answered. */
+  toggle(phone: boolean): void;
 }
 
 export function createFullscreen(o: FsOptions): FsControl {
-  const { panel, doc, nav } = o;
-  const overlayAllowed = o.overlay !== false;
-  const lockEscape = o.lockEscape !== false;
-  let locked = false;
-  let disposed = false;
-  // A fast double toggle must not ask the browser twice while the first request is pending.
+  const { root, doc, nav } = o;
+  let last = FS_OFF;
+  let cover = false;
+  let native = false;
   let entering = false;
-  /** Ends the cover of the page behind the overlay. */
-  let uncover: (() => void) | null = null;
+  /** Left before the browser answered: what it still grants is given back at once. */
+  let dropped = false;
+  let holdEscape = false;
+  let locked = false;
 
-  const native = (): boolean => doc.fullscreenElement === panel;
-  const active = (): boolean => native() || panel.classList.contains(MAX_CLASS);
-
+  const publish = (): void => {
+    const next: FsState = { on: native || cover, native, entering };
+    if (next.on === last.on && next.native === last.native && next.entering === last.entering) return;
+    last = next;
+    o.onChange(next);
+  };
   const unlock = (): void => {
     if (!locked) return;
     locked = false;
@@ -107,7 +105,7 @@ export function createFullscreen(o: FsOptions): FsControl {
     }
   };
   const lock = (): void => {
-    if (!lockEscape || locked || typeof nav?.keyboard?.lock !== "function") return;
+    if (!holdEscape || locked || typeof nav?.keyboard?.lock !== "function") return;
     locked = true;
     try {
       void nav.keyboard.lock(["Escape"]).catch(() => {
@@ -117,75 +115,69 @@ export function createFullscreen(o: FsOptions): FsControl {
       locked = false;
     }
   };
-
-  const onFsChange = (): void => {
-    if (disposed) return;
-    if (native()) lock();
-    else unlock();
-    o.onChange(active());
-  };
-  doc.addEventListener("fullscreenchange", onFsChange);
-
-  const useOverlay = (): void => {
-    panel.classList.add(MAX_CLASS);
-    uncover ??= coverPage(panel);
-    o.onChange(active());
-  };
-  const dropOverlay = (): void => {
-    panel.classList.remove(MAX_CLASS);
-    uncover?.();
-    uncover = null;
+  const giveBack = async (): Promise<void> => {
+    try {
+      await doc.exitFullscreen?.();
+    } catch {
+      // the change event settles it
+    }
   };
 
-  return {
-    active,
-    async enter() {
-      if (disposed || active() || entering) return;
-      const usable = lockEscape
-        ? nativeUsable(nav, doc, panel)
-        : doc.fullscreenEnabled !== false && typeof panel.requestFullscreen === "function";
-      if (!usable) {
-        if (overlayAllowed) useOverlay();
-        return;
-      }
+  const follow = (): void => {
+    const el = doc.fullscreenElement ?? null;
+    if (el === root) {
+      if (dropped) return void giveBack();
+      native = true;
+      entering = false;
+      lock();
+    } else if (el === null) {
+      // Another element's full screen that ended is not ours.
+      if (!native) return;
+      native = false;
+      cover = false;
+      unlock();
+    } else return;
+    publish();
+  };
+  doc.addEventListener("fullscreenchange", follow);
+
+  const control: FsControl = {
+    async enter(phone) {
+      if (last.on || entering) return;
+      const usable = phone ? doc.fullscreenEnabled !== false && typeof root.requestFullscreen === "function" : nativeUsable(nav, doc, root);
+      holdEscape = !phone;
+      cover = !phone;
+      if (!usable) return publish();
       entering = true;
+      dropped = false;
+      publish();
       try {
-        await panel.requestFullscreen!({ navigationUI: "hide" });
-        // The change event drives the lock and the state; a browser that
-        // resolves without firing one still gets it.
-        if (native()) onFsChange();
+        await root.requestFullscreen!({ navigationUI: "hide" });
+        // The change event drives the state; a browser that resolves without firing one still gets it.
+        if (doc.fullscreenElement === root) follow();
       } catch {
-        // A refusal may arrive after the panel is gone: nothing would ever take the overlay off again.
-        if (overlayAllowed && !disposed) useOverlay();
+        // Refused: on the desktop the cover is there already.
       } finally {
         entering = false;
+        dropped = false;
+        publish();
       }
     },
     async exit() {
-      if (native()) {
-        try {
-          await doc.exitFullscreen?.();
-        } catch {
-          // the change event (or dispose) settles it
-        }
+      if (entering) dropped = true;
+      if (native) {
+        await giveBack();
+        // A browser that left without firing the event, and one that would not leave: the state is what it shows.
+        if (doc.fullscreenElement !== root) follow();
+        return;
       }
-      unlock();
-      dropOverlay();
-      o.onChange(active());
+      cover = false;
+      publish();
     },
-    dispose() {
-      if (disposed) return;
-      disposed = true;
-      doc.removeEventListener("fullscreenchange", onFsChange);
-      if (native()) {
-        try {
-          void doc.exitFullscreen?.()?.catch(() => {});
-        } catch {
-          // best effort
-        }
-      }
-      unlock();
-      dropOverlay();
+    toggle(phone) {
+      if (entering) return;
+      void (last.on ? control.exit() : control.enter(phone));
     },
   };
+  return control;
 }

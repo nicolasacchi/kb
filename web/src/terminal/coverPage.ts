@@ -1,4 +1,4 @@
-// The page behind a terminal panel that covers the window by CSS (the maximised overlay, the Conversation
+// The page behind a terminal panel that covers the window by CSS (full screen, the Conversation
 // reader full screen). It stays in the document, so Tab and a screen reader would still walk it. While it
 // is covered, everything beside the panel, at every level up to <body>, is `inert`.
 //

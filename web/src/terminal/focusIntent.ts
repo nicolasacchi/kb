@@ -176,20 +176,6 @@ export function moveKeyboard(id: string, was: FocusPlace, byItself = false): voi
   const frame = document.querySelector<HTMLElement>(`[data-kb-pane="${id}"]`);
   if (frame === null || focusFrame(frame)) return;
   leave();
-  if ((document.fullscreenElement ?? null) === null) return;
-  // Nothing outside a native full screen takes the focus, and it ends a moment after this.
-  const mute = (e: KeyboardEvent): void => {
-    if (nowhere(document.activeElement)) muteKey(e);
-  };
-  window.addEventListener("keydown", mute, true);
-  document.addEventListener(
-    "fullscreenchange",
-    () => {
-      window.removeEventListener("keydown", mute, true);
-      if (nowhere(document.activeElement) && frame.isConnected) focusFrame(frame);
-    },
-    { once: true },
-  );
 }
 
 /**

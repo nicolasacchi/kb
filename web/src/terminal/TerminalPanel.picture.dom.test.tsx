@@ -164,26 +164,19 @@ it("Back closes the viewer before the sheet, with no history entry of its own", 
   expect(onClose).toHaveBeenCalledTimes(1);
 });
 
-it("shows it inside the terminal while that is the full-screen element", () => {
-  const full = document.querySelector("[data-kb-term-root]")!;
-  Object.defineProperty(document, "fullscreenElement", { configurable: true, value: full });
-  act(() => seam.onOpenPicture!(PIC));
-  expect(full.contains(viewer())).toBe(true);
-  // Still not the sheet's: its own Tab round and Escape do not see the key.
-  press(viewer()!, "Escape");
-  expect(viewer()).toBeNull();
-  expect(onClose).not.toHaveBeenCalled();
-});
-
-it("leaving full screen takes an open picture out of the sheet at once, and the focus with it", () => {
+it("in full screen it is where it always is, beside the sheet: the whole page is what the browser shows", () => {
   typing().focus();
-  const full = document.querySelector("[data-kb-term-root]")!;
-  Object.defineProperty(document, "fullscreenElement", { configurable: true, value: full });
+  Object.defineProperty(document, "fullscreenElement", { configurable: true, value: document.documentElement });
+  act(() => void document.dispatchEvent(new Event("fullscreenchange")));
   act(() => seam.onOpenPicture!(PIC));
+  expect(viewer()!.parentElement).toBe(document.body);
+  expect(viewer()!.closest("[data-kb-sheet]")).toBeNull();
+  // Leaving full screen moves neither the picture nor the focus.
   Object.defineProperty(document, "fullscreenElement", { configurable: true, value: null });
   act(() => void document.dispatchEvent(new Event("fullscreenchange")));
   expect(viewer()!.parentElement).toBe(document.body);
   expect(document.activeElement).toBe(viewer());
   press(viewer()!, "Escape");
   expect(document.activeElement).toBe(typing());
+  expect(onClose).not.toHaveBeenCalled();
 });

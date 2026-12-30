@@ -28,6 +28,11 @@
   cursor: pointer;
 }
 
+/* A terminal over the window is on the modal layer: the card comes later in the document. */
+body:has([data-kb-cover], [data-kb-reader="full"]) .kb-termpeek {
+  z-index: var(--z-modal);
+}
+
 .kb-termpeek > * {
   flex: none;
 }

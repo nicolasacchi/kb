@@ -10,6 +10,7 @@ import { useSyncExternalStore } from "react";
 import type { NavigateFunction, NavigateOptions } from "react-router-dom";
 import { lastShownOther } from "../enginePool";
 import { buildHubUrl } from "../hub/termHub";
+import { exitPageFullscreen } from "../pageFullscreen";
 import { besidePane, otherPane, replacePane, splitUrl, type PaneIds } from "./splitModel";
 
 export interface SplitPage {
@@ -102,13 +103,15 @@ export function besideAnchor(id: string): string | null {
 
 /**
  * Open `id` beside `anchor`, the terminal on the page (or, on the Terminals page, `besideAnchor`). It is the
- * active pane afterwards. With two open it takes the place of the one that is not `anchor`.
+ * active pane afterwards. With two open it takes the place of the one that is not `anchor`. The operator asks to
+ * see both, so full screen ends.
  */
 export function openBeside(navigate: NavigateFunction, anchor: string, id: string, opts?: NavigateOptions): void {
   const p = page;
   if (p !== null && p.ids.includes(id)) return p.activate(id);
   if (id === anchor) return;
   const ids: PaneIds = p !== null && p.ids.includes(anchor) ? p.ids : [anchor];
+  exitPageFullscreen();
   void navigate(splitUrl(besidePane(ids, anchor, id)), { ...opts, state: withPane(opts?.state, id) });
 }
 
@@ -117,12 +120,12 @@ export function staysOpen(id: string): string | null {
   return page === null ? null : otherPane(page.ids, id);
 }
 
-/** A pane under another one's full screen is on the page but not in sight. The phone's sheet stands outside every pane and covers none. */
+/** A pane under another one's full screen is on the page but not in sight. The phone's full screen has no cover. */
 export function paneCovered(id: string): boolean {
   const pane = document.querySelector(`[data-kb-pane="${id}"]`);
   if (pane === null) return false;
-  const full = document.fullscreenElement?.closest("[data-kb-pane]") ?? null;
-  return pane.closest("[inert]") !== null || (full !== null && full !== pane);
+  const cover = document.querySelector("[data-kb-pane][data-kb-cover]");
+  return pane.closest("[inert]") !== null || (cover !== null && cover !== pane);
 }
 
 /** The terminals the reader sees now, on the page of terminal `pageId` (null: no terminal page). */

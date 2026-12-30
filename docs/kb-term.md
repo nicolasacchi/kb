@@ -2091,11 +2091,12 @@ nothing polls more.
   terminal's name and state) that change the side, and goes back to two when
   there is room. The one that is not shown is parked like any terminal you
   leave. The side panels give way before that.
-- **Full screen** and the Conversation view read full screen are for the active
-  pane: it covers the window, the other pane included. When the other pane
-  becomes the active one (Shift+F6, Alt+N, **Go** on a notification, Back),
-  full screen ends, a Conversation view goes on in its pane, and both terminals
-  are there again. The Conversation view "in the pane" stays in its pane.
+- **Full screen** is the page's: the active pane covers the window, the other
+  pane included. When the other pane becomes the active one (Shift+F6, Alt+N,
+  **Go** on a notification, Back), that one covers the window, and so does the
+  one that stays when you close one of two. **Open beside** asks to see both, so
+  it ends full screen. The Conversation view over the window is for the active
+  pane too; it goes on in its pane when the other one becomes active.
 - **A link that names no second terminal** (the same id twice, an unknown id,
   one that has ended and was removed) shows the terminal there is, with a
   sentence that says why. When neither exists the page says that the terminal
@@ -2606,8 +2607,8 @@ column first.
   There is at most one decision per animation frame.
 - **What is looked at.** The window's width, the text size when you step it here
   (a size changed in another tab moves nothing until this window's next resize or
-  click), and your clicks on the two panels. In full screen (native, maximised,
-  or the Conversation view over the window) nothing changes; leaving it decides
+  click), and your clicks on the two panels. In full screen (or with
+  the Conversation view over the window) nothing changes; leaving it decides
   for the window there is.
 - **The grid** follows once, however many panels moved, by the rules under [When
   the grid is taken](#desktop-panel). A text-size step that makes a panel shrink is
@@ -2676,21 +2677,23 @@ While it is collapsed the
 terminal's own scroll and scroll keys are the terminal's again, and the terminal
 shows its whole grid when that fits, else its bottom rows.
 
-**Full screen and in the pane.** The reader opens over the whole browser window:
-the panel itself is maximised by CSS (the box the maximised overlay uses; the
-panel root wears `data-kb-reader="full"`), not through the browser's Fullscreen
-API. The panel's title bar is out of sight
-there, so the reader's bar carries the terminal's run state (mark and word) and
-its name. One button in the bar switches between **Full screen** and **Show in
+**Over the window and in the pane.** The reader opens over the whole browser window:
+the panel itself covers it by CSS (the
+panel root wears `data-kb-reader="full"`). This is not the page's full screen,
+which the reader never starts. The panel's title bar is out of sight
+there, so the reader's bar carries the terminal's run state (mark and word), its
+name, and the page's own **Full screen** / **Exit full screen** button. Another
+button in the bar switches between **Fill the window** and **Show in
 the pane** (`data-kb-reader="pane"`: the reader over the upper part of the pane,
 the title bar visible); the last choice is remembered in this browser
 (`kb-term-convview-full`, full by default) and read when the reader opens, so a
 choice made in one tab never moves an open reader in another. No grid is taken
 for either mode. While the reader is full the grid does not follow the window;
-when it leaves full screen (the switch or Close) the grid follows the window
+when it gives the window back (the switch or Close) the grid follows the window
 once, so a window resized meanwhile is caught up then (see "When the grid is
-taken" under [Desktop panel](#desktop-panel)). While the panel covers the window
-(here and in the maximised overlay) the page behind it is out of the Tab order
+taken" under [Desktop panel](#desktop-panel)). When the page's full screen ends, the reader
+is shown in the pane; the choice stored in the browser is not changed by that.
+While the reader or a terminal in full screen covers the window the page behind it is out of the Tab order
 and hidden from screen readers.
 
 **Scrolling.** A wheel over the reader scrolls it, and so does a wheel over the
@@ -2899,8 +2902,9 @@ An answer can also hold fold, callout, tab and other blocks, drawn `mermaid` and
 `svg` figures and TeX math; see
 [Rich answers](#rich-answers-blocks-figures-and-math) below.
 The reader's bar is one row. On desktop, left to right: the terminal's run
-state and name (full screen only), the kind chips, the Fold work button, Find,
-the text size group, Copy conversation, then Full screen / Show in the pane and
+state and name (over the window only), the kind chips, the Fold work button, Find,
+the text size group, Copy conversation, then Full screen / Exit full screen
+(over the window only), Fill the window / Show in the pane and
 Close. The reader's two sizes are named **Smaller conversation text** and
 **Larger conversation text**; while the reader is open the title bar's two say
 "terminal text" in their tooltips, and its **Find** icon is no switch: each press
@@ -3467,7 +3471,8 @@ or switched off.
   | Alt+Down / Alt+Up | terminal header (while mounted) | next / previous terminal |
   | Alt+Shift+Down / Alt+Shift+Up | terminal header (while mounted) | next / previous OPEN terminal (the ones this tab keeps open), in the order they were opened, wrapping; with no other open terminal the key goes to the program |
   | Alt+N | terminal header (while mounted); like the other Alt chords here, not while a dialog is open | next terminal that needs you |
-  | Shift+F6 | two terminals on the page | the keyboard goes to the other terminal (in a window that shows one of them, the side changes; full screen ends); with one terminal the key goes to the program |
+  | Shift+F6 | two terminals on the page | the keyboard goes to the other terminal (in a window that shows one of them, the side changes; in full screen the other terminal covers the window); with one terminal the key goes to the program |
+  | Shift+F11 | desktop terminal page, wherever the keyboard is (the terminal, the reader, the conversation, the card of an ended terminal); not in a dialog | full screen, and back; the program never gets the key |
   | Shift+Enter | the open switcher popover | open the chosen terminal beside this one |
   | Left, Right, Home, End | the focused divider between two terminals | move it; to the narrowest and the widest left pane |
   | `[` / `]` | desktop `/terminals/:id`, focus outside the pane and any text field | previous / next live terminal (an ended one, dead or stale, is skipped) |
@@ -4159,8 +4164,7 @@ leave the terminal open too. The sizing and fit rules below describe the pane.
 - **When the grid is taken.** The desktop panel sends `take-size` for these
   causes, each of them this window's own:
   - a click: **Fit to window**, or a **text-size step** (the two that may ask);
-  - the reader **entering or leaving full screen** in this window (the native
-    path or the maximised overlay), once the host box has settled: the same Fit
+  - the reader **entering or leaving full screen** in this window, once the host box has settled: the same Fit
     runs by itself for the new box;
   - **once, after launching the terminal from this window**: the page was
     reached by the launch itself (router state `launched` for this terminal
@@ -4182,8 +4186,8 @@ leave the terminal open too. The sizing and fit rules below describe the pane.
       ([Room for the terminal](#room-for-the-terminal)) are part of the resize or
       the text-size step that caused it: one take when the box is at rest, after
       the step's own;
-    - the Conversation reader leaving full screen (its switch or its Close),
-      for its own terminal;
+    - the Conversation reader giving the window back (its switch or its Close),
+      for its own terminal, in full screen too;
     - a second terminal being opened beside this one, closed, or swapped with
       it at another width, and the divider between them: once per terminal,
       when its box has changed and holds still (a drag of the divider sends
@@ -4218,8 +4222,9 @@ leave the terminal open too. The sizing and fit rules below describe the pane.
   a launch do not read first; they keep their own rules. It never runs on the phone panel, while the
   stream is not live, while the Conversation reader covers the window, or while
   the browser tab is hidden (a background tab takes nothing, and nothing is
-  made up for when it is shown again), nor behind another terminal's browser
-  full screen, whose window size is not this one's. It follows causes, never "the box
+  made up for when it is shown again), nor for a terminal that another one of the page
+  covers in full screen: that one is looked at when it is seen again, and takes
+  the grid once when its box is another one by then. It follows causes, never "the box
   changed": the window's own `resize` event and the reader's layout gestures
   are the only two, so a banner, the find bar or the status chip moving the
   view takes nothing.
@@ -4232,7 +4237,8 @@ leave the terminal open too. The sizing and fit rules below describe the pane.
   take until the stream reports it (the stream follows a take only after its
   answer) and the stream's grid from then on, so leaving full screen quickly
   after entering still sends the take for the small window. **Closing the
-  panel from full screen is a leave**: Close exits full screen, the leaving fit
+  only terminal from full screen is a leave** (with a second one on the page, full
+  screen stays and that one covers the window): Close exits full screen, the leaving fit
   measures the settled inline box and sends its take, and only then the panel
   closes (about 200 to 700 ms after the click; it waits for the take to be
   sent, not for its answer), so the terminal is never left with the
@@ -4306,25 +4312,32 @@ leave the terminal open too. The sizing and fit rules below describe the pane.
   Find box: it is the accent's hue at about 3:1 on the terminal's background,
   and selected text has one colour, at 4.5:1 or better on it, in every theme.
 - **Full screen.** The bar's "Full screen" button (and "Exit full screen" in
-  its place while on) makes the panel fill the screen; the bar stays as the
-  header with the same toolbar, minus the Panels control (the Full screen icon
-  reads "Exit full screen" and is pressed), and the status line
-  stays inside the panel, so outcomes remain visible. Two paths, one rule set:
-  - **Native** only where Esc can stay with the terminal: a browser with the
-    Keyboard Lock API (Chromium) gets element fullscreen with navigation UI
-    hidden, then `navigator.keyboard.lock(["Escape"])` (best effort). A short Esc
+  its place while on), its row of More or **Shift+F11** makes the terminal fill the
+  screen; the bar stays as the
+  header with the same toolbar, minus the Panels control, and the status line
+  stays inside the panel, so outcomes remain visible.
+  - **It belongs to the page**, not to one view of it. It ends with its button,
+    row or key, with the browser's own exit (Esc held), with Open beside, when
+    the last terminal is closed, and when you leave the terminal pages.
+    Everything else keeps it: the conversation in the terminal's place and back,
+    the reader, a dialog, another terminal, the other pane, closing one of two, a
+    restart, a terminal that ends (its card has an "Exit full screen" button). A
+    reload does not keep it, and opening the reader never starts it.
+  - **What covers the window** is the active pane, by CSS (`data-kb-cover`, above
+    the page, the whole dynamic viewport, with safe-area padding). A panel
+    outside the terminal page (a session's page) covers it itself, and its full
+    screen ends with it.
+  - **The browser's own full screen** comes on top only where Esc can stay with the terminal: a browser with the
+    Keyboard Lock API (Chromium) shows the whole page full screen with navigation UI
+    hidden, so messages and dialogs are on screen too, then `navigator.keyboard.lock(["Escape"])` (best effort). A short Esc
     reaches the agent (Claude's "esc to interrupt" keeps working); holding Esc
     exits natively.
-  - **Maximised overlay** everywhere else (Firefox, desktop Safari, a missing
-    API, a refused request): the panel is fixed to the whole dynamic viewport,
-    above the page, with safe-area padding. The overlay binds no Escape key and
+    Everywhere else (Firefox, desktop Safari, a missing
+    API, a refused request) the cover is all there is. It binds no Escape key and
     uses no platform close request, so Esc always reaches the agent; the exit is
-    the visible button.
-  - The state is derived, never stored: the panel is full screen when it is the
-    document's fullscreen element or carries the overlay class. An exit that the
-    browser makes (holding Esc, a gesture) clears it.
+    the visible button or the key.
   - Entering focuses the terminal, unless the keyboard is in the title bar (the
-    Full screen icon, or its row of More): the focus stays there. It refits the
+    Full screen icon, or its row of More) or in the reader: the focus stays there. It refits the
     font (8 to 28 px; both axes).
     Entering and leaving full screen also **fit the grid to the new box**: once
     the box has settled the panel runs Fit to window by itself (see "When the
@@ -4342,11 +4355,10 @@ leave the terminal open too. The sizing and fit rules below describe the pane.
     included, there is no frame: the pane ends at the window's edge, where the
     frame could not be whole. The cursor says it there: solid while the terminal
     has the keyboard, an outline while it does not.
-  - Closing the panel, unmounting it or switching terminal exits native
-    fullscreen, releases the keyboard lock and drops the overlay class, so a
-    reload or a navigation leaves no stuck state. Of these only Close hands the
-    grid back: it holds the panel until the leaving take has been sent, while a
-    navigation or a switch sends nothing and leaves the full-screen grid (see
+  - Leaving the terminal pages ends the browser's full screen, releases the
+    keyboard lock and takes the cover away, so nothing is left stuck. Only Close
+    hands the grid back then: it holds the panel until the leaving take has been
+    sent, while a navigation sends nothing and leaves the full-screen grid (see
     "When the grid is taken" above).
 - **Who is typing.** While the terminal has keyboard focus the view wears an
   accent ring (except in full screen); without it the cursor is xterm's inactive
@@ -4502,7 +4514,7 @@ composer stay and Fit to phone floats over the pane.
     terminal** beside it, see [Conversation first](#conversation-first)), **Change
     model** (Claude and omp),
     Read mode (only where the title bar's slot is Conversation), **Panels** (only on
-    the terminal's own page, and not in full screen: it closes More and opens the panels sheet, over the
+    the terminal's own page: it closes More and opens the panels sheet, over the
     Conversation view too, and leaves the soft keyboard as it is; the panels
     sheet ends above the keyboard, on an iPhone too),
     Edit quick replies, Commands, Full screen, an Icon guide, and **End terminal**
@@ -4640,11 +4652,12 @@ composer stay and Fit to phone floats over the pane.
   - **Full screen on a phone.** The sheet's full detent is the whole dynamic
     viewport (`100dvh`, with the notch and home-indicator insets kept clear), and its
     title is merged into the terminal bar. A **Full screen** row of the More sheet
-    appears only where the browser offers element fullscreen (Android Chrome); it
-    fullscreens the terminal so the browser's own bars go away, and the first
+    (and of the conversation's) appears only where the browser offers element fullscreen (Android Chrome); it
+    shows the whole page full screen so the browser's own bars go away; dialogs, the
+    panels and another terminal stay in it, and the first
     Back leaves it. Where it is not offered (iPhone Safari) there is no row:
-    the `100dvh` sheet is the most the browser allows. There is no overlay
-    fallback and no Escape lock on a phone. If the browser refuses the request, a
+    the `100dvh` sheet is the most the browser allows. There is no cover
+    instead and no Escape lock on a phone. If the browser refuses the request, a
     notice says "Full screen is not available here." instead of doing nothing.
   - **Image upload** accepts `image/png`, `image/jpeg`, `image/gif` or
     `image/webp` up to 8 MiB, stores the file in the session's own 0700 upload
@@ -5346,7 +5359,7 @@ and a real handoff.
 - **Long sessions.** Reprint cost with `display.collapseCompacted: false` grows
   with the transcript; not measured at long-session sizes.
 - **Phone:** see [Phone](#phone). Real devices are not verified.
-- **Full screen.** CI drives the overlay path (Keyboard Lock removed) and a
+- **Full screen.** CI drives the cover alone (Keyboard Lock removed) and a
   best-effort native path in Chromium. **Not verified:** a real Esc key (short
   press reaches the agent, hold exits) in native fullscreen, desktop Firefox and
   Safari, Android Back leaving fullscreen first, and any real phone. The

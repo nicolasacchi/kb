@@ -148,12 +148,15 @@ export function useSheetHistory(active: boolean, onClose: () => void): () => boo
     }
     const onPop = (e: PopStateEvent): void => {
       const id = entryRef.current;
+      // The entry went already, with its close or for a move to another page. A step after that is not the sheet's,
+      // also when it is heard before the sheet has left the page.
+      if (id === null) return;
       // The state Back arrived at, not the one there now. The router hears of the Back first, and React draws the page
       // before this listener runs: a page that clears its entry's state then has given the entry below a new key, and
       // it would pass for the sheet's own.
       const arrived = (e.state ?? {}) as Record<string, unknown>;
-      if (id !== null && onEntry(id, owner.place, arrived)) return;
-      if (id !== null && !owner.released) {
+      if (onEntry(id, owner.place, arrived)) return;
+      if (!owner.released) {
         const at = placeOf(arrived);
         const own = owner.place;
         // Still above our entry: from one page over the sheet back to another.
@@ -167,7 +170,7 @@ export function useSheetHistory(active: boolean, onClose: () => void): () => boo
         }
       }
       // Our entry is gone (Back): the sheet closes, nothing more to pop.
-      if (id !== null) owners.delete(id);
+      owners.delete(id);
       entryRef.current = null;
       owner.alive = false;
       owner.popping = false;

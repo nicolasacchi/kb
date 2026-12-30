@@ -1,0 +1,126 @@
+// Full screen belongs to the terminal PAGE, not to one view of it. It begins with its button, its row of More
+// or its key, and it ends with one of those, with the browser's own exit (Esc held, Android's Back), with "Open
+// beside", when the last terminal is closed and when the terminal pages are left. Everything else keeps it: the
+// conversation in the terminal's place and back, the reader, a dialog, another terminal, a restart, a terminal
+// that ended. A reload does not.
+//
+// One store for the tab holds the state (`fullscreen.ts` makes it). Who draws it: the ACTIVE pane's frame is the
+// cover (`split/SplitPanes.tsx`), and what stands in a pane asks `useFullscreen`. Who ends it: the route
+// (`usePageFullscreenOwner`). A panel on another page has no frame around it: it is its own cover and its own
+// owner (`useFullscreen.ts`).
+
+import { createContext, useEffect, useLayoutEffect, useSyncExternalStore } from "react";
+import { inDialog } from "./barFocus";
+import { FS_OFF, createFullscreen, type FsControl, type FsDoc, type FsNav, type FsRoot, type FsState } from "./fullscreen";
+
+export interface PageFullscreen extends FsState {
+  /** The panel it belongs to; null for the terminal page's. */
+  readonly holder: object | null;
+}
+
+const OFF: PageFullscreen = { ...FS_OFF, holder: null };
+let page: PageFullscreen = OFF;
+let holder: object | null = null;
+let control: FsControl | null = null;
+const listeners = new Set<() => void>();
+
+const tell = (): void => {
+  for (const fn of [...listeners]) fn();
+};
+
+function theControl(): FsControl {
+  if (control !== null) return control;
+  const made = createFullscreen({
+    root: document.documentElement as unknown as FsRoot,
+    doc: document as unknown as FsDoc,
+    nav: navigator as unknown as FsNav,
+    onChange: (s) => {
+      // Only a test replaces it (below).
+      if (control !== made) return;
+      page = { ...s, holder };
+      tell();
+    },
+  });
+  control = made;
+  return made;
+}
+
+export function pageFullscreen(): PageFullscreen {
+  return page;
+}
+
+/** `fn` runs after every change. Returns what ends that. */
+export function onPageFullscreen(fn: () => void): () => void {
+  listeners.add(fn);
+  return () => {
+    listeners.delete(fn);
+  };
+}
+
+export function usePageFullscreen(): PageFullscreen {
+  return useSyncExternalStore(onPageFullscreen, pageFullscreen, () => OFF);
+}
+
+/** `by`: the panel that is its own cover; the terminal page's without. */
+export function togglePageFullscreen(phone: boolean, by: object | null = null): void {
+  if (!page.on && !page.entering) holder = by;
+  theControl().toggle(phone);
+}
+
+export function exitPageFullscreen(): void {
+  if (page.on || page.entering) void theControl().exit();
+}
+
+/** What is inside has the terminal page's frame around it, which is the cover. */
+export const FramedContext = createContext(false);
+
+/** The phone layout has no cover: one that a desktop window brought into it (it was narrowed) ends. */
+export function useNoCoverOnPhone(phone: boolean): void {
+  const { on, native, entering } = usePageFullscreen();
+  const stray = phone && on && !native && !entering;
+  useLayoutEffect(() => {
+    if (stray) exitPageFullscreen();
+  }, [stray]);
+}
+
+/** The route's side: full screen ends when the route goes, and when it has no terminal to show. */
+export function usePageFullscreenOwner(shows: boolean, phone: boolean): void {
+  const { on } = usePageFullscreen();
+  const lost = on && !shows;
+  useLayoutEffect(() => {
+    if (lost) exitPageFullscreen();
+  }, [lost]);
+  useNoCoverOnPhone(phone);
+  useLayoutEffect(() => () => exitPageFullscreen(), []);
+}
+
+/** As the tooltips and the Icon guide write it. */
+export const FULLSCREEN_KEYS = "Shift+F11";
+
+export function isFullscreenKey(e: Pick<KeyboardEvent, "key" | "shiftKey" | "ctrlKey" | "altKey" | "metaKey">): boolean {
+  return e.key === "F11" && e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey;
+}
+
+/** The key, bound on the window and before the program sees it, like Shift+F6 (`split/useOtherPaneKey.ts`). */
+export function useFullscreenKey(on: boolean): void {
+  useEffect(() => {
+    if (!on) return;
+    const onKey = (e: KeyboardEvent): void => {
+      if (!isFullscreenKey(e) || inDialog(e.target)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (!e.repeat) togglePageFullscreen(false);
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [on]);
+}
+
+/** Test seam: full screen is off, whatever the last test left. */
+export function __resetPageFullscreen(): void {
+  exitPageFullscreen();
+  control = null;
+  holder = null;
+  page = OFF;
+  tell();
+}

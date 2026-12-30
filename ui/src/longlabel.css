@@ -17,3 +17,7 @@
   pointer-events: none;
   z-index: var(--z-hint);
 }
+/* Over a panel that covers the window from the modal layer: the label comes later in the document. */
+body:has([data-kb-cover], [data-kb-reader="full"]) .kb-longlabel {
+  z-index: var(--z-modal);
+}

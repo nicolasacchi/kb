@@ -726,9 +726,10 @@ Alt+Shift+Down/Alt+Shift+Up step through the open ones only, and `[` `]` `n` `N`
 step through them from the page. A terminal you open with the mouse, from the Terminals list or by
 launching it has the keyboard at once; one you open from the keyboard in the column leaves the focus there. The full description, the limits and the
 security model are in [kb-term.md](kb-term.md#the-web-terminal-hub-page-rail).
-The panel goes full screen from its bar on desktop (native where Esc can stay
-with the terminal, a maximised overlay elsewhere; entering and leaving it fit
-the grid to the new box, as does a launch from this window, once). While the
+A terminal goes full screen from its bar on desktop, or with Shift+F11 (the browser's own
+full screen where Esc can stay with the terminal, over the window elsewhere), and
+stays so while you change what the page shows; entering and leaving it fit
+the grid to the new box, as does a launch from this window, once. While the
 web owns the grid or nobody does, the grid also follows the window: a window
 resize, the side panels opening or closing, and a terminal being opened or
 switched to. The terminal's text size (9 to 24 px, 14 by default) is set from

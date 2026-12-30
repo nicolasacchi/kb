@@ -140,6 +140,10 @@ export interface ConvViewProps {
   /** Desktop: the view covers the whole window; the switch between that and the pane. */
   full?: boolean;
   onFull?(full: boolean): void;
+  /** Desktop: the page's full screen, its switch and that one's key: in the bar while the view fills the window. */
+  pageFull?: boolean;
+  onPageFull?(): void;
+  pageKeys?: string | undefined;
   /** Desktop: what the bar says of the terminal while the panel's title bar is out of sight. */
   phase?: string;
   needsYou?: boolean;
@@ -810,11 +814,21 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
       </div>
       {alone ? null : (
         <div className="kb-convview__group kb-convview__group--window" role="group" aria-label="Window">
+          {full && props.onPageFull ? (
+            <BarButton
+              id="convview-page-full"
+              label={props.pageFull ? "Exit full screen" : "Full screen"}
+              title={`${props.pageFull ? "Exit full screen" : "Full screen"}${props.pageKeys ? ` (${props.pageKeys})` : ""}`}
+              glyph={props.pageFull ? "Collapse" : "Expand"}
+              phone={false}
+              onClick={() => props.onPageFull?.()}
+            />
+          ) : null}
           <BarButton
             id="convview-full"
-            label={full ? "Show in the pane" : "Full screen"}
-            title={full ? "Show the conversation in the pane, under the title bar" : "Read the conversation full screen"}
-            glyph={full ? "Collapse" : "Expand"}
+            label={full ? "Show in the pane" : "Fill the window"}
+            title={full ? "Show the conversation in the pane, under the title bar" : "Show the conversation over the whole window"}
+            glyph="Frame"
             phone={false}
             onClick={() => props.onFull?.(!full)}
           />

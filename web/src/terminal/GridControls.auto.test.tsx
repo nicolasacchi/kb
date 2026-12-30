@@ -59,6 +59,7 @@ const order: string[] = [];
 
 interface Over {
   fullscreen?: boolean;
+  covered?: boolean;
   owner?: string | null;
   /** The list cannot vouch for the grid's owner (the panel passes `undefined`). */
   ownerUnknown?: boolean;
@@ -116,6 +117,7 @@ function render(): void {
         onBeforeFit={() => order.push("before")}
         say={(s) => said.push(s)}
         fullscreen={over.fullscreen}
+        covered={over.covered}
         fitOnOpen={over.fitOnOpen}
         live={over.streamLive}
         phone={over.phone}
@@ -905,28 +907,94 @@ describe("the grid follows the window: a window resize and the reader's side pan
     expect(takes()).toHaveLength(1);
   });
 
-  it("another panel's native full screen resizes the window: this one, out of sight, follows nothing", async () => {
-    render();
-    const cover = document.createElement("div");
-    Object.defineProperty(document, "fullscreenElement", { configurable: true, get: () => cover });
-    try {
+  describe("under another terminal's full screen", () => {
+    it("nothing is sent; the box is compared once it is seen again", async () => {
+      render();
+      set({ covered: true });
       box = { ...WIDE };
       resize();
       await pass(WINDOW_SETTLE_MS);
       await frame(4);
       expect(takes()).toEqual([]);
-      // One that begins while a resize is still being waited for ends the wait too.
-      Object.defineProperty(document, "fullscreenElement", { configurable: true, get: () => null });
+      set({ covered: false });
+      await frame(4);
+      expect(takes()).toEqual([take(WIDE)]);
+      await pass(1000);
+      await frame(4);
+      expect(takes()).toHaveLength(1);
+    });
+
+    it("a box that is what it was takes nothing", async () => {
+      render();
+      set({ covered: true });
+      box = { ...WIDE };
       resize();
-      Object.defineProperty(document, "fullscreenElement", { configurable: true, get: () => cover });
       await pass(WINDOW_SETTLE_MS);
+      box = { ...NORMAL };
+      set({ covered: false });
+      await frame(60);
+      await pass(1000);
       expect(takes()).toEqual([]);
-    } finally {
-      delete (document as unknown as Record<string, unknown>).fullscreenElement;
-    }
-    resize();
-    await pass(WINDOW_SETTLE_MS);
-    expect(takes()).toEqual([take(WIDE)]);
+    });
+
+    it("a resize that was being waited for when it began is not followed under it", async () => {
+      render();
+      box = { ...WIDE };
+      resize();
+      set({ covered: true });
+      await pass(WINDOW_SETTLE_MS);
+      await frame(4);
+      expect(takes()).toEqual([]);
+    });
+
+    it("the keyboard goes to the other one: one take for the pane that comes on screen, none for the one that is covered", async () => {
+      // This one was full screen, and the other one is now.
+      over = { fullscreen: true, streamGrid: dimsOf(FULL) };
+      box = { ...FULL };
+      render();
+      set({ fullscreen: false, covered: true });
+      box = { ...NORMAL };
+      await frame(60);
+      await pass(1000);
+      expect(takes()).toEqual([]);
+      // Back in full screen: the grid is the one it had, so nothing is sent.
+      set({ fullscreen: true, covered: false });
+      box = { ...FULL };
+      await frame(60);
+      expect(takes()).toEqual([]);
+      // Covered again, and the page comes back: the box is the page's, with one take.
+      set({ fullscreen: false, covered: true });
+      box = { ...NORMAL };
+      await frame(4);
+      set({ covered: false });
+      await frame(6);
+      expect(takes()).toEqual([take(NORMAL)]);
+    });
+
+    it("one that comes on screen for the first time is fitted once", async () => {
+      over = { fullscreen: false, covered: true, streamLive: true };
+      render();
+      await frame(6);
+      expect(takes()).toEqual([]);
+      set({ covered: false, fullscreen: true });
+      box = { ...FULL };
+      await frame(6);
+      await pass(1000);
+      await frame(6);
+      expect(takes()).toEqual([take(FULL)]);
+    });
+  });
+
+  it("the reader gives the box back in full screen: the grid follows it there too", async () => {
+    over = { fullscreen: true };
+    box = { ...FULL };
+    render();
+    act(() => announceLayout("panes"));
+    await frame(4);
+    expect(takes()).toEqual([]);
+    act(() => announceLayout("reader"));
+    await frame(4);
+    expect(takes()).toEqual([take(FULL)]);
   });
 
   it("what is told about another terminal of the page is not this one's", async () => {

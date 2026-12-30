@@ -407,10 +407,10 @@ describe("PhoneTerminal", () => {
       expect(btn).not.toBeNull();
       // PHUI-TERM: a full row of the More sheet, so the label is the whole phrase (no abbreviation).
       expect(btn.textContent).toBe("Full screen");
-      expect(btn.getAttribute("aria-pressed")).toBe("false");
+      expect(btn.hasAttribute("aria-pressed")).toBe(false);
     });
 
-    it("fullscreens the terminal root (not the page) when tapped", () => {
+    it("asks the browser to show the whole page when tapped", () => {
       setFs(true, true);
       mount(fakeTerm(true).term);
       openMore();
@@ -419,7 +419,7 @@ describe("PhoneTerminal", () => {
       expect(q('[data-testid="kb-term-more-sheet"]')).toBeNull();
       const req = (HTMLElement.prototype as unknown as { requestFullscreen: ReturnType<typeof vi.fn> }).requestFullscreen;
       expect(req).toHaveBeenCalledTimes(1);
-      expect(req.mock.contexts[0]).toBe(q("[data-kb-term-root]"));
+      expect(req.mock.contexts[0]).toBe(document.documentElement);
     });
   });
 
@@ -468,7 +468,10 @@ describe("PhoneTerminal", () => {
         await vi.advanceTimersByTimeAsync(2000);
       });
       expect(q('[data-testid="kb-term-phone-fs-note"]')).toBeNull();
-      fsEl = null;
+      act(() => {
+        fsEl = null;
+        document.dispatchEvent(new Event("fullscreenchange"));
+      });
       delete (document as unknown as Record<string, unknown>).fullscreenElement;
     });
   });

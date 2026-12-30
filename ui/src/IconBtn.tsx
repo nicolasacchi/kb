@@ -65,10 +65,10 @@ export function iconBtnClass(o: IconBtnClassOpts = {}): string {
   return out.join(" ");
 }
 
-/** Where the long-press label is drawn: the fullscreen element when one is active (the top layer hides <body>), else <body>. */
+/** Where the long-press label is drawn: the fullscreen element when one is active (the top layer hides <body>), else <body>. When the whole page is full screen that element is <html>, and <body> is on screen. */
 function labelHost(): HTMLElement {
   const fs = document.fullscreenElement;
-  return fs instanceof HTMLElement ? fs : document.body;
+  return fs instanceof HTMLElement && fs !== document.documentElement ? fs : document.body;
 }
 
 export const IconBtn = forwardRef<HTMLButtonElement, IconBtnProps>(function IconBtn(

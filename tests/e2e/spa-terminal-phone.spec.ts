@@ -1094,7 +1094,7 @@ test.describe("a picture in the phone's terminal @phone", () => {
 // FUMINPHONE (FUTERMFULL follow-up) - the Full screen button really enters element
 // full screen on an Android-class phone and the same button leaves it.
 test.describe("FUMINPHONE full screen button @phone", () => {
-  test("a real tap on Full enters full screen on the terminal root; Exit leaves it", async ({ page }, testInfo) => {
+  test("a real tap on Full shows the whole page full screen; Exit leaves it", async ({ page }, testInfo) => {
     test.skip(testInfo.project.name !== "chromium-pixel7", "only Android Chrome has element full screen on the phone view");
     await openPhone(page, { total: 300, seedLines: 300, drive: true, gridOwner: "kb-term" });
     // PHUI-TERM: Full screen is a More row; it closes the sheet and toggles. The label follows the state.
@@ -1103,11 +1103,11 @@ test.describe("FUMINPHONE full screen button @phone", () => {
     await expect(btn).toHaveText("Full screen");
     await btn.tap();
     await expect
-      .poll(() => page.evaluate(() => document.fullscreenElement?.hasAttribute("data-kb-term-root") ?? false), { timeout: 10_000 })
+      .poll(() => page.evaluate(() => document.fullscreenElement === document.documentElement), { timeout: 10_000 })
       .toBe(true);
     await openMore(page);
     await expect(btn).toHaveText("Exit full screen");
-    await expect(btn).toHaveAttribute("aria-pressed", "true");
+    await expect(btn).not.toHaveAttribute("aria-pressed", /.*/);
     // The dock has no Fit row at any time, and nothing was sent to the pty.
     await expect(page.locator('[data-testid="kb-drive-fit"]')).toHaveCount(0);
     await btn.tap();
@@ -1332,7 +1332,7 @@ test.describe("FUMINLIST two-terminal switcher @phone", () => {
     blocked: false,
   });
 
-  test("switching terminals in the sheet makes /term/<id> follow", async ({ page }) => {
+  async function openFirst(page: Page): Promise<void> {
     await installFakeTerminal(page, { total: 300, seedLines: 300 });
     await page.route("**/api/identity", async (route) => {
       const res = await route.fetch();
@@ -1353,8 +1353,52 @@ test.describe("FUMINLIST two-terminal switcher @phone", () => {
     await expect(first).toBeVisible({ timeout: 20_000 });
     await first.click();
     await expect(page.locator("[data-kb-sheet]")).toBeAttached({ timeout: 15_000 });
+    await expect.poll(() => new URL(page.url()).pathname).toBe(`/terminals/${TERM_ID}`);
+  }
+
+  test("full screen is the whole page's: End's question and the panels show in it, and another terminal keeps it", async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== "chromium-pixel7", "only Android Chrome has element full screen on the phone view");
+    await openFirst(page);
+    const full = (): Promise<boolean> => page.evaluate(() => document.fullscreenElement === document.documentElement);
+    /** What a finger would press at its middle is the element itself: nothing lies over it. */
+    const onTop = (sel: string): Promise<boolean> =>
+      page.locator(sel).evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        return el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+      });
+    await openMore(page);
+    await page.locator(MORE_ROW.fullscreen).tap();
+    await expect.poll(full, { timeout: 10_000 }).toBe(true);
+
+    await openMore(page);
+    await page.locator(MORE_ROW.end).tap();
+    const question = page.locator(".confirm-sheet");
+    await expect(question).toBeVisible();
+    await expect.poll(() => onTop(".confirm-sheet")).toBe(true);
+    await question.getByRole("button", { name: "Cancel" }).tap();
+    await expect(question).toHaveCount(0);
+
+    await openMore(page);
+    await page.locator(MORE_ROW.panels).tap();
+    await expect(page.locator('[data-testid="term-sheet"]')).toHaveAttribute("data-open", "1");
+    await expect.poll(() => onTop('[data-testid="term-sheet"]')).toBe(true);
+    await page.locator('[data-testid="term-sheet-handle"]').tap();
+    await expect(page.locator('[data-testid="term-sheet"]')).toHaveAttribute("data-open", "0");
+    expect(await full()).toBe(true);
+
+    await page.locator('[data-testid="kb-term-phone-bar"] [data-testid="kb-term-switcher-btn"]').tap();
+    await page.locator(`[data-testid="kb-term-switcher-row"][data-term="${OTHER_ID}"]`).tap();
+    await expect(page.locator('[data-testid="term-shell"]')).toHaveAttribute("data-term", OTHER_ID);
+    expect(await full()).toBe(true);
+    await openMore(page);
+    await expect(page.locator(MORE_ROW.fullscreen)).toHaveText("Exit full screen");
+    await page.locator(MORE_ROW.fullscreen).tap();
+    await expect.poll(full, { timeout: 10_000 }).toBe(false);
+  });
+
+  test("switching terminals in the sheet makes /term/<id> follow", async ({ page }) => {
+    await openFirst(page);
     const at = () => new URL(page.url()).pathname;
-    await expect.poll(at).toBe(`/terminals/${TERM_ID}`);
 
     // PHUI-TERM: the title bar's Terminals button (the old <select> is gone) opens the switcher list.
     const sw = page.locator('[data-testid="kb-term-phone-bar"] [data-testid="kb-term-switcher-btn"]');

@@ -1,66 +1,90 @@
-// FUTERMFULL — React glue for `createFullscreen`: one control per panel element
-// and term id. The effect cleanup is the guarantee that leaving (close, unmount,
-// a term id change, the desktop element going away on a breakpoint switch)
-// exits native fullscreen, releases the keyboard lock and drops the overlay
-// class, so a reload or a navigation never leaves a stuck state.
+// FUTERMFULL — full screen as what stands in a pane sees it: the terminal, the conversation in its place, the
+// card of a terminal that ended, the phone's sheet. The state is the page's (`pageFullscreen.ts`), so none of
+// them ends it by going away.
+//
+// A panel with no terminal page around it is the exception: the state is its own, it wears the cover itself
+// (`ownCover`), the page behind it is inert meanwhile, and full screen ends when it goes.
 
-import { useCallback, useEffect, useRef, useState } from "react";
-import { createFullscreen, MAX_CLASS, type FsControl, type FsDoc, type FsNav, type FsPanel } from "./fullscreen";
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef } from "react";
+import { coverPage } from "./coverPage";
+import { FULLSCREEN_KEYS, FramedContext, exitPageFullscreen, pageFullscreen, togglePageFullscreen, useNoCoverOnPhone, usePageFullscreen } from "./pageFullscreen";
+import { useIsActivePane } from "./split/paneContext";
+
+/** How long a tap waits for the browser to enter full screen before saying it did not. */
+export const FULLSCREEN_GRACE_MS = 1500;
+export const FULLSCREEN_FAILED = "Full screen is not available here.";
 
 export interface UseFullscreen {
-  /** Native fullscreen or the overlay (derived by the control). */
+  /** This one is full screen. */
   on: boolean;
-  /**
-   * The overlay is on. The component renders the overlay class from this: the
-   * control adds the class to the element, but a React `className` re-render
-   * (focus chip, idle state) would otherwise overwrite it.
-   */
-  max: boolean;
+  /** `on`, once the browser has answered: the box of now is the one to fit. */
+  settled: boolean;
+  /** The page is full screen, whichever of its terminals covers it. */
+  pageOn: boolean;
+  /** The other terminal of the page covers this one. */
+  covered: boolean;
+  /** This panel wears the cover: there is no frame around it. */
+  ownCover: boolean;
+  /** The key that does the same, where there is one. */
+  keys: string | undefined;
   toggle: () => void;
   exit: () => void;
 }
 
-export function useFullscreen(
-  el: HTMLElement | null,
-  key: string,
-  opts?: { overlay?: boolean; lockEscape?: boolean; onChange?: (on: boolean) => void },
-): UseFullscreen {
-  const [on, setOn] = useState(false);
-  const [max, setMax] = useState(false);
-  const ctl = useRef<FsControl | null>(null);
-  const onChangeRef = useRef(opts?.onChange);
-  onChangeRef.current = opts?.onChange;
-  const overlay = opts?.overlay;
-  const lockEscape = opts?.lockEscape;
-  useEffect(() => {
-    if (!el) return;
-    const c = createFullscreen({
-      panel: el as unknown as FsPanel,
-      doc: document as unknown as FsDoc,
-      nav: navigator as unknown as FsNav,
-      overlay,
-      lockEscape,
-      onChange: (v) => {
-        setOn(v);
-        setMax(v && el.classList.contains(MAX_CLASS));
-        onChangeRef.current?.(v);
-      },
-    });
-    ctl.current = c;
-    return () => {
-      c.dispose();
-      if (ctl.current === c) ctl.current = null;
-      setOn(false);
-      setMax(false);
-    };
-  }, [el, key, overlay, lockEscape]);
-  const toggle = useCallback((): void => {
-    const c = ctl.current;
-    if (!c) return;
-    void (c.active() ? c.exit() : c.enter());
-  }, []);
+/** `el`: the panel element, for one that may have to be its own cover. `phone`: the phone layout. */
+export function useFullscreen(el: HTMLElement | null, phone: boolean): UseFullscreen {
+  const page = usePageFullscreen();
+  const framed = useContext(FramedContext);
+  const active = useIsActivePane();
+  const me = useRef<object>({}).current;
+  const by = framed ? null : me;
+  const pageOn = page.holder === by && (phone ? page.native : page.on);
+  const on = pageOn && active;
+  const ownCover = on && !framed && !phone;
+  useNoCoverOnPhone(phone && !framed);
+  useLayoutEffect(() => {
+    if (ownCover && el) return coverPage(el);
+  }, [ownCover, el]);
+  useEffect(
+    () => () => {
+      if (pageFullscreen().holder === me) exitPageFullscreen();
+    },
+    [me],
+  );
+  const toggle = useCallback((): void => togglePageFullscreen(phone, by), [phone, by]);
   const exit = useCallback((): void => {
-    void ctl.current?.exit();
-  }, []);
-  return { on, max, toggle, exit };
+    if (pageFullscreen().holder === by) exitPageFullscreen();
+  }, [by]);
+  return {
+    on,
+    settled: on && !page.entering,
+    pageOn,
+    covered: pageOn && !active,
+    ownCover,
+    keys: framed && !phone ? FULLSCREEN_KEYS : undefined,
+    toggle,
+    exit,
+  };
+}
+
+/** The phone's tap: a browser that refuses changes nothing at all, so `failed` runs after a short grace. */
+export function useToggleOrSay(fs: UseFullscreen, failed: () => void): () => void {
+  const latest = useRef({ on: fs.on, failed });
+  latest.current = { on: fs.on, failed };
+  const timer = useRef<number | null>(null);
+  const stop = (): void => {
+    if (timer.current !== null) window.clearTimeout(timer.current);
+    timer.current = null;
+  };
+  useEffect(() => stop, []);
+  return () => {
+    const entering = !fs.on;
+    stop();
+    fs.toggle();
+    if (!entering) return;
+    timer.current = window.setTimeout(() => {
+      timer.current = null;
+      if (!latest.current.on) latest.current.failed();
+    }, FULLSCREEN_GRACE_MS);
+  };
 }

@@ -6,8 +6,8 @@
 //     this window changes the terminal's text size, when the operator clicks a
 //     panel's control, when another terminal is shown, and when the page is mounted. Nothing polls. A text size
 //     changed in another tab moves nothing here; the next decision reads it.
-//   * In full screen (native, the maximised overlay, the Conversation view over
-//     the window) nothing is decided; leaving it is.
+//   * In full screen (`pageFullscreen.ts`, or the Conversation view over the
+//     window) nothing is decided; leaving it is.
 //   * The GRID follows by the side panels' own signal (`announceLayout`), once per
 //     decision however many panels moved, or when the page goes from two panes to
 //     one or back. A click has announced itself already, and
@@ -18,8 +18,8 @@
 import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import { measureCharBox } from "./fitHost";
 import { TERM_FONT_FAMILY } from "./fonts";
-import { MAX_CLASS } from "./fullscreen";
 import { announceLayout } from "./layoutSignal";
+import { onPageFullscreen, pageFullscreen } from "./pageFullscreen";
 import { ROOM_START, chooseInRoom, decideRoom, type Room, type RoomInput, type RoomLook, type Side, type SideMode } from "./paneRoom";
 import { readChosen } from "./sideChoice";
 import { TERM_FONT_EVENT, TERM_FONT_KEY, readTermFont } from "./termFont";
@@ -27,7 +27,7 @@ import { TERM_FONT_EVENT, TERM_FONT_KEY, readTermFont } from "./termFont";
 /** The window's edge is at rest when it has not moved for this long (ms): sooner than the grid's own wait, so one take serves both. */
 export const ROOM_REST_MS = 200;
 
-const FULL = `.${MAX_CLASS}, [data-kb-reader="full"]`;
+const FULL = '[data-kb-cover], [data-kb-reader="full"]';
 const TEXT_FIELD = 'textarea, input:not([type="checkbox"], [type="radio"], [type="file"], [type="hidden"])';
 /** What xterm's DOM renderer draws in; the WebGL one removes it. */
 const DOM_ROWS = ".kb-term__view .xterm-rows";
@@ -44,6 +44,8 @@ let rest: number | null = null;
 let press: "none" | "down" | "late" = "none";
 /** Set while full screen holds a decision back: ends the watch on the element that covers the window. */
 let unwatch: (() => void) | null = null;
+/** Ends the watch on the page's full screen. */
+let unhear: (() => void) | null = null;
 /** The changes of the text size made in this tab since the last frame. */
 let fontSteps = 0;
 const readers = new Set<() => void>();
@@ -92,7 +94,6 @@ function apply(next: Room, by?: Side): void {
 
 /** Decide for the window as it is now. */
 function decide(): void {
-  if (document.fullscreenElement) return; // `fullscreenchange` tells when it ends
   const cover = document.querySelector(FULL);
   if (cover) {
     unwatch?.();
@@ -100,7 +101,7 @@ function decide(): void {
       // No edge is moving: the box the terminal gets back is its last one, and its own take waits for no other.
       if (!cover.matches(FULL)) decide();
     });
-    seen.observe(cover, { attributes: true, attributeFilter: ["class", "data-kb-reader"] });
+    seen.observe(cover, { attributes: true, attributeFilter: ["data-kb-cover", "data-kb-reader"] });
     unwatch = () => seen.disconnect();
     return;
   }
@@ -129,6 +130,11 @@ function onResize(): void {
     decide();
   }, ROOM_REST_MS);
   decideNextFrame();
+}
+
+/** The element that covered may have been replaced meanwhile (another terminal): its own watch then says nothing. */
+function onFullscreen(): void {
+  if (!pageFullscreen().on) decideNextFrame();
 }
 
 function onFont(): void {
@@ -167,6 +173,7 @@ function mount(): () => void {
     window.addEventListener("pointerup", onRelease, true);
     window.addEventListener("pointercancel", onRelease, true);
     document.addEventListener("fullscreenchange", onResize);
+    unhear = onPageFullscreen(onFullscreen);
   }
   return () => {
     mounts -= 1;
@@ -178,6 +185,8 @@ function mount(): () => void {
     window.removeEventListener("pointerup", onRelease, true);
     window.removeEventListener("pointercancel", onRelease, true);
     document.removeEventListener("fullscreenchange", onResize);
+    unhear?.();
+    unhear = null;
     if (rest !== null) window.clearTimeout(rest);
     if (frame !== null) cancelAnimationFrame(frame);
     if (fontFrame !== null) cancelAnimationFrame(fontFrame);

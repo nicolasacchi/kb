@@ -7,16 +7,22 @@
 // element is keyed by the terminal's id, and its place is a grid column (`mountOrder`). With two terminals
 // everything about one of them stands in its own pane, the needs-you banner included, so nothing on the page
 // moves when the other one becomes active.
+//
+// In full screen (`pageFullscreen.ts`) the active pane's frame is the box over the window, from the render that
+// makes it active or mounts it: what it holds may change as it likes. The page behind it, the other pane
+// included, is inert meanwhile.
 
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactElement, type ReactNode } from "react";
 import { Notice } from "@kb/ui/Notice";
 import { StateMark } from "@kb/ui/StateMark";
 import { ControlBanner } from "../../components/dispatch/ControlBanner";
 import { focusFirstControl, isLeaveKey } from "../barFocus";
+import { coverPage } from "../coverPage";
 import { focusOnOpen, focusPlace, moveKeyboard, muteKey, type FocusPlace } from "../focusIntent";
 import { RUN_LABEL } from "../hub/runState";
 import { announceLayout } from "../layoutSignal";
 import { NeedsYouBanner } from "../needs/NeedsYouBanner";
+import { FramedContext, usePageFullscreen } from "../pageFullscreen";
 import { TermRailContext, useTermRail, type TermRailContextValue } from "../rail/context";
 import { useTermTitle } from "../useTermTitle";
 import { PaneContext, paneRole } from "./paneContext";
@@ -68,11 +74,19 @@ function PaneFrame({
   // The press that chose this pane, until its click: the browser takes the focus away in between when the
   // press is on text or on a gap.
   const chosen = useRef<FocusPlace | null>(null);
+  const frame = useRef<HTMLDivElement>(null);
+  // The phone's sheet is the maximum there is: nothing covers it.
+  const covers = usePageFullscreen().on && active && !phone;
+  useLayoutEffect(() => {
+    if (covers && frame.current) return coverPage(frame.current);
+  }, [covers]);
   return (
     <PaneContext.Provider value={paneRole(active, !two)}>
       <TermRailContext.Provider value={rail}>
         <div
+          ref={frame}
           className="kb-split__pane"
+          data-kb-cover={covers ? "" : undefined}
           data-kb-pane={termId}
           data-active={active ? "" : undefined}
           onFocusCapture={activate}
@@ -118,7 +132,7 @@ function PaneFrame({
               {sid && presumed !== true ? <ControlBanner sid={sid} /> : null}
             </div>
           ) : null}
-          {children}
+          <FramedContext.Provider value={true}>{children}</FramedContext.Provider>
         </div>
       </TermRailContext.Provider>
     </PaneContext.Provider>

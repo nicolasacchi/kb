@@ -63,6 +63,10 @@
 // hidden (a background tab does not take the grid, and nothing is made up for
 // when it is shown again); in full screen the side panels are not a cause.
 //
+// The terminal of a page that another one covers in full screen is out of sight: nothing is sent for it, and
+// what would have been is looked at once when it is on screen again. It keeps its own box meanwhile, so that
+// is one take when the box is another one by then (or it was full screen itself), and none otherwise.
+//
 // Closing the panel from full screen is a leave like any other: `leaveThen`
 // holds the close until the leaving take has been SENT (never until it is
 // answered), so whether the page's grid is handed back does not depend on
@@ -104,11 +108,13 @@ export interface GridControlsProps {
   /** The runner's answer to a take (`kb-term`) or a release (null): the owner now. */
   onOwner?: (owner: string | null) => void;
   /**
-   * The panel is in full screen (native or the maximised overlay). Every change
-   * of it, either way, runs the automatic fit. Absent, the panel has no
+   * The panel is in full screen, and the box has its size (`useFullscreen`'s
+   * `settled`). Every change of it, either way, runs the automatic fit. Absent, the panel has no
    * automatic fit at all: neither this one nor the one that follows the window.
    */
   fullscreen?: boolean;
+  /** Another terminal of the page covers this one in full screen: nothing is sent until it is seen again. */
+  covered?: boolean;
   /**
    * This terminal was launched from this window (the router said so). Its
    * first fit (see `useGridActions`) is the reader's own, so it outranks a
@@ -215,6 +221,7 @@ export interface GridActions {
  */
 export function useGridActions(props: GridControlsProps, confirmFn: ConfirmFn | null): GridActions {
   const { termId, harness, viewer, owner, say, onOwner, fullscreen, fitOnOpen, live, startedUnix } = props;
+  const covered = props.covered === true;
   const confirm: ConfirmFn = confirmFn ?? (async () => false);
   const queryClient = useQueryClient();
   const [busy, setBusy] = useState(false);
@@ -394,11 +401,19 @@ export function useGridActions(props: GridControlsProps, confirmFn: ConfirmFn | 
     [],
   );
 
+  /** An automatic fit that was due while another terminal covered this one: it runs once this one is seen again. */
+  const missed = useRef<AutoMode | null>(null);
+
   /** The one Fit action. `auto`: not a click (see `takeGrid`), and why. */
   const runFit = useCallback(async (auto: AutoMode | null): Promise<void> => {
     const now = latest.current;
     if (auto) {
-      if (!alive.current || closing.current || now.props.canAutoFit?.() === false) return;
+      if (!alive.current || closing.current) return;
+      if (now.props.covered === true) {
+        missed.current = stronger(missed.current, auto);
+        return;
+      }
+      if (now.props.canAutoFit?.() === false) return;
       if (auto === "follow" && document.visibilityState !== "visible") return;
       if (taking.current) {
         queued.current = stronger(queued.current, auto);
@@ -551,8 +566,8 @@ export function useGridActions(props: GridControlsProps, confirmFn: ConfirmFn | 
     // The soft keyboard is told by the page being shorter than it was: the height to compare with is
     // read now, with the keyboard down, not in the first resize the keyboard itself causes.
     sampleKeyboardBaseline();
-    // Another panel fills the screen: this one is out of sight, and the window it is measured in comes back.
-    const hiddenBehind = (): boolean => (document.fullscreenElement ?? null) !== null && latest.current.props.fullscreen !== true;
+    // Another terminal fills the window: this one is out of sight. Its box is compared when it is seen again.
+    const hiddenBehind = (): boolean => latest.current.props.covered === true;
     const may = (): boolean =>
       !hiddenBehind() &&
       alive.current && !closing.current && document.visibilityState === "visible" && latest.current.props.canAutoFit?.() !== false;
@@ -584,10 +599,13 @@ export function useGridActions(props: GridControlsProps, confirmFn: ConfirmFn | 
     // The side panels are not on screen in full screen: toggling them there moves nothing. A side panel
     // moves the box some frames after the click, or not at all; the reader window leaving full screen
     // has given the box back already, and the window may have been resized under it meanwhile. A pane
-    // that was opened, closed or resized beside this one has moved the box already too.
+    // that was opened, closed or resized beside this one has moved the box already too. The reader gives the
+    // box back in full screen as well: a fit that was due while it had it is made up for here.
     const stopLayout = onLayout((cause, about) => {
       if (about !== undefined && about !== latest.current.props.termId) return;
-      if (!may() || latest.current.props.fullscreen === true) return;
+      // The size of the text is the one thing its box does not show.
+      if (hiddenBehind() && cause === "text-size") missed.current = stronger(missed.current, "follow");
+      if (!may() || (latest.current.props.fullscreen === true && cause !== "reader")) return;
       followSince.current = Date.now();
       if (cause === "reader" || cause === "panes" || cause === "text-size") fitWhenSettledRef.current("follow");
       else fitWhenSettledRef.current("follow", hostBox());
@@ -621,19 +639,38 @@ export function useGridActions(props: GridControlsProps, confirmFn: ConfirmFn | 
   }, [termId, owner, follows, live]);
 
   // Entering or leaving full screen fits the grid to the new box. Not the first
-  // render, and not a terminal id change (that one cancels what was pending).
+  // render, and not a terminal id change (that one cancels what was pending). `seen` is what it was when this
+  // terminal was last in sight, `under` the box it had when another one covered it.
   const seen = useRef({ termId, fullscreen });
+  const under = useRef<{ box: string | null } | null>(null);
   useEffect(() => {
     const was = seen.current;
-    seen.current = { termId, fullscreen };
     if (was.termId !== termId) {
+      seen.current = { termId, fullscreen };
+      under.current = covered ? { box: hostBox() } : null;
+      missed.current = null;
       cancelAuto();
       return;
     }
-    if (fullscreen === undefined || was.fullscreen === undefined || was.fullscreen === fullscreen) return;
-    // Not while a close is sending the leaving take itself (`fitWhenSettled` declines then).
-    fitWhenSettled();
-  }, [termId, fullscreen, cancelAuto, fitWhenSettled]);
+    if (covered) {
+      under.current ??= { box: hostBox() };
+      return;
+    }
+    const before = under.current;
+    const due = missed.current;
+    under.current = null;
+    missed.current = null;
+    seen.current = { termId, fullscreen };
+    if (fullscreen !== undefined && was.fullscreen !== undefined && was.fullscreen !== fullscreen) {
+      // Not while a close is sending the leaving take itself (`fitWhenSettled` declines then).
+      fitWhenSettled();
+      return;
+    }
+    if (before === null || !follows) return;
+    followSince.current = Date.now();
+    if (due !== null) fitWhenSettled(due);
+    else fitWhenSettled("follow", before.box);
+  }, [termId, fullscreen, covered, follows, cancelAuto, fitWhenSettled, hostBox]);
 
   // The first time a terminal is live after it was opened or switched to in this
   // window, the grid is fitted ONCE: it follows the window (a grid the web owns
@@ -671,7 +708,8 @@ export function useGridActions(props: GridControlsProps, confirmFn: ConfirmFn | 
       if (o.wasLive) o.spent = true;
       return;
     }
-    if (o.stale) return;
+    // Under the other one's full screen it was not opened for anybody to see yet.
+    if (o.stale || covered) return;
     o.wasLive = true;
     let mode: AutoMode = "follow";
     if (fitOnOpen === true) {
@@ -691,7 +729,7 @@ export function useGridActions(props: GridControlsProps, confirmFn: ConfirmFn | 
     const fonts = typeof document === "undefined" ? undefined : document.fonts;
     if (fonts && fonts.status === "loading") void fonts.ready.then(go, go);
     else go();
-  }, [termId, follows, fitOnOpen, live, startedUnix]);
+  }, [termId, follows, fitOnOpen, live, startedUnix, covered]);
 
   const px = stepped ?? stored;
   const canStep = live === true && props.phone !== true;

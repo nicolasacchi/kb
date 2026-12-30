@@ -95,6 +95,13 @@ describe("ui IconBtn", () => {
     fs.remove();
   });
 
+  it("the whole page in full screen: the label stays in <body>, never beside it under <html>", () => {
+    Object.defineProperty(document, "fullscreenElement", { value: document.documentElement, configurable: true });
+    const el = mount(<IconBtn label="Exit" icon={<svg />} />);
+    hold(el.querySelector("button")!);
+    expect(document.querySelector(".kb-longlabel")!.parentElement).toBe(document.body);
+  });
+
   it("runs the caller's own handlers after the hook's", () => {
     const onClick = vi.fn();
     const onPointerDown = vi.fn();

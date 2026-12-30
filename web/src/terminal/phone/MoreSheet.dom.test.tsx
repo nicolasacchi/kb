@@ -255,11 +255,11 @@ describe("MoreSheet rows", () => {
     expect(p.onClose).not.toHaveBeenCalled();
   });
 
-  it("Full screen names its state: Exit full screen and aria-pressed while on", () => {
+  it("Full screen names its state: Exit full screen while on, and no pressed state beside that name", () => {
     show(props({ fullscreen: { available: true, on: true, toggle: vi.fn() } }));
     const row = must("kb-term-phone-fullscreen");
     expect(row.textContent).toBe("Exit full screen");
-    expect(row.getAttribute("aria-pressed")).toBe("true");
+    expect(row.hasAttribute("aria-pressed")).toBe(false);
   });
 
   it("End terminal asks the host (which owns the confirm) after closing, and nothing else", () => {

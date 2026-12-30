@@ -118,12 +118,12 @@ test.describe("Room for the terminal beside its side panels", () => {
   });
 
   test("in full screen nothing changes; leaving it decides for the window there is", async ({ page }) => {
-    // Without Keyboard Lock the panel never asks for native full screen: it is maximised by CSS.
+    // Without Keyboard Lock the page never asks for the browser's full screen: the pane covers it by CSS.
     await page.addInitScript(() => Object.defineProperty(navigator, "keyboard", { value: undefined, configurable: true }));
     const stats = await open(page, 1600);
     await goto(page, stats);
     await pressTermMoreRow(page, "kb-term-more-fullscreen");
-    await expect(page.locator('[data-testid="kb-terminal"].kb-term--max')).toHaveCount(1);
+    await expect(page.locator("[data-kb-pane][data-kb-cover]")).toHaveCount(1);
     await atRest(page, stats);
 
     await page.setViewportSize({ width: 1000, height: 800 });
@@ -131,7 +131,7 @@ test.describe("Room for the terminal beside its side panels", () => {
     await expectShown(page, "open", "open");
 
     await page.locator('[data-testid="kb-term-fullscreen"]').click();
-    await expect(page.locator('[data-testid="kb-terminal"].kb-term--max')).toHaveCount(0);
+    await expect(page.locator("[data-kb-pane][data-kb-cover]")).toHaveCount(0);
     await expectShown(page, "mini", "mini");
   });
 

@@ -331,6 +331,7 @@ import { THEME_APPLIED_EVENT } from "@kb/ui/themes/apply";
 import { TERMINAL_TOKENS } from "@kb/ui/themes/terminal.gen";
 import { TerminalPanel } from "./TerminalPanel";
 import { clearPool } from "./enginePool";
+import { FramedContext, __resetPageFullscreen, pageFullscreen } from "./pageFullscreen";
 import { TERM_FONT_KEY, __resetTermFont } from "./termFont";
 import { LEAVE_HINT } from "./barFocus";
 import { CONV_HINT_TEXT } from "./convview/useConvViewPanel";
@@ -1228,7 +1229,7 @@ describe("find", () => {
 });
 
 describe("full screen", () => {
-  it("the overlay: the button toggles .kb-term--max and its label, and an Escape reaches the agent and leaves it open", async () => {
+  it("the overlay: the button toggles the cover and its label, and an Escape reaches the agent and leaves it open", async () => {
     await mountPanel();
     const term = await profile();
     const panel = q("kb-terminal")!;
@@ -1237,15 +1238,15 @@ describe("full screen", () => {
     expect(text("kb-term-fullscreen")).toBe("");
     await act(async () => q("kb-term-fullscreen")!.click());
     await settle(2);
-    expect(panel.classList.contains("kb-term--max")).toBe(true);
+    expect(panel.hasAttribute("data-kb-cover")).toBe(true);
     expect(label()).toBe("Exit full screen");
     expect(term.focus).toHaveBeenCalled();
-    // A React re-render of the panel's className (the focus chip, the idle state) must not wipe the overlay class.
+    // A React re-render of the panel's className (the focus chip, the idle state) must not end it.
     act(() => host!.querySelector("[data-kb-term]")!.dispatchEvent(new FocusEvent("focusin", { bubbles: true })));
     expect(panel.className).toContain("kb-term--typing");
-    expect(panel.classList.contains("kb-term--max")).toBe(true);
+    expect(panel.hasAttribute("data-kb-cover")).toBe(true);
     act(() => lastSession!.callbacks.onState({ phase: "live", epoch: null, applied: 0, resets: 0, gaps: 0, attempt: 0, caption: "live", exitCode: null, blockedReason: null }));
-    expect(panel.classList.contains("kb-term--max")).toBe(true);
+    expect(panel.hasAttribute("data-kb-cover")).toBe(true);
     // Escape: xterm's own key path (the handler lets it through) -> onData -> the session's input.
     const esc = keyEv({ key: "Escape" });
     expect(term.keyHandler!(esc)).toBe(true);
@@ -1255,10 +1256,10 @@ describe("full screen", () => {
       document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
       host!.querySelector("[data-kb-term]")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     });
-    expect(panel.classList.contains("kb-term--max")).toBe(true);
+    expect(panel.hasAttribute("data-kb-cover")).toBe(true);
     await act(async () => q("kb-term-fullscreen")!.click());
     await settle(2);
-    expect(panel.classList.contains("kb-term--max")).toBe(false);
+    expect(panel.hasAttribute("data-kb-cover")).toBe(false);
   });
 
   it("while the stream is not live, full screen refits the font only (bounds min 8, max 28) and sends no take-size or resize", async () => {
@@ -1615,13 +1616,14 @@ describe("full screen", () => {
     const panel = q("kb-terminal")!;
     await act(async () => q("kb-term-fullscreen")!.click());
     await settle(2);
-    expect(panel.classList.contains("kb-term--max")).toBe(true);
+    expect(panel.hasAttribute("data-kb-cover")).toBe(true);
+    expect(pageFullscreen().on).toBe(true);
     act(() => root!.unmount());
-    expect(panel.classList.contains("kb-term--max")).toBe(false);
+    expect(pageFullscreen().on).toBe(false);
     root = createRoot(host!);
   });
 
-  it("a term id change drops the overlay", async () => {
+  it("another terminal in the panel keeps it: the panel is what covers the window", async () => {
     await mountPanel();
     await profile();
     const panel = q("kb-terminal")!;
@@ -1629,8 +1631,40 @@ describe("full screen", () => {
     await settle(2);
     act(() => root!.render(<QueryClientProvider client={new QueryClient()}><TerminalPanel termId="ffff0000" sid="s1" harness="omp" /></QueryClientProvider>));
     await settle(2);
-    expect(q("kb-terminal")!.classList.contains("kb-term--max")).toBe(false);
-    expect(panel.classList.contains("kb-term--max")).toBe(false);
+    expect(q("kb-terminal")).toBe(panel);
+    expect(panel.hasAttribute("data-kb-cover")).toBe(true);
+    expect(q("kb-term-fullscreen")!.getAttribute("aria-label")).toBe("Exit full screen");
+  });
+
+  it("inside the page's frame it is the frame that covers: the panel says full screen, shows the key, and going away ends nothing", async () => {
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    const page = (id: string): void =>
+      act(() =>
+        root!.render(
+          <QueryClientProvider client={new QueryClient()}>
+            <FramedContext.Provider value={true}>
+              <TerminalPanel key={id} termId={id} sid="s1" harness="omp" />
+            </FramedContext.Provider>
+          </QueryClientProvider>,
+        ),
+      );
+    try {
+      page("abcd1234");
+      await settle(4);
+      expect(q("kb-term-fullscreen")!.title).toBe("Full screen (Shift+F11)");
+      await act(async () => q("kb-term-fullscreen")!.click());
+      await settle(2);
+      expect(q("kb-terminal")!.hasAttribute("data-kb-term-fullscreen")).toBe(true);
+      expect(q("kb-terminal")!.hasAttribute("data-kb-cover")).toBe(false);
+      page("ffff0000");
+      await settle(4);
+      expect(q("kb-terminal")!.hasAttribute("data-kb-term-fullscreen")).toBe(true);
+      expect(q("kb-term-fullscreen")!.title).toBe("Exit full screen (Shift+F11)");
+    } finally {
+      act(() => __resetPageFullscreen());
+    }
   });
 });
 
@@ -3313,7 +3347,7 @@ describe("DK-TERM-A: the desktop title bar", () => {
       q("kb-term-more-fullscreen")!.click();
     });
     await settle(2);
-    expect(q("kb-terminal")!.classList.contains("kb-term--max")).toBe(true);
+    expect(q("kb-terminal")!.hasAttribute("data-kb-cover")).toBe(true);
   });
 
   it("the Icon guide row opens a dialog that Esc and its close button dismiss, and both give the focus back to More", async () => {
@@ -3428,12 +3462,12 @@ describe("DK-TERM-A: the desktop title bar", () => {
       term.focus.mockClear();
       await act(async () => q("kb-term-fullscreen")!.click());
       await settle(2);
-      expect(q("kb-terminal")!.classList.contains("kb-term--max")).toBe(true);
+      expect(q("kb-terminal")!.hasAttribute("data-kb-cover")).toBe(true);
       expect(document.activeElement).toBe(q("kb-term-fullscreen"));
       expect(term.focus).not.toHaveBeenCalled();
       await act(async () => q("kb-term-fullscreen")!.click());
       await settle(2);
-      expect(q("kb-terminal")!.classList.contains("kb-term--max")).toBe(false);
+      expect(q("kb-terminal")!.hasAttribute("data-kb-cover")).toBe(false);
       (document.activeElement as HTMLElement).blur();
       await act(async () => q("kb-term-fullscreen")!.click());
       await settle(2);

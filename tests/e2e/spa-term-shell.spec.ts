@@ -245,7 +245,7 @@ test.describe("BSHELL /terminals/:id", () => {
   }
 
   test("(h) the maximised terminal keeps Tab and Shift+Tab in its panel and the page behind takes no focus; leaving it gives the page back", async ({ page }) => {
-    // Without Keyboard Lock the panel never asks for native full screen: it is maximised by CSS.
+    // Without Keyboard Lock the page never asks for the browser's full screen: the pane covers it by CSS.
     await page.addInitScript(() => {
       Object.defineProperty(navigator, "keyboard", { value: undefined, configurable: true });
       window.localStorage.setItem("kb-term-switch-open", "1");
@@ -261,7 +261,7 @@ test.describe("BSHELL /terminals/:id", () => {
     expect(await takesFocus(list)).toBe(true);
 
     await pressTermMoreRow(page, "kb-term-more-fullscreen");
-    await expect(page.locator(`${PANEL}.kb-term--max`)).toHaveCount(1);
+    await expect(page.locator(`[data-kb-cover] > ${PANEL}`)).toHaveCount(1);
     expect(await page.evaluate(() => document.fullscreenElement === null)).toBe(true);
     await expect.poll(() => takesFocus(list), { message: "the page behind the terminal takes no focus" }).toBe(false);
     // The grid is fitted to the new box by one take; the terminal is scrolled only once it has followed.
@@ -286,7 +286,7 @@ test.describe("BSHELL /terminals/:id", () => {
     expect(strayStops(await tabStops(page, PANEL, "Tab", 6))).toEqual([]);
 
     await page.locator('[data-testid="kb-term-fullscreen"]').click();
-    await expect(page.locator(`${PANEL}.kb-term--max`)).toHaveCount(0);
+    await expect(page.locator(`[data-kb-cover] > ${PANEL}`)).toHaveCount(0);
     await expect.poll(() => takesFocus(list)).toBe(true);
   });
 

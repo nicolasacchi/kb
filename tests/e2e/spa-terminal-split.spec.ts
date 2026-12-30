@@ -269,7 +269,23 @@ async function fullScreenBy(page: Page, how: "browser" | "window"): Promise<void
   }, how === "browser");
 }
 
-const isFull = (page: Page, id: string): Locator => pane(page, id).locator(`${PANEL}[data-kb-term-fullscreen]`);
+/** `id` alone covers the window, and the browser itself is full screen, for the whole page, or not. */
+async function expectFull(page: Page, id: string, how: "browser" | "window"): Promise<void> {
+  await expect(page.locator("[data-kb-cover]")).toHaveCount(1);
+  await expect(pane(page, id)).toHaveAttribute("data-kb-cover", "");
+  const root = (): Promise<boolean> => page.evaluate(() => document.fullscreenElement === document.documentElement);
+  await expect.poll(root, { message: "the browser's own full screen" }).toBe(how === "browser");
+  await expect
+    .poll(() => pane(page, id).evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      return [r.left, r.top, r.width - window.innerWidth, r.height - window.innerHeight].map(Math.round);
+    }))
+    .toEqual([0, 0, 0, 0]);
+}
+async function expectNotFull(page: Page): Promise<void> {
+  await expect(page.locator("[data-kb-cover]")).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => document.fullscreenElement === null)).toBe(true);
+}
 
 /** From now on a ticket for `id` is answered only after `release`: a dropped connection stays down until then. */
 async function holdTickets(page: Page, id: string): Promise<{ asked: () => number; release: () => void }> {
@@ -546,32 +562,124 @@ test.describe("Two terminals side by side", () => {
   }
 
   for (const how of ["browser", "window"] as const) {
-    test(`Shift+F6 out of full screen (${how === "browser" ? "the browser's own" : "over the window"}): both are back, the other one has the keyboard and took no grid`, async ({ page }) => {
+    const by = how === "browser" ? "the browser's own" : "over the window";
+
+    test(`Shift+F6 in full screen (${by}): the other one covers the window and has the keyboard; one take for each box that changed`, async ({ page }) => {
       await fullScreenBy(page, how);
       const t = await terminals(page, ["kb1", "kb2"]);
       await openTwo(page);
       const [n1, n2] = [takes(t, "kb1").length, takes(t, "kb2").length];
 
       await pressMore(page, "kb1", "kb-term-more-fullscreen");
-      await expect(isFull(page, "kb1")).toHaveCount(1);
-      expect(await page.evaluate(() => document.fullscreenElement !== null), "the browser's own full screen").toBe(how === "browser");
+      await expectFull(page, "kb1", how);
       await expectTakes(page, t, "kb1", n1 + 1);
       await pane(page, "kb1").locator(".xterm-screen").click();
       await expect(keyboardOf(page, "kb1")).toBeFocused();
 
       await page.keyboard.press("Shift+F6");
-      await expect(isFull(page, "kb1")).toHaveCount(0);
-      expect(await page.evaluate(() => document.fullscreenElement === null)).toBe(true);
+      await expectFull(page, "kb2", how);
+      await expect(pane(page, "kb1")).toHaveAttribute("inert", "");
       await expectActive(page, "kb2");
-      await expect(pane(page, "kb2")).not.toHaveAttribute("inert", "");
       await expect(keyboardOf(page, "kb2")).toBeFocused();
       await page.keyboard.type("b");
       await expect.poll(() => typedInto(t.tap.kb2)).toBe("b");
       expect(typedInto(t.tap.kb1)).toBe("");
+      await expectTakes(page, t, "kb2", n2 + 1);
+      expect(takes(t, "kb1"), "the covered one takes nothing").toHaveLength(n1 + 1);
 
+      // The key ends it from inside the terminal: both are back, each with one take for the box it has again.
+      await page.keyboard.press("Shift+F11");
+      await expectNotFull(page);
+      await expect(pane(page, "kb1")).not.toHaveAttribute("inert", "");
+      await expectTakes(page, t, "kb1", n1 + 2);
+      await expectTakes(page, t, "kb2", n2 + 2);
+      expect(typedInto(t.tap.kb2)).toBe("b");
+    });
+
+    test(`one that was never on screen in full screen keeps its grid (${by})`, async ({ page }) => {
+      await fullScreenBy(page, how);
+      const t = await terminals(page, ["kb1", "kb2"]);
+      await openTwo(page);
+      const [n1, n2] = [takes(t, "kb1").length, takes(t, "kb2").length];
+      await keyboardOf(page, "kb1").focus();
+      await page.keyboard.press("Shift+F11");
+      await expectFull(page, "kb1", how);
+      await expectTakes(page, t, "kb1", n1 + 1);
+      await page.keyboard.press("Shift+F11");
+      await expectNotFull(page);
       await expectTakes(page, t, "kb1", n1 + 2);
       await expectFitted(page, "kb2");
       expect(takes(t, "kb2"), "takes of kb2").toHaveLength(n2);
+    });
+
+    test(`the conversation in the terminal's place, both ways, and the next terminal stay in full screen (${by})`, async ({ page }) => {
+      await fullScreenBy(page, how);
+      const t = await terminals(page, ["kb1", "kb2"]);
+      await mockView(page, 12);
+      await page.goto(url("kb1"));
+      await expectFitted(page, "kb1");
+      const n = takes(t, "kb1").length;
+      await keyboardOf(page, "kb1").focus();
+      await page.keyboard.press("Shift+F11");
+      await expectFull(page, "kb1", how);
+      await expectTakes(page, t, "kb1", n + 1);
+
+      await pressMore(page, "kb1", "kb-term-conversation-only");
+      await expect(pane(page, "kb1").locator(READER)).toBeVisible({ timeout: SLOW });
+      await expect(pane(page, "kb1").locator('[data-kb-alone="desktop"]')).toHaveCount(1);
+      await expectFull(page, "kb1", how);
+      await pane(page, "kb1").getByTestId("convpanel-show-terminal").click();
+      await expectFitted(page, "kb1");
+      await expectFull(page, "kb1", how);
+      expect(takes(t, "kb1"), "the switch and back take no grid").toHaveLength(n + 1);
+
+      await keyboardOf(page, "kb1").focus();
+      await page.keyboard.press("Alt+ArrowDown");
+      await expect(page).toHaveURL(url("kb2"));
+      await expectFull(page, "kb2", how);
+      await expectTakes(page, t, "kb2", 1);
+    });
+
+    test(`closing one of two keeps full screen, closing the last one ends it (${by})`, async ({ page }) => {
+      await fullScreenBy(page, how);
+      await terminals(page, ["kb1", "kb2"]);
+      await openTwo(page);
+      await pressMore(page, "kb1", "kb-term-more-fullscreen");
+      await expectFull(page, "kb1", how);
+      await pane(page, "kb1").getByTestId("kb-term-close").click();
+      await expect(page).toHaveURL(url("kb2"));
+      await expectFull(page, "kb2", how);
+      await expectFitted(page, "kb2");
+      await pane(page, "kb2").getByTestId("kb-term-close").click();
+      await expect(panes(page)).toHaveCount(0);
+      await expectNotFull(page);
+    });
+
+    test(`Open beside and leaving the terminal pages end it (${by})`, async ({ page }) => {
+      await fullScreenBy(page, how);
+      await terminals(page, ["kb1", "kb2"]);
+      await page.goto(url("kb1"));
+      await expectFitted(page, "kb1");
+      await pressMore(page, "kb1", "kb-term-more-fullscreen");
+      await expectFull(page, "kb1", how);
+      await pane(page, "kb1").getByTestId("kb-term-switcher-btn").click();
+      await page.locator('[data-testid="kb-term-switcher-row"][data-term="kb2"]').click({ modifiers: ["Shift"] });
+      await expect(page).toHaveURL(url("kb1?beside=kb2"));
+      await expectNotFull(page);
+      await expect(pane(page, "kb1")).not.toHaveAttribute("inert", "");
+
+      await keyboardOf(page, "kb1").focus();
+      await page.keyboard.press("Shift+F11");
+      await expectFull(page, "kb1", how);
+      await page.goBack();
+      await expect(page).toHaveURL(url("kb1"));
+      await expectFull(page, "kb1", how);
+      await page.evaluate(() => {
+        window.history.pushState(null, "", "/sessions");
+        window.dispatchEvent(new PopStateEvent("popstate", { state: null }));
+      });
+      await expect(panes(page)).toHaveCount(0);
+      await expectNotFull(page);
     });
   }
 
@@ -780,28 +888,32 @@ test.describe("Two terminals side by side", () => {
     await expectActive(page, "kb1");
   });
 
-  test("a question behind the other one's full screen raises a toast; its Go ends the full screen", async ({ page }) => {
-    // The toast is a part of the page: over the browser's own full screen it cannot be seen.
-    await fullScreenBy(page, "window");
-    const t = await terminals(page, ["kb1", "kb2"]);
-    await openTwo(page);
-    await expect(page.locator('[data-testid="hub-rail-mark"][data-term="kb2"]')).toHaveAttribute("data-run", "working", { timeout: SLOW });
-    await pressMore(page, "kb1", "kb-term-more-fullscreen");
-    await expect(isFull(page, "kb1")).toHaveCount(1);
-    await expect(pane(page, "kb2")).toHaveAttribute("inert", "");
+  for (const how of ["browser", "window"] as const) {
+    test(`a question behind the other one's full screen (${how}) raises a toast that can be seen and pressed; its Go puts that one over the window`, async ({ page }) => {
+      await fullScreenBy(page, how);
+      const t = await terminals(page, ["kb1", "kb2"]);
+      await openTwo(page);
+      await expect(page.locator('[data-testid="hub-rail-mark"][data-term="kb2"]')).toHaveAttribute("data-run", "working", { timeout: SLOW });
+      await pressMore(page, "kb1", "kb-term-more-fullscreen");
+      await expectFull(page, "kb1", how);
+      await expect(pane(page, "kb2")).toHaveAttribute("inert", "");
 
-    t.asking.add("kb2");
-    const toast = page.locator(".kb-toast", { hasText: "needs you" });
-    await expect(toast).toHaveCount(1, { timeout: SLOW });
-    await expect(toast).toContainText("kb2");
-    await toast.getByRole("button", { name: "Go", exact: true }).click();
-    await expect(isFull(page, "kb1")).toHaveCount(0);
-    await expectSides(page, { kb1: "left", kb2: "right" });
-    await expectActive(page, "kb2");
-    await expect(pane(page, "kb2")).not.toHaveAttribute("inert", "");
-    await expect(pane(page, "kb2").getByTestId("needs-you")).toBeVisible();
-    await expect(page).toHaveURL(url("kb1?beside=kb2"));
-  });
+      t.asking.add("kb2");
+      const toast = page.locator(".kb-toast", { hasText: "needs you" });
+      await expect(toast).toHaveCount(1, { timeout: SLOW });
+      await expect(toast).toContainText("kb2");
+      await toast.getByRole("button", { name: "Go", exact: true }).click();
+      await expectFull(page, "kb2", how);
+      await expectActive(page, "kb2");
+      await expect(page).toHaveURL(url("kb1?beside=kb2"));
+      // Out of it the pane says what is asked.
+      await keyboardOf(page, "kb2").focus();
+      await page.keyboard.press("Shift+F11");
+      await expectNotFull(page);
+      await expectSides(page, { kb1: "left", kb2: "right" });
+      await expect(pane(page, "kb2").getByTestId("needs-you")).toBeVisible();
+    });
+  }
 
   test("half an entry for the queue waits for its own terminal and is not shown under the other one", async ({ page }) => {
     await page.setViewportSize({ width: 1920, height: 900 });

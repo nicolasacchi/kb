@@ -630,7 +630,7 @@ describe("full screen", () => {
     const before = net.calls.length;
     expect(mode()).toBe("full");
     expect(view()!.hasAttribute("data-full")).toBe(true);
-    expect(tid("kb-terminal")!.classList.contains("kb-term--max")).toBe(false);
+    expect(tid("kb-terminal")!.hasAttribute("data-kb-cover")).toBe(false);
     expect(tid("kb-terminal")!.hasAttribute("data-kb-term-fullscreen")).toBe(false);
     // The bar says what the hidden title bar said: a state in words, and a name.
     expect(tid("convview-head")!.textContent).toMatch(/idle/);
@@ -662,6 +662,31 @@ describe("full screen", () => {
     } finally {
       behind.remove();
     }
+  });
+
+  it("fills the window, which is not the page's full screen: that has its own button in the view's bar, and its end shows the conversation in the pane", async () => {
+    const page = (): HTMLElement | null => tid("convview-page-full");
+    await mountPanel();
+    await openManual();
+    expect(tid("convview-full")!.getAttribute("aria-label")).toBe("Show in the pane");
+    expect(page()!.getAttribute("aria-label")).toBe("Full screen");
+    act(() => tid("convview-full")!.click());
+    expect(tid("convview-full")!.getAttribute("aria-label")).toBe("Fill the window");
+    // The title bar is there again, with the button of its own.
+    expect(page()).toBeNull();
+    act(() => tid("convview-full")!.click());
+    const stored = window.localStorage.getItem("kb-term-convview-full");
+    await act(async () => page()!.click());
+    expect(mode()).toBe("full");
+    expect(page()!.getAttribute("aria-label")).toBe("Exit full screen");
+    expect(tid("kb-terminal")!.hasAttribute("data-kb-term-fullscreen")).toBe(true);
+    // Left with the keyboard: the button goes, and the title bar's own has the focus.
+    page()!.focus();
+    await act(async () => page()!.click());
+    expect(document.activeElement).toBe(tid("kb-term-fullscreen"));
+    expect(tid("kb-terminal")!.hasAttribute("data-kb-term-fullscreen")).toBe(false);
+    expect(mode()).toBe("pane");
+    expect(window.localStorage.getItem("kb-term-convview-full")).toBe(stored);
   });
 
   describe("an ask while the panel covers the window", () => {
@@ -792,7 +817,7 @@ describe("beside another terminal, only the active pane covers the page", () => 
   const ACTIVE = paneRole(true, false);
   const OTHER = paneRole(false, false);
 
-  it.each(["reader", "overlay"] as const)("the pane that is not the active one any more leaves full screen (%s), and stays in its pane when it is active again", async (cover) => {
+  it.each(["reader", "overlay"] as const)("the pane that is not the active one any more covers nothing (%s); active again, the page's full screen is its own, the reader stays in the pane", async (cover) => {
     role = ACTIVE;
     const beside = document.createElement("div");
     document.body.prepend(beside);
@@ -800,7 +825,7 @@ describe("beside another terminal, only the active pane covers the page", () => 
       await mountPanel();
       if (cover === "reader") await openManual();
       else await act(async () => tid("kb-term-fullscreen")!.click());
-      const covers = (): boolean => tid("kb-terminal")!.dataset.kbReader === "full" || tid("kb-terminal")!.classList.contains("kb-term--max");
+      const covers = (): boolean => tid("kb-terminal")!.dataset.kbReader === "full" || tid("kb-terminal")!.hasAttribute("data-kb-cover");
       expect(covers()).toBe(true);
       expect(beside.hasAttribute("inert")).toBe(true);
       role = OTHER;
@@ -810,7 +835,7 @@ describe("beside another terminal, only the active pane covers the page", () => 
       if (cover === "reader") expect(view()).not.toBeNull();
       role = ACTIVE;
       await rerender();
-      expect(covers()).toBe(false);
+      expect(covers()).toBe(cover === "overlay");
       // Not the reader's own choice: the next conversation opens as they had it.
       expect(window.localStorage.getItem("kb-term-convview-full")).not.toBe("0");
     } finally {

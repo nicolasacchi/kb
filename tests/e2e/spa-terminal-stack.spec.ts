@@ -1536,8 +1536,9 @@ async function fullState(page: Page) {
     const r = p.getBoundingClientRect();
     return {
       present: true,
-      overlay: p.classList.contains("kb-term--max"),
-      native: document.fullscreenElement === p,
+      // On the terminal page the cover is the frame around the panel; a panel elsewhere wears it itself.
+      overlay: p.closest("[data-kb-cover]") !== null,
+      native: document.fullscreenElement === document.documentElement,
       rect: { w: Math.round(r.width), h: Math.round(r.height) },
     };
   });
@@ -1642,7 +1643,7 @@ test("FUTERMFULL: the overlay maximises the panel and fits the grid to the scree
   // Closing from full screen is leaving it: the page's grid is handed back by ONE take, and that take was
   // sent before the panel went away (read here with no wait: it is already counted once the panel is gone).
   expect(takes, "closing from full screen takes the page's grid back before the panel goes").toEqual([screenGrid, pageGrid, screenGrid, pageGrid]);
-  expect(await page.evaluate(() => document.querySelector(".kb-term--max") === null && document.fullscreenElement === null)).toBe(true);
+  expect(await page.evaluate(() => document.querySelector("[data-kb-cover]") === null && document.fullscreenElement === null)).toBe(true);
 
   // a reload mid-full-screen leaves nothing stuck
   await gridIs(c.api, c.term.id, pageGrid);
@@ -1659,14 +1660,14 @@ test("FUTERMFULL: the overlay maximises the panel and fits the grid to the scree
   expect(takes, "reopening takes nothing").toHaveLength(4);
   await page.locator('[data-testid="kb-term-fullscreen"]').click();
   await expect.poll(async () => (await fullState(page)).overlay).toBe(true);
-  expect(await page.evaluate(() => document.querySelector(".kb-term--max") !== null)).toBe(true);
+  expect(await page.evaluate(() => document.querySelector("[data-kb-cover]") !== null)).toBe(true);
   await expect.poll(() => fittedToBox(page, { cols: paged.cols, rows: paged.rows }), { timeout: 30_000 }).toBe("ok");
   expect(takes, "entering from the reopened panel takes the screen's grid once").toEqual([screenGrid, pageGrid, screenGrid, pageGrid, screenGrid]);
   await page.reload();
   // Non-vacuous: /term/:id remounts the panel after the reload, and it is NOT maximised (no state survived).
   await expect(page.locator("[data-kb-term]")).toBeVisible({ timeout: 30_000 });
   expect((await fullState(page)).overlay).toBe(false);
-  expect(await page.evaluate(() => document.querySelector(".kb-term--max") === null && document.fullscreenElement === null)).toBe(true);
+  expect(await page.evaluate(() => document.querySelector("[data-kb-cover]") === null && document.fullscreenElement === null)).toBe(true);
   // The reloaded page is a terminal opened again: its panel is in the page's box while the grid is still the
   // screen's (nothing left full screen for it), so the grid follows this window, once.
   await expect.poll(() => fittedToBox(page, { cols: full.cols, rows: full.rows }), { timeout: 30_000 }).toBe("ok");
@@ -1729,7 +1730,7 @@ test("FUTERMFULL: Close inside a still unanswered entering take: the leaving tak
     `ask ${pageGrid}`,
   ]);
   expect(takes(), "three takes, the last one the page's grid, and no fourth").toEqual([pageGrid, screenGrid, pageGrid]);
-  expect(await page.evaluate(() => document.querySelector(".kb-term--max") === null && document.fullscreenElement === null)).toBe(true);
+  expect(await page.evaluate(() => document.querySelector("[data-kb-cover]") === null && document.fullscreenElement === null)).toBe(true);
 
   hold = false;
   await gridIs(c.api, c.term.id, pageGrid);

@@ -12,9 +12,11 @@
 // Empty rows under the prompt (a young session) are not part of the strip: the terminal is moved down by
 // them, past the edge of its box, so the prompt stands at the bottom and the room is the view's.
 //
-// Full screen is the panel's own box maximised by CSS (`data-kb-reader="full"` on the panel root), not
-// the Fullscreen API and not `useFullscreen`: no grid is taken for it, and the page behind it is inert
-// meanwhile (`coverPage.ts`). The xterm is never resized: the view is an absolutely positioned sibling
+// "Fill the window" is the panel's own box over the window by CSS (`data-kb-reader="full"` on the panel root),
+// not the page's full screen (`pageFullscreen.ts`), which it never starts: no grid is taken for it, and the page
+// behind it is inert meanwhile (`coverPage.ts`). It hides the title bar, so the view's bar has the page's full
+// screen button then; the end of the page's full screen shows the conversation in the pane, and what the reader
+// chose stays stored. The xterm is never resized: the view is an absolutely positioned sibling
 // of `.kb-term__view`, and only the font is refitted to the new box. While the terminal's box is not its
 // own (`fitHeldRef`: the view is full screen, or its collapsed bar takes a part of the pane) the
 // automatic fit is off; the end of that announces a layout change once, so a window resized meanwhile is
@@ -29,6 +31,7 @@ import { tailShows } from "../../hooks/useConvTail";
 import { useConversation } from "../../hooks/useConversation";
 import { toast } from "../../lib/toast";
 import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
+import { focusBack } from "../barFocus";
 import { coverPage } from "../coverPage";
 import { announceLayout } from "../layoutSignal";
 import { useTermRail } from "../rail/context";
@@ -115,6 +118,8 @@ export interface ConvPanelOpts {
   coversRef: { current: boolean };
   /** The terminal's box is not its own now (full screen, or collapsed): no automatic fit. */
   fitHeldRef: { current: boolean };
+  /** The page's full screen (`useFullscreen`), for the view's bar while it is over the title bar. */
+  page: { on: boolean; toggle: () => void; keys: string | undefined };
 }
 
 export function useConvViewPanel(o: ConvPanelOpts) {
@@ -140,6 +145,13 @@ export function useConvViewPanel(o: ConvPanelOpts) {
   activeRef.current = inActivePane;
   const [full, setFull] = useState(() => inActivePane && getFull());
   if (full && !inActivePane) setFull(false);
+  // The end of the page's full screen gives the page back, not the view over it.
+  const { on: pageFull, keys: pageKeys } = o.page;
+  const [pageFullWas, setPageFullWas] = useState(pageFull);
+  if (pageFullWas !== pageFull) {
+    setPageFullWas(pageFull);
+    if (!pageFull && full) setFull(false);
+  }
   // The phone layout takes the terminal over: the desktop reader is over, and does not come back with it.
   if (isMobile && state !== "closed") {
     setState("closed");
@@ -429,11 +441,17 @@ export function useConvViewPanel(o: ConvPanelOpts) {
   // The view's props keep their identity while their inputs do: the panel re-renders on every terminal
   // state change, and a new object or callback each time would defeat the memo on `<ConvView>`. The
   // callbacks go through a ref that always holds the current render's.
-  const acts = useRef({ close, switchFull });
-  acts.current = { close, switchFull };
+  const acts = useRef({ close, switchFull, pageToggle: o.page.toggle });
+  acts.current = { close, switchFull, pageToggle: o.page.toggle };
   const onStripRows = useCallback((n: number): void => convPrefs.setStrip(n), []);
   const onClose = useCallback((): void => acts.current.close(), []);
   const onFull = useCallback((next: boolean): void => acts.current.switchFull(next), []);
+  /** The page's full screen was left with the view's own button, which had the focus and goes with it. */
+  const leftFromBar = useRef(false);
+  const onPageFull = useCallback((): void => {
+    leftFromBar.current = (document.activeElement?.closest('[data-testid="convview-page-full"]') ?? null) !== null;
+    acts.current.pageToggle();
+  }, []);
   const onFocusTerm = useCallback((): void => termRef.current?.focus(), [termRef]);
   const onType = useCallback(
     (text: string): void => {
@@ -461,6 +479,9 @@ export function useConvViewPanel(o: ConvPanelOpts) {
             onStripRows,
             full,
             onFull,
+            pageFull,
+            onPageFull,
+            pageKeys,
             phase,
             needsYou,
             working,
@@ -469,7 +490,7 @@ export function useConvViewPanel(o: ConvPanelOpts) {
             onType,
           }
         : null,
-    [open, geo, sid, presumed, harness, termId, termFontPx, full, phase, needsYou, working, onStripRows, onFull, onClose, onFocusTerm, onType],
+    [open, geo, sid, presumed, harness, termId, termFontPx, full, pageFull, pageKeys, phase, needsYou, working, onStripRows, onFull, onPageFull, onClose, onFocusTerm, onType],
   );
 
   // The attribute that maximises the panel is on it by the time this runs.
@@ -485,6 +506,14 @@ export function useConvViewPanel(o: ConvPanelOpts) {
     if (lost && window.matchMedia?.("(pointer: coarse)").matches !== true) termRef.current?.focus();
     return uncover;
   }, [coversWindow, paneRef, termRef]);
+  // The title bar is back with the same button: that one has the focus then, not the page.
+  useLayoutEffect(() => {
+    if (pageFull) return;
+    const mine = leftFromBar.current;
+    leftFromBar.current = false;
+    if (!mine || (document.activeElement !== null && document.activeElement !== document.body)) return;
+    focusBack(paneRef.current?.closest('[data-testid="kb-terminal"]') ?? null, "kb-term-fullscreen");
+  }, [pageFull, paneRef]);
 
   return {
     /** The reader is open (collapsed included). */

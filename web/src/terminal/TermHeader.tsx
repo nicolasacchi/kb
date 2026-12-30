@@ -486,7 +486,8 @@ const BarButton = memo(function BarButton({ verb, onPress, pressed, disabled, re
         ...(attn && note ? { "aria-description": note.charAt(0).toUpperCase() + note.slice(1) } : {}),
       }}
       disabled={disabled === true}
-      {...(pressed === undefined ? {} : { "aria-pressed": pressed })}
+      // A toggle that wears another name while it is on says its state with that.
+      {...(pressed === undefined || verb.bar.on !== undefined ? {} : { "aria-pressed": pressed })}
       {...(tip ? { titleText: tip } : note ? { titleText: `${label}: ${note}` } : {})}
       {...(keys ? { keys } : {})}
       onMouseDown={keepFocus}

@@ -36,6 +36,7 @@ import { WINDOW_SETTLE_MS, useGridActions } from "./GridControls";
 import { HubFrame } from "./hub/HubFrame";
 import { SWITCH_OPEN_KEY } from "./hub/switchModel";
 import { announceLayout, onLayout } from "./layoutSignal";
+import { exitPageFullscreen, togglePageFullscreen } from "./pageFullscreen";
 import { rigFetch, type FetchRig } from "./phone/driveTestkit";
 import { ROOM_COLS, paneCols, type SideMode } from "./paneRoom";
 import { RAIL_MINI_KEY, RAIL_OPEN_KEY } from "./sideChoice";
@@ -478,19 +479,8 @@ describe("one pane or two", () => {
 
 describe("full screen", () => {
   it.each<[string, (el: HTMLElement) => void, (el: HTMLElement) => void]>([
-    ["the maximised overlay", (el) => el.classList.add("kb-term--max"), (el) => el.classList.remove("kb-term--max")],
+    ["a pane that covers the window", (el) => el.setAttribute("data-kb-cover", ""), (el) => el.removeAttribute("data-kb-cover")],
     ["the Conversation view over the window", (el) => el.setAttribute("data-kb-reader", "full"), (el) => el.setAttribute("data-kb-reader", "pane")],
-    [
-      "native",
-      (el) => {
-        Object.defineProperty(document, "fullscreenElement", { configurable: true, value: el });
-        document.dispatchEvent(new Event("fullscreenchange"));
-      },
-      () => {
-        Object.defineProperty(document, "fullscreenElement", { configurable: true, value: null });
-        document.dispatchEvent(new Event("fullscreenchange"));
-      },
-    ],
   ])("%s: nothing changes in it, and leaving it decides for the window there is", async (_name, enter, leave) => {
     await openPage(1600);
     const panel = screen.getByTestId("panel");
@@ -500,6 +490,29 @@ describe("full screen", () => {
     expect(shown()).toBe("open/open");
     expect(screen.getByTestId("two").textContent).toBe("true");
     act(() => leave(panel));
+    await settle();
+    expect(shown()).toBe("mini/mini");
+  });
+
+  it("one that ends after another pane took the cover over is decided for too", async () => {
+    await openPage(1600);
+    const panel = screen.getByTestId("panel");
+    act(() => togglePageFullscreen(false));
+    act(() => panel.setAttribute("data-kb-cover", ""));
+    resizeTo(1000);
+    await settle();
+    // The element that was watched goes with its terminal, and says nothing any more.
+    const next = panel.parentElement!.appendChild(document.createElement("div"));
+    act(() => {
+      next.setAttribute("data-kb-cover", "");
+      panel.removeAttribute("data-kb-cover");
+    });
+    await settle();
+    expect(shown()).toBe("open/open");
+    act(() => {
+      next.remove();
+      exitPageFullscreen();
+    });
     await settle();
     expect(shown()).toBe("mini/mini");
   });

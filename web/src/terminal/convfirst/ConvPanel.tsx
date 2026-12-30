@@ -31,6 +31,7 @@ import { focusBack, focusFirstControl, isLeaveKey, phonePanelFocus } from "../ba
 import { composeHere } from "../composeHere";
 import { closeOpenTerminal } from "../enginePool";
 import { byTouch, useFocusIntent } from "../focusIntent";
+import { phoneFullscreenAvailable } from "../fullscreen";
 import { chipText, trustedOwner } from "../gridOwner";
 import { agentName } from "../harnessCaps";
 import { KeepsColours } from "../KeepsColours";
@@ -46,7 +47,7 @@ import { useCoveredNeeds } from "../needs/useCoveredNeeds";
 import { setOpenAs, useOpenAs } from "../openAs";
 import { coloursItem, useTerminalLook } from "../useTerminalLook";
 import { useTermRail } from "../rail/context";
-import { useIsActivePane, useIsOnlyPane } from "../split/paneContext";
+import { useIsOnlyPane } from "../split/paneContext";
 import { statusChips } from "../statusChips";
 import type { TerminalPanelProps } from "../TerminalPanel.lazy";
 import { TermHeader, type BarAct } from "../TermHeader";
@@ -54,7 +55,7 @@ import { useTermRestart } from "../TermRestartContext";
 import { exitText } from "../TermStateOverlay";
 import { useTermFont } from "../termFont";
 import { dragHasFiles, droppedFiles } from "../upload";
-import { useFullscreen } from "../useFullscreen";
+import { FULLSCREEN_FAILED, useFullscreen, useToggleOrSay } from "../useFullscreen";
 import { useTouchGuard } from "../useScrollPin";
 import { CommandSheet } from "../phone/CommandSheet";
 import { Composer, type ComposerHandle } from "../phone/Composer";
@@ -95,7 +96,6 @@ export interface ConvPanelProps
 }
 
 const NOTHING = (): void => undefined;
-const NO_FULLSCREEN = { available: false, on: false, toggle: NOTHING };
 
 /** The height of `box` in whole px; null before it is laid out. */
 function useBoxHeight(box: HTMLElement | null): number | null {
@@ -292,14 +292,9 @@ export function ConvPanel(props: ConvPanelProps): ReactElement {
   const [detent, setDetent] = useState<Detent>("full");
   useVisualHeight(phone ? panelEl : null);
   useTouchGuard(phone ? panelEl : null);
-  // Esc is nobody's here, so full screen needs no hold on it.
-  const fs = useFullscreen(phone ? null : panelEl, termId, { lockEscape: false });
-  // As in the terminal: full screen is the active pane's.
-  const activePane = useIsActivePane();
-  const { on: fsOn, exit: exitFs } = fs;
-  useLayoutEffect(() => {
-    if (fsOn && !activePane) exitFs();
-  }, [fsOn, activePane, exitFs]);
+  // The page's, as in the terminal: the switch between the two keeps it.
+  const fs = useFullscreen(panelEl, phone);
+  const phoneFullscreen = useToggleOrSay(fs, () => toast.info(FULLSCREEN_FAILED));
 
   const [moreActions] = useState(createMoreActions);
   const [moreOpen, setMoreOpen] = useState(false);
@@ -435,7 +430,7 @@ export function ConvPanel(props: ConvPanelProps): ReactElement {
                 store={moreActions}
                 grid={grid}
                 cropped={false}
-                fullscreen={NO_FULLSCREEN}
+                fullscreen={{ available: phoneFullscreenAvailable(document), on: fs.on, toggle: phoneFullscreen }}
                 viewItems={[
                   { id: "show-terminal", label: "Show terminal", icon: "Terminal", onSelect: showTerminal },
                   ...(props.viewItems ?? []),
@@ -523,7 +518,7 @@ export function ConvPanel(props: ConvPanelProps): ReactElement {
   const bar: BarAct[] = [
     { id: "conversation", onClick: showTerminal, pressed: true, hint: "Press to show the terminal." },
     { id: "find", onClick: openFind },
-    { id: "fullscreen", onClick: fs.toggle, pressed: fs.on },
+    { id: "fullscreen", onClick: fs.toggle, pressed: fs.on, keys: fs.keys },
     ...(props.onRequestEnd
       ? [{ id: "end" as const, onClick: props.onRequestEnd, label: endLabel(props.endRemove === true), disabled: props.endPending === true }]
       : []),
@@ -531,10 +526,11 @@ export function ConvPanel(props: ConvPanelProps): ReactElement {
 
   return (
     <div
-      className={`kb-term kb-convpanel${fs.max ? " kb-term--max" : ""}`}
+      className="kb-term kb-convpanel"
       data-testid="kb-terminal"
       data-kb-alone="desktop"
       data-kb-term-fullscreen={fs.on ? "" : undefined}
+      data-kb-cover={fs.ownCover ? "" : undefined}
       ref={setPanelEl}
       onDragOver={dragOver}
       onDrop={drop}

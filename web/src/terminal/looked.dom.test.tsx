@@ -131,25 +131,28 @@ describe("looking at a terminal", () => {
     expect(readMark("s-b")?.at).toBe(T0 + 70_000);
   });
 
-  it("native full screen covers the other pane; the phone's sheet, which stands outside every pane, covers none", () => {
+  it("the pane that covers the window in full screen covers the other one; the phone's full screen, which has no cover, covers none", () => {
+    const a = document.getElementById("a")!;
     const show = (el: Element | null): void => {
       Object.defineProperty(document, "fullscreenElement", { configurable: true, get: () => el });
       document.dispatchEvent(new Event("fullscreenchange"));
     };
-    const sheet = document.body.appendChild(document.createElement("div"));
-    const panel = document.getElementById("a")!.appendChild(document.createElement("div"));
+    let uncover = (): void => undefined;
     try {
       watch("a", "s-a");
       watch("b", "s-b");
       at(5);
-      show(sheet);
+      show(document.documentElement);
       at(20);
-      show(panel);
+      a.setAttribute("data-kb-cover", "");
+      uncover = coverPage(a);
       at(40);
       leavePage();
       expect(readMark("s-a")?.at).toBe(T0 + 40_000);
       expect(readMark("s-b")?.at).toBe(T0 + 20_000);
     } finally {
+      uncover();
+      a.removeAttribute("data-kb-cover");
       delete (document as unknown as Record<string, unknown>).fullscreenElement;
     }
   });

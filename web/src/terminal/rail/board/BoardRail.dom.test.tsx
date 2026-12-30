@@ -194,7 +194,8 @@ describe("BoardRail", () => {
     await screen.findByText("No slate for this project");
     cleanup();
     render(ui);
-    expect(screen.getByText("No slate for this project")).toBeTruthy();
+    // The session is read again first; the slate is not.
+    await screen.findByText("No slate for this project");
     expect(reads()).toBe(1);
     // What the event of the first post does (api/queryClient.ts).
     boardReply = { status: 200, body: full() };

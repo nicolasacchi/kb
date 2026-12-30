@@ -23,6 +23,7 @@ import { useTermTitle } from "../terminal/useTermTitle";
 import { clearDrafts, forgetDrafts } from "../terminal/drafts";
 import { clearPool, forgetMissing } from "../terminal/enginePool";
 import { askFocus, dropFocusIntent, focusPlace, moveKeyboard, muteKey, type FocusPlace } from "../terminal/focusIntent";
+import { useFullscreenKey, usePageFullscreenOwner } from "../terminal/pageFullscreen";
 import { minPanePx } from "../terminal/paneRoom";
 import { useTermFont } from "../terminal/termFont";
 import { roomLook, useHoldsTwo } from "../terminal/usePaneRoom";
@@ -116,8 +117,7 @@ export default function TermPageRoute(): ReactElement {
     active = pane.id;
     if (entered || pane.id !== held.pane?.id || pane.side !== held.pane.side) setHeld({ entry: location.key, pane });
   }
-  // Also for a pane under the other one's full screen: only the active pane covers the page, so the cover
-  // ends with this.
+  // Also for a pane under the other one's full screen: the active pane covers the page, so this one does then.
   const activate = useCallback((id: string): void => {
     setHeld((h) => (h.pane?.id === id ? h : { ...h, pane: { id, side: h.pane?.side ?? 0 } }));
   }, []);
@@ -154,6 +154,10 @@ export default function TermPageRoute(): ReactElement {
   }, [idKey, active, both, phonePanel, refused, termId, activate]);
   useLayoutEffect(() => () => publishSplit(null), []);
   useOtherPaneKey(pair, activate);
+  // Full screen is this page's: a change of what it shows keeps it, and it ends when nothing can be shown.
+  const lost = refused || (identity !== null && active === null && !isLoading);
+  usePageFullscreenOwner(!lost, phonePanel);
+  useFullscreenKey(!lost && active !== null && !phonePanel);
 
   // The terminals this tab keeps open go when their rows leave the list (ended and removed, or restarted
   // under a new id), and all of them when access is lost. The ones on screen are kept until the reader leaves

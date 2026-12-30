@@ -1,7 +1,7 @@
 // Shift+F6: the keyboard goes to the other terminal of the page (F6 alone is the way between a terminal and
 // its title bar, `barFocus.ts`). Bound only while two are open, on the window and before the program sees it,
-// like the switcher's Alt chords. In a window that shows one of them it changes the side, and out of one's
-// full screen it goes back to the page with both.
+// like the switcher's Alt chords. In a window that shows one of them it changes the side, and in full screen the
+// other one covers the window.
 
 import { useEffect, useRef } from "react";
 import { inDialog } from "../barFocus";

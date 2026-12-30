@@ -4,7 +4,9 @@
 
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import { IconBtn } from "@kb/ui/IconBtn";
 import { StateCard } from "@kb/ui/StateCard";
+import { Icon } from "@kb/ui/icons";
 import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
 import { LIVE_SESSIONS_KEY } from "../../hooks/useLiveSessions";
 import { usePhonePanel } from "../../hooks/useIsMobile";
@@ -32,6 +34,7 @@ import type { TermBinding } from "../binding";
 import { termPanelCode } from "../termCode";
 import { useTermTitle } from "../useTermTitle";
 import { EndedCard } from "../pause/EndedCard";
+import { useFullscreen } from "../useFullscreen";
 import { useIsOnlyPane } from "./paneContext";
 
 const TerminalPanel = lazy(termPanelCode.forLazy);
@@ -55,6 +58,24 @@ function placeholderRow(id: string, harness: string): TermRow {
     anchor_pid: null,
     stale: false,
   };
+}
+
+/** The way out of full screen over what has no title bar of its own: the card of a terminal that ended, and the loading one. */
+function ExitFullscreen(): ReactElement | null {
+  const phonePanel = usePhonePanel();
+  const phone = useIsOnlyPane() && phonePanel;
+  const fs = useFullscreen(null, phone);
+  if (!fs.on) return null;
+  return (
+    <IconBtn
+      label="Exit full screen"
+      icon={<Icon.Collapse aria-hidden="true" />}
+      testId="kb-pane-exit-fullscreen"
+      className="kb-split__exitfull"
+      keys={fs.keys}
+      onClick={fs.exit}
+    />
+  );
 }
 
 const NOOP = (): void => {};
@@ -157,15 +178,23 @@ export function TermPane({
     // BPH-S3: a terminal that is not running (paused, killed, exited) shows its card in the pane's place:
     // what happened, why, and one tap to resume. The rail beside it keeps the Conversation readable.
     return (
-      <EndedCard
-        term={row}
-        name={named?.title ?? harness}
-        sessionId={binding.presumed ? null : (binding.sid ?? null)}
-        onRemoved={onRemoved ?? onEnded}
-      />
+      <>
+        <ExitFullscreen />
+        <EndedCard
+          term={row}
+          name={named?.title ?? harness}
+          sessionId={binding.presumed ? null : (binding.sid ?? null)}
+          onRemoved={onRemoved ?? onEnded}
+        />
+      </>
     );
   }
-  const loading = <StateCard kind="loading" title="Loading terminal" reason={harness} />;
+  const loading = (
+    <>
+      <ExitFullscreen />
+      <StateCard kind="loading" title="Loading terminal" reason={harness} />
+    </>
+  );
   /** What both views are given. */
   const shared = {
     termId,

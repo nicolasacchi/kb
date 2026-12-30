@@ -386,30 +386,34 @@ describe("the panels from the More sheet", () => {
     expect(document.activeElement).not.toBe(proxy);
   });
 
-  it("in full screen, where the panels would not be drawn: no row and no guide entry; both are back on leaving", () => {
+  it("in full screen, which is the whole page's, they are offered as ever: row and guide entry", async () => {
     let fsEl: Element | null = null;
+    const full = "kb-term-phone-fullscreen";
+    const proto = HTMLElement.prototype as unknown as Record<string, unknown>;
+    Object.defineProperty(document, "fullscreenEnabled", { configurable: true, value: true });
     Object.defineProperty(document, "fullscreenElement", { configurable: true, get: () => fsEl });
-    const setFull = (el: Element | null): void =>
-      act(() => {
-        fsEl = el;
-        document.dispatchEvent(new Event("fullscreenchange"));
-      });
-    const offered = (): { row: boolean; guide: boolean } => {
-      click(MORE_BTN);
-      const row = has(PANELS);
-      click('[data-testid="kb-term-more-guide"]');
-      const names = [...q('[data-testid="kb-term-icon-guide"]').querySelectorAll(".kb-term-more__guide-row .kb-term-more__label")].map((e) => e.textContent);
-      click(MORE_BTN);
-      return { row, guide: names.includes("Panels") };
+    proto.requestFullscreen = async function (this: Element): Promise<void> {
+      fsEl = this;
+      document.dispatchEvent(new Event("fullscreenchange"));
     };
     try {
       mount({ openPanels: vi.fn() });
-      setFull(q("[data-kb-term-root]"));
-      expect(offered()).toEqual({ row: false, guide: false });
-      setFull(null);
-      expect(offered()).toEqual({ row: true, guide: true });
+      click(MORE_BTN);
+      await act(async () => q(`[data-testid="${full}"]`).click());
+      expect(fsEl).toBe(document.documentElement);
+      click(MORE_BTN);
+      expect(q(`[data-testid="${full}"]`).textContent).toBe("Exit full screen");
+      expect(has(PANELS)).toBe(true);
+      click('[data-testid="kb-term-more-guide"]');
+      const names = [...q('[data-testid="kb-term-icon-guide"]').querySelectorAll(".kb-term-more__guide-row .kb-term-more__label")].map((e) => e.textContent);
+      expect(names).toContain("Panels");
+      act(() => {
+        fsEl = null;
+        document.dispatchEvent(new Event("fullscreenchange"));
+      });
     } finally {
-      delete (document as unknown as Record<string, unknown>).fullscreenElement;
+      delete proto.requestFullscreen;
+      for (const k of ["fullscreenElement", "fullscreenEnabled"]) Reflect.deleteProperty(document, k);
     }
   });
 

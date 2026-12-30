@@ -30,8 +30,8 @@
 // (click focuses), no global key handler; an Escape typed in the terminal is
 // always the agent's, except the one that disarms Run or Run here
 // (`convview/ConvExec.tsx`).
-// FUTERMFULL: full screen (`fullscreen.ts`: native where Esc can stay with the
-// terminal, else a maximised overlay; entering and leaving it fit the grid to
+// FUTERMFULL: full screen (`pageFullscreen.ts`: it is the page's, and this panel
+// fills the pane that covers the window; entering and leaving it fit the grid to
 // the new box when the grid may be taken without asking), the typing/click-to-type
 // chip, Ctrl/Cmd+C copies only with a selection (else ^C), http(s) links open on
 // Ctrl/Cmd-click, and Jump to latest while scrolled up.
@@ -123,7 +123,8 @@ import { useLooking } from "./looked";
 import { AgentLarge } from "./agents/AgentLarge";
 import { useLargeAgent } from "./agents/agentLarge";
 import { useTermRail } from "./rail/context";
-import { useIsActivePane, useIsOnlyPane } from "./split/paneContext";
+import { useIsOnlyPane } from "./split/paneContext";
+import { staysOpen } from "./split/splitPage";
 import "./terminal.css";
 
 /** The status sentence (an overlay chip, never a row) clears itself this long after the last one. */
@@ -234,7 +235,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
     setFindOpen(true);
   }, [props.termId, isMobile]);
   const findDirRef = useRef<1 | -1>(1);
-  // FUTERMFULL — the panel element (state, so the full-screen control binds once it exists),
+  // FUTERMFULL — the panel element (state: it may have to be its own cover, `useFullscreen.ts`),
   // whether the terminal has focus, whether the view is scrolled up, and the
   // refit the full-screen change asks for.
   const [panelEl, setPanelEl] = useState<HTMLDivElement | null>(null);
@@ -262,30 +263,38 @@ export function TerminalPanel(props: TerminalPanelProps) {
   const leavingRef = useRef(false);
   /** The phone's Hide was pressed. Without CloseWatcher the panel then goes away by a Back of its own, which is still the button's. */
   const hideRef = useRef(false);
-  const fs = useFullscreen(panelEl, props.termId, {
-    onChange: (on) => {
-      fullRef.current = on;
-      // Full screen entered from the title bar (its icon, or its row of More) keeps the focus there.
-      if (on && !document.activeElement?.closest(".kb-term__bar")) termRef.current?.focus();
-      // The panel's box changes with the next layout: refit the FONT. The grid follows by itself
-      // once that box has settled (`useGridActions`, from `fullscreen: fs.on`), when it may be
-      // taken without asking; otherwise this font refit is all that happens, as before.
-      window.setTimeout(() => refitRef.current?.(), 60);
-    },
-  });
-  // Full screen is the active pane's: it ends when the other terminal of the page becomes that.
-  const activePane = useIsActivePane();
-  const { on: fsOn, exit: exitFs } = fs;
-  useLayoutEffect(() => {
-    if (fsOn && !activePane) exitFs();
-  }, [fsOn, activePane, exitFs]);
+  const fs = useFullscreen(panelEl, isMobile);
+  const fsOn = fs.on && !isMobile;
+  // Read by the fit from the first one on: a panel that is mounted in full screen starts with its bounds.
+  fullRef.current = fsOn;
+  // The panel's box changes with the next layout: refit the FONT. The grid follows by itself
+  // once that box has settled (`useGridActions`, from `fullscreen`), when it may be
+  // taken without asking; otherwise this font refit is all that happens, as before.
+  const fsWas = useRef(fsOn);
+  useEffect(() => {
+    if (fsWas.current === fsOn) return;
+    fsWas.current = fsOn;
+    const timer = window.setTimeout(() => refitRef.current?.(), 60);
+    return () => window.clearTimeout(timer);
+  }, [fsOn]);
+  // Entering gives the keyboard to the terminal. Entered from the title bar (its icon, or its row of More), or
+  // while the conversation is read, it stays there; and a terminal that comes on screen in full screen is
+  // the business of what brought it (`focusIntent.ts`).
+  const pageOnWas = useRef(fs.pageOn);
+  useEffect(() => {
+    const was = pageOnWas.current;
+    pageOnWas.current = fs.pageOn;
+    if (was || !fsOn) return;
+    if (!document.activeElement?.closest(".kb-term__bar, .kb-convview, .kb-agentlarge")) termRef.current?.focus();
+  }, [fs.pageOn, fsOn, termRef]);
   // W2 — opening the panel (Open terminal, a launch, Resume) brings its bar just
-  // under the app bar, once per mount; a re-render or a stream event never scrolls.
+  // under the app bar, once per mount; a re-render or a stream event never scrolls. In full screen there is no
+  // page to scroll.
   const scrolledOnOpenRef = useRef(false);
   useEffect(() => {
     if (!panelEl || isMobile || scrolledOnOpenRef.current) return;
     scrolledOnOpenRef.current = true;
-    scrollPanelIntoView(panelEl);
+    if (!fullRef.current) scrollPanelIntoView(panelEl);
   }, [panelEl, isMobile]);
   const { terms } = useTerms();
   const queryClient = useQueryClient();
@@ -647,10 +656,10 @@ export function TerminalPanel(props: TerminalPanelProps) {
     // A close that is waiting to send the leaving take is the close: a second press changes nothing
     // (full screen is already off by then, and closing at once would skip that take).
     if (leavingRef.current) return;
-    const wasFull = fullRef.current;
-    // Leave full screen first (native, key lock, overlay): the effect cleanup
-    // repeats it on unmount, so a closed panel never leaves one behind.
-    fs.exit();
+    // The other terminal of the page stays, and full screen with it: it covers the window next.
+    const stays = !isMobileRef.current && staysOpen(props.termId) !== null;
+    const wasFull = fullRef.current && !stays;
+    if (wasFull) fs.exit();
     // A close from full screen is a leave: the page's grid is handed back before the panel goes
     // (the take is sent, not awaited). Not in full screen, or where no automatic take is allowed,
     // this closes at once.
@@ -698,14 +707,12 @@ export function TerminalPanel(props: TerminalPanelProps) {
     handleRef: convHandleRef,
     coversRef: convOpenRef,
     fitHeldRef: convFitHeldRef,
+    page: { on: fsOn, toggle: fs.toggle, keys: fs.keys },
   });
-  useCoveredNeeds(fs.max || conv.view?.full === true, liveRows, setAnnounce);
-  // The conversation alone, in the terminal's place: the page around it comes back first.
+  useCoveredNeeds(fsOn || conv.view?.full === true, liveRows, setAnnounce);
+  // The conversation alone, in the terminal's place.
   const alone = props.conversation;
-  const showAlone = (): void => {
-    fs.exit();
-    alone?.show();
-  };
+  const showAlone = (): void => alone?.show();
   const toggleConversation = alone?.first === true ? showAlone : conv.toggle;
   // The Conversation view is off where the program has none (a shell), and (FSR2) on a full screen whose
   // prompt is not at the bottom for the view to leave visible. An agent with no session linked yet keeps it: the
@@ -806,7 +813,8 @@ export function TerminalPanel(props: TerminalPanelProps) {
     say,
     onOwner,
     // Entering or leaving full screen fits the grid by itself: desktop only, and only on a live stream.
-    fullscreen: fs.on,
+    fullscreen: !isMobile && fs.settled,
+    covered: !isMobile && fs.covered,
     // A terminal launched from this window is fitted to it once, when it first goes live and is really new.
     fitOnOpen: props.fitOnOpen === true,
     live: state.phase === "live",
@@ -1034,7 +1042,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
           },
         ]
       : []),
-    { id: "fullscreen", onClick: fs.toggle, pressed: fs.on },
+    { id: "fullscreen", onClick: fs.toggle, pressed: fs.on, keys: fs.keys },
     ...(props.onRequestEnd
       ? [{ id: "end" as const, onClick: props.onRequestEnd, label: endLabel(props.endRemove === true), disabled: props.endPending === true }]
       : []),
@@ -1129,9 +1137,10 @@ export function TerminalPanel(props: TerminalPanelProps) {
 
   return (
     <div
-      className={`kb-term${shownPhase === "live" ? "" : " kb-term--idle"}${focused ? " kb-term--typing" : ""}${fs.max ? " kb-term--max" : ""}`}
+      className={`kb-term${shownPhase === "live" ? "" : " kb-term--idle"}${focused ? " kb-term--typing" : ""}`}
       data-testid="kb-terminal"
       data-kb-term-fullscreen={fs.on ? "" : undefined}
+      data-kb-cover={fs.ownCover ? "" : undefined}
       data-kb-reader={conv.view ? (conv.view.full ? "full" : "pane") : undefined}
       style={conv.view ? ({ "--kb-reader-h": `${conv.view.height}px` } as CSSProperties) : undefined}
       ref={setPanelEl}
@@ -1298,6 +1307,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
           </ul>
           <p className="kb-term__guide-keys" data-testid="kb-term-icon-guide-keys">
             {LEAVE_HINT}
+            {fs.keys ? ` ${fs.keys} is full screen, and back.` : null}
           </p>
         </div>
       ) : null}

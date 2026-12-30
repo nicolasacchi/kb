@@ -324,7 +324,6 @@ export function MoreSheet(props: MoreSheetProps) {
                 testId="kb-term-phone-fullscreen"
                 icon={fullscreen.on ? <Icon.Collapse /> : <Icon.Expand />}
                 label={fullscreen.on ? "Exit full screen" : "Full screen"}
-                pressed={fullscreen.on}
                 onSelect={finish(fullscreen.toggle)}
               />
             ) : null}

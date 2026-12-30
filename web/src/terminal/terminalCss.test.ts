@@ -42,7 +42,7 @@ describe("terminal.css", () => {
     // Outside the pane's box: an inset ring would cover the first column and the first row of the grid.
     expect(ring).not.toContain("outline-offset");
     // The pane ends at the window's edge in full screen: a frame there would lack its bottom.
-    expect(rule('.kb-term:is(:fullscreen, .kb-term--max, [data-kb-reader="full"]) .kb-term__pane::after')).toContain("content: none");
+    expect(rule('.kb-term[data-kb-reader="full"] .kb-term__pane::after')).toContain("content: none");
     // An outline on the view or on the xterm element is painted under xterm's own layers.
     expect(css).not.toMatch(/\.kb-term--typing \.kb-term__view[^{]*\{/);
   });
@@ -206,7 +206,7 @@ describe("DK-TERM-A title bar css contract", () => {
 
   it("nothing sits under the view but the panel's border: no bottom padding, in the normal state or maximised", () => {
     expect(rule(".kb-term")).toMatch(/padding:\s*var\(--pad-2\) var\(--pad-2\) 0;/);
-    const max = rule(".kb-term--max");
+    const max = rule(".kb-term[data-kb-cover]");
     expect(max).toMatch(/padding-bottom:\s*env\(safe-area-inset-bottom, 0\);/);
     // The other three sides keep their pad.
     for (const side of ["top", "right", "left"]) expect(max).toMatch(new RegExp(`padding-${side}:\\s*calc\\(var\\(--pad-2\\) \\+ env\\(`));

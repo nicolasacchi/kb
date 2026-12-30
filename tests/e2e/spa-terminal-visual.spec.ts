@@ -82,7 +82,9 @@ async function mockAll(page: Page, o: { blocked: boolean }): Promise<void> {
   await page.route("**/api/identity", async (route) => {
     const res = await route.fetch();
     const j = (await res.json()) as Record<string, unknown>;
-    await route.fulfill({ response: res, json: { ...j, terminal_admitted: true } });
+    // The kept list is asked for only of a daemon that says it has a files corpus.
+    const terminal = { ...(j.terminal as object | null), files: { kb: "files", federated: false } };
+    await route.fulfill({ response: res, json: { ...j, terminal, terminal_admitted: true } });
   });
   await json(page, "**/api/kbs", [{ name: "mem", path: "/synthetic", doc_count: 1, last_index_at: null, code_url: null }]);
   await json(page, new RegExp(`/api/sessions/${SID}$`), {

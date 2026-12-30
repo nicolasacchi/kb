@@ -401,21 +401,22 @@ describe("TERMUI: the icon toolbar", () => {
     }
   });
 
-  it("a toggle says its state with aria-pressed; a plain action has none; Full screen on is Exit full screen with its own icon", () => {
+  it("a toggle says its state with aria-pressed; a plain action has none, nor has Full screen, which on is Exit full screen with its own icon", () => {
     const off = render(full(everything({ conversation: { pressed: false }, find: { pressed: false }, fullscreen: { pressed: false } })));
-    for (const id of ["kb-term-bar-conversation", "kb-term-find-toggle", "kb-term-fullscreen"]) {
+    for (const id of ["kb-term-bar-conversation", "kb-term-find-toggle"]) {
       expect(q(off.container, id)!.getAttribute("aria-pressed"), id).toBe("false");
     }
-    for (const id of ["kb-term-fit", "kb-term-release", "kb-term-bar-fontDown", "kb-term-bar-fontUp", "kb-term-bar-expand", "kb-term-bar-end"]) {
+    for (const id of ["kb-term-fullscreen", "kb-term-fit", "kb-term-release", "kb-term-bar-fontDown", "kb-term-bar-fontUp", "kb-term-bar-expand", "kb-term-bar-end"]) {
       expect(q(off.container, id)!.hasAttribute("aria-pressed"), id).toBe(false);
     }
     const offIcon = q(off.container, "kb-term-fullscreen")!.innerHTML;
     off.unmount();
     const on = render(full(everything({ conversation: { pressed: true }, find: { pressed: true }, fullscreen: { pressed: true } })));
-    for (const id of ["kb-term-bar-conversation", "kb-term-find-toggle", "kb-term-fullscreen"]) {
+    for (const id of ["kb-term-bar-conversation", "kb-term-find-toggle"]) {
       expect(q(on.container, id)!.getAttribute("aria-pressed"), id).toBe("true");
     }
     const fs = q(on.container, "kb-term-fullscreen")!;
+    expect(fs.hasAttribute("aria-pressed")).toBe(false);
     expect(fs.getAttribute("aria-label")).toBe("Exit full screen");
     expect(fs.getAttribute("title")).toBe("Exit full screen");
     expect(fs.innerHTML).not.toBe(offIcon);
