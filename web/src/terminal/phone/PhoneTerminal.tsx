@@ -183,6 +183,8 @@ export interface PhoneTerminalProps {
   heldInput?: PhoneHeld;
   /** The reader touched the terminal: look for the connection now, if it waits for its next try. */
   onPoke?: () => void;
+  /** ATTACH: files pasted while the grid's own input has the keyboard. */
+  onFiles?: (files: File[]) => void;
 }
 
 export interface PhoneHeld {
@@ -640,6 +642,7 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
                 line={line}
                 harness={harness || ""}
                 confirm={confirm}
+                onFiles={props.onFiles}
                 handleRef={proxyHandle}
                 onFocusChange={setProxyFocused}
                 log={debugLog ?? undefined}

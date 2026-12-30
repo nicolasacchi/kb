@@ -10,7 +10,7 @@
 //
 // A chunk of its own. It must not import the engine or `@xterm/*` (`no-static-xterm.test.ts`).
 
-import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type MouseEvent, type ReactElement } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactElement } from "react";
 import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
 import { Icon } from "@kb/ui/icons";
@@ -25,6 +25,8 @@ import { usePhonePanel } from "../../hooks/useIsMobile";
 import { useLiveSessions } from "../../hooks/useLiveSessions";
 import { toast } from "../../lib/toast";
 import { AgentLarge } from "../agents/AgentLarge";
+import { AttachStatus, DropHint } from "../attach/AttachStatus";
+import { useFileDrop } from "../attach/useFileDrop";
 import { TermAnswer } from "../answer/TermAnswer";
 import { askingOf } from "../answer/answerModel";
 import { setHideBar, useHideBar } from "../barHide";
@@ -43,7 +45,7 @@ import { useLimitChip } from "../limits/useUsageLimits";
 import { chooseKind } from "../liveLook";
 import { useLooking } from "../looked";
 import { ModelSwitchContext } from "../model/context";
-import { CLOSE_VERB, END_VERB, HIDE_BAR_VERB, MODEL_VERB, SPLIT_GROUP, VERBS_GROUP, VIEW_GROUP, coloursLabel, endLabel, type MoreVerb } from "../moreVerbs";
+import { ATTACH_VERB, CLOSE_VERB, END_VERB, HIDE_BAR_VERB, MODEL_VERB, SPLIT_GROUP, VERBS_GROUP, VIEW_GROUP, coloursLabel, endLabel, type MoreVerb } from "../moreVerbs";
 import { useCoveredNeeds } from "../needs/useCoveredNeeds";
 import { setOpenAs, useOpenAs } from "../openAs";
 import { coloursItem, useTerminalLook } from "../useTerminalLook";
@@ -55,7 +57,6 @@ import { TermHeader, type BarAct } from "../TermHeader";
 import { useTermRestart } from "../TermRestartContext";
 import { exitText } from "../TermStateOverlay";
 import { useTermFont } from "../termFont";
-import { dragHasFiles, droppedFiles } from "../upload";
 import { FULLSCREEN_FAILED, useFullscreen, useToggleOrSay } from "../useFullscreen";
 import { useTouchGuard } from "../useScrollPin";
 import { CommandSheet } from "../phone/CommandSheet";
@@ -254,18 +255,32 @@ export function ConvPanel(props: ConvPanelProps): ReactElement {
     },
     [drive],
   );
+  // Read when a file is to be written: the agent may ask something by then.
+  const blockedRef = useRef(blocked);
+  blockedRef.current = blocked;
   useLayoutEffect(() => {
     if (!alive) return;
     return composeHere(termId, {
       insert: (text) => composer.current?.insert(text),
       send: (text) => composer.current?.send(text),
       openTerminal: (why) => terminal.current(why),
+      refuses: () => (blockedRef.current ? "The agent waits for your answer." : null),
+      attached: (label, count) => composer.current?.attached(label, count),
     });
   }, [termId, alive]);
 
   const [panelEl, setPanelEl] = useState<HTMLDivElement | null>(null);
   const [box, setBox] = useState<HTMLDivElement | null>(null);
   const height = useBoxHeight(box);
+  // A file dropped anywhere on the panel goes to the composer: the browser would open it in place of the page.
+  const over = useFileDrop(panelEl, !phone, (files) => {
+    if (composer.current) {
+      // The keyboard goes with the drop, as in a terminal: what is typed next belongs to these files.
+      composer.current.focus();
+      composer.current.attachFiles(files);
+    } else toast.err(DROP_NOT_TAKEN);
+  });
+  const fileRef = useRef<HTMLInputElement | null>(null);
   const view = useRef<ConvViewHandle | null>(null);
   const desktopFont = useTermFont();
   const [phoneFont] = useState(readFont);
@@ -341,6 +356,8 @@ export function ConvPanel(props: ConvPanelProps): ReactElement {
       </div>
       {/* On the phone an agent is a page of its own (`TermPane`). */}
       {phone ? null : <AgentLarge termId={termId} />}
+      {phone ? null : <AttachStatus termId={termId} />}
+      {over ? <DropHint /> : null}
     </div>
   );
 
@@ -350,6 +367,7 @@ export function ConvPanel(props: ConvPanelProps): ReactElement {
       {blocked && hubRow ? <Ask row={hubRow} harness={harness} onTerminal={showTerminal} /> : null}
       <WhenDoneBar termId={termId} count={row.when_done} goOn={row.go_on} place="foot" />
       <KeepsColours term={row} place="foot" />
+      {phone ? <AttachStatus termId={termId} inFlow /> : null}
       <Composer
         drive={drive}
         bracketPaste={row.bracket_paste_flag}
@@ -459,19 +477,6 @@ export function ConvPanel(props: ConvPanelProps): ReactElement {
     );
   }
 
-  // A file dropped anywhere on the panel goes to the composer: the browser would open it in place of the page.
-  const dragOver = (e: DragEvent): void => {
-    if (!e.defaultPrevented && dragHasFiles(e.dataTransfer)) e.preventDefault();
-  };
-  const drop = (e: DragEvent): void => {
-    if (e.defaultPrevented) return;
-    const files = droppedFiles(e.dataTransfer);
-    if (files.length === 0) return;
-    e.preventDefault();
-    if (composer.current) composer.current.attachFiles(files);
-    else toast.err(DROP_NOT_TAKEN);
-  };
-
   const verb = (list: readonly MoreVerb[], id: string): MoreVerb => list.find((v) => v.id === id) as MoreVerb;
   const item = (v: MoreVerb, testId: string, extra: Partial<Omit<Extract<MenuItem, { id: string }>, "id">> & { onSelect: () => void }): MenuItem => {
     const G = Icon[v.icon];
@@ -485,6 +490,7 @@ export function ConvPanel(props: ConvPanelProps): ReactElement {
       : []),
     ...(changeModel ? [item(MODEL_VERB, "kb-term-more-model", { onSelect: changeModel })] : []),
     item(verb(VERBS_GROUP, "find"), "kb-term-more-find", { onSelect: openFind }),
+    ...(alive ? [item(ATTACH_VERB, "kb-term-more-attach", { onSelect: () => fileRef.current?.click() })] : []),
     item(verb(VERBS_GROUP, "fullscreen"), "kb-term-more-fullscreen", { label: fs.on ? "Exit full screen" : "Full screen", onSelect: fs.toggle }),
     ...(fs.on
       ? [
@@ -544,8 +550,6 @@ export function ConvPanel(props: ConvPanelProps): ReactElement {
       data-kb-term-fullscreen={fs.on ? "" : undefined}
       data-kb-cover={fs.ownCover ? "" : undefined}
       ref={setPanelEl}
-      onDragOver={dragOver}
-      onDrop={drop}
       // F6 goes from the composer to the title bar and, from anywhere else in the pane, back, as in a terminal.
       onKeyDown={(e) => {
         if (!isLeaveKey(e)) return;
@@ -573,6 +577,20 @@ export function ConvPanel(props: ConvPanelProps): ReactElement {
       {says}
       {conversation}
       {dock}
+      <input
+        ref={fileRef}
+        type="file"
+        multiple
+        hidden
+        data-testid="kb-term-file"
+        onChange={(e) => {
+          const picked = Array.from(e.target.files ?? []);
+          e.target.value = "";
+          if (picked.length === 0) return;
+          composer.current?.focus();
+          composer.current?.attachFiles(picked);
+        }}
+      />
     </div>
   );
 }

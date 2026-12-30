@@ -3149,10 +3149,13 @@ nothing on the page: it counts for the next terminal you open.
   a file's path, a memory, a turn that is resent) is added to the message instead.
   **Stop** is one Esc; it is off while the agent does not work, while it asks, and
   for 3 s after a press.
-- **Dropping files.** A file dropped anywhere on the conversation goes to the
-  message field: pictures and other files are uploaded one after the other (same
-  types and limits as on the terminal) and their paths are pasted into the prompt,
-  never entered. What is not taken is named. Nothing is taken while the agent asks.
+- **Files.** A file dropped anywhere on the conversation, one chosen with the
+  paperclip or with **Upload files** of More, and one pasted into the message are
+  uploaded and written on the prompt, as in
+  [Files on the prompt](#files-on-the-prompt). A chip in the message field names
+  them until the next message goes, which takes them along. A message waits until
+  its files are there; you can write it meanwhile. Nothing is taken while the agent
+  asks, and a file uploaded elsewhere then is not written into the question.
 - **Answering.** A question stands under the conversation with the prompt from the
   screen and its keys, as on [a row of the hub](#the-terminals-hub): the answer is
   bound to the prompt it was read from. A question that waits on the Dispatch page
@@ -3644,7 +3647,8 @@ Set on one device, they count on all of them.
 The Files tab (desktop rail and phone sheet) has six parts: **Upload** (one file
 at a time in the order added, with progress and Cancel; "Index content in kb" is
 ticked by default so a text-like upload is searchable, untick it per upload; Keep
-in kb stays opt-in and off), **Pictures** (the images the bound or presumed
+in kb stays opt-in and off; each file is also
+[written on the prompt](#files-on-the-prompt)), **Pictures** (the images the bound or presumed
 session's transcript refers to, the same strip as the session page: a tile opens
 a lightbox and a loaded one has a Download link; kb keeps references, not pixels,
 so a picture whose bytes the runner cannot serve shows "image not stored by kb";
@@ -3662,21 +3666,26 @@ text** (below) and **Recent** (this browser session's uploads).
   terminal**. A link is stored as text only: it is never opened, fetched or
   turned into a link.
 - An upload goes to the session's own upload area (any file type, 32 MiB per file
-  in chunks of at most 8 MiB, 64 files / 128 MiB per session) and, when
+  in chunks of at most 8 MiB, 256 files / 128 MiB per terminal, 64 files with
+  a runner older than that) and, when
   `[terminal.files] kb` is set, into the files corpus as a verbatim `.kbblob`
   original plus a small stub artifact (with content indexing on, an `.eml` is indexed as its
   From, To, Cc, Subject and Date headers plus the first decoded `text/plain` part; an
   unparseable one falls back to the raw text). Without that key the upload still succeeds
-  and says the kb copy was skipped. A picture dropped in the composer still uses
-  the picture-only door (8 MiB, nothing persisted by kb).
-- **Paste path** puts the file's absolute path into the terminal, shell-quoted and
-  without Enter; a path with a control character is refused. A Cancel that loses
+  and says the kb copy was skipped. A picture that is pasted, dropped or
+  attached in the terminal itself is uploaded the same way, but kb keeps no copy of
+  it; one uploaded in this tab is kept. The uploads of a paused terminal stay for
+  its resume.
+- **Paste path** writes the file on the prompt once more, a space after it and
+  without Enter: an upload as its reference, a file of the working tree as its
+  absolute path, shell-quoted where it needs it. A path with a control character is
+  refused. A Cancel that loses
   the race to a finished upload shows the file as stored.
 - **Kept in kb.** A section of the Files tab lists what Keep and uploads stored
   in the files corpus (`GET /api/terms/files/kept`, newest first, paged): filter by
   name, **Download** (the verbatim original, always an attachment), **Open in
   kb** and **Send to this terminal** (re-sent through the upload route; the
-  server dedupes byte-identical content). The Keep dialog's "index content" choice
+  server dedupes byte-identical content) and written on the prompt. The Keep dialog's "index content" choice
   is remembered per browser (`kb.term.files.keepIndex`, default off). The list
   carries the stub's terminal id only, no session or project, and reads no blob
   bytes. It walks only the newest 1000 kept rows (the answer carries
@@ -3714,8 +3723,10 @@ text** (below) and **Recent** (this browser session's uploads).
   page and the Terminals hub header (compact variant) have an **Upload a file** entry, shown only to a terminal-admitted caller:
   a multi-file picker with no `accept`. The picked files are handed in memory to
   `/send-file`, a SPA-only confirm page (no server route): names and sizes, a
-  destination terminal picker (open terminals only), Upload, then **Send path to a
-  terminal** (shell-quoted, no Enter) and an **Open Files tab** link. Uploads use
+  destination terminal picker (open terminals only), Upload. The files are then
+  written on that terminal's prompt, never entered, and the page says so and links to
+  it (**Open the terminal**). **Send path to a terminal** writes one path on the
+  prompt of another one. Uploads use
   the existing `POST /api/terms/{id}/files` (32 MiB cap, typed refusals, intent
   header; `index=false`). The hand-off is in memory only, so
   a reload is expected to lose it and show the empty page (not exercised in a
@@ -3781,7 +3792,9 @@ row per id ("Kept in kb", names from the kept list; the indexer lags the write,
 so a row can first show without a name) with a terminal picker and **Send to
 terminal** per row. It reuses the Files tab's kept path: the stored original is
 read back through the terminal read gate, uploaded into the chosen terminal's
-upload area and its shell-quoted path pasted with no Enter. The page re-reads the kept list a bounded
+upload area and written on its prompt with no Enter
+([Files on the prompt](#files-on-the-prompt)); a link then opens that terminal. With
+more than one terminal open you choose which. The page re-reads the kept list a bounded
 number of times (at most 8 polls) until each id has a name. A refusal shows one
 sentence and no Send button. Whether Android Chrome and Firefox send `Origin`
 on a share-target POST, and whether Chrome honours `*/*` in the manifest, are
@@ -3926,7 +3939,7 @@ The Drive dock (key bar, Commands sheet, choice bar, composer) is the same as in
 - **Typed `/bg` guard.** Direct typing keeps a mirror of the typed line; a held
   Enter while a confirm is pending keeps the text. The guard is a convention, not
   a boundary: a pasted line or a moved cursor makes the mirror lossy.
-- **Key bar order.** Type directly (pinned), Esc, Ctrl-C (held 600 ms), Left, Down, Up,
+- **Key bar order.** Type directly (pinned; with direct typing on, Attach files and Paste beside it), Esc, Ctrl-C (held 600 ms), Left, Down, Up,
   Right, Tab, Shift+Tab, Backspace, `/` (held for the Commands sheet), Ctrl-D (held
   600 ms) and Ctrl-U, then Enter (pinned). Names come from a closed vocabulary shared
   with the server's key allowlist.
@@ -4426,18 +4439,41 @@ leave the terminal open too. The sizing and fit rules below describe the pane.
   with no selection the key is ^C. Ctrl/Cmd+Shift+C always copies and
   Ctrl/Cmd+Shift+V is the browser's paste. While the Conversation view covers the
   terminal, a selection that lies wholly under it does not count: Ctrl/Cmd+C
-  clears it and is ^C. Text a program copies (OSC 52) arrives as UTF-8.
-- **Picture paste and drop.** A paste whose clipboard carries a picture file and
-  no `text/plain`, or a dropped file, is uploaded through the same
-  `POST /api/terms/{id}/upload` the phone composer uses (PNG, JPEG, GIF or WebP up
-  to 8 MiB; anything else is refused client-side with a toast and no request). The
-  returned absolute path is pasted into the prompt and never followed by Enter; the
-  status line says so, and whether the program attaches a picture from a pasted path
-  is the program's own behaviour. A text paste, bracketed paste and Ctrl/Cmd+Shift+V
-  are untouched. The paste listener is on the panel host in the capture phase. A
-  file dropped anywhere else on the panel (the title bar, the Conversation view)
-  is taken the same way. The phone composer takes a pasted picture the same way,
-  and a pasted file that is no picture through `…/files`.
+  clears it and is ^C. A copy of several lines loses the margin all of them share,
+  and a frame character every one of them has. A selection made with Shift+drag stays
+  while the mouse moves on. Text a program copies (OSC 52) arrives as UTF-8; if the
+  browser refuses that copy, a notice offers a **Copy** button.
+  Ctrl/Cmd+V pastes text and pictures. In a program on the alternate screen that did
+  not ask for the mouse (vim, nano) plain Ctrl+V stays the program's own key, and
+  Ctrl+Shift+V pastes. A large paste arrives whole. A paste that has neither text nor
+  a file (a picture with Ctrl+Shift+V) says so in the status line.
+- **Files on the prompt.** <a id="files-on-the-prompt"></a>Every way a file comes into
+  a terminal does one thing: it is uploaded, and its reference is written on the
+  prompt, a space after it, never Enter. You type your message behind it and send.
+  - **The ways in.** Paste it (a picture, or files copied in a file manager); drop it
+    anywhere on the terminal's panel or on its conversation; **Upload files** in More;
+    the paperclip of the message field; on a phone with direct typing the **Attach
+    files** key and the **Paste** key; the Files tab; a file sent or shared from the
+    phone. Text on the clipboard wins: a clipboard with text and a picture (a cell of
+    a spreadsheet) is pasted as text. A folder is named and left out.
+  - **What is written.** For Claude and omp a picture is its bare absolute path, and
+    the pictures of one upload go in a paste of their own (`/…/a.png /…/b.png `),
+    which these programs turn into attached pictures. A text file and a PDF are a
+    mention (`@/…/notes.txt `), which is read with the message. Any other file is its
+    path. In a shell and every other program all of them are paths, quoted where a
+    shell needs it. When text stands right before the cursor, a space goes first,
+    except before pictures.
+  - **While it uploads** a chip on the terminal names the file and how far it is, says
+    how many wait, and has **Cancel** for all of them. Files go up one after the other
+    and are written in the order they came. The terminal has the keyboard from the
+    drop or the choice on, so you go on typing, and leaving the terminal stops
+    nothing. A file that could not be written is not uploaded again: **Try again** in
+    the notice writes it.
+  - **Limits.** 32 MiB per file; 256 files and 128 MiB per terminal, 64 files with an
+    older runner. What is over, empty or refused is named, and the others go on.
+  - **What kb keeps.** With `[terminal.files] kb` set, a copy of every file but a
+    picture that came by paste, drop, More or the paperclip (the notice then says "A
+    copy is kept in kb"). The Files tab and the phone's send page keep pictures too.
 - **Links.** `http://` and `https://` text is a link: wrapped rows are joined,
   trailing punctuation and an unbalanced closing bracket are trimmed, and
   a click opens it in a new tab with `noopener,noreferrer`. A double-width
@@ -4618,7 +4654,8 @@ composer stay and Fit to phone floats over the pane.
     sheet's Commands row) opens the Commands sheet: the harness's effective command catalogue, whose entries
     are pasted (one line, no Enter) or, for run entries, sent with an Enter the
     server may refuse (see [The command catalogue](#the-command-catalogue)).
-  - **The key bar** is one row: **Type directly** pinned at the left, the keys scrolling
+  - **The key bar** is one row: **Type directly** (with direct typing on also **Attach
+    files** and **Paste**) pinned at the left, the keys scrolling
     in the middle (Esc, Ctrl-C, the four arrows, Tab, S-Tab, Backspace, `/`, Ctrl-D,
     Ctrl-U, then with direct typing the sticky Ctrl, S-Enter, the navigation keys and
     Long), and **Enter** pinned at the right behind a hairline, filled with the accent
@@ -4686,11 +4723,13 @@ composer stay and Fit to phone floats over the pane.
     the `100dvh` sheet is the most the browser allows. There is no cover
     instead and no Escape lock on a phone. If the browser refuses the request, a
     notice says "Full screen is not available here." instead of doing nothing.
-  - **Image upload** accepts `image/png`, `image/jpeg`, `image/gif` or
-    `image/webp` up to 8 MiB, stores the file in the session's own 0700 upload
-    directory and pastes its absolute path. Pasting a picture into the composer uploads one at a
-    time: a second paste during an upload is refused with a status line, and the
-    extra pictures of a multi-file paste are dropped and counted in the status line.
+  - **Files.** The paperclip of the message field takes files of any kind, several at
+    once, and so does a paste into it. With direct typing on there is no message field
+    on the page: the key bar has **Attach files** and **Paste** beside **Type
+    directly**. **Paste** writes the clipboard's text, or uploads its picture; where the
+    browser does not let the page read the clipboard, the long message opens with its
+    field ready for a paste by hand. What is written is in
+    [Files on the prompt](#files-on-the-prompt).
 
 Verification: CI runs the phone specs in Chromium (Pixel 7 and iPhone 15
 emulation) and WebKit (iPhone 15 emulation) with synthetic pointer events and

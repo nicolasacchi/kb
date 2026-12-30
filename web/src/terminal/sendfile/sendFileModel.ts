@@ -3,13 +3,13 @@
 // destination terminal. No I/O, no React.
 
 import type { FileUploadAnswer } from "../../api/generated/FileUploadAnswer";
-import { FILE_CAP_MESSAGE, fileRefusal } from "../files/filesApi";
+import { FILE_CAP_MESSAGE, QUOTA_LINE, fileRefusal } from "../files/filesApi";
 import type { QueueItem } from "../files/uploadQueue";
 
 /** The transport's own line for a dropped connection (see `xhrTransport`). */
 export const NETWORK_MESSAGE = "Network error while uploading.";
 /** `uploadMessage`'s lines for the two retryable server refusals. */
-const QUOTA_MESSAGE = "Upload area is full (128 MiB per session).";
+const isQuota = (m: string): boolean => m.startsWith(QUOTA_LINE);
 const RUNNER_MESSAGE = "The terminal's runner is not reachable. Try again in a moment.";
 const GENERIC_MESSAGE = "Could not upload the file.";
 
@@ -40,10 +40,10 @@ export function classifyFailure(message: string | null, httpStatus: number | nul
   if (httpStatus !== null) {
     // The status is authoritative: transport (0), 5xx, 408 and 429 may clear on a retry;
     // any other 4xx is a typed refusal a retry cannot change (413 quota is the one retryable 4xx here).
-    const transient = httpStatus === 0 || httpStatus >= 500 || httpStatus === 408 || httpStatus === 429 || m === QUOTA_MESSAGE;
+    const transient = httpStatus === 0 || httpStatus >= 500 || httpStatus === 408 || httpStatus === 429 || isQuota(m);
     return { status: transient || httpStatus < 400 ? "error" : "refused", message: m };
   }
-  if (m === NETWORK_MESSAGE || m === QUOTA_MESSAGE || m === RUNNER_MESSAGE || m === GENERIC_MESSAGE || BARE_STATUS.test(m)) {
+  if (m === NETWORK_MESSAGE || isQuota(m) || m === RUNNER_MESSAGE || m === GENERIC_MESSAGE || BARE_STATUS.test(m)) {
     return { status: "error", message: m };
   }
   return { status: "refused", message: m };

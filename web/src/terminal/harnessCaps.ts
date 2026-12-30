@@ -17,6 +17,11 @@ export type HarnessCaps = {
    * Conversation view may offer Run on a shell code block.
    */
   bangShell: boolean;
+  /**
+   * It reads a file whose path stands on its prompt: a bare picture path becomes a picture chip, `@path` is read
+   * with the message (`attach/promptRef.ts`). False: the path is written as a shell reads it.
+   */
+  readsRefs: boolean;
 };
 
 interface Row extends HarnessCaps {
@@ -41,11 +46,11 @@ interface Row extends HarnessCaps {
 }
 
 const TABLE: Record<string, Row> = {
-  claude: { conversation: true, backgroundGuard: true, expandKey: true, bangShell: true, name: "Claude", fullscreenPromptBelow: false, whileWorking: null, keepsPictures: false },
-  omp: { conversation: true, backgroundGuard: false, expandKey: false, bangShell: true, name: "omp", fullscreenPromptBelow: true, whileWorking: "It takes the message into the running turn, unless you set that otherwise in omp.", keepsPictures: true },
+  claude: { conversation: true, backgroundGuard: true, expandKey: true, bangShell: true, readsRefs: true, name: "Claude", fullscreenPromptBelow: false, whileWorking: null, keepsPictures: false },
+  omp: { conversation: true, backgroundGuard: false, expandKey: false, bangShell: true, readsRefs: true, name: "omp", fullscreenPromptBelow: true, whileWorking: "It takes the message into the running turn, unless you set that otherwise in omp.", keepsPictures: true },
 };
 
-const UNKNOWN: Row = { conversation: false, backgroundGuard: false, expandKey: false, bangShell: false, name: "The agent", fullscreenPromptBelow: false, whileWorking: null, keepsPictures: false };
+const UNKNOWN: Row = { conversation: false, backgroundGuard: false, expandKey: false, bangShell: false, readsRefs: false, name: "The agent", fullscreenPromptBelow: false, whileWorking: null, keepsPictures: false };
 
 function row(harness: string): Row {
   return Object.prototype.hasOwnProperty.call(TABLE, harness) ? TABLE[harness] : UNKNOWN;
@@ -57,8 +62,8 @@ function row(harness: string): Row {
  * the prompt visible. Everything else (classic, absent) is the harness row.
  */
 export function harnessCaps(harness: string, renderer?: "classic" | "fullscreen"): HarnessCaps {
-  const { conversation, backgroundGuard, expandKey, bangShell, fullscreenPromptBelow } = row(harness);
-  return { conversation: conversation && (renderer !== "fullscreen" || fullscreenPromptBelow), backgroundGuard, expandKey, bangShell };
+  const { conversation, backgroundGuard, expandKey, bangShell, readsRefs, fullscreenPromptBelow } = row(harness);
+  return { conversation: conversation && (renderer !== "fullscreen" || fullscreenPromptBelow), backgroundGuard, expandKey, bangShell, readsRefs };
 }
 
 /**

@@ -90,6 +90,10 @@ test.describe("FXPHONE Files tab on a phone", () => {
       { name: "one.txt", mimeType: "text/plain", buffer: Buffer.from("hello") },
       { name: "two.txt", mimeType: "text/plain", buffer: Buffer.from("hello") },
     ]);
+    // Both are written on the prompt in one go, and the sheet gives way to it; open it again.
+    await expect.poll(() => pastes).toEqual([{ text: "/run/synthetic/up/one.txt /run/synthetic/up/two.txt " }]);
+    await expect(page.locator('[data-testid="term-sheet"]')).toHaveAttribute("data-open", "0");
+    await page.locator('[data-testid="term-sheet-handle"]').click();
     await expect(rail.locator('[data-testid="files-upload-row"]')).toHaveCount(2);
     await expect(rail.locator('[data-testid="files-upload-list"] [data-testid="files-runner-path"]')).toHaveCount(2);
     expect(uploads).toEqual(["one.txt", "two.txt"]);
@@ -101,9 +105,9 @@ test.describe("FXPHONE Files tab on a phone", () => {
 
     // Paste: the single-quoted path, no Enter.
     await rail.locator('[data-testid="files-entry"]').getByText("Paste path into terminal").click();
-    await expect.poll(() => pastes.length).toBe(1);
-    expect(pastes[0]).toEqual({ text: `'/work/synthetic/a b'\\''c.txt'` });
-    expect(JSON.stringify(pastes[0])).not.toMatch(/enter/i);
+    await expect.poll(() => pastes.length).toBe(2);
+    expect(pastes[1]).toEqual({ text: `'/work/synthetic/a b'\\''c.txt' ` });
+    expect(JSON.stringify(pastes)).not.toMatch(/enter/i);
 
     // PHONEMIN: a successful paste drops the sheet to its grip; open it again to audit the controls.
     await expect(page.locator('[data-testid="term-sheet"]')).toHaveAttribute("data-open", "0");

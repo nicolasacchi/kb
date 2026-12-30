@@ -1,49 +1,76 @@
 // @vitest-environment jsdom
-// FUTERMPASTE — picture paste and drop on the desktop panel host.
+// FUTERMPASTE / ATTACH — files pasted into, dropped on or handed to the desktop panel.
 
 import { act, useRef, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { toast } from "../lib/toast";
-import { PASTE_NOTE, useTerminalPaste } from "./useTerminalPaste";
-import { UPLOAD_MAX_BYTES } from "./upload";
+import { __resetToasts, peekToasts } from "../lib/toast";
+import { answered, idle, kindOf, okAnswer, until } from "./attach/attach.testkit";
+import { DropHint } from "./attach/AttachStatus";
+import { DRAG_GONE_MS } from "./attach/useFileDrop";
+import type { TransportRequest, TransportResponse } from "./files/filesApi";
+import { resetRecent } from "./files/recentStore";
+import { resetUploads, setUploadTransport } from "./files/uploadRunner";
+import { NOTHING_TO_PASTE, useTerminalPaste } from "./useTerminalPaste";
 import { fakeDt } from "./upload.testkit";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const SHA = "0123456789abcdef".repeat(4);
-const png = (size: number): File => new File([new Uint8Array(size)], "p.png", { type: "image/png" });
+const png = (name = "p.png", size = 4): File => new File([new Uint8Array(size)], name, { type: "image/png" });
+const txt = (name = "n.txt"): File => new File(["hi"], name, { type: "text/plain" });
+const nameOf = (r: TransportRequest): string => new URL(r.url, "http://x").searchParams.get("name") ?? "";
+const oversize = (name: string): File => ({ name, size: 32 * 1024 * 1024 + 1, type: "" }) as File;
 
 let root: Root | null = null;
 let container: HTMLElement | null = null;
-let fetchMock: ReturnType<typeof vi.fn>;
-const pasted: string[] = [];
-const said: string[] = [];
+let seen: TransportRequest[] = [];
+let pasted: string[] = [];
+let said: string[] = [];
 let childSaw: string[] = [];
 
-function Rig({ active = true }: { active?: boolean }) {
+function Pane({ id, active = true, harness = "claude" }: { id: string; active?: boolean; harness?: string }) {
   const hostRef = useRef<HTMLDivElement | null>(null);
-  useTerminalPaste({
+  const [panel, setPanel] = useState<HTMLDivElement | null>(null);
+  const files = useTerminalPaste({
     hostRef,
-    termId: "abcd1234",
+    dropEl: panel,
+    termId: id,
+    harness,
+    viewer: null,
     active,
-    paste: (t) => pasted.push(t),
     say: (m) => said.push(m),
+    focus: () => hostRef.current?.querySelector("textarea")?.focus(),
   });
   return (
-    <div ref={hostRef} data-testid="host">
-      <textarea data-testid="xterm-ta" />
+    <div ref={setPanel} data-testid={`pane-${id}`}>
+      <div data-testid={`bar-${id}`} />
+      <div data-testid={`own-${id}`} />
+      <div ref={hostRef}>
+        <textarea data-testid={`ta-${id}`} />
+      </div>
+      {files.over ? <DropHint /> : null}
     </div>
   );
 }
 
-function mountRig(active = true): HTMLElement {
+const at = (id: string): HTMLElement => container!.querySelector<HTMLElement>(`[data-testid="${id}"]`)!;
+const hints = (): string[] =>
+  [...container!.querySelectorAll('[data-testid="kb-attach-drop"]')].map((h) => (h.parentElement as HTMLElement).dataset.testid ?? "");
+
+function mountRig(props: { active?: boolean; harness?: string } = {}): HTMLElement {
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
-  act(() => root!.render(<Rig active={active} />));
-  const ta = container.querySelector("textarea")!;
-  for (const t of ["paste", "drop"]) ta.addEventListener(t, () => childSaw.push(t));
+  act(() =>
+    root!.render(
+      <>
+        <Pane id="one" {...props} />
+        <Pane id="two" {...props} />
+      </>,
+    ),
+  );
+  const ta = at("ta-one");
+  ta.addEventListener("paste", () => childSaw.push("paste"));
   return ta;
 }
 
@@ -52,271 +79,252 @@ async function fire(el: Element, type: string, dt: DataTransfer): Promise<Event>
   Object.defineProperty(ev, type === "paste" ? "clipboardData" : "dataTransfer", { value: dt });
   await act(async () => {
     el.dispatchEvent(ev);
-    for (let i = 0; i < 6; i += 1) await Promise.resolve();
   });
   return ev;
 }
 
 beforeEach(() => {
-  pasted.length = 0;
-  said.length = 0;
+  seen = [];
+  pasted = [];
+  said = [];
   childSaw = [];
-  fetchMock = vi.fn(
-    async () =>
-      new Response(
-        JSON.stringify({ path: "/up/x.png", bytes: 4, mime: "image/png", sha256: SHA }),
-        { status: 200, headers: { "Content-Type": "application/json" } },
-      ),
+  setUploadTransport(async (r) => {
+    seen.push(r);
+    return okAnswer(answered(nameOf(r), kindOf(nameOf(r))));
+  });
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init: RequestInit) => {
+      const id = /terms\/([^/]+)\/paste$/.exec(url)?.[1];
+      pasted.push(`${id}:${(JSON.parse(init.body as string) as { text: string }).text}`);
+      return new Response("{}", { status: 200 });
+    }),
   );
-  vi.stubGlobal("fetch", fetchMock);
 });
 
 afterEach(() => {
   if (root) act(() => root!.unmount());
   container?.remove();
   root = null;
+  resetUploads();
+  resetRecent();
+  setUploadTransport(undefined);
+  __resetToasts();
   vi.unstubAllGlobals();
-  vi.restoreAllMocks();
 });
 
-describe("a picture paste", () => {
-  it("uploads once, pastes the returned path (no Enter) and keeps xterm's handler out", async () => {
+describe("a paste with files", () => {
+  it("a picture: uploaded once by the files door, its path written with a space and no Enter, xterm never sees it", async () => {
     const ta = mountRig();
-    const ev = await fire(ta, "paste", fakeDt({ types: ["Files"], files: [png(4)] }));
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(fetchMock.mock.calls[0][0]).toBe("/api/terms/abcd1234/upload");
-    expect(pasted).toEqual(["/up/x.png"]);
-    expect(pasted[0]).not.toMatch(/[\r\n]/);
+    const ev = await fire(ta, "paste", fakeDt({ types: ["Files"], files: [png("image.png")] }));
+    await until(() => expect(pasted).toHaveLength(1));
+    expect(seen).toHaveLength(1);
+    expect(seen[0].url).toMatch(/^\/api\/terms\/one\/files\?name=screenshot-\d{6}\.png&keep=0$/);
+    expect(seen[0].headers["X-Kb-Intent"]).toBe("terminal");
+    expect(pasted[0]).toMatch(/^one:\/up\/screenshot-\d{6}\.png $/);
     expect(ev.defaultPrevented).toBe(true);
     expect(childSaw).toEqual([]);
-    expect(said.at(-1)).toBe(PASTE_NOTE);
+    await until(() => expect(said.at(-1)).toMatch(/^screenshot-\d{6}\.png is on the prompt\. Type your message, then send\.$/));
   });
 
-  it("refuses 8 MiB + 1 client-side: a toast, zero fetches", async () => {
-    const err = vi.spyOn(toast, "err");
+  it("a picture over 8 MiB goes too: the one limit is 32 MiB", async () => {
     const ta = mountRig();
-    await fire(ta, "paste", fakeDt({ types: ["Files"], files: [png(UPLOAD_MAX_BYTES + 1)] }));
-    expect(fetchMock).not.toHaveBeenCalled();
-    expect(pasted).toEqual([]);
-    expect(err).toHaveBeenCalledWith(expect.stringMatching(/8 MiB/));
+    await fire(ta, "paste", fakeDt({ types: ["Files"], files: [png("big.png", 8 * 1024 * 1024 + 1)] }));
+    await until(() => expect(pasted).toEqual(["one:/up/big.png "]));
   });
 
-  it("a text-only paste is not prevented and reaches xterm (negative control: passes on main too)", async () => {
+  it("a file of another kind is mentioned", async () => {
     const ta = mountRig();
-    const ev = await fire(ta, "paste", fakeDt({ types: ["text/plain"] }));
-    expect(ev.defaultPrevented).toBe(false);
-    expect(childSaw).toEqual(["paste"]);
-    expect(fetchMock).not.toHaveBeenCalled();
+    await fire(ta, "paste", fakeDt({ types: ["Files"], files: [txt()] }));
+    await until(() => expect(pasted).toEqual(["one:@/up/n.txt "]));
+    expect(seen[0].url).toBe("/api/terms/one/files?name=n.txt");
   });
 
-  it("an image alongside text/plain is a text paste", async () => {
-    const ta = mountRig();
-    const ev = await fire(ta, "paste", fakeDt({ types: ["text/plain", "Files"], files: [png(4)] }));
-    expect(ev.defaultPrevented).toBe(false);
-    expect(fetchMock).not.toHaveBeenCalled();
+  it("in a program that reads no files, the path is written and said as one", async () => {
+    const ta = mountRig({ harness: "bash" });
+    await fire(ta, "paste", fakeDt({ types: ["Files"], files: [txt()] }));
+    await until(() => expect(pasted).toEqual(["one:/up/n.txt "]));
+    await until(() => expect(said.at(-1)).toBe("The path of n.txt is on the prompt."));
   });
 
-  it("a server refusal is a toast and pastes nothing", async () => {
-    fetchMock.mockResolvedValueOnce(
-      new Response(JSON.stringify({ type: "urn:kb:errors:unsupported-media", detail: "not a picture" }), {
-        status: 415,
-        headers: { "Content-Type": "application/json" },
-      }),
-    );
-    const err = vi.spyOn(toast, "err");
+  it("files copied in a file manager, whose clipboard also has their paths as text, are taken", async () => {
     const ta = mountRig();
-    await fire(ta, "paste", fakeDt({ types: ["Files"], files: [png(4)] }));
-    expect(pasted).toEqual([]);
-    expect(err).toHaveBeenCalledWith("not a picture");
+    const ev = await fire(ta, "paste", fakeDt({ types: ["text/plain", "Files"], files: [txt()], text: "file:///work/n.txt" }));
+    expect(ev.defaultPrevented).toBe(true);
+    await until(() => expect(pasted).toEqual(["one:@/up/n.txt "]));
+  });
+});
+
+describe("any other paste", () => {
+  it("text is left to xterm, also with a picture beside it", async () => {
+    const ta = mountRig();
+    for (const dt of [fakeDt({ types: ["text/plain"], text: "x" }), fakeDt({ types: ["text/plain", "Files"], files: [png()], text: "12.50" })]) {
+      expect((await fire(ta, "paste", dt)).defaultPrevented).toBe(false);
+    }
+    await idle();
+    expect(childSaw).toEqual(["paste", "paste"]);
+    expect(seen).toEqual([]);
+    expect(said).toEqual([]);
+  });
+
+  it("neither a file nor text: stopped before xterm, and the reader hears what to press", async () => {
+    const ta = mountRig();
+    const ev = await fire(ta, "paste", fakeDt({ types: [], text: "" }));
+    expect(ev.defaultPrevented).toBe(true);
+    expect(childSaw).toEqual([]);
+    expect(said).toEqual([NOTHING_TO_PASTE]);
   });
 
   it("does nothing while inactive (a phone sheet owns its own paste)", async () => {
-    const ta = mountRig(false);
-    const ev = await fire(ta, "paste", fakeDt({ types: ["Files"], files: [png(4)] }));
-    expect(ev.defaultPrevented).toBe(false);
-    expect(fetchMock).not.toHaveBeenCalled();
+    const ta = mountRig({ active: false });
+    expect((await fire(ta, "paste", fakeDt({ types: ["Files"], files: [png()] }))).defaultPrevented).toBe(false);
+    expect((await fire(ta, "drop", fakeDt({ types: ["Files"], files: [png()] }))).defaultPrevented).toBe(false);
+    await idle();
+    expect(seen).toEqual([]);
   });
 });
 
-describe("a file drop", () => {
-  it("dragover over files is accepted; over text it is left alone", async () => {
-    const ta = mountRig();
-    const a = await fire(ta, "dragover", fakeDt({ types: ["Files"] }));
-    expect(a.defaultPrevented).toBe(true);
-    const b = await fire(ta, "dragover", fakeDt({ types: ["text/plain"] }));
-    expect(b.defaultPrevented).toBe(false);
+describe("a drop", () => {
+  it.each(["bar-one", "own-one", "ta-one"])("on %s: taken once, anywhere on the panel", async (where) => {
+    mountRig();
+    const over = fakeDt({ types: ["Files"], files: [txt()] });
+    expect((await fire(at(where), "dragover", over)).defaultPrevented).toBe(true);
+    expect(over.dropEffect).toBe("copy");
+    expect((await fire(at(where), "drop", fakeDt({ types: ["Files"], files: [txt()] }))).defaultPrevented).toBe(true);
+    await until(() => expect(pasted).toEqual(["one:@/up/n.txt "]));
+    await idle();
+    expect(seen).toHaveLength(1);
   });
 
-  it("a dropped picture takes the same path", async () => {
-    const ta = mountRig();
-    await fire(ta, "drop", fakeDt({ types: ["Files"], files: [png(4)] }));
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(pasted).toEqual(["/up/x.png"]);
-  });
-
-  it("FXUI: a dropped PDF uploads via …/files and its path is pasted without Enter", async () => {
-    fetchMock.mockResolvedValueOnce(
-      new Response(JSON.stringify({ path: "/run/up/a.pdf", name: "a.pdf", bytes: 4, kind: "other", sha256: SHA, mime: null, kb: { status: "skipped", reason: "not-configured", id: null, stub_rel: null, created: null, inlined: null } }), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      }),
-    );
-    const ta = mountRig();
-    const pdf = new File([new Uint8Array(4)], "a b.pdf", { type: "application/pdf" });
-    const ev = await fire(ta, "drop", fakeDt({ types: ["Files"], files: [pdf] }));
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(fetchMock.mock.calls[0][0]).toBe("/api/terms/abcd1234/files?name=a%20b.pdf");
-    expect((fetchMock.mock.calls[0][1].headers as Record<string, string>)["X-Kb-Intent"]).toBe("terminal");
-    expect(pasted).toEqual(["/run/up/a.pdf"]);
-    expect(pasted[0]).not.toMatch(/[\r\n]/);
-    expect(ev.defaultPrevented).toBe(true);
-    expect(childSaw).toEqual([]);
-  });
-
-  it("FXUI: a PNG still goes via …/upload, not …/files", async () => {
-    const ta = mountRig();
-    await fire(ta, "drop", fakeDt({ types: ["Files"], files: [png(4)] }));
-    expect(fetchMock.mock.calls.map((c) => c[0])).toEqual(["/api/terms/abcd1234/upload"]);
-  });
-
-  it("FXUI: a pasted non-image file takes the …/files route", async () => {
-    fetchMock.mockResolvedValueOnce(
-      new Response(JSON.stringify({ path: "/run/up/n.txt", name: "n.txt", bytes: 2, kind: "other", sha256: SHA, mime: null, kb: { status: "skipped", reason: null, id: null, stub_rel: null, created: null, inlined: null } }), { status: 200 }),
-    );
-    const ta = mountRig();
-    const txt = new File(["hi"], "n.txt", { type: "text/plain" });
-    await fire(ta, "paste", fakeDt({ types: ["Files"], files: [txt] }));
-    expect(fetchMock.mock.calls[0][0]).toBe("/api/terms/abcd1234/files?name=n.txt");
-    expect(pasted).toEqual(["/run/up/n.txt"]);
-  });
-
-  it("FXUI: an oversize non-picture (32 MiB + 1) is refused client-side with a toast", async () => {
-    const err = vi.spyOn(toast, "err");
-    const ta = mountRig();
-    await fire(ta, "drop", fakeDt({ types: ["Files"], files: [{ name: "big.bin", size: 32 * 1024 * 1024 + 1, type: "" } as File] }));
-    expect(fetchMock).not.toHaveBeenCalled();
-    expect(err).toHaveBeenCalledWith(expect.stringMatching(/32 MiB/));
-  });
-});
-
-describe("FUMINPANEL upload hardening", () => {
-  const pendingFetch = (): { release: () => void; signals: AbortSignal[] } => {
-    const signals: AbortSignal[] = [];
+  it("gives the terminal the keyboard at the drop, not when the upload ends", async () => {
     let release: () => void = () => {};
-    fetchMock.mockImplementation(
-      (_u: string, init: RequestInit) =>
-        new Promise<Response>((resolve, reject) => {
-          signals.push(init.signal as AbortSignal);
-          init.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
-          release = () =>
-            resolve(
-              new Response(JSON.stringify({ path: "/up/x.png", bytes: 4, mime: "image/png", sha256: SHA }), {
-                status: 200,
-                headers: { "Content-Type": "application/json" },
-              }),
-            );
-        }),
-    );
-    return { release: () => release(), signals };
-  };
-
-  it("a second picture while one uploads is refused with a toast and sends nothing more", async () => {
-    const pending = pendingFetch();
-    const err = vi.spyOn(toast, "err");
-    const ta = mountRig();
-    await fire(ta, "paste", fakeDt({ types: ["Files"], files: [png(4)] }));
-    await fire(ta, "paste", fakeDt({ types: ["Files"], files: [png(4)] }));
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(err).toHaveBeenCalledWith(expect.stringMatching(/Still uploading/));
-    await act(async () => {
-      pending.release();
-      for (let i = 0; i < 6; i += 1) await Promise.resolve();
-    });
-    expect(pasted).toEqual(["/up/x.png"]);
-  });
-
-  it("a drop of two pictures and one oversize file uploads the two, toasts the refusal and joins the paths", async () => {
-    const err = vi.spyOn(toast, "err");
-    const ta = mountRig();
-    const note = { name: "big.bin", size: 32 * 1024 * 1024 + 1, type: "" } as File;
-    const ev = await fire(ta, "drop", fakeDt({ types: ["Files"], files: [png(4), note, png(4)] }));
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(err).toHaveBeenCalledWith(expect.stringMatching(/32 MiB/));
-    expect(pasted).toEqual(["/up/x.png /up/x.png"]);
-    expect(ev.defaultPrevented).toBe(true);
-    // stopPropagation: xterm's own drop handling never sees it.
-    expect(childSaw).toEqual([]);
-  });
-
-  it("unmounting mid-upload aborts the request and stays silent (no paste, no toast)", async () => {
-    const pending = pendingFetch();
-    const err = vi.spyOn(toast, "err");
-    const ta = mountRig();
-    await fire(ta, "paste", fakeDt({ types: ["Files"], files: [png(4)] }));
-    expect(pending.signals).toHaveLength(1);
-    expect(pending.signals[0].aborted).toBe(false);
-    await act(async () => {
-      root!.unmount();
-      for (let i = 0; i < 6; i += 1) await Promise.resolve();
-    });
-    root = null;
-    expect(pending.signals[0].aborted).toBe(true);
+    setUploadTransport(() => new Promise<TransportResponse>((res) => (release = () => res(okAnswer(answered("n.txt"))))));
+    mountRig();
+    at("ta-one").focus();
+    await fire(at("bar-two"), "drop", fakeDt({ types: ["Files"], files: [txt()] }));
+    expect(document.activeElement).toBe(at("ta-two"));
     expect(pasted).toEqual([]);
-    expect(err).not.toHaveBeenCalled();
-    expect(said.at(-1)).not.toBe(PASTE_NOTE);
+    // The reader goes on elsewhere meanwhile: the end of the upload takes nothing from them.
+    at("ta-one").focus();
+    release();
+    await until(() => expect(pasted).toEqual(["two:@/up/n.txt "]));
+    expect(document.activeElement).toBe(at("ta-one"));
+  });
+
+  it("a second drop during an upload is taken, and written after the first", async () => {
+    const gates: Array<() => void> = [];
+    setUploadTransport((r) => new Promise<TransportResponse>((res) => gates.push(() => res(okAnswer(answered(nameOf(r)))))));
+    mountRig();
+    await fire(at("ta-one"), "drop", fakeDt({ types: ["Files"], files: [txt("a.txt")] }));
+    await fire(at("ta-one"), "drop", fakeDt({ types: ["Files"], files: [txt("b.txt")] }));
+    expect(peekToasts()).toEqual([]);
+    gates[0]();
+    await until(() => expect(gates).toHaveLength(2));
+    gates[1]();
+    await until(() => expect(pasted).toEqual(["one:@/up/a.txt ", "one:@/up/b.txt "]));
+  });
+
+  it("two pictures and one file over 32 MiB: the two are written together, the one is refused by name", async () => {
+    mountRig();
+    await fire(at("ta-one"), "drop", fakeDt({ types: ["Files"], files: [png("a.png"), oversize("big.bin"), png("b.png")] }));
+    await until(() => expect(pasted).toEqual(["one:/up/a.png /up/b.png "]));
+    expect(peekToasts().map((t) => t.msg)).toEqual(["big.bin: Over the 32 MiB per-file limit."]);
+  });
+
+  it("a folder is named and left out; the files beside it are taken", async () => {
+    mountRig();
+    await fire(at("ta-one"), "drop", fakeDt({ types: ["Files"], files: [txt()], folders: ["src"] }));
+    await until(() => expect(pasted).toEqual(["one:@/up/n.txt "]));
+    expect(peekToasts().map((t) => t.msg)).toEqual(["src is a folder. Choose its files, or send a zip."]);
+    expect(seen).toHaveLength(1);
+  });
+
+  it("a server refusal is a toast that names the file, and nothing is written", async () => {
+    setUploadTransport(async () => ({ status: 415, statusText: "x", text: JSON.stringify({ detail: "not a picture" }) }));
+    mountRig();
+    await fire(at("ta-one"), "drop", fakeDt({ types: ["Files"], files: [png()] }));
+    await until(() => expect(peekToasts().map((t) => t.msg)).toEqual(["p.png: not a picture"]));
+    await idle();
+    expect(pasted).toEqual([]);
+  });
+
+  it("leaving the panel does not stop the upload: the file is written, and a toast says so", async () => {
+    let release: () => void = () => {};
+    let signal: AbortSignal | undefined;
+    setUploadTransport((r) => {
+      signal = r.signal;
+      return new Promise<TransportResponse>((res) => (release = () => res(okAnswer(answered("n.txt")))));
+    });
+    mountRig();
+    await fire(at("ta-one"), "drop", fakeDt({ types: ["Files"], files: [txt()] }));
+    act(() => root!.unmount());
+    root = null;
+    expect(signal?.aborted).toBe(false);
+    release();
+    await until(() => expect(pasted).toEqual(["one:@/up/n.txt "]));
+    await until(() => expect(peekToasts().map((t) => t.msg)).toEqual(["n.txt is on the prompt. Type your message, then send."]));
+    expect(said).toEqual([]);
+  });
+
+  it("one that a target inside took is left to it; a drag of text is no drop of files", async () => {
+    mountRig();
+    for (const type of ["dragover", "drop"]) at("own-one").addEventListener(type, (e) => e.preventDefault());
+    await fire(at("own-one"), "dragover", fakeDt({ types: ["Files"], files: [png()] }));
+    expect(hints()).toEqual([]);
+    await fire(at("own-one"), "drop", fakeDt({ types: ["Files"], files: [png()] }));
+    const text = fakeDt({ types: ["text/plain"], text: "x" });
+    expect((await fire(at("bar-one"), "dragover", text)).defaultPrevented).toBe(false);
+    expect((await fire(at("bar-one"), "drop", text)).defaultPrevented).toBe(false);
+    await idle();
+    expect(seen).toEqual([]);
   });
 });
 
-describe("a file dropped beside the host", () => {
-  function Panel() {
-    const hostRef = useRef<HTMLDivElement | null>(null);
-    const [panel, setPanel] = useState<HTMLDivElement | null>(null);
-    useTerminalPaste({ hostRef, dropEl: panel, termId: "abcd1234", active: true, paste: (t) => pasted.push(t), say: (m) => said.push(m) });
-    return (
-      <div ref={setPanel}>
-        <div data-testid="bar" />
-        <div data-testid="reader">
-          <div data-testid="own" />
-        </div>
-        <div ref={hostRef} data-testid="host" />
-      </div>
-    );
-  }
-  const mountPanel = (): ((id: string) => Element) => {
-    container = document.createElement("div");
-    document.body.appendChild(container);
-    root = createRoot(container);
-    act(() => root!.render(<Panel />));
-    return (id) => container!.querySelector(`[data-testid="${id}"]`)!;
-  };
-  const files = () => fakeDt({ types: ["Files"], files: [png(4)] });
+describe("the note under a dragged file", () => {
+  const dt = (): DataTransfer => fakeDt({ types: ["Files"], files: [png()] });
 
-  it.each(["bar", "reader"])("on the %s: uploaded and pasted without Enter", async (where) => {
-    const at = mountPanel();
-    expect((await fire(at(where), "dragover", files())).defaultPrevented).toBe(true);
-    expect((await fire(at(where), "drop", files())).defaultPrevented).toBe(true);
-    expect(pasted).toEqual(["/up/x.png"]);
+  it("is on the pane under the pointer alone, and stays while the pointer goes over its parts", async () => {
+    mountRig();
+    await fire(at("pane-one"), "dragenter", dt());
+    await fire(at("pane-one"), "dragover", dt());
+    expect(hints()).toEqual(["pane-one"]);
+    await fire(at("bar-one"), "dragenter", dt());
+    await fire(at("pane-one"), "dragleave", dt());
+    expect(hints()).toEqual(["pane-one"]);
+    await fire(at("pane-two"), "dragenter", dt());
+    await fire(at("bar-one"), "dragleave", dt());
+    await fire(at("pane-two"), "dragover", dt());
+    expect(hints()).toEqual(["pane-two"]);
   });
 
-  it("on the host it is taken once", async () => {
-    const at = mountPanel();
-    await fire(at("host"), "drop", files());
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(pasted).toEqual(["/up/x.png"]);
+  it("goes when the drag is gone without a leave: what was under the pointer was taken off the page", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      mountRig();
+      await fire(at("pane-one"), "dragenter", dt());
+      await fire(at("pane-one"), "dragover", dt());
+      act(() => void vi.advanceTimersByTime(DRAG_GONE_MS - 100));
+      // A pointer that rests goes on reporting.
+      await fire(at("pane-one"), "dragover", dt());
+      act(() => void vi.advanceTimersByTime(DRAG_GONE_MS - 100));
+      expect(hints()).toEqual(["pane-one"]);
+      act(() => void vi.advanceTimersByTime(200));
+      expect(hints()).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
-  it("a drop a nested target took is left to it", async () => {
-    const at = mountPanel();
-    at("own").addEventListener("drop", (e) => e.preventDefault());
-    await fire(at("own"), "drop", files());
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
-
-  it("a drag without files is not prevented, and a paste there is not taken", async () => {
-    const at = mountPanel();
-    expect((await fire(at("bar"), "dragover", fakeDt({ types: ["text/plain"] }))).defaultPrevented).toBe(false);
-    expect((await fire(at("bar"), "drop", fakeDt({ types: ["text/plain"] }))).defaultPrevented).toBe(false);
-    expect((await fire(at("bar"), "paste", files())).defaultPrevented).toBe(false);
-    expect(fetchMock).not.toHaveBeenCalled();
+  it("goes with the drop, and with the end of the drag", async () => {
+    mountRig();
+    await fire(at("pane-one"), "dragenter", dt());
+    await fire(at("pane-one"), "dragover", dt());
+    await fire(at("bar-one"), "drop", dt());
+    expect(hints()).toEqual([]);
+    await until(() => expect(pasted).toHaveLength(1));
+    await fire(at("pane-one"), "dragover", dt());
+    expect(hints()).toEqual(["pane-one"]);
+    await fire(document.body, "dragend", dt());
+    expect(hints()).toEqual([]);
   });
 });

@@ -8,6 +8,7 @@ vi.mock("../../hooks/useArtifactHost", async (orig) => ({
   knownIdentity: () => daemon.identity,
 }));
 import { toast } from "../../lib/toast";
+import { until } from "../attach/attach.testkit";
 import { FILE_CAP_MESSAGE, FILE_MAX_BYTES, type TransportRequest, type TransportResponse } from "./filesApi";
 import { KEPT_KEY } from "./keptApi";
 import { KeptSection } from "./KeptSection";
@@ -254,7 +255,7 @@ describe("send to this terminal", () => {
     routes = (u) => (u.includes("/kept/") ? new Response(BYTES, { status: 200 }) : json(200, page([item(1, over)])));
   };
 
-  it("fetches the original, uploads it into this terminal with index off, then offers the quoted path paste", async () => {
+  it("fetches the original, uploads it into this terminal with index off, then writes it on the prompt", async () => {
     withBlob({ name: "my file.txt", mime: "text/plain" });
     const seen: TransportRequest[] = [];
     setUploadTransport(async (req) => {
@@ -275,10 +276,12 @@ describe("send to this terminal", () => {
     // Re-sending never hits the keep route.
     expect(fetchMock.mock.calls.some((c) => String(c[0]).endsWith("/files/keep"))).toBe(false);
     expect(screen.getByTestId("kept-runner-path").textContent).toBe("/run/up/my file.txt");
-    // The path paste is quoted, one line, no Enter.
+    // Written without a press, one line, no Enter; here for a program that is not known, so as a shell reads it.
+    const pastes = (): unknown[] => fetchMock.mock.calls.filter((c) => String(c[0]).endsWith("/paste")).map((c) => JSON.parse((c[1] as RequestInit).body as string));
+    await until(() => expect(pastes()).toEqual([{ text: "'/run/up/my file.txt' " }]));
+    await until(() => expect((sendBtn() as HTMLButtonElement).disabled).toBe(false));
     await click(within(screen.getByTestId("kept-sent")).getByText("Paste path into terminal"));
-    const paste = fetchMock.mock.calls.find((c) => String(c[0]).endsWith("/paste"))!;
-    expect(JSON.parse(paste[1].body as string)).toEqual({ text: "'/run/up/my file.txt'" });
+    await until(() => expect(pastes()).toHaveLength(2));
   });
 
   it("a kept file over the cap says so and sends no request", async () => {
@@ -388,6 +391,20 @@ describe("send to this terminal", () => {
     expect(err).not.toHaveBeenCalled();
     expect(screen.queryByTestId("kept-send-error")).toBeNull();
     expect(invalidatedUp(spy)).toBe(true);
+  });
+
+  it("a Cancel that lost the race: the stored file is shown, and nothing is written on the prompt", async () => {
+    withBlob();
+    let land: () => void = () => {};
+    setUploadTransport(() => new Promise((resolve) => (land = () => resolve(okRes(stored("file1.txt", "/run/up/file1.txt"))))));
+    mount();
+    await waitFor(() => screen.getByTestId("kept-row"));
+    await click(sendBtn());
+    await click(within(screen.getByTestId("kept-row")).getByText("Cancel"));
+    land();
+    await until(() => expect(screen.getByTestId("kept-sent")).toBeTruthy());
+    await until(() => expect((sendBtn() as HTMLButtonElement).disabled).toBe(false));
+    expect(fetchMock.mock.calls.map((c) => String(c[0])).filter((u) => u.endsWith("/paste"))).toEqual([]);
   });
 
   it("unmounting aborts the in-flight send", async () => {

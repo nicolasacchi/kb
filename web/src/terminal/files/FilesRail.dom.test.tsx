@@ -2,13 +2,17 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+const focus = vi.hoisted(() => ({ askFocus: vi.fn() }));
+vi.mock("../focusIntent", async (orig) => ({ ...(await orig<typeof import("../focusIntent")>()), askFocus: focus.askFocus }));
 import { toast } from "../../lib/toast";
+import { idle, until } from "../attach/attach.testkit";
 import { TermRailContext } from "../rail/context";
 import { FilesRail } from "./FilesRail";
 import { FILE_MAX_BYTES, type TransportRequest, type TransportResponse } from "./filesApi";
 import { resetRecent } from "./recentStore";
 import { resetUploads, setUploadTransport } from "./uploadRunner";
 import { clearDrafts } from "../drafts";
+import { fakeDt } from "../upload.testkit";
 
 const TID = "t1";
 const kbOf = (over: Record<string, unknown> = {}) => ({ status: "stored", reason: null, id: "id1", stub_rel: "files/a.html", created: true, inlined: false, ...over });
@@ -22,10 +26,14 @@ const json = (status: number, body: unknown) => new Response(JSON.stringify(body
 let fetchMock: ReturnType<typeof vi.fn>;
 let routes: (url: string, init?: RequestInit) => Response | Promise<Response>;
 
-function mount(qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
+/** The texts of every paste so far. */
+const texts = (): string[] =>
+  fetchMock.mock.calls.filter((c) => String(c[0]).endsWith("/paste")).map((c) => (JSON.parse((c[1] as RequestInit).body as string) as { text: string }).text);
+
+function mount(qc = new QueryClient({ defaultOptions: { queries: { retry: false } } }), harness = "claude") {
   const ui = (
     <QueryClientProvider client={qc}>
-      <TermRailContext.Provider value={{ termId: TID, harness: "claude" }}>
+      <TermRailContext.Provider value={{ termId: TID, harness }}>
         <FilesRail />
       </TermRailContext.Provider>
     </QueryClientProvider>
@@ -49,6 +57,7 @@ const pick = async (...files: File[]): Promise<void> => {
 };
 
 beforeEach(() => {
+  focus.askFocus.mockClear();
   routes = (u) => (u.includes("/ls?") ? json(200, ls("/w", [])) : json(200, {}));
   fetchMock = vi.fn(async (u: string, init?: RequestInit) => routes(u, init));
   // FILERECENT: "Recent from the agent" reads `ls?recent=1` (covered in
@@ -237,15 +246,65 @@ describe("upload", () => {
     setUploadTransport(async () => ok(answer("a.pdf")));
     mount();
     await pick(file("a.pdf"));
+    // The upload has written it already; the button writes it once more.
+    await until(() => expect(texts()).toEqual(["/run/up/a.pdf "]));
     await act(async () => fireEvent.click(within(screen.getAllByTestId("files-upload-row")[0]).getByText("Paste path into terminal")));
-    await flush();
-    const call = fetchMock.mock.calls.find((c) => String(c[0]).endsWith("/paste"))!;
-    expect(JSON.parse(call[1].body as string)).toEqual({ text: "/run/up/a.pdf" });
+    await until(() => expect(texts()).toEqual(["/run/up/a.pdf ", "/run/up/a.pdf "]));
+    for (const c of fetchMock.mock.calls.filter((x) => String(x[0]).endsWith("/paste"))) expect(Object.keys(JSON.parse(c[1].body as string))).toEqual(["text"]);
+    await idle();
     routes = (u) => (u.endsWith("/paste") ? json(409, { detail: "session is blocked" }) : json(200, ls("/w", [])));
     const err = vi.spyOn(toast, "err");
     await act(async () => fireEvent.click(within(screen.getAllByTestId("files-upload-row")[0]).getByText("Paste path into terminal")));
     await flush();
-    expect(err).toHaveBeenCalledWith("session is blocked");
+    await until(() => expect(err).toHaveBeenCalledWith("Uploaded, but not written on the prompt: session is blocked", expect.objectContaining({ label: "Try again" })));
+  });
+
+  it("an upload is written on the prompt in the agent's form, keeps its copy in kb, and gives the terminal the keyboard", async () => {
+    const urls: string[] = [];
+    setUploadTransport(async (req) => {
+      urls.push(req.url);
+      const name = new URL(req.url, "http://x").searchParams.get("name")!;
+      return ok({ ...answer(name), kind: name.endsWith(".png") ? "image" : "text" });
+    });
+    const said = vi.spyOn(toast, "ok");
+    mount();
+    await pick(new File(["x"], "n.txt", { type: "text/plain" }), new File(["x"], "p.png", { type: "image/png" }));
+    await until(() => expect(texts()).toEqual(["/run/up/p.png ", "@/run/up/n.txt "]));
+    // Unlike a picture that is pasted: here kb keeps it.
+    expect(urls.some((u) => u.includes("keep=0"))).toBe(false);
+    await until(() => expect(said).toHaveBeenCalledWith("2 files are on the prompt. Type your message, then send. A copy is kept in kb."));
+    expect(focus.askFocus).toHaveBeenCalledWith(TID);
+  });
+
+  it("on the phone the sheet closes once the file is written, and nothing asks for the keyboard", async () => {
+    const onPasted = vi.fn();
+    let release!: (r: TransportResponse) => void;
+    setUploadTransport(() => new Promise((res) => (release = res)));
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <TermRailContext.Provider value={{ termId: TID, harness: "claude", onPasted }}>
+          <FilesRail />
+        </TermRailContext.Provider>
+      </QueryClientProvider>,
+    );
+    await pick(file("a.pdf"));
+    expect(onPasted).not.toHaveBeenCalled();
+    release(ok(answer("a.pdf")));
+    await until(() => expect(onPasted).toHaveBeenCalledTimes(1));
+    expect(texts()).toHaveLength(1);
+    expect(focus.askFocus).not.toHaveBeenCalled();
+  });
+
+  it("a folder dropped on the tab is named; nothing is sent for it", async () => {
+    const transport = vi.fn();
+    setUploadTransport(transport);
+    const err = vi.spyOn(toast, "err");
+    mount();
+    await act(async () => {
+      fireEvent.drop(screen.getByTestId("files-rail"), { dataTransfer: fakeDt({ types: ["Files"], folders: ["src"] }) });
+    });
+    expect(err).toHaveBeenCalledWith("src is a folder. Choose its files, or send a zip.");
+    expect(transport).not.toHaveBeenCalled();
   });
 
   it("refuses to paste a path with a line break (no request)", async () => {
@@ -289,13 +348,13 @@ describe("paste quoting", () => {
   it("single-quotes a path with a space, a quote or $(...) and never sends Enter", async () => {
     const r = { ...answer("a.pdf"), path: "/run/up/it's $(touch x).pdf" };
     setUploadTransport(async () => ok(r));
-    mount();
+    // A shell; an agent gets the path as it is.
+    mount(undefined, "bash");
     await pick(file("a.pdf"));
-    await act(async () => fireEvent.click(within(screen.getAllByTestId("files-upload-row")[0]).getByText("Paste path into terminal")));
-    await flush();
+    await until(() => expect(texts()).toHaveLength(1));
     const call = fetchMock.mock.calls.find((c) => String(c[0]).endsWith("/paste"))!;
     const body = JSON.parse(call[1].body as string);
-    expect(body).toEqual({ text: "'/run/up/it'\\''s $(touch x).pdf'" });
+    expect(body).toEqual({ text: "'/run/up/it'\\''s $(touch x).pdf' " });
     expect(JSON.stringify(body)).not.toMatch(/enter/i);
   });
 });
@@ -407,7 +466,7 @@ describe("browse", () => {
     await act(async () => fireEvent.click(within(row).getByText("Paste path into terminal")));
     await flush();
     const p = fetchMock.mock.calls.find((c) => String(c[0]).endsWith("/paste"))!;
-    expect(JSON.parse(p[1].body as string)).toEqual({ text: "/w/a.txt" });
+    expect(JSON.parse(p[1].body as string)).toEqual({ text: "/w/a.txt " });
     delete (URL as unknown as Record<string, unknown>).createObjectURL;
     delete (URL as unknown as Record<string, unknown>).revokeObjectURL;
   });

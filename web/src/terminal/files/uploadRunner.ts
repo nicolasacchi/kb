@@ -5,6 +5,7 @@
 // row AND a toast say why. A cancel aborts the request of the in-flight file.
 
 import type { QueryClient } from "@tanstack/react-query";
+import type { FileUploadAnswer } from "../../api/generated/FileUploadAnswer";
 import { useSyncExternalStore } from "react";
 import { toast } from "../../lib/toast";
 import { displayName } from "./displayName";
@@ -15,10 +16,28 @@ import { KEPT_KEY } from "./keptApi";
 import { addRecent } from "./recentStore";
 import * as Q from "./uploadQueue";
 
+/** What became of the files of one `enqueueFiles` call. */
+export interface BatchResult {
+  /** The files that are stored, in the order they were given. */
+  done: FileUploadAnswer[];
+  /** Refused here or by the server. A cancelled file is neither. */
+  failed: number;
+}
+
+/** One call that waits for its files. It holds the results itself: "Clear finished" may drop the rows before the end. */
+interface Batch {
+  order: readonly number[];
+  left: Set<number>;
+  done: Map<number, FileUploadAnswer>;
+  failed: number;
+  resolve: (r: BatchResult) => void;
+}
+
 interface Entry {
   state: Q.QueueState;
   abort: Map<number, AbortController>;
   running: boolean;
+  batches: Batch[];
 }
 
 const entries = new Map<string, Entry>();
@@ -29,7 +48,7 @@ let transportOverride: UploadTransport | undefined;
 const entry = (t: string): Entry => {
   let e = entries.get(t);
   if (!e) {
-    e = { state: Q.emptyQueue, abort: new Map(), running: false };
+    e = { state: Q.emptyQueue, abort: new Map(), running: false, batches: [] };
     entries.set(t, e);
   }
   return e;
@@ -39,6 +58,18 @@ function set(t: string, state: Q.QueueState): void {
   entry(t).state = state;
   snap = new Map(snap).set(t, state);
   for (const l of listeners) l();
+}
+
+/** File `id` is through: stored, failed or cancelled. Only the first word on it counts (a cancelled one can land late). */
+function settle(e: Entry, id: number, how: FileUploadAnswer | "failed" | "cancelled"): void {
+  const b = e.batches.find((x) => x.left.has(id));
+  if (b === undefined) return;
+  b.left.delete(id);
+  if (how === "failed") b.failed += 1;
+  else if (how !== "cancelled") b.done.set(id, how);
+  if (b.left.size > 0) return;
+  e.batches = e.batches.filter((x) => x !== b);
+  b.resolve({ done: b.order.flatMap((i) => b.done.get(i) ?? []), failed: b.failed });
 }
 
 /** Test seam: swap the transport for every upload. */
@@ -53,12 +84,13 @@ export function currentUploadTransport(): UploadTransport | undefined {
 
 export function resetUploads(): void {
   for (const e of entries.values()) for (const a of e.abort.values()) a.abort();
+  for (const e of entries.values()) for (const b of e.batches) b.resolve({ done: [], failed: 0 });
   entries.clear();
   snap = new Map();
   for (const l of listeners) l();
 }
 
-async function pump(termId: string, qc: QueryClient): Promise<void> {
+async function pump(termId: string, qc: QueryClient | undefined): Promise<void> {
   const e = entry(termId);
   if (e.running) return;
   e.running = true;
@@ -72,6 +104,7 @@ async function pump(termId: string, qc: QueryClient): Promise<void> {
       try {
         const res = await uploadFile(termId, item.file, {
           index: item.index,
+          keep: item.keep,
           signal: ac.signal,
           transport: transportOverride,
           onProgress: (loaded, total) => set(termId, Q.progress(entry(termId).state, item.id, loaded, total)),
@@ -81,16 +114,21 @@ async function pump(termId: string, qc: QueryClient): Promise<void> {
         const wasCancelled = entry(termId).state.items.find((i) => i.id === item.id)?.status === "cancelled";
         set(termId, wasCancelled ? Q.landed(entry(termId).state, item.id, res) : Q.succeed(entry(termId).state, item.id, res));
         addRecent(termId, res);
-        invalidateNow(qc, { queryKey: ["term", "files", termId, "up"] });
-        if (res.kb.status === "stored") invalidateNow(qc, { queryKey: KEPT_KEY });
+        if (qc !== undefined) {
+          invalidateNow(qc, { queryKey: ["term", "files", termId, "up"] });
+          if (res.kb.status === "stored") invalidateNow(qc, { queryKey: KEPT_KEY });
+        }
+        settle(e, item.id, res);
       } catch (err) {
         const cur = entry(termId).state.items.find((i) => i.id === item.id);
         if (cur?.status === "cancelled" || (err instanceof DOMException && err.name === "AbortError")) {
           set(termId, Q.cancel(entry(termId).state, item.id));
+          settle(e, item.id, "cancelled");
         } else {
           const msg = uploadMessage(err);
           set(termId, Q.fail(entry(termId).state, item.id, msg, err instanceof DriveError ? err.status : null));
           toast.err(`${displayName(item.file.name)}: ${msg}`);
+          settle(e, item.id, "failed");
         }
       } finally {
         e.abort.delete(item.id);
@@ -101,23 +139,49 @@ async function pump(termId: string, qc: QueryClient): Promise<void> {
   }
 }
 
-/** Queue files for upload (oversize and empty ones are refused here with a toast, no request). */
-export function enqueueFiles(termId: string, files: File[], index: boolean, qc: QueryClient): void {
+/**
+ * Queue files for upload (oversize and empty ones are refused here with a toast, no request). Resolves once each of
+ * them is stored, failed or cancelled; a call made meanwhile waits behind this one. `keepOf`: false for a file kb is
+ * to keep no copy of.
+ */
+export function enqueueFiles(
+  termId: string,
+  files: readonly File[],
+  index: boolean,
+  qc?: QueryClient,
+  keepOf?: (file: File) => boolean | undefined,
+): Promise<BatchResult> {
   const ok: File[] = [];
   for (const f of files) {
     const refusal = fileRefusal(f);
     if (refusal !== null) toast.err(`${displayName(f.name)}: ${refusal}`);
     else ok.push(f);
   }
-  if (ok.length === 0) return;
-  set(termId, Q.enqueue(entry(termId).state, ok, index));
+  const failed = files.length - ok.length;
+  if (ok.length === 0) return Promise.resolve({ done: [], failed });
+  const e = entry(termId);
+  const first = e.state.nextId;
+  set(termId, Q.enqueue(e.state, ok, index, keepOf));
+  const order = ok.map((_, i) => first + i);
+  const all = new Promise<BatchResult>((resolve) => {
+    e.batches.push({ order, left: new Set(order), done: new Map(), failed, resolve });
+  });
   void pump(termId, qc);
+  return all;
 }
 
 export function cancelUpload(termId: string, id: number): void {
   const e = entry(termId);
   set(termId, Q.cancel(e.state, id));
+  settle(e, id, "cancelled");
   e.abort.get(id)?.abort();
+}
+
+/** Cancel the upload that runs and every one that waits. */
+export function cancelUploads(termId: string): void {
+  const open = entry(termId).state.items.filter((i) => i.status === "queued" || i.status === "uploading");
+  // Those that wait first: the one that runs makes room for the next as it ends.
+  for (const i of [...open].reverse()) cancelUpload(termId, i.id);
 }
 
 export function clearUploads(termId: string): void {

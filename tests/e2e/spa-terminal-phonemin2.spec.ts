@@ -107,9 +107,10 @@ test.describe("PHONEMIN2 phone minors", () => {
       "base64",
     );
     await page.locator(`${id("kb-drive-long")} ${id("kb-drive-file")}`).setInputFiles({ name: "p.png", mimeType: "image/png", buffer: png });
-    await expect.poll(() => stats.drive.map((c) => c.op)).toEqual(["upload", "paste"]);
+    await expect.poll(() => stats.drive.map((c) => c.op)).toEqual(["files", "paste"]);
     await expect(page.locator(id("kb-drive-long"))).toBeVisible();
     await page.locator(`${id("kb-drive-long")} ${id("kb-drive-input")}`).fill("and the text");
+    await expect(page.locator(id("kb-drive-send"))).toBeEnabled();
     await page.locator(id("kb-drive-send")).tap();
     await expect.poll(() => stats.drive.filter((c) => c.op === "paste").length).toBe(2);
     await expect(page.locator(id("kb-drive-long"))).toHaveCount(0);

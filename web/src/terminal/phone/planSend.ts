@@ -49,18 +49,13 @@ export const CAPTION = {
   refuse:
     "This pane did not enable bracketed paste, so a multi-line message would be sent line by line. Send one line, or paste it into the Read view instead.",
   unbound: "No session bound: Enter is disabled",
-  attachBusy: "Still sending the previous picture.",
-  extraDropped: (n: number): string => `${n} more ${n === 1 ? "picture was" : "pictures were"} not attached: one picture at a time.`,
+  filesOnTheWay: "The files are not on the prompt yet. Send once they are.",
   holdCtrlC: "Hold to send Ctrl-C",
   holdCtrlD: "Hold to send Ctrl-D",
   pastedNotSent: (detail: string): string => `Pasted, not sent: ${detail}`,
   enterRefused: (detail: string): string => `Enter not sent: ${detail}`,
   // Under a conversation without its terminal: there is no key bar and no choice bar to point at.
   answerFirst: "The agent waits for your answer. Give it first, then send this.",
-  pictureWaits: "The picture goes with your next message.",
-  fileBusy: "Still sending the previous file.",
-  filePasted: "File path pasted, not sent.",
-  fileWaits: "The file goes with your next message.",
   unseenNotSent: (detail: string): string => `Written in the terminal, but not sent: ${detail}. Show the terminal to look.`,
   unlinked: "No session is linked to this terminal now. A message opens the terminal.",
 } as const;

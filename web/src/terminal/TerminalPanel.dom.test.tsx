@@ -3088,6 +3088,7 @@ describe("DK-TERM-A: the desktop title bar", () => {
       "kb-term-more-font-up",
       "kb-term-more-commands",
       "kb-term-more-find",
+      "kb-term-more-attach",
       "kb-term-more-fullscreen",
       "kb-term-colours",
       "kb-term-screen-reader",
@@ -3101,6 +3102,27 @@ describe("DK-TERM-A: the desktop title bar", () => {
     expect(kids[kids.length - 1]).toBe(endRow);
     expect(kids[kids.length - 2]!.getAttribute("role")).toBe("separator");
     expect(q("kb-term-end")!.className).toContain("kb-menu__item--danger");
+  });
+
+  it("ATTACH: Upload files opens the files, several at once, outside the menu that closes behind it; the terminal gets the keyboard when they are chosen", async () => {
+    await mountWith();
+    openMore();
+    const input = q("kb-term-file") as HTMLInputElement;
+    expect(input.multiple).toBe(true);
+    expect(input.closest(".kb-menu__surface")).toBeNull();
+    const opened = vi.spyOn(input, "click");
+    act(() => q("kb-term-more-attach")!.click());
+    expect(opened).toHaveBeenCalledTimes(1);
+    expect(q("kb-term-file")).toBe(input);
+    const term = terms[terms.length - 1];
+    term.focus.mockClear();
+    // Too big to go anywhere: this is about the door, not the upload.
+    const big = Object.defineProperty(new File(["x"], "big.bin"), "size", { value: 33 * 1024 * 1024 });
+    Object.defineProperty(input, "files", { value: [big], configurable: true });
+    await act(async () => void input.dispatchEvent(new Event("change", { bubbles: true })));
+    expect(term.focus).toHaveBeenCalled();
+    const { toast } = await import("../lib/toast");
+    expect(vi.mocked(toast.err).mock.calls.map((c) => c[0])).toContain("big.bin: Over the 32 MiB per-file limit.");
   });
 
   it("FSR2: the Conversation row of a full-screen Claude is disabled with its reason; a full-screen omp's and a classic terminal's are live", async () => {
@@ -3127,13 +3149,13 @@ describe("DK-TERM-A: the desktop title bar", () => {
     const expandRow = (): HTMLButtonElement | null => q("kb-term-more-expand") as HTMLButtonElement | null;
     const reasonOf = (): string | null => host!.querySelector(".kb-menu__reason")?.textContent ?? null;
 
-    it("claude, live, not blocked: the row follows Find, and one click sends exactly Ctrl-O once", async () => {
+    it("claude, live, not blocked: the row follows Find and Upload files, and one click sends exactly Ctrl-O once", async () => {
       liveRows = [{ session_id: "s1", term: "abcd1234", blocked: false }];
       await mountWith({ harness: "claude", headerActions: <button data-testid="kb-term-commands-btn">Cmd</button> });
       act(() => lastSession!.callbacks.onState(LIVE_ST));
       openMore();
       const ids = items();
-      expect(ids.indexOf("kb-term-more-expand")).toBe(ids.indexOf("kb-term-more-find") + 1);
+      expect(ids.slice(ids.indexOf("kb-term-more-find"), ids.indexOf("kb-term-more-expand") + 1)).toEqual(["kb-term-more-find", "kb-term-more-attach", "kb-term-more-expand"]);
       expect(expandRow()!.disabled).toBe(false);
       expect(expandRow()!.getAttribute("title")).toBe("Sends Ctrl-O to the agent");
       expect(text("kb-term-more-expand")).toContain("Expand output");

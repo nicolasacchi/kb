@@ -4,7 +4,9 @@
 // DATA: every one renders as a React text node through `displayName`.
 
 import { useState, type ReactElement } from "react";
+import type { FileUploadAnswer } from "../../api/generated/FileUploadAnswer";
 import { toast } from "../../lib/toast";
+import { writeRefs, writtenSentence } from "../attach/attach";
 import { useTermRail } from "../rail/context";
 import { DriveError } from "../phone/driveApi";
 import { displayName } from "./displayName";
@@ -22,13 +24,23 @@ export function fmtTime(unix: number): string {
 
 export const errText = (e: unknown, fallback: string): string => (e instanceof DriveError ? e.detail : fallback);
 
-/** Paste a path into the terminal prompt, no Enter. A refusal is a toast with the server's words. */
-export function PasteButton({ termId, text }: { termId: string; text: string }): ReactElement {
+/**
+ * Paste a path into the terminal prompt, no Enter. A refusal is a toast with the server's words. With `answer` (a
+ * file that was uploaded) it is written as every uploaded file is, in the form the agent reads.
+ */
+export function PasteButton({ termId, text, answer }: { termId: string; text: string; answer?: FileUploadAnswer }): ReactElement {
   const [busy, setBusy] = useState(false);
-  const { onPasted } = useTermRail();
+  const { harness, onPasted } = useTermRail();
   const go = async (): Promise<void> => {
     setBusy(true);
     try {
+      if (answer !== undefined) {
+        const written = await writeRefs(termId, [answer], { harness });
+        if (written.length === 0) return;
+        toast.ok(writtenSentence(harness, written));
+        onPasted?.();
+        return;
+      }
       await pastePath(termId, text);
       toast.ok("Path pasted. Press Enter in the terminal to use it.");
       onPasted?.();

@@ -9,7 +9,7 @@
 // command sheet (the effective catalogue, `CommandSheet`), whose entries ride the
 // palette's own send paths; a tapped `/` still sends the literal key.
 //
-// PHUI-TERM layout: Type directly is pinned left, the keys scroll in the middle (Esc, Ctrl-C and the
+// PHUI-TERM layout: Type directly is pinned left (with direct typing on, Attach files and Paste beside it), the keys scroll in the middle (Esc, Ctrl-C and the
 // arrows first, so interrupt is always visible), Enter is pinned right behind a hairline, apart from Backspace.
 
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
@@ -56,6 +56,9 @@ export interface KeyBarProps {
   repliesRef?: (el: HTMLElement | null) => void;
   /** PHIN3: open the Long message sheet; the key shows only with direct typing effective. */
   onLong?: () => void;
+  /** ATTACH: choose files, or paste what the clipboard holds. Their keys show only with direct typing effective. */
+  onAttach?: () => void;
+  onPaste?: () => void;
 }
 
 /** More keys sit past the right edge of the scrolling row (a pixel of slack). */
@@ -157,7 +160,7 @@ function StickyCtrl({ mods }: { mods: StickyMods }) {
   );
 }
 
-export function KeyBar({ drive, onCaption, onTyped, repliesRef, onLong }: KeyBarProps) {
+export function KeyBar({ drive, onCaption, onTyped, repliesRef, onLong, onAttach, onPaste }: KeyBarProps) {
   // PHIN2: non-null = direct typing is on, so keys ride the proxy's WS input path (REST otherwise).
   const direct = useDirectInput();
   const tap = useTapPress();
@@ -292,6 +295,19 @@ export function KeyBar({ drive, onCaption, onTyped, repliesRef, onLong }: KeyBar
       <DirectHint />
       <div className="kb-drive__keybar" data-testid="kb-drive-keybar" role="toolbar" aria-label="Terminal keys">
         <DirectToggle effective={direct !== null} />
+        {direct && onAttach ? (
+          <IconBtn
+            tabIndex={-1}
+            className="kb-drive__key"
+            testId="kb-drive-key-attach"
+            label="Attach files"
+            icon={<Icon.Paperclip aria-hidden="true" />}
+            {...tap("attach", onAttach, true)}
+          />
+        ) : null}
+        {direct && onPaste ? (
+          <NoFocusButton label="Paste" aria="Paste from the clipboard" testId="kb-drive-key-paste" act={onPaste} />
+        ) : null}
         <div
           className="kb-drive__keys"
           data-testid="kb-drive-keys"

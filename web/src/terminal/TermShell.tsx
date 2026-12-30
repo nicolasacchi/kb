@@ -47,6 +47,7 @@ import type { SideMode } from "./paneRoom";
 import { RAIL_MINI_KEY, RAIL_OPEN_KEY, readRail, writeChoice } from "./sideChoice";
 import { chooseSide, useSideRoom } from "./usePaneRoom";
 import { useTerminalScrollLock } from "./useScrollPin";
+import { useDropGuard } from "./attach/useDropGuard";
 import "./termShell.css";
 import "./scrollpin.css";
 import "./phone/sheetTouch.css";
@@ -417,6 +418,8 @@ export function TermShell(props: TermShellProps): ReactElement {
   // SCROLLPIN: the page behind a terminal never scrolls while the shell is mounted.
   const shellRef = useRef<HTMLElement | null>(null);
   useTerminalScrollLock(shellRef);
+  // A file dropped beside the terminal does not open in its place.
+  useDropGuard();
 
   useEffect(() => {
     const want = focusNext.current;

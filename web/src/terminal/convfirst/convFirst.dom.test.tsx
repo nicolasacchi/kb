@@ -48,6 +48,11 @@ vi.mock("../TerminalPanel.lazy", async () => {
 import TermPageRoute from "../../routes/termPage";
 import { resetConvTailBackoff } from "../../hooks/useConvTail";
 import { toast } from "../../lib/toast";
+import { answered, kindOf } from "../attach/attach.testkit";
+import { attachFiles } from "../attach/attach";
+import { fetchTransport } from "../files/filesApi";
+import { resetRecent } from "../files/recentStore";
+import { resetUploads, setUploadTransport } from "../files/uploadRunner";
 import { clearConvPlaces } from "../convview/ConvView";
 import { makeServer, mkTurn, stubView, type FakeServer } from "../convview/convTurnsFixture.testutil";
 import { clearPool, openTerminals } from "../enginePool";
@@ -88,6 +93,7 @@ beforeAll(async () => {
 
 beforeEach(() => {
   vi.useFakeTimers();
+  setUploadTransport(fetchTransport);
   localStorage.clear();
   resetHideBarForTest();
   resetOpenAsForTest();
@@ -114,8 +120,10 @@ beforeEach(() => {
       const { pathname } = new URL(String(input), "http://kb.test");
       if (init?.method === "POST") {
         wire.posts.push({ op: pathname.split("/").pop()!, body: typeof init.body === "string" ? (JSON.parse(init.body) as Record<string, unknown>) : null });
-        if (pathname.endsWith("/upload")) return json({ path: "/up/p.png", bytes: 4, mime: "image/png", sha256: "0123456789abcdef".repeat(4) });
-        if (pathname.endsWith("/files")) return json({ path: "/up/n.txt" });
+        if (pathname.endsWith("/files")) {
+          const name = new URL(String(input), "http://kb.test").searchParams.get("name")!;
+          return json(answered(name, kindOf(name)));
+        }
         return json(pathname.endsWith("/ticket") ? { ticket: `ticket-${wire.posts.length}`, expires_in: 30, term: "t1" } : {});
       }
       if (pathname === "/api/terms") return json({ terms: [wire.term] });
@@ -143,6 +151,9 @@ afterEach(() => {
   cleanup();
   __resetPageFullscreen();
   clearPool();
+  resetUploads();
+  resetRecent();
+  setUploadTransport(undefined);
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -425,19 +436,54 @@ describe("agents open as conversations", () => {
     nothingConnected();
   });
 
-  it("a picture and a text file dropped on it are uploaded and their paths pasted, without Enter", async () => {
+  it("a picture and a text file dropped on it are uploaded and written on the prompt, without Enter", async () => {
     await open();
     const files = [new File([new Uint8Array(4)], "p.png", { type: "image/png" }), new File(["hi"], "n.txt", { type: "text/plain" })];
     const dataTransfer = fakeDt({ types: ["Files"], files });
     // False: the browser's own action is off.
     expect(fireEvent.dragOver(screen.getByTestId("kb-terminal"), { dataTransfer })).toBe(false);
+    expect(screen.getByTestId("kb-attach-drop")).toBeTruthy();
     expect(fireEvent.drop(screen.getByTestId("convpanel-view"), { dataTransfer })).toBe(false);
+    expect(screen.queryByTestId("kb-attach-drop")).toBeNull();
+    // At the drop: what is typed next is the message to these files, not input of another pane.
+    expect(document.activeElement).toBe(composer());
     await settle();
-    expect(sent("upload")).toHaveLength(1);
-    expect(sent("files")).toHaveLength(1);
-    expect(sent("paste").map((b) => b?.text)).toEqual(["/up/p.png /up/n.txt"]);
+    expect(sent("files")).toHaveLength(2);
+    // For omp a picture goes in a paste of its own.
+    expect(sent("paste").map((b) => b?.text)).toEqual(["/up/p.png ", "@/up/n.txt "]);
     expect(sent("keys")).toEqual([]);
+    expect(screen.getByTestId("kb-drive-chip").textContent).toBe("2 files");
     expect(fireEvent.dragOver(screen.getByTestId("kb-terminal"), { dataTransfer: fakeDt({ types: ["text/plain"] }) })).toBe(true);
+  });
+
+  it("More, Upload files opens the files, and what is chosen is on the prompt for the next message", async () => {
+    await open();
+    fireEvent.click(screen.getByTestId("kb-term-more"));
+    const input = screen.getByTestId("kb-term-file") as HTMLInputElement;
+    const opened = vi.spyOn(input, "click");
+    fireEvent.click(screen.getByTestId("kb-term-more-attach"));
+    expect(opened).toHaveBeenCalledTimes(1);
+    fireEvent.change(input, { target: { files: [new File(["hi"], "n.txt", { type: "text/plain" })] } });
+    await settle();
+    expect(sent("paste").map((b) => b?.text)).toEqual(["@/up/n.txt "]);
+    expect(screen.getByTestId("kb-drive-chip").textContent).toBe("n.txt");
+    await say("read it");
+    expect(sent("paste").map((b) => b?.text)).toEqual(["@/up/n.txt ", "read it"]);
+    expect(screen.queryByTestId("kb-drive-chip")).toBeNull();
+  });
+
+  it("while the agent asks, a file that arrives from elsewhere is not written into the question", async () => {
+    wire.live = [
+      mkLive(SID, { harness: "claude", term: "t1", blocked: true, blocked_since_unix: 100, state: "working", request: { kind: "permission", tool: "Bash", summary: "cargo test" } }),
+    ];
+    wire.term = mkTerm("t1", { harness: "claude", session_id: SID, blocked: true });
+    await open();
+    const err = vi.spyOn(toast, "err");
+    await act(async () => void attachFiles("t1", [new File(["hi"], "n.txt", { type: "text/plain" })], { harness: "claude" }));
+    await settle();
+    expect(sent("files")).toHaveLength(1);
+    expect(sent("paste")).toEqual([]);
+    expect(err).toHaveBeenCalledWith("Uploaded. The agent waits for your answer.");
   });
 
   it("the Stop button names no key", async () => {

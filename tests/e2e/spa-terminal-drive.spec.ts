@@ -276,23 +276,23 @@ test.describe("T18 phone Drive: Fit to phone", () => {
   });
 });
 
-test.describe("T18 phone Drive: image upload", () => {
-  test("a picture uploads once, its PATH is pasted (never entered) and a chip names it", async ({ page }) => {
+test.describe("T18 phone Drive: files", () => {
+  test("a picture uploads once, its PATH is written with a space (never entered) and a chip names it", async ({ page }) => {
     const stats = await openDrive(page, { bracketPaste: true });
     await page.setInputFiles(id("kb-drive-file"), { name: "p.png", mimeType: "image/png", buffer: png(72) });
-    await expect.poll(() => ops(stats)).toEqual(["upload", "paste"]);
+    await expect.poll(() => ops(stats)).toEqual(["files", "paste"]);
     expect(stats.drive[0].bytes).toBe(72);
     expect(stats.drive[0].contentType).toBe("image/png");
     expect(stats.drive[0].headers["x-kb-intent"]).toBe("terminal");
-    expect(String(stats.drive[1].json?.text)).toMatch(/^\/run\/kb-term\/s\/synthetic\/up\/[0-9a-f]{64}\.png$/);
-    await expect(page.locator(id("kb-drive-chip"))).toHaveText("image-abababab.png");
+    expect(String(stats.drive[1].json?.text)).toBe("/run/kb-term/s/synthetic/up/p.png ");
+    await expect(page.locator(id("kb-drive-chip"))).toHaveText("p.png");
     await page.waitForTimeout(400);
-    expect(ops(stats)).toEqual(["upload", "paste"]);
+    expect(ops(stats)).toEqual(["files", "paste"]);
   });
 
-  test("a 9 MiB picture is refused client-side: no request", async ({ page }) => {
+  test("a file over 32 MiB is refused client-side: no request", async ({ page }) => {
     const stats = await openDrive(page, { bracketPaste: true });
-    await page.setInputFiles(id("kb-drive-file"), { name: "big.png", mimeType: "image/png", buffer: png(9 * 1024 * 1024) });
+    await page.setInputFiles(id("kb-drive-file"), { name: "big.png", mimeType: "image/png", buffer: png(32 * 1024 * 1024 + 1) });
     await page.waitForTimeout(600);
     expect(stats.drive).toHaveLength(0);
     await expect(page.locator(id("kb-drive-chip"))).toHaveCount(0);

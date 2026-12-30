@@ -74,7 +74,7 @@ import { IconBtn } from "@kb/ui/IconBtn";
 import type { MenuItem } from "@kb/ui/Menu";
 import type { LiveStatusRow } from "../api/sessions";
 import { ModelSwitchContext } from "./model/context";
-import { BAR_GUIDE, CLOSE_VERB, CONVERSATION_ONLY_VERB, END_VERB, FONT_RESET_VERB, HIDE_BAR_VERB, MODEL_VERB, SPLIT_GROUP, VERBS_GROUP, VIEW_GROUP, coloursLabel, endLabel, type MoreVerb } from "./moreVerbs";
+import { ATTACH_VERB, BAR_GUIDE, CLOSE_VERB, CONVERSATION_ONLY_VERB, END_VERB, FONT_RESET_VERB, HIDE_BAR_VERB, MODEL_VERB, SPLIT_GROUP, VERBS_GROUP, VIEW_GROUP, coloursLabel, endLabel, type MoreVerb } from "./moreVerbs";
 import { chipText, ownerClass, trustedOwner } from "./gridOwner";
 import { CROPPED_DESKTOP_HINT, CROPPED_LABEL } from "./cropHint";
 import type { WindowMeasure } from "./fitWindow";
@@ -86,6 +86,9 @@ import { shortCountNote, useWholeHistory } from "./shortHistory";
 import { useFullscreen } from "./useFullscreen";
 import { setHideBar, useHideBar } from "./barHide";
 import { useTerminalPaste } from "./useTerminalPaste";
+import { AttachStatus, DropHint } from "./attach/AttachStatus";
+import { tellPrompt } from "./attach/attach";
+import { cursorTouchesText } from "./attach/promptRef";
 import { inputLabel } from "./input";
 import type { IdLinkCtx } from "./idLinks";
 import { useIdLinkDispatch } from "./useIdLinkGate";
@@ -554,16 +557,24 @@ export function TerminalPanel(props: TerminalPanelProps) {
     }
     markInitialInputDelivered(props.termId, initialInput);
   }, [state.phase, termInst, initialInput, props.termId, engineRef]);
-  // FUTERMPASTE: a picture paste or drop on the desktop host uploads and pastes its path.
-  const pastePath = useCallback((text: string): void => termRef.current?.paste(text), [termRef]);
-  useTerminalPaste({
+  // ATTACH: files that are pasted, dropped or chosen are uploaded and written on the prompt.
+  const files = useTerminalPaste({
     hostRef,
     dropEl: panelEl,
     termId: props.termId,
+    harness: props.harness,
+    viewer,
+    qc: queryClient,
     active: termInst !== null && !isMobile,
-    paste: pastePath,
     say,
+    focus: () => termRef.current?.focus(),
   });
+  // Whoever writes a file on the prompt asks whether text stands right before the cursor.
+  useEffect(() => tellPrompt(props.termId, () => cursorTouchesText(termRef.current)), [props.termId, termRef]);
+  /** "Upload files" of More. Here and not in the menu, which is gone when the files are chosen. */
+  const fileRef = useRef<HTMLInputElement | null>(null);
+  /** The phone's dock takes a file pasted into the grid's own input: its caption line says what became of it. */
+  const dockAttachRef = useRef<((files: File[]) => void) | null>(null);
   const measureWindow = useCallback((font?: number): WindowMeasure | null => {
     const host = hostRef.current;
     const term = termRef.current;
@@ -934,6 +945,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
       : []),
     ...(changeModel ? [row(MODEL_VERB, { onSelect: changeModel, attrs: { "data-testid": "kb-term-more-model" } })] : []),
     row(byId(VERBS_GROUP, "find"), { onSelect: openFind, attrs: { "data-testid": "kb-term-more-find" } }),
+    row(ATTACH_VERB, { onSelect: () => fileRef.current?.click(), attrs: { "data-testid": "kb-term-more-attach" } }),
     ...(expand.offered
       ? [
           row(byId(VERBS_GROUP, "expand"), {
@@ -1121,6 +1133,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
             send: () => engineRef.current?.sendHeld() ?? null,
             discard: () => engineRef.current?.discardHeld(),
           }}
+          onFiles={(picked) => dockAttachRef.current?.(picked)}
           onPoke={() => engineRef.current?.nudge()}
           renderDrive={({ measure }) => (
             <DriveDock
@@ -1134,6 +1147,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
               ownerHint={ownerHint}
               onOwner={onOwner}
               ownerKnown={!ownerStale}
+              attachRef={dockAttachRef}
             />
           )}
         />
@@ -1384,7 +1398,22 @@ export function TerminalPanel(props: TerminalPanelProps) {
           onDiscard={() => engineRef.current?.discardHeld()}
           giveFocus={() => termRef.current?.focus()}
         />
+        <AttachStatus termId={props.termId} />
+        {files.over ? <DropHint /> : null}
       </div>
+      <input
+        ref={fileRef}
+        type="file"
+        multiple
+        hidden
+        data-testid="kb-term-file"
+        onChange={(e) => {
+          const picked = Array.from(e.target.files ?? []);
+          // Reset, so that the same file can be chosen again.
+          e.target.value = "";
+          if (picked.length > 0) files.attach(picked);
+        }}
+      />
       {behind && !agentLarge ? (
         <button
           type="button"

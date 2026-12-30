@@ -57,6 +57,20 @@ export function profileFrame(patch) {
   });
 }
 
+/** What the server answers for an uploaded file; the kind follows the name. */
+export function fileAnswer(name, bytes) {
+  const kind = /\.(png|jpe?g|gif|webp)$/i.test(name) ? "image" : /\.pdf$/i.test(name) ? "pdf" : /\.(txt|md|log)$/i.test(name) ? "text" : "opaque";
+  return {
+    path: `/run/kb-term/s/synthetic/up/${name}`,
+    name,
+    bytes,
+    kind,
+    sha256: "ab".repeat(32),
+    mime: null,
+    kb: { status: "skipped", reason: "not-configured", id: null, stub_rel: null, created: null, inlined: null },
+  };
+}
+
 export function helloFrame(epoch, viewer, harness) {
   return JSON.stringify({
     t: "hello",
@@ -491,20 +505,22 @@ export async function installFakeTerminal(page, opts = {}) {
   });
 
   if (opts.drive) {
-    await page.route(/\/api\/terms\/[^/]+\/(paste|enter|keys|take-size|release-size|upload)$/, async (route) => {
+    await page.route(/\/api\/terms\/[^/]+\/(paste|enter|keys|take-size|release-size|upload|files)(\?.*)?$/, async (route) => {
       const req = route.request();
-      const op = new URL(req.url()).pathname.split("/").pop();
+      const at = new URL(req.url());
+      const op = at.pathname.split("/").pop();
+      const isFile = op === "upload" || op === "files";
       const raw = req.postDataBuffer();
       const contentType = req.headers()["content-type"] ?? "";
       let json = null;
-      if (op !== "upload" && raw !== null) {
+      if (!isFile && raw !== null) {
         try {
           json = JSON.parse(raw.toString("utf8"));
         } catch {
           json = null;
         }
       }
-      stats.drive.push({ op, headers: req.headers(), json, bytes: op === "upload" ? (raw?.length ?? 0) : null, contentType });
+      stats.drive.push({ op, headers: req.headers(), json, bytes: isFile ? (raw?.length ?? 0) : null, contentType, name: at.searchParams.get("name"), keep: at.searchParams.get("keep") });
       const queued = driveReplies[op]?.shift();
       if (queued) {
         return route.fulfill({
@@ -516,7 +532,9 @@ export async function installFakeTerminal(page, opts = {}) {
       const ok =
         op === "upload"
           ? { path: "/run/kb-term/s/synthetic/up/" + "ab".repeat(32) + ".png", bytes: raw?.length ?? 0, mime: "image/png", sha256: "ab".repeat(32) }
-          : op === "take-size"
+          : op === "files"
+            ? fileAnswer(at.searchParams.get("name") ?? "file", raw?.length ?? 0)
+            : op === "take-size"
             ? { cols: json?.cols ?? 0, rows: json?.rows ?? 0, owner: "kb-term" }
             : {};
       if (opts.followTakes && op === "take-size" && json?.cols > 0 && json?.rows > 0) {

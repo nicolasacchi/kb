@@ -26,7 +26,8 @@ describe("classifyFailure", () => {
   it.each([
     [FILE_CAP_MESSAGE, "too-large"],
     [NETWORK_MESSAGE, "error"],
-    ["Upload area is full (128 MiB per session).", "error"],
+    ["Upload area is full.", "error"],
+    ["Upload area is full. 120 MiB are used.", "error"],
     ["The terminal's runner is not reachable. Try again in a moment.", "error"],
     ["Could not upload the file.", "error"],
     ["503 Service Unavailable", "error"],
@@ -47,7 +48,7 @@ describe("classifyFailure with an HTTP status", () => {
     [409, "refused"],
   ])("status %i -> %s whatever the message", (st, kind) => expect(classifyFailure("some typed detail", st).status).toBe(kind));
   it("the quota line stays retryable on 413 and the cap line stays too-large", () => {
-    expect(classifyFailure("Upload area is full (128 MiB per session).", 413).status).toBe("error");
+    expect(classifyFailure("Upload area is full. 120 MiB are used.", 413).status).toBe("error");
     expect(classifyFailure(FILE_CAP_MESSAGE, 413).status).toBe("too-large");
   });
   it("buildRows reads the status off the queue item", () => {

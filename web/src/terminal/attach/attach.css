@@ -1,0 +1,93 @@
+/* The upload that runs (AttachStatus.tsx) and the note under a file that is dragged over a pane. Both lie over the
+ * terminal: the grid keeps its size. Tokens only. */
+.kb-attach {
+  position: absolute;
+  right: var(--pad-2);
+  bottom: var(--pad-2);
+  z-index: var(--z-float);
+  display: flex;
+  align-items: center;
+  gap: var(--pad-2);
+  box-sizing: border-box;
+  max-width: calc(100% - var(--pad-2) * 2);
+  padding: var(--pad-1) var(--pad-2);
+  border: 1px solid var(--rule-hi);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel-2);
+  color: var(--ink);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-tight);
+}
+/* A line of the phone's dock. */
+.kb-attach--flow {
+  position: static;
+  max-width: none;
+}
+.kb-attach__sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.kb-attach__what {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.kb-attach__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kb-attach__pct {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+  white-space: pre;
+}
+.kb-attach__wait {
+  flex: none;
+  color: var(--ink-mute);
+}
+.kb-attach__cancel {
+  flex: none;
+  min-height: var(--ctl-h);
+  padding: 0 var(--pad-2);
+  border: 1px solid var(--rule-hi);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+}
+
+.kb-attach-drop {
+  position: absolute;
+  inset: 0;
+  z-index: var(--z-float);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 2px dashed var(--accent);
+  pointer-events: none;
+}
+.kb-attach-drop__text {
+  padding: var(--pad-2) var(--pad-3);
+  border: 1px solid var(--rule-hi);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel-2);
+  color: var(--ink);
+  font-size: var(--fs-sm);
+}
+
+@media (pointer: coarse) {
+  .kb-attach__cancel {
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+  }
+}
+/* "Jump to latest" has the corner while the terminal is scrolled up. */
+.kb-term:has(> .kb-term__jump) .kb-attach {
+  bottom: calc(var(--pad-3) + var(--touch-min) + var(--pad-1));
+}

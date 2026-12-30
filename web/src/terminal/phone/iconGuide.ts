@@ -26,7 +26,7 @@ export const ICON_GUIDE: readonly GuideEntry[] = [
   { icon: "Backspace", name: "Backspace", what: "Delete the character before the cursor." },
   { icon: "Enter", name: "Enter", what: "Press Enter." },
   { icon: "Pen", name: "Write a long message", what: "Open the long message box." },
-  { icon: "Paperclip", name: "Attach a picture", what: "Send a picture to the session." },
+  { icon: "Paperclip", name: "Attach files", what: "Upload files and put them on the prompt." },
   { icon: "Send", name: "Send", what: "Send the message, or a quick reply." },
   { icon: "X", name: "Close", what: "Close a sheet." },
 ];

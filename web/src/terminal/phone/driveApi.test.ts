@@ -184,7 +184,7 @@ describe("sendKey and sendText: the one guard", () => {
 describe("while the terminal is shown as its conversation alone", () => {
   it("text without Enter goes into the message being written; what is meant for the prompt, or sent, goes there", async () => {
     const insert = vi.fn();
-    const end = composeHere("abcd1234", { insert, send: vi.fn(), openTerminal: vi.fn() });
+    const end = composeHere("abcd1234", { insert, send: vi.fn(), openTerminal: vi.fn(), refuses: () => null, attached: vi.fn() });
     try {
       expect(await sendText(mkDrive(), "a saved prompt", { enter: false })).toEqual({ kind: "sent" });
       await paste(mkDrive(), "/a/path");

@@ -1,130 +1,97 @@
-// FUTERMPASTE — picture and file paste and drop on the desktop panel (FXUI: any
-// non-picture file goes through `…/files`, a picture still through `…/upload`).
+// FUTERMPASTE / ATTACH - files pasted into, dropped on or chosen for the desktop panel. All of them go through
+// `attach/attach.ts`: uploaded, then written on the prompt, never Enter.
 //
-// A capture-phase listener on the panel host (the xterm textarea is its
-// descendant, so the host sees the event first). A drop beside the host (the
-// title bar, the Conversation view) is heard on `dropEl`, in the bubble phase,
-// so a target in it that took the drop keeps it. It acts ONLY on a paste that
-// carries a file and no `text/plain`; every text paste, xterm's
-// bracketed paste and Ctrl+Shift+V stay untouched. A dropped file goes the
-// same way. The upload is `upload.ts` (one home); the returned path is pasted
-// into the prompt and NEVER followed by Enter. Nothing here touches the grid.
+// The paste listener is on the panel's host in the capture phase (the xterm textarea is its descendant, so the host
+// sees the event first). It takes a paste that carries files, and one that carries nothing a terminal could take;
+// every text paste, xterm's bracketed paste and Ctrl+Shift+V stay untouched. A drop is taken anywhere on the panel
+// (`attach/useFileDrop.ts`). Nothing here touches the grid, and leaving the panel stops no upload.
 
-import { useEffect, useRef } from "react";
+import type { QueryClient } from "@tanstack/react-query";
+import { useCallback, useEffect, useRef } from "react";
 import { toast } from "../lib/toast";
-import { DriveError } from "./phone/driveApi";
-import { fetchTransport, fileRefusal, uploadFile } from "./files/filesApi";
-import {
-  dragHasFiles,
-  droppedFiles,
-  isPicture,
-  pastedAnyFiles,
-  uploadImage,
-  uploadRefusal,
-} from "./upload";
+import { attachFiles, namePasted, writtenSentence } from "./attach/attach";
+import { useFileDrop } from "./attach/useFileDrop";
+import { pastedAnyFiles, pastesNothing } from "./upload";
 
-export const PASTE_NOTE =
-  "Picture path pasted, not sent. Whether the program attaches it depends on the program.";
-
-export const FILE_PASTE_NOTE = "File path pasted, not sent.";
+/** A picture pasted as plain text (Ctrl+Shift+V), or an empty clipboard. */
+export const NOTHING_TO_PASTE = "Nothing to paste as text. For a picture press Ctrl+V.";
 
 export interface TerminalPasteOptions {
-  /** The panel host element ref. */
+  /** The panel host element ref: pastes are heard here. */
   hostRef: { current: HTMLElement | null };
-  /** The whole panel: a file dropped anywhere on it is taken like one dropped on the host. Paste is the host's. */
-  dropEl?: HTMLElement | null;
+  /** The whole panel: a file dropped anywhere on it is taken. */
+  dropEl: HTMLElement | null;
   termId: string;
+  harness: string;
+  viewer: string | null;
+  qc?: QueryClient;
   /** Listen only while a desktop terminal is mounted on the host. */
   active: boolean;
-  /** Put text into the prompt as a paste (never Enter). */
-  paste: (text: string) => void;
   /** The in-panel status line. */
   say: (message: string) => void;
+  /** Give the terminal the keyboard. */
+  focus: () => void;
 }
 
-export function useTerminalPaste(opts: TerminalPasteOptions): void {
+export interface TerminalPaste {
+  /** Files are dragged over the panel. */
+  over: boolean;
+  /** Take the keyboard, upload these files and write them on the prompt. */
+  attach: (files: File[]) => void;
+}
+
+export function useTerminalPaste(opts: TerminalPasteOptions): TerminalPaste {
   const ref = useRef(opts);
   ref.current = opts;
-  const { active, hostRef, termId, dropEl = null } = opts;
+  const { active, hostRef, termId, dropEl } = opts;
+
+  const shown = useRef(true);
+  useEffect(() => {
+    shown.current = true;
+    return () => {
+      shown.current = false;
+    };
+  }, []);
+
+  const run = useCallback(
+    (files: File[]): void => {
+      const { harness, viewer, qc } = ref.current;
+      void attachFiles(termId, files, { harness, viewer, qc }).then(({ written }) => {
+        if (written.length === 0) return;
+        const said = writtenSentence(harness, written);
+        // The panel may have been left, or show another terminal, while the files went up.
+        if (shown.current && ref.current.termId === termId) ref.current.say(said);
+        else toast.ok(said);
+      });
+    },
+    [termId],
+  );
+  const attach = useCallback(
+    (files: File[]): void => {
+      // Now, not when the upload ends: the operator goes on typing meanwhile.
+      ref.current.focus();
+      run(files);
+    },
+    [run],
+  );
 
   useEffect(() => {
     const host = hostRef.current;
     if (!active || !host) return;
-    let busy = false;
-    // Unmount (or a term id change) aborts an upload in flight: nothing is pasted into a dead panel.
-    const abort = new AbortController();
-
-    const run = async (files: File[]): Promise<void> => {
-      if (busy) {
-        toast.err("Still uploading the previous file");
-        return;
-      }
-      const ok: File[] = [];
-      for (const f of files) {
-        const refusal = isPicture(f) ? uploadRefusal(f) : fileRefusal(f);
-        if (refusal !== null) toast.err(refusal);
-        else ok.push(f);
-      }
-      if (ok.length === 0) return;
-      busy = true;
-      try {
-        const paths: string[] = [];
-        for (const [i, f] of ok.entries()) {
-          ref.current.say(`Uploading ${isPicture(f) ? "picture" : "file"} ${i + 1} of ${ok.length}…`);
-          const r = isPicture(f)
-            ? await uploadImage(termId, f, abort.signal)
-            : await uploadFile(termId, f, { signal: abort.signal, transport: fetchTransport });
-          paths.push(r.path);
-        }
-        if (abort.signal.aborted) return;
-        ref.current.paste(paths.join(" "));
-        ref.current.say(ok.every(isPicture) ? PASTE_NOTE : FILE_PASTE_NOTE);
-      } catch (e) {
-        if (abort.signal.aborted) return;
-        ref.current.say("");
-        toast.err(e instanceof DriveError ? e.detail : "Could not send the file");
-      } finally {
-        busy = false;
-      }
-    };
-
     const onPaste = (e: Event): void => {
-      const files = pastedAnyFiles((e as ClipboardEvent).clipboardData);
-      if (files.length === 0) return;
+      const dt = (e as ClipboardEvent).clipboardData;
+      const files = pastedAnyFiles(dt);
+      const nothing = files.length === 0 && pastesNothing(dt);
+      if (files.length === 0 && !nothing) return;
       e.preventDefault();
       e.stopPropagation();
-      void run(files);
+      if (nothing) ref.current.say(NOTHING_TO_PASTE);
+      else run(namePasted(files));
     };
-    const onDragOver = (e: Event): void => {
-      if (dragHasFiles((e as DragEvent).dataTransfer)) e.preventDefault();
-    };
-    const onDrop = (e: Event): void => {
-      const files = droppedFiles((e as DragEvent).dataTransfer);
-      if (files.length === 0) return;
-      e.preventDefault();
-      e.stopPropagation();
-      void run(files);
-    };
-
-    const onPanelDragOver = (e: Event): void => {
-      if (!e.defaultPrevented) onDragOver(e);
-    };
-    const onPanelDrop = (e: Event): void => {
-      if (!e.defaultPrevented) onDrop(e);
-    };
-
-    dropEl?.addEventListener("dragover", onPanelDragOver);
-    dropEl?.addEventListener("drop", onPanelDrop);
     host.addEventListener("paste", onPaste, true);
-    host.addEventListener("dragover", onDragOver, true);
-    host.addEventListener("drop", onDrop, true);
-    return () => {
-      abort.abort();
-      dropEl?.removeEventListener("dragover", onPanelDragOver);
-      dropEl?.removeEventListener("drop", onPanelDrop);
-      host.removeEventListener("paste", onPaste, true);
-      host.removeEventListener("dragover", onDragOver, true);
-      host.removeEventListener("drop", onDrop, true);
-    };
-  }, [active, hostRef, termId, dropEl]);
+    return () => host.removeEventListener("paste", onPaste, true);
+  }, [active, hostRef, run]);
+
+  const over = useFileDrop(dropEl, active, attach);
+  return { over, attach };
 }

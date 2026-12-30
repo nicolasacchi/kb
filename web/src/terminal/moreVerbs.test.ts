@@ -6,6 +6,7 @@
 import { describe, expect, it } from "vitest";
 import { Icon } from "@kb/ui/icons";
 import {
+  ATTACH_VERB,
   BAR_GROUPS,
   BAR_GUIDE,
   BAR_VERBS,
@@ -40,7 +41,7 @@ const PHONE_LABELS: Partial<Record<MoreVerbId, string>> = {
 };
 
 describe("moreVerbs", () => {
-  it("the desktop order: Conversation, Fit, Release, the text sizes, Commands, Change model, Find, Expand output, Full screen, Hide bar, the second terminal, then View, then Close and End", () => {
+  it("the desktop order: Conversation, Fit, Release, the text sizes, Commands, Change model, Find, Upload files, Expand output, Full screen, Hide bar, the second terminal, then View, then Close and End", () => {
     expect(MORE_VERB_IDS).toEqual([
       "conversation",
       "conversationOnly",
@@ -52,6 +53,7 @@ describe("moreVerbs", () => {
       "commands",
       "model",
       "find",
+      "attach",
       "expand",
       "fullscreen",
       "hideBar",
@@ -99,6 +101,13 @@ describe("moreVerbs", () => {
     expect(MORE_VERB_IDS.indexOf("fontReset")).toBe(MORE_VERB_IDS.indexOf("fontUp") + 1);
     expect(VERBS_GROUP).not.toContain(FONT_RESET_VERB);
     expect(BAR_VERBS.map((v) => v.id as string)).not.toContain("fontReset");
+  });
+
+  it("Upload files is a row only, right after Find: it has no icon in the bar", () => {
+    expect(ATTACH_VERB).toMatchObject({ id: "attach", label: "Upload files", icon: "Paperclip" });
+    expect(ATTACH_VERB.bar).toBeUndefined();
+    expect(MORE_VERB_IDS.indexOf("attach")).toBe(MORE_VERB_IDS.indexOf("find") + 1);
+    expect(BAR_VERBS.map((v) => v.id as string)).not.toContain("attach");
   });
 
   it("the Colours row says what the terminal is drawn in now", () => {

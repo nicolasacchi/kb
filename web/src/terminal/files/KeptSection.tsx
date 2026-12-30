@@ -1,8 +1,8 @@
 // FXKEPT — "Kept in kb": the files this operator kept in the files corpus,
 // newest first, so they can be found again after a reload: Download (the
 // stored original), Open in kb (the stub's permalink) and Send to this
-// terminal (re-upload into the terminal's up/ directory, then offer the path
-// paste). A query over the global kept list (key ["term","files","kept"],
+// terminal (re-upload into the terminal's up/ directory, then write it on the
+// prompt). A query over the global kept list (key ["term","files","kept"],
 // finite staleTime, manual refresh, invalidated by a successful Keep); file
 // bytes are never held here (#23). Names and server words are DATA, rendered
 // as text nodes through `displayName`.
@@ -16,8 +16,10 @@ import type { KeptFile } from "../../api/generated/KeptFile";
 import { knownIdentity } from "../../hooks/useArtifactHost";
 import { artifactHref } from "../../lib/artifactHref";
 import { toast } from "../../lib/toast";
+import { writeRefs, writtenSentence } from "../attach/attach";
 import { useDraft } from "../drafts";
 import { DriveError } from "../phone/driveApi";
+import { useTermRail } from "../rail/context";
 import { displayName } from "./displayName";
 import { FILE_CAP_MESSAGE, FILE_MAX_BYTES, uploadMessage } from "./filesApi";
 import { fetchKeptPage, KEPT_KEY, KEPT_NOT_CONFIGURED, KEPT_ROWS_CAP, KEPT_STALE_MS } from "./keptApi";
@@ -33,6 +35,7 @@ function KeptRow({ termId, kb, f }: { termId: string; kb: string; f: KeptFile })
   const [err, setErr] = useState<string | null>(null);
   const [sent, setSent] = useState<FileUploadAnswer | null>(null);
   const qc = useQueryClient();
+  const { harness, onPasted } = useTermRail();
   // The in-flight send's controller; Cancel and unmount abort it.
   const abort = useRef<AbortController | null>(null);
   const alive = useRef(true);
@@ -60,6 +63,13 @@ function KeptRow({ termId, kb, f }: { termId: string; kb: string; f: KeptFile })
       // The same up/ listing key the Files tab's own uploads refresh.
       invalidateNow(qc, { queryKey: ["term", "files", termId, "up"] });
       if (alive.current) setSent(a);
+      // Cancelled too late: the file is there (the button writes it), but it was not wanted on the prompt.
+      if (ac.signal.aborted) return;
+      const written = await writeRefs(termId, [a], { harness });
+      if (written.length > 0) {
+        toast.ok(writtenSentence(harness, written));
+        onPasted?.();
+      }
     } catch (e) {
       if (ac.signal.aborted || (e instanceof DOMException && e.name === "AbortError")) {
         // A cancel is not a failure, but the upload may have landed first.
@@ -115,7 +125,7 @@ function KeptRow({ termId, kb, f }: { termId: string; kb: string; f: KeptFile })
           <code className="kb-filesrail__path" data-testid="kept-runner-path">
             {displayName(sent.path)}
           </code>
-          <PasteButton termId={termId} text={sent.path} />
+          <PasteButton termId={termId} text={sent.path} answer={sent} />
         </div>
       ) : null}
     </li>

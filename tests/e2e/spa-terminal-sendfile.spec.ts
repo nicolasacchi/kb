@@ -80,11 +80,15 @@ test.describe("SHAREFILES phone upload", () => {
     expect(intents).toEqual(["terminal"]);
     await expect(page.locator('[data-testid="send-row-kept"]')).toContainText("Stored in kb");
 
+    // Written on that terminal's prompt by itself; the menu is for another terminal.
+    await expect.poll(() => pastes).toEqual([{ text: "/run/synthetic/up/a b.pdf " }]);
+    await expect(page.locator('[data-testid="send-written"]')).toContainText("a b.pdf is on the prompt");
+    await expect(page.locator('[data-testid="send-open-files"]')).toHaveText("Open the terminal");
     await page.locator('[data-testid="send-path-menu"] summary').click();
     await page.locator('[data-testid="send-path-target"]').first().click();
-    await expect.poll(() => pastes.length).toBe(1);
-    expect(pastes[0]).toEqual({ text: "'/run/synthetic/up/a b.pdf'" });
-    expect(JSON.stringify(pastes[0])).not.toMatch(/enter/i);
+    await expect.poll(() => pastes.length).toBe(2);
+    expect(pastes[1]).toEqual({ text: "'/run/synthetic/up/a b.pdf' " });
+    expect(JSON.stringify(pastes)).not.toMatch(/enter/i);
   });
 
   test("terminal tier disabled: no entry and no dead button", async ({ page }) => {
@@ -200,7 +204,7 @@ test.describe("SHAREFILE share-target file", () => {
     expect(uploads[0].url).not.toContain("index=1");
     expect(uploads[0].body?.equals(pdf)).toBe(true);
     expect(Object.keys(pastes[0] as Record<string, unknown>)).toEqual(["text"]);
-    expect(pastes[0]).toEqual({ text: "/run/synthetic/up/paper.pdf" });
+    expect(pastes[0]).toEqual({ text: "/run/synthetic/up/paper.pdf " });
   });
 
   test("not configured: the page says why the file was not kept", async ({ page }) => {

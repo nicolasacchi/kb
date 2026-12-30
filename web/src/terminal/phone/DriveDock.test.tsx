@@ -6,6 +6,10 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TermRow } from "../../api/terms";
+import { answered, until } from "../attach/attach.testkit";
+import { fetchTransport } from "../files/filesApi";
+import { resetRecent } from "../files/recentStore";
+import { resetUploads, setUploadTransport } from "../files/uploadRunner";
 import { DriveDock, GUARD_LINE_MS } from "./DriveDock";
 import { effectiveBody } from "../commands/settings/commandsFake.testkit";
 import { EMPTY_OVERLAY } from "../commands/settings/overlayOps";
@@ -24,6 +28,16 @@ vi.mock("../../components/ConfirmProvider", () => ({ useConfirm: () => confirmMo
 const live = vi.hoisted(() => ({ rows: [] as unknown[] }));
 vi.mock("../../hooks/useLiveSessions", () => ({ useLiveSessions: () => ({ rows: live.rows, loading: false }) }));
 
+const UPLOAD = "/api/terms/abcd1234/files?name=p.png&keep=0";
+const PASTE = "/api/terms/abcd1234/paste";
+const picture = (): File => new File([new Uint8Array(16)], "p.png", { type: "image/png" });
+/** Hand a file to one of the dock's file inputs. */
+const choose = (id: string, file: File): void => {
+  const el = byId(m!.host, id) as HTMLInputElement;
+  Object.defineProperty(el, "files", { value: [file], configurable: true });
+  act(() => void el.dispatchEvent(new Event("change", { bubbles: true })));
+};
+
 let m: Mounted | null = null;
 let rig: FetchRig;
 // PHUI-TERM: the dock has no head row. Fit and Release are rows of the More sheet, reached through this registry.
@@ -34,12 +48,16 @@ beforeEach(() => {
   rig = rigFetch();
   confirmMock.mockReset();
   confirmMock.mockResolvedValue(true);
+  setUploadTransport(fetchTransport);
 });
 
 afterEach(() => {
   m?.unmount();
   m = null;
   live.rows = [];
+  resetUploads();
+  resetRecent();
+  setUploadTransport(undefined);
   vi.unstubAllGlobals();
 });
 
@@ -72,6 +90,7 @@ function dock(
     ownerKnown?: boolean;
     /** PHIN3: the direct-typing context the panel provides while the proxy is effective. */
     direct?: DirectInput | null;
+    attachRef?: { current: ((files: File[]) => void) | null };
   } = {},
 ) {
   const qc = seededClient();
@@ -480,6 +499,108 @@ describe("DriveDock PHIN3: the direct-typing opt-out", () => {
   });
 });
 
+describe("DriveDock ATTACH: files and the clipboard while typing goes straight into the terminal", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    resetPhoneDirectPrefForTest();
+  });
+  afterEach(() => {
+    Reflect.deleteProperty(navigator, "clipboard");
+    window.localStorage.clear();
+    resetPhoneDirectPrefForTest();
+  });
+  const clipboard = (read: () => Promise<unknown>): void => void Object.defineProperty(navigator, "clipboard", { value: { read }, configurable: true });
+  const holds = (type: string, blob: Blob) => async () => [{ types: [type], getType: async () => blob }];
+  const pasteKey = (): Event => tap(byId(m!.host, "kb-drive-key-paste"));
+  const said = (): string | null => maybeById(m!.host, "kb-drive-caption")?.textContent ?? null;
+
+  it("the paperclip opens the files; what is chosen is written on the prompt and the dock says so", async () => {
+    rig.reply(200, answered("p.png", "image"));
+    dock(row(), () => MEASURE, { direct: mkDirect() });
+    const input = byId(m!.host, "kb-drive-key-file") as HTMLInputElement;
+    const opened = vi.spyOn(input, "click");
+    expect(tap(byId(m!.host, "kb-drive-key-attach")).defaultPrevented).toBe(true);
+    expect(opened).toHaveBeenCalledTimes(1);
+    expect(input.multiple).toBe(true);
+    choose("kb-drive-key-file", picture());
+    await until(() => expect(said()).toBe("p.png is on the prompt. Type your message, then send."));
+    expect(rig.urls()).toEqual([UPLOAD, PASTE]);
+    expect(rig.calls[1].json?.text).toBe("/up/p.png ");
+  });
+
+  it("Paste writes the clipboard's text and sends nothing", async () => {
+    clipboard(holds("text/plain", { text: async () => "from the clipboard" } as Blob));
+    dock(row(), () => MEASURE, { direct: mkDirect() });
+    expect(pasteKey().defaultPrevented).toBe(true);
+    await until(() => expect(rig.urls()).toEqual([PASTE]));
+    expect(rig.calls[0].json?.text).toBe("from the clipboard");
+    expect(maybeById(m!.host, "kb-drive-long")).toBeNull();
+  });
+
+  it("Paste uploads the clipboard's picture", async () => {
+    rig.reply(200, answered("p.png", "image"));
+    clipboard(holds("image/png", picture()));
+    dock(row(), () => MEASURE, { direct: mkDirect() });
+    pasteKey();
+    await until(() => expect(rig.urls()).toHaveLength(2));
+    expect(rig.urls()[0]).toMatch(/\/files\?name=screenshot-\d{6}\.png&keep=0$/);
+    expect(rig.calls[1].json?.text).toBe("/up/p.png ");
+  });
+
+  it("an empty clipboard is said; one that may not be read opens the message, with the field ready for a paste", async () => {
+    clipboard(async () => []);
+    dock(row(), () => MEASURE, { direct: mkDirect() });
+    pasteKey();
+    await until(() => expect(said()).toBe("There is nothing to paste."));
+    clipboard(async () => {
+      throw new DOMException("no", "NotAllowedError");
+    });
+    pasteKey();
+    await until(() => expect(maybeById(m!.host, "kb-drive-long")).not.toBeNull());
+    expect(said()).toBe("Paste here");
+    await until(() => expect(document.activeElement).toBe(byId(m!.host, "kb-drive-input")));
+    expect(rig.calls).toHaveLength(0);
+  });
+
+  it("with the composer on the page there is one paperclip, the composer's", () => {
+    dock(row());
+    expect(maybeById(m!.host, "kb-drive-key-attach")).toBeNull();
+    expect(maybeById(m!.host, "kb-drive-key-paste")).toBeNull();
+    expect(maybeById(m!.host, "kb-drive-key-file")).toBeNull();
+    expect(maybeById(m!.host, "kb-drive-attach")).not.toBeNull();
+  });
+
+  it("a Long message opened meanwhile waits for the files, also when it is closed and opened again, and names them", async () => {
+    let land: () => void = () => {};
+    setUploadTransport(
+      () => new Promise((res) => (land = () => res({ status: 200, statusText: "OK", text: JSON.stringify(answered("p.png", "image")) }))),
+    );
+    dock(row(), () => MEASURE, { direct: mkDirect() });
+    choose("kb-drive-key-file", picture());
+    const send = (): HTMLButtonElement => byId(m!.host, "kb-drive-send") as HTMLButtonElement;
+    for (let i = 0; i < 2; i += 1) {
+      tap(byId(m!.host, "kb-drive-key-long"));
+      expect(send().disabled).toBe(true);
+      if (i === 0) tap(byId(m!.host, "kb-drive-key-long"));
+    }
+    land();
+    await until(() => expect(rig.urls()).toEqual([PASTE]));
+    await until(() => expect(send().disabled).toBe(false));
+    await until(() => expect(byId(m!.host, "kb-drive-chip").textContent).toBe("p.png"));
+  });
+
+  it("files pasted into the grid's own input go the same way", async () => {
+    rig.reply(200, answered("p.png", "image"));
+    const attachRef: { current: ((files: File[]) => void) | null } = { current: null };
+    dock(row(), () => MEASURE, { direct: mkDirect(), attachRef });
+    act(() => attachRef.current!([picture()]));
+    await until(() => expect(rig.urls()).toEqual([UPLOAD, PASTE]));
+    m!.unmount();
+    m = null;
+    expect(attachRef.current).toBeNull();
+  });
+});
+
 describe("DriveDock PHIN3: the Long message sheet", () => {
   beforeEach(() => {
     window.localStorage.clear();
@@ -542,12 +663,11 @@ describe("DriveDock PHIN3: the Long message sheet", () => {
   it("PHONEMIN2: an attach inside the sheet leaves it open (path pasted); a send closes it", async () => {
     dock(row(), () => MEASURE, { direct: mkDirect() });
     tap(longKey());
-    rig.reply(200, { path: "/run/kb-term/s/abcd1234/up/x.png", bytes: 16, mime: "image/png", sha256: "0123456789abcdef".repeat(4) });
-    const el = byId(m!.host, "kb-drive-file") as HTMLInputElement;
-    Object.defineProperty(el, "files", { value: [new File([new Uint8Array(16)], "p.png", { type: "image/png" })], configurable: true });
-    el.dispatchEvent(new Event("change", { bubbles: true }));
-    await settle(12);
-    expect(rig.urls()).toEqual(["/api/terms/abcd1234/upload", "/api/terms/abcd1234/paste"]);
+    rig.reply(200, answered("p.png", "image"));
+    choose("kb-drive-file", picture());
+    await until(() => expect(rig.urls()).toEqual([UPLOAD, PASTE]));
+    expect(rig.calls[1].json?.text).toBe("/up/p.png ");
+    await until(() => expect((byId(m!.host, "kb-drive-send") as HTMLButtonElement).disabled).toBe(false));
     expect(maybeById(m!.host, "kb-drive-long")).not.toBeNull();
     typeInto(byId(m!.host, "kb-drive-input") as HTMLTextAreaElement, "now the text");
     click(byId(m!.host, "kb-drive-send"));

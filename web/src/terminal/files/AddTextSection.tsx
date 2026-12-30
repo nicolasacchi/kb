@@ -30,7 +30,7 @@ export function AddTextSection({ termId }: { termId: string }): ReactElement {
   const save = (): void => {
     if (blank || over) return;
     const file = new File([payload], normaliseName(name, suggested), { type: "text/plain" });
-    enqueueFiles(termId, [file], index, qc);
+    void enqueueFiles(termId, [file], index, qc);
     setContent("");
     setTyped("");
     setEmptied(false);

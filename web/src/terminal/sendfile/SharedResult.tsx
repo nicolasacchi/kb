@@ -15,7 +15,8 @@ import { termHarness, UNKNOWN_FACT } from "../hub/termHub";
 import { toast } from "../../lib/toast";
 import { useTerms } from "../useTerms";
 import { displayName } from "../files/displayName";
-import { pastePath, uploadMessage } from "../files/filesApi";
+import { writeRefs, writtenSentence } from "../attach/attach";
+import { uploadMessage } from "../files/filesApi";
 import { fetchKeptPage } from "../files/keptApi";
 import { sendKeptToTerminal } from "../files/keptSend";
 import { addRecent } from "../files/recentStore";
@@ -48,10 +49,11 @@ export function SharedNotKept({ reason }: { reason: Reason }): ReactElement {
   );
 }
 
-function SharedRow({ id, item, termId }: { id: string; item: KeptFile | undefined; termId: string | null }): ReactElement {
+function SharedRow({ id, item, termId, harness }: { id: string; item: KeptFile | undefined; termId: string | null; harness: string }): ReactElement {
   const qc = useQueryClient();
   const [busy, setBusy] = useState(false);
-  const [note, setNote] = useState<string | null>(null);
+  /** The file is on the prompt of `to`. */
+  const [note, setNote] = useState<{ text: string; to: string } | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const send = async (): Promise<void> => {
     if (item === undefined || termId === null) return;
@@ -62,9 +64,8 @@ function SharedRow({ id, item, termId }: { id: string; item: KeptFile | undefine
       const a = await sendKeptToTerminal(termId, item, { transport: currentUploadTransport() });
       addRecent(termId, a);
       invalidateNow(qc, { queryKey: ["term", "files", termId, "up"] });
-      // The path only: no Enter, the operator presses it.
-      await pastePath(termId, a.path);
-      setNote("Path pasted. Press Enter in the terminal yourself.");
+      const written = await writeRefs(termId, [a], { harness });
+      if (written.length > 0) setNote({ text: writtenSentence(harness, written), to: termId });
     } catch (e) {
       const msg = uploadMessage(e);
       setErr(msg);
@@ -95,9 +96,14 @@ function SharedRow({ id, item, termId }: { id: string; item: KeptFile | undefine
         </button>
       </div>
       {note !== null ? (
-        <p className="kb-sendfile__meta" role="status" data-testid="shared-note">
-          {note}
-        </p>
+        <>
+          <p className="kb-sendfile__meta" role="status" data-testid="shared-note">
+            {note.text}
+          </p>
+          <Link className="kb-sendfile__btn kb-sendfile__btn--quiet" to={`/terminals/${encodeURIComponent(note.to)}`} data-testid="shared-open-terminal">
+            Open the terminal
+          </Link>
+        </>
       ) : null}
       {err !== null ? (
         <p className="kb-sendfile__err" role="alert" data-testid="shared-error">
@@ -112,7 +118,8 @@ export function SharedKept({ ids, of = null, skipped = null }: { ids: readonly s
   const { terms } = useTerms();
   const open = useMemo(() => terms.filter(isOpen), [terms]);
   const [picked, setPicked] = useState<string | null>(null);
-  const termId = picked !== null && open.some((t) => t.id === picked) ? picked : open.length > 0 ? open[0].id : null;
+  const termId = picked !== null && open.some((t) => t.id === picked) ? picked : open.length === 1 ? open[0].id : null;
+  const chosen = open.find((t) => t.id === termId);
   const key = ids.join(",");
   const q = useQuery({
     queryKey: ["term", "files", "shared", key],
@@ -148,13 +155,14 @@ export function SharedKept({ ids, of = null, skipped = null }: { ids: readonly s
       ) : null}
       <ul className="kb-sendfile__list">
         {ids.map((id) => (
-          <SharedRow key={id} id={id} item={byId.get(id)} termId={termId} />
+          <SharedRow key={id} id={id} item={byId.get(id)} termId={termId} harness={chosen === undefined ? "" : termHarness(chosen)} />
         ))}
       </ul>
       {open.length > 0 ? (
         <label className="kb-sendfile__field">
           Send to terminal
           <select value={termId ?? ""} data-testid="shared-terminal" onChange={(e) => setPicked(e.target.value === "" ? null : e.target.value)}>
+            {termId === null ? <option value="">Choose a terminal</option> : null}
             {open.map((t) => (
               <option key={t.id} value={t.id}>
                 {termLabel(t)}

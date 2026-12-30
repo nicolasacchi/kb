@@ -17,7 +17,9 @@ import {
   type ProxyVariant,
 } from "./inputProxy";
 import { toast } from "../../lib/toast";
+import { namePasted } from "../attach/attach";
 import { tryWriteClipboardText } from "../clipboard";
+import { pastedAnyFiles } from "../upload";
 import { LEAVE_HINT, isLeaveKey, leaveTerminal } from "../barFocus";
 import type { ConfirmFn } from "./driveApi";
 import type { DirectLine } from "./directLine";
@@ -94,6 +96,8 @@ export interface InputProxyProps {
   /** PHIN2: the harness and confirm host of the typed `/bg` guard (used when no shared `line` is given). */
   harness?: string | undefined;
   confirm?: ConfirmFn | null | undefined;
+  /** ATTACH: files were pasted (a picture, copied files). Absent: such a paste does nothing. */
+  onFiles?: ((files: File[]) => void) | undefined;
 }
 
 export function InputProxy(props: InputProxyProps) {
@@ -118,6 +122,8 @@ export function InputProxy(props: InputProxyProps) {
   modsRef.current = props.mods;
   const confirmRef = useRef(props.confirm);
   confirmRef.current = props.confirm;
+  const filesRef = useRef(props.onFiles);
+  filesRef.current = props.onFiles;
   const lineProp = props.line;
   const harnessProp = props.harness;
   const hasConfirm = props.confirm != null;
@@ -232,6 +238,11 @@ export function InputProxy(props: InputProxyProps) {
     };
     const onPaste = (e: Event): void => {
       e.preventDefault();
+      const files = pastedAnyFiles((e as ClipboardEvent).clipboardData ?? null);
+      if (files.length > 0 && filesRef.current) {
+        filesRef.current(namePasted(files));
+        return;
+      }
       const text = (e as ClipboardEvent).clipboardData?.getData("text/plain") ?? "";
       core.onPaste(text, termRef.current.modes?.bracketedPasteMode === true);
     };

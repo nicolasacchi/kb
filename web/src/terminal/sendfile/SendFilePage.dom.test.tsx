@@ -12,6 +12,7 @@ const m = vi.hoisted(() => ({
 vi.mock("../../hooks/useArtifactHost", () => ({ useIdentity: () => m.identity }));
 vi.mock("../useTerms", () => ({ useTerms: () => m.terms }));
 
+import { until } from "../attach/attach.testkit";
 import { FILE_MAX_BYTES, type TransportRequest, type TransportResponse } from "../files/filesApi";
 import { resetRecent } from "../files/recentStore";
 import { resetUploads, setUploadTransport } from "../files/uploadRunner";
@@ -283,10 +284,38 @@ describe("upload and result", () => {
     expect(seen).toHaveLength(1);
     expect(seen[0].url).toMatch(/\/api\/terms\/t2\/files\?name=a%20b\.pdf$/);
     expect(seen[0].headers["X-Kb-Intent"]).toBe("terminal");
-    expect(fetchMock).not.toHaveBeenCalled();
+    // What was sent is kept in kb as before, pictures too: no keep=0 (the address above ends with the name).
     expect(screen.getByTestId("send-row-kept").textContent).toContain("Already stored in kb");
     expect(screen.getByTestId("send-open-files").getAttribute("href")).toBe("/terminals/t2");
     expect(screen.getByTestId("send-all-done")).toBeTruthy();
+  });
+  it("Upload writes all files on that terminal's prompt in one go, says so and offers to open it", async () => {
+    setUploadTransport(async (r) => {
+      const name = new URL(r.url, "http://x").searchParams.get("name")!;
+      return ok({ ...answer(name), kind: name.endsWith(".png") ? "image" : "pdf" });
+    });
+    setHandoff([file("a.pdf"), file("b.pdf"), new File(["x"], "p.png", { type: "image/png" })]);
+    mount();
+    await act(async () => fireEvent.click(screen.getByTestId("send-upload")));
+    const pastes = (): unknown[] => fetchMock.mock.calls.filter((c) => String(c[0]).endsWith("/api/terms/t1/paste")).map((c) => JSON.parse((c[1] as RequestInit).body as string));
+    await until(() => expect(pastes()).toEqual([{ text: "/run/up/p.png " }, { text: "@/run/up/a.pdf @/run/up/b.pdf " }]));
+    await until(() => expect(screen.getByTestId("send-written").textContent).toBe("3 files are on the prompt. Type your message, then send. A copy is kept in kb."));
+    expect(screen.getByTestId("send-open-files").textContent).toBe("Open the terminal");
+  });
+  it("a Retry writes the file that is retried, and no other", async () => {
+    let n = 0;
+    setUploadTransport(async (r) => {
+      const name = new URL(r.url, "http://x").searchParams.get("name")!;
+      n += 1;
+      return n === 2 ? fail(503, { detail: "x" }) : ok({ ...answer(name), kind: "pdf" });
+    });
+    setHandoff([file("a.pdf"), file("b.pdf")]);
+    mount();
+    await act(async () => fireEvent.click(screen.getByTestId("send-upload")));
+    const texts = (): unknown[] => fetchMock.mock.calls.filter((c) => String(c[0]).endsWith("/paste")).map((c) => (JSON.parse((c[1] as RequestInit).body as string) as { text: string }).text);
+    await until(() => expect(texts()).toEqual(["@/run/up/a.pdf "]));
+    await act(async () => fireEvent.click(screen.getByTestId("send-retry")));
+    await until(() => expect(texts()).toEqual(["@/run/up/a.pdf ", "@/run/up/b.pdf "]));
   });
   it("Send path lists only open terminals and pastes the quoted path with no Enter", async () => {
     setUploadTransport(async () => ok(answer("a b.pdf")));
@@ -302,7 +331,7 @@ describe("upload and result", () => {
     const call = fetchMock.mock.calls.find((c) => String(c[0]).endsWith("/api/terms/t2/paste"));
     expect(call).toBeTruthy();
     const body = JSON.parse((call?.[1] as RequestInit).body as string) as Record<string, unknown>;
-    expect(body.text).toBe("'/run/up/a b.pdf'");
+    expect(body.text).toBe("'/run/up/a b.pdf' ");
     expect("enter" in body).toBe(false);
     expect(screen.getByTestId("send-path-note").textContent).toContain("Press Enter there yourself");
   });

@@ -73,7 +73,7 @@ describe("sendEntry", () => {
   });
 
   it("with no terminal on show, a text to run goes to the composer, and only Esc alone is sent without opening the terminal", async () => {
-    const here = { insert: vi.fn(), send: vi.fn(), openTerminal: vi.fn() };
+    const here = { insert: vi.fn(), send: vi.fn(), openTerminal: vi.fn(), refuses: () => null, attached: vi.fn() };
     const end = composeHere("t1", here);
     try {
       expect(await sendEntry(d, { kind: "text", text: "/model", enter: true, unverified: false })).toEqual({ kind: "sent" });

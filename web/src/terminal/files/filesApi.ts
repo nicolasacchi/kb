@@ -69,7 +69,7 @@ export const xhrTransport: UploadTransport = (req) =>
     xhr.send(req.body);
   });
 
-/** `fetch`: no progress, but it is what the pane paste/drop path already uses. */
+/** `fetch`: no progress. For a test rig that answers `fetch`. */
 export const fetchTransport: UploadTransport = async (req) => {
   const res = await fetch(req.url, { method: "POST", headers: req.headers, body: req.body, signal: req.signal });
   return { status: res.status, statusText: res.statusText, text: await res.text() };
@@ -89,11 +89,20 @@ function problem(res: TransportResponse): DriveError {
   return new DriveError(res.status, type, detail);
 }
 
+/** What the quota line starts with, whatever the server adds: `sendfile/sendFileModel.ts` keys on it. */
+export const QUOTA_LINE = "Upload area is full.";
+/** The words of a server that says no more than that. */
+const PLAIN_QUOTA: readonly string[] = ["the terminal's upload area is full", "Payload Too Large"];
+
+function quotaMessage(detail: string): string {
+  return PLAIN_QUOTA.includes(detail) || /^413\b/.test(detail) ? QUOTA_LINE : `${QUOTA_LINE} ${detail}`;
+}
+
 /** A typed, human line for an upload failure (the row and the toast say the same). */
 export function uploadMessage(e: unknown): string {
   if (e instanceof DriveError) {
     if (e.status === 413 && e.type === "urn:kb:errors:terminal-upload-quota") {
-      return "Upload area is full (128 MiB per session).";
+      return quotaMessage(e.detail);
     }
     if (e.status === 413) return FILE_CAP_MESSAGE;
     if (e.status === 503) return "The terminal's runner is not reachable. Try again in a moment.";
@@ -105,16 +114,18 @@ export function uploadMessage(e: unknown): string {
 export interface UploadOptions {
   /** `&index=1`: inline text content into the kb stub. */
   index?: boolean;
+  /** False (`&keep=0`): kb keeps no copy. Absent or true: the server's rule. */
+  keep?: boolean;
   signal?: AbortSignal;
   onProgress?: (loaded: number, total: number) => void;
   transport?: UploadTransport;
 }
 
-/** `POST …/files?name=…[&index=1]` with the raw file as the body. */
+/** `POST …/files?name=…[&index=1][&keep=0]` with the raw file as the body. */
 export async function uploadFile(termId: string, file: File, opts: UploadOptions = {}): Promise<FileUploadAnswer> {
   const refusal = fileRefusal(file);
   if (refusal !== null) throw new DriveError(0, null, refusal);
-  const q = `name=${encodeURIComponent(file.name === "" ? "file" : file.name)}${opts.index ? "&index=1" : ""}`;
+  const q = `name=${encodeURIComponent(file.name === "" ? "file" : file.name)}${opts.index ? "&index=1" : ""}${opts.keep === false ? "&keep=0" : ""}`;
   const res = await (opts.transport ?? xhrTransport)({
     url: `${url(termId, "files")}?${q}`,
     body: file,
@@ -250,13 +261,18 @@ export function shellQuotePath(p: string): string {
   return `'${p.replace(/'/g, "'\\''")}'`;
 }
 
+/** A control character in a path: it is never written to a terminal. */
+export function hasControl(p: string): boolean {
+  return CONTROL.test(p);
+}
+
 /**
- * `POST …/paste` with `{text}` only: the shell-quoted path, no Enter, no
+ * `POST …/paste` with `{text}` only: the shell-quoted path and a space after it, no Enter, no
  * `enter` key. Refuses a line break or any other control character with no
  * request. Throws DriveError.
  */
 export async function pastePath(termId: string, text: string): Promise<void> {
   if (!singleLine(text)) throw new DriveError(0, null, "That path has a line break and cannot be pasted.");
-  if (CONTROL.test(text)) throw new DriveError(0, null, "That path has a control character and cannot be pasted.");
-  await paste({ termId, harness: "", viewer: null, confirm: async () => false }, shellQuotePath(text));
+  if (hasControl(text)) throw new DriveError(0, null, "That path has a control character and cannot be pasted.");
+  await paste({ termId, harness: "", viewer: null, confirm: async () => false }, `${shellQuotePath(text)} `);
 }

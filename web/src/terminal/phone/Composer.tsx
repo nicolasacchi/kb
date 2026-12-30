@@ -9,15 +9,17 @@
 // Focusing, typing and the soft keyboard opening or closing never resize the
 // pty (nothing here calls take-size or resize).
 
-import { useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState, type ReactElement, type Ref } from "react";
+import { useContext, useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState, type ReactElement, type Ref } from "react";
 import { createPortal } from "react-dom";
+import { QueryClientContext } from "@tanstack/react-query";
 import { Icon } from "@kb/ui/icons";
 import { toast } from "../../lib/toast";
+import { attachFiles, filesLabel, filesOnTheWay, namePasted, useFilesOnTheWay, writtenSentence } from "../attach/attach";
+import { composerOf } from "../composeHere";
 import { tellOnce } from "../inputLine";
 import { agentName, isPlainCommand } from "../harnessCaps";
 import { DriveError, sendKeys, sendText, type Drive, type SendTextResult } from "./driveApi";
-import { UPLOAD_TYPES, isPicture, pastedAnyFiles, pastedPictureFiles, uploadImage, uploadRefusal } from "../upload";
-import { fetchTransport, fileRefusal, uploadFile } from "../files/filesApi";
+import { pastedAnyFiles } from "../upload";
 import { loadAlong, saveAlong, withWords } from "./along";
 import { CAPTION, planSend } from "./planSend";
 import { WHEN_DONE_LABEL, WHEN_DONE_TITLE } from "../prompts/whenDone";
@@ -93,8 +95,10 @@ export interface ComposerHandle {
   /** Send `text` as a quick reply is sent: the message being written stays. */
   send(text: string): void;
   focus(): void;
-  /** Upload these files and paste their paths into the prompt (never Enter). */
+  /** Upload these files and write them on the prompt (never Enter). */
   attachFiles(files: File[]): void;
+  /** `count` files were written on the prompt by another way: the chip shows them until the next message goes. */
+  attached(label: string, count: number): void;
 }
 
 export interface ComposerProps {
@@ -107,7 +111,7 @@ export interface ComposerProps {
   bound: boolean;
   caption: string | null;
   onCaption: (text: string | null) => void;
-  /** Something was written to the session: a message, a paste or a picture's path. */
+  /** Something was written to the session: a message, a paste or the files of one. */
   onTyped?: () => void;
   /**
    * PHONEMIN2: the draft or a quick reply was SENT (not an attach): the Long sheet closes on this only.
@@ -143,25 +147,18 @@ export interface ComposerProps {
   handleRef?: Ref<ComposerHandle>;
 }
 
-const EXT: Record<string, string> = {
-  "image/png": "png",
-  "image/jpeg": "jpg",
-  "image/gif": "gif",
-  "image/webp": "webp",
-};
-
-/** The chip text for a stored picture: `image-<first 8 of sha>.<ext>`. */
-export function imageChip(sha256: string, mime: string): string {
-  return `image-${sha256.slice(0, 8)}.${EXT[mime] ?? "img"}`;
-}
-
 export function Composer(props: ComposerProps) {
   const { drive, bracketPaste, blocked, bound, caption, onCaption, onTyped, onSent, onFailed, repliesHost = null, repliesInKeys = false, guardHost = null, openWith, enterSends = false, hold } = props;
   const hintId = useId();
   const taRef = useRef<HTMLTextAreaElement | null>(null);
   const [text, setText] = useState(() => loadDraft(drive.termId));
   const [busy, setBusy] = useState(false);
-  const [chip, setChip] = useState<string | null>(null);
+  /** The files that stand on the prompt, for the message that goes next. */
+  const [chip, setChip] = useState<{ label: string; count: number } | null>(null);
+  const addChip = (label: string, count: number): void =>
+    setChip((cur) => (cur === null ? { label, count } : { label: `${cur.count + count} files`, count: cur.count + count }));
+  // Tests mount this without a client: the lists of files then just do not refresh.
+  const qc = useContext(QueryClientContext);
   const [along, setAlong] = useState(() => loadAlong(drive.termId));
   const toggleAlong = (word: string): void => {
     const next = along.includes(word) ? along.filter((w) => w !== word) : [...along, word];
@@ -169,8 +166,16 @@ export function Composer(props: ComposerProps) {
     saveAlong(drive.termId, next);
   };
   const fileRef = useRef<HTMLInputElement | null>(null);
-  // A picture upload is in flight (a ref: two pastes can land before a re-render).
-  const attaching = useRef(false);
+  // The message waits for the files that are on their way, whoever chose them and also when this composer was away
+  // meanwhile (the Long message sheet was closed and opened again). The writing does not wait.
+  const uploading = useFilesOnTheWay(drive.termId);
+  const onPage = useRef(true);
+  useEffect(() => {
+    onPage.current = true;
+    return () => {
+      onPage.current = false;
+    };
+  }, []);
   useEffect(() => sweepDrafts(), []);
   // One line to start, then it grows with the text up to COMPOSER_MAX_PX (a browser without `field-sizing`).
   useLayoutEffect(() => {
@@ -244,6 +249,10 @@ export function Composer(props: ComposerProps) {
   // `override` is a quick reply: the same plan and calls, but the draft is left alone.
   const send = async (override?: string): Promise<void> => {
     if (sending.current) return;
+    if (filesOnTheWay(drive.termId)) {
+      onCaption(CAPTION.filesOnTheWay);
+      return;
+    }
     // What is typed while the agent asks is an answer: nothing goes along with it.
     const body = blocked ? (override ?? text) : withWords(override ?? text, along);
     const plan = planSend(body, { harness: drive.harness, bracketPaste, blocked });
@@ -256,7 +265,7 @@ export function Composer(props: ComposerProps) {
       onCaption(CAPTION.refuse);
       return;
     }
-    // A picture's path stands in the prompt already: a command after it would be no command.
+    // A file stands on the prompt already: a command after it would be no command.
     const command = openWith !== undefined && bound && chip === null && plan.kind === "paste-only" && isPlainCommand(drive.harness, plan.text);
     if (openWith !== undefined && !command && (plan.kind === "paste-only" || !bound)) {
       if (override === undefined) dropDraft();
@@ -274,8 +283,8 @@ export function Composer(props: ComposerProps) {
       if (r.kind === "declined") return;
       // Before the host hears of it: it may take this composer off the page at once.
       if (override === undefined) dropDraft();
-      // Under a conversation the note says "with your next message", and this was it.
-      if (openWith !== undefined) setChip(null);
+      // The files went with this message.
+      setChip(null);
       onTyped?.();
       onSent?.(r.kind === "sent" && (command || enter));
       if (r.kind === "pasted-not-sent") {
@@ -309,6 +318,10 @@ export function Composer(props: ComposerProps) {
 
   const holdBack = async (): Promise<void> => {
     if (hold === undefined || sending.current || text.trim() === "") return;
+    if (filesOnTheWay(drive.termId)) {
+      onCaption(CAPTION.filesOnTheWay);
+      return;
+    }
     sending.current = true;
     setBusy(true);
     onCaption(null);
@@ -319,7 +332,7 @@ export function Composer(props: ComposerProps) {
         return;
       }
       dropDraft();
-      // A picture's path stands in the prompt already: the message comes behind it.
+      // The files stand on the prompt already: the message comes behind them.
       setChip(null);
       onSent?.(false);
     } finally {
@@ -336,85 +349,30 @@ export function Composer(props: ComposerProps) {
     },
     send: (t) => void send(t),
     focus: () => taRef.current?.focus(),
-    attachFiles: (files) => void attachFiles(files),
+    attachFiles: (files) => void attach(files),
+    attached: addChip,
   }));
 
-  /** False, and the caption says why, when nothing can be attached now. */
-  const mayAttach = (busyCaption: string): boolean => {
-    if (attaching.current || busy) {
-      onCaption(busyCaption);
-      return false;
-    }
+  // Every way a file comes into this message: the paperclip, a paste, a drop on the panel. They are written on the
+  // prompt, and the message goes behind them.
+  const attach = async (files: File[]): Promise<void> => {
+    if (files.length === 0) return;
     if (openWith !== undefined && blocked) {
       onCaption(CAPTION.answerFirst);
-      return false;
-    }
-    return true;
-  };
-
-  /** Upload one after the other, then paste the paths of those that went. `several`: a failed upload names its file. */
-  const deliver = async (files: File[], several: boolean, dropped: number): Promise<void> => {
-    attaching.current = true;
-    setBusy(true);
-    const failed = (e: unknown, file: File, named: boolean): void => {
-      const why = e instanceof DriveError ? e.detail : isPicture(file) ? "Could not send the picture" : "Could not send the file";
-      if (tellOnce(e)) toast.err(named ? `${file.name} was not taken: ${why}` : why);
-    };
-    try {
-      const done: Array<{ path: string; chip: string; picture: boolean }> = [];
-      for (const file of files) {
-        try {
-          if (isPicture(file)) {
-            const stored = await uploadImage(drive.termId, file);
-            done.push({ path: stored.path, chip: imageChip(stored.sha256, stored.mime), picture: true });
-          } else {
-            const stored = await uploadFile(drive.termId, file, { transport: fetchTransport });
-            done.push({ path: stored.path, chip: file.name, picture: false });
-          }
-        } catch (e) {
-          failed(e, file, several);
-        }
-      }
-      if (done.length === 0) return;
-      // The paths are PASTED (never entered): the harness reads the files by path.
-      const r = await sendText(drive, done.map((d) => d.path).join(" "), { enter: false, toPrompt: true });
-      if (r.kind === "sent") {
-        onTyped?.();
-        const pictures = done.every((d) => d.picture);
-        setChip(done.length === 1 ? done[0].chip : `${done.length} ${pictures ? "pictures" : "files"}`);
-        const said = openWith === undefined ? (pictures ? CAPTION.pastedOnly : CAPTION.filePasted) : pictures ? CAPTION.pictureWaits : CAPTION.fileWaits;
-        onCaption(dropped > 0 ? `${said} ${CAPTION.extraDropped(dropped)}` : said);
-      }
-    } catch (e) {
-      // The paste of all the paths: no one file's failure.
-      failed(e, files[0], false);
-    } finally {
-      attaching.current = false;
-      setBusy(false);
-    }
-  };
-
-  // The picker and a pasted picture. `dropped` = further pictures of the same multi-file paste that are NOT attached.
-  const attach = async (file: File, dropped = 0): Promise<void> => {
-    if (!mayAttach(CAPTION.attachBusy)) return;
-    const refusal = uploadRefusal(file);
-    if (refusal !== null) {
-      toast.err(refusal);
       return;
     }
-    await deliver([file], false, dropped);
-  };
-
-  // Dropped files, and a paste with a file that is no picture: each takes its own door.
-  const attachFiles = async (files: File[]): Promise<void> => {
-    if (files.length === 0 || !mayAttach(CAPTION.fileBusy)) return;
-    const several = files.length > 1;
-    const taken = files.filter((file) => {
-      const refusal = isPicture(file) ? uploadRefusal(file) : fileRefusal(file);
-      if (refusal !== null) toast.err(several ? `${file.name} was not taken: ${refusal}` : refusal);
-      return refusal === null;
-    });
-    if (taken.length > 0) await deliver(taken, several, 0);
+    const { written } = await attachFiles(drive.termId, files, { harness: drive.harness, viewer: drive.viewer, qc });
+    if (written.length === 0) return;
+    const said = writtenSentence(drive.harness, written);
+    if (!onPage.current) {
+      // The composer is gone (the terminal is shown now, or another page): nobody sees its caption.
+      toast.ok(said);
+      return;
+    }
+    // Under a conversation the panel hears of every file that is written, by whatever door it came.
+    if (composerOf(drive.termId) === null) addChip(filesLabel(written), written.length);
+    onTyped?.();
+    onCaption(said);
   };
 
   // Buttons act on click but never take focus on press: the textarea keeps it
@@ -450,7 +408,7 @@ export function Composer(props: ComposerProps) {
         onSend={(t) => void send(t)}
         along={along}
         onAlong={toggleAlong}
-        disabled={busy}
+        disabled={busy || uploading}
         host={repliesHost}
         harness={drive.harness}
         pending={blocked}
@@ -459,23 +417,15 @@ export function Composer(props: ComposerProps) {
       {chip !== null ? (
         <div className="kb-drive__attached" data-testid="kb-drive-attached">
           <span className="kb-drive__chip" data-testid="kb-drive-chip">
-            {chip}
+            {chip.label}
           </span>
-          <IconBtn
-            className="kb-drive__key kb-drive__chip-x"
-            testId="kb-drive-chip-x"
-            label="Dismiss attachment"
-            icon={<Icon.X aria-hidden="true" />}
-            {...keepFocus}
-            onClick={() => setChip(null)}
-          />
         </div>
       ) : null}
       <div className="kb-drive__composer-line">
         <IconBtn
           className="kb-drive__key"
           testId="kb-drive-attach"
-          label="Attach a picture"
+          label="Attach files"
           icon={<Icon.Paperclip aria-hidden="true" />}
           disabled={busy}
           {...keepFocus}
@@ -484,14 +434,14 @@ export function Composer(props: ComposerProps) {
         <input
           ref={fileRef}
           type="file"
+          multiple
           hidden
           data-testid="kb-drive-file"
-          accept={UPLOAD_TYPES.join(",")}
           onChange={(e) => {
-            const f = e.target.files?.[0];
-            // Reset so the same picture can be picked again.
+            const picked = Array.from(e.target.files ?? []);
+            // Reset so the same file can be picked again.
             e.target.value = "";
-            if (f) void attach(f);
+            void attach(picked);
           }}
         />
         <textarea
@@ -509,19 +459,10 @@ export function Composer(props: ComposerProps) {
           value={text}
           onChange={(e) => setText(e.target.value)}
           onPaste={(e) => {
-            // A file that is no picture (and no text on the clipboard) goes the way a dropped one does.
-            const all = pastedAnyFiles(e.clipboardData);
-            if (all.some((f) => !f.type.startsWith("image/"))) {
-              e.preventDefault();
-              void attachFiles(all);
-              return;
-            }
-            // A pasted picture (no text on the clipboard) is uploaded like a picked one.
-            // One picture at a time: the rest of a multi-file paste is dropped, and the status says so.
-            const [first, ...rest] = pastedPictureFiles(e.clipboardData);
-            if (first === undefined) return;
+            const pasted = pastedAnyFiles(e.clipboardData);
+            if (pasted.length === 0) return;
             e.preventDefault();
-            void attach(first, rest.length);
+            void attach(namePasted(pasted));
           }}
           onKeyDown={(e) => {
             // A hardware keyboard: Ctrl/Cmd+Enter sends. Plain Enter is a newline, unless `enterSends`; one that
@@ -543,7 +484,7 @@ export function Composer(props: ComposerProps) {
             label={WHEN_DONE_LABEL}
             titleText={WHEN_DONE_TITLE}
             icon={<Icon.Clock aria-hidden="true" />}
-            disabled={busy}
+            disabled={busy || uploading}
             {...keepFocus}
             onClick={() => void holdBack()}
           />
@@ -554,7 +495,7 @@ export function Composer(props: ComposerProps) {
           testId="kb-drive-send"
           label="Send"
           icon={<Icon.Send aria-hidden="true" />}
-          disabled={busy}
+          disabled={busy || uploading}
           {...keepFocus}
         />
       </div>

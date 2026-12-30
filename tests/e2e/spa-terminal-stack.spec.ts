@@ -2137,14 +2137,14 @@ test("FUTERMPOLISH W5: the focus ring is the pane's own layer; in full screen th
 
 // ============================================ FUTERMPASTE: picture paste
 
-test("FUTERMPASTE: a synthetic picture paste into the focused panel posts exactly one /upload, and a text paste posts none", async ({ page, request }) => {
+test("FUTERMPASTE: a synthetic picture paste into the focused panel posts exactly one /files, and a text paste posts none", async ({ page, request }) => {
   test.setTimeout(240_000);
   await page.setViewportSize({ width: 1440, height: 900 });
   const c = await prepare(page, request, winchHarness(), { cols: 120, rows: 40 });
   await openPanel(page, c.sid);
   const uploads: string[] = [];
   page.on("request", (r) => {
-    if (r.method() === "POST" && /\/api\/terms\/[^/]+\/upload$/.test(r.url())) uploads.push(r.url());
+    if (r.method() === "POST" && /\/api\/terms\/[^/]+\/files\?/.test(r.url())) uploads.push(r.url());
   });
   const paste = (kind: "image" | "text") =>
     page.evaluate((k) => {
@@ -2166,7 +2166,7 @@ test("FUTERMPASTE: a synthetic picture paste into the focused panel posts exactl
   expect(await paste("text"), "a text paste is not prevented").toBe(false);
   expect(await paste("image"), "a picture paste is taken").toBe(true);
   await expect.poll(() => uploads.length, { timeout: 15_000 }).toBe(1);
-  await expect(page.locator('[data-testid="kb-term-status"]')).toContainText("Picture path pasted", { timeout: 15_000 });
+  await expect(page.locator('[data-testid="kb-term-status"]')).toContainText("p.png is on the prompt", { timeout: 15_000 });
   expect(uploads.length, "exactly one upload").toBe(1);
 });
 

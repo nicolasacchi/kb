@@ -25,6 +25,7 @@ export type MoreVerbId =
   | "commands"
   | "model"
   | "find"
+  | "attach"
   | "expand"
   | "fullscreen"
   | "hideBar"
@@ -213,12 +214,16 @@ export const CLOSE_VERB: MoreVerb = {
   bar: { group: "tail", keep: 0, what: "Leave the terminal. It keeps running." },
 };
 
+/** Menu only, after Find: choose files, which are uploaded and written on the prompt. */
+export const ATTACH_VERB: MoreVerb = { id: "attach", label: "Upload files", icon: "Paperclip" };
+
 /** The rows that are no icon of the bar, by the verb they follow. */
 const FOLLOWS: Partial<Record<MoreVerbId, MoreVerb>> = {
   conversation: CONVERSATION_ONLY_VERB,
   fontUp: FONT_RESET_VERB,
   commands: MODEL_VERB,
   fullscreen: HIDE_BAR_VERB,
+  find: ATTACH_VERB,
 };
 
 /** Every verb in menu order. */

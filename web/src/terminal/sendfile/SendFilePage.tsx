@@ -1,8 +1,7 @@
 // SHAREFILES — /send-file: confirm what was picked, choose the terminal, send
-// it through the EXISTING terminal upload path (`uploadRunner.enqueueFiles` ->
-// `filesApi.uploadFile`, so the 32 MiB cap, the typed refusals and the intent
-// header are unchanged), then offer "Send path to a terminal". No fetch to any
-// upload URL is made here.
+// it through the ONE way files come into a terminal (`attach/attach.ts`: uploaded,
+// then written on its prompt, never Enter), then offer to open that terminal, or
+// "Send path to a terminal" for another one. No fetch to any upload URL is made here.
 
 import { useEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
@@ -14,8 +13,9 @@ import type { TermRow } from "../../api/terms";
 import { termHarness, UNKNOWN_FACT } from "../hub/termHub";
 import { useTerms } from "../useTerms";
 import { displayName } from "../files/displayName";
+import { attachFiles, writtenSentence } from "../attach/attach";
 import { pastePath } from "../files/filesApi";
-import { enqueueFiles, useUploadQueue } from "../files/uploadRunner";
+import { useUploadQueue } from "../files/uploadRunner";
 import { UploadEntry } from "./UploadEntry";
 import { clearHandoff, peekHandoff } from "./handoff";
 import { SharedKept, SharedNotKept } from "./SharedResult";
@@ -147,6 +147,8 @@ function SendFileBody(): ReactElement {
   useEffect(() => clearHandoff(), []);
   const [picked, setPicked] = useState<string | null>(null);
   const [sentTo, setSentTo] = useState<string | null>(null);
+  /** What stands on the terminal's prompt now. */
+  const [said, setSaid] = useState<string | null>(null);
   const addInput = useRef<HTMLInputElement | null>(null);
 
   const wanted = params.get("term");
@@ -180,16 +182,24 @@ function SendFileBody(): ReactElement {
     );
   }
 
+  const attach = (to: string, list: File[]): void => {
+    const t = terms.find((x) => x.id === to);
+    const harness = t === undefined ? "" : termHarness(t);
+    setSaid(null);
+    void attachFiles(to, list, { harness, keepPictures: true, qc }).then(({ written }) => {
+      if (written.length > 0) setSaid(writtenSentence(harness, written));
+    });
+  };
   const upload = (): void => {
     if (dest === null || !online) return;
     const ready = rows.filter((r) => r.status === "ready").map((r) => r.file);
     if (ready.length === 0) return;
     setSentTo(dest);
-    enqueueFiles(dest, ready, false, qc);
+    attach(dest, ready);
   };
   const retry = (f: File): void => {
     if (sentTo === null || !online) return;
-    enqueueFiles(sentTo, [f], false, qc);
+    attach(sentTo, [f]);
   };
   const remove = (f: File): void => setFiles((cur) => cur.filter((x) => x !== f));
   const doneRows = rows.filter((r) => r.status === "done" && r.result !== null);
@@ -198,7 +208,7 @@ function SendFileBody(): ReactElement {
     <div className="kb-sendfile__card" data-testid="send-file-page">
       <h2 className="kb-sendfile__h">Send {files.length === 1 ? "this file" : `these ${files.length} files`}</h2>
       <p className="kb-sendfile__meta" data-testid="send-destination">
-        Destination: kept in kb through the terminal upload. A copy is also placed in the terminal's upload folder.
+        Destination: kept in kb through the terminal upload. A copy is also placed in the terminal's upload folder and written on its prompt.
       </p>
       <ul className="kb-sendfile__list">
         {rows.map((r) => (
@@ -261,6 +271,11 @@ function SendFileBody(): ReactElement {
           {sum.total === 1 ? "Sent." : `All ${sum.total} sent.`}
         </p>
       ) : null}
+      {said !== null ? (
+        <p className="kb-sendfile__ok" role="status" data-testid="send-written">
+          {said}
+        </p>
+      ) : null}
       <div className="kb-sendfile__tools">
         <button
           type="button"
@@ -282,7 +297,7 @@ function SendFileBody(): ReactElement {
       ))}
       {sentTo !== null && doneRows.length > 0 ? (
         <Link className="kb-sendfile__btn kb-sendfile__btn--quiet" to={`/terminals/${encodeURIComponent(sentTo)}`} data-testid="send-open-files">
-          Open Files tab
+          Open the terminal
         </Link>
       ) : null}
     </div>

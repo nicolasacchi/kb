@@ -10,15 +10,20 @@
 // `../takeGrid.ts`: the web outranks a local attach, so it asks only for an
 // owner of any other class), and Release gives the grid back.
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
 import { flushSync } from "react-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { useConfirm } from "../../components/ConfirmProvider";
 import type { TermRow } from "../../api/terms";
 import { useLiveSessions } from "../../hooks/useLiveSessions";
+import { AttachStatus } from "../attach/AttachStatus";
+import { attachFiles, filesLabel, namePasted, writtenSentence } from "../attach/attach";
+import { tellOnce } from "../inputLine";
+import { toast } from "../../lib/toast";
 import { ChoiceBar } from "./ChoiceBar";
-import { Composer } from "./Composer";
-import type { Drive } from "./driveApi";
+import { readClipboard } from "./clipboardRead";
+import { Composer, type ComposerHandle } from "./Composer";
+import { DriveError, sendText, type Drive } from "./driveApi";
 import { trustedOwner, webOwns } from "../gridOwner";
 import { releaseGrid, takeGrid, type GridCtx } from "../takeGrid";
 import { fitDims, type PhoneMeasure } from "./fitPhone";
@@ -65,10 +70,12 @@ export interface DriveDockProps {
    * size only (`data-owner="unknown"`) and Release is not offered: nobody can vouch for an owner.
    */
   ownerKnown?: boolean;
+  /** ATTACH: where the panel hands over files that were pasted into the grid's own input. */
+  attachRef?: MutableRefObject<((files: File[]) => void) | null>;
 }
 
 export function DriveDock(props: DriveDockProps) {
-  const { termId, harness, viewer, row, measure, onTyped, ownerHint, onOwner, grid: liveGrid = null, ownerKnown = true } = props;
+  const { termId, harness, viewer, row, measure, onTyped, ownerHint, onOwner, grid: liveGrid = null, ownerKnown = true, attachRef } = props;
   const confirm = useConfirm();
   const queryClient = useQueryClient();
   const { rows: live } = useLiveSessions();
@@ -77,7 +84,8 @@ export function DriveDock(props: DriveDockProps) {
   // POLISH2: in a landscape phone the quick replies join the key row.
   const landscape = useLandscapePhone();
   // PHIN3: non-null exactly while the proxy is effective in PhoneTerminal (pref on, live sendInput, Watch).
-  const directEffective = useDirectInput() !== null;
+  const direct = useDirectInput();
+  const directEffective = direct !== null;
   const [longOpen, setLongOpen] = useState(false);
   // A send closes the sheet one render LATER than the Composer's own state update, so its unmount
   // flush sees the emptied draft (closing in the same tick would write the sent text back).
@@ -222,6 +230,65 @@ export function DriveDock(props: DriveDockProps) {
     fitting,
   );
 
+  // ATTACH: files that do not come through the composer (its paperclip and its paste are out of sight while typing
+  // goes straight into the terminal). The caption line says when they are on the prompt.
+  const composerRef = useRef<ComposerHandle | null>(null);
+  const onPage = useRef(true);
+  useEffect(() => {
+    onPage.current = true;
+    return () => {
+      onPage.current = false;
+    };
+  }, []);
+  const attach = (files: File[]): void => {
+    void attachFiles(termId, files, { harness, viewer, qc: queryClient }).then(({ written }) => {
+      if (written.length === 0) return;
+      const said = writtenSentence(harness, written);
+      if (!onPage.current) {
+        toast.ok(said);
+        return;
+      }
+      // The Long message may be open by now: its next message takes the files along.
+      composerRef.current?.attached(filesLabel(written), written.length);
+      setCaption(said);
+      onTyped?.();
+    });
+  };
+  useEffect(() => {
+    if (!attachRef) return;
+    attachRef.current = attach;
+    return () => {
+      attachRef.current = null;
+    };
+  });
+  const fileRef = useRef<HTMLInputElement | null>(null);
+  // The clipboard could not be read: its text or picture is pasted into the message by hand.
+  const [byHand, setByHand] = useState(0);
+  useEffect(() => {
+    if (byHand > 0) composerRef.current?.focus();
+  }, [byHand]);
+  const pasteKey = async (): Promise<void> => {
+    setCaption(null);
+    const got = await readClipboard();
+    if (got === null) {
+      setLongOpen(true);
+      setByHand((n) => n + 1);
+      setCaption("Paste here");
+      return;
+    }
+    if (got.files.length > 0) return attach(namePasted(got.files));
+    if (got.text === "") return setCaption("There is nothing to paste.");
+    try {
+      const r = await sendText(drive, got.text, { enter: false, toPrompt: true });
+      if (r.kind !== "sent") return;
+      // The typed-line mirror counts it, so that the Enter after a pasted `/bg` still asks.
+      if (!/[\r\n]/.test(got.text)) direct?.line.feed(got.text);
+      onTyped?.();
+    } catch (e) {
+      if (tellOnce(e)) toast.err(e instanceof DriveError ? e.detail : "Could not reach the terminal");
+    }
+  };
+
   // The ONE Composer element: inline with direct typing off (or not effective), the Long message sheet's body otherwise.
   const composer = (host: HTMLElement | null, typed: (() => void) | undefined, sent?: () => void) => (
     <Composer
@@ -237,6 +304,7 @@ export function DriveDock(props: DriveDockProps) {
       repliesInKeys={landscape}
       guardHost={host === null || landscape ? null : guardSlot}
       hold={hold}
+      handleRef={composerRef}
     />
   );
 
@@ -260,6 +328,7 @@ export function DriveDock(props: DriveDockProps) {
       <ChoiceBar drive={drive} onTyped={onTyped} />
       <WhenDoneBar termId={termId} count={row?.when_done} goOn={row?.go_on} place="foot" />
       <KeepsColours term={row} place="foot" />
+      <AttachStatus termId={termId} inFlow />
       <div className="kb-drive__guard-slot" ref={setGuardSlot} />
       {directEffective && !longOpen && caption !== null ? (
         // Direct typing has no composer to show a key's answer ("hold Ctrl-C", a refused Enter): the dock does.
@@ -286,7 +355,23 @@ export function DriveDock(props: DriveDockProps) {
         onTyped={onTyped}
         repliesRef={setRepliesHost}
         onLong={directEffective ? () => setLongOpen((o) => !o) : undefined}
+        onAttach={() => fileRef.current?.click()}
+        onPaste={() => void pasteKey()}
       />
+      {directEffective ? (
+        <input
+          ref={fileRef}
+          type="file"
+          multiple
+          hidden
+          data-testid="kb-drive-key-file"
+          onChange={(e) => {
+            const picked = Array.from(e.target.files ?? []);
+            e.target.value = "";
+            if (picked.length > 0) attach(picked);
+          }}
+        />
+      ) : null}
       {directEffective ? null : composer(landscape ? repliesHost : repliesSlot, onTyped)}
     </div>
   );

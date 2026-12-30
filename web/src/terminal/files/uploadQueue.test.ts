@@ -19,6 +19,8 @@ describe("uploadQueue", () => {
   });
 
   it("carries the index flag per file at add time", () => {
+    const mixed = Q.enqueue(Q.emptyQueue, [f("a"), f("b")], false, (x) => (x.name === "a" ? false : undefined));
+    expect(mixed.items.map((i) => i.keep)).toEqual([false, undefined]);
     let s = Q.enqueue(Q.emptyQueue, [f("a")], true);
     s = Q.enqueue(s, [f("b")], false);
     expect(s.items.map((i) => i.index)).toEqual([true, false]);

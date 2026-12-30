@@ -84,7 +84,7 @@ beforeEach(() => {
     path: `/run/up/${item.name}`,
     name: item.name,
     bytes: 1,
-    kind: "other",
+    kind: item.name.endsWith(".pdf") ? "pdf" : "image",
     sha256: "s",
     mime: null,
     kb: { status: "stored", reason: null, id: "x", stub_rel: "x", created: false, inlined: false },
@@ -120,11 +120,16 @@ describe("share-state-shared", () => {
     expect(rows[1].textContent).toContain("photo.jpg");
     for (const c of screen.getAllByTestId("shared-caption")) expect(c.textContent).toContain("Kept in kb");
     const picker = screen.getByTestId("shared-terminal") as HTMLSelectElement;
-    expect(Array.from(picker.options).map((o) => o.value)).toEqual(["t1", "t2"]);
+    expect(Array.from(picker.options).map((o) => o.value)).toEqual(["", "t1", "t2"]);
+    // Two are open: the reader says which.
+    expect(picker.value).toBe("");
+    expect((screen.getAllByTestId("shared-send")[0] as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(picker, { target: { value: "t2" } });
+    expect((screen.getAllByTestId("shared-send")[0] as HTMLButtonElement).disabled).toBe(false);
     expect(screen.queryByTestId("share-state-not-kept")).toBeNull();
   });
 
-  it("Send calls sendKeptToTerminal once for that row, then pastes the quoted path with no Enter", async () => {
+  it("Send calls sendKeptToTerminal once for that row, then writes it on the prompt with no Enter, and offers the terminal", async () => {
     mount("?shared=ok&n=1&k=aa11");
     await flush();
     await act(async () => fireEvent.click(screen.getByTestId("shared-send")));
@@ -135,9 +140,10 @@ describe("share-state-shared", () => {
     const call = fetchMock.mock.calls.find((c) => String(c[0]).endsWith("/api/terms/t1/paste"));
     expect(call).toBeTruthy();
     const body = JSON.parse((call?.[1] as RequestInit).body as string) as Record<string, unknown>;
-    expect(body.text).toBe("/run/up/paper.pdf");
+    expect(body.text).toBe("@/run/up/paper.pdf ");
     expect("enter" in body).toBe(false);
-    expect(screen.getByTestId("shared-note").textContent).toContain("Press Enter");
+    expect(screen.getByTestId("shared-note").textContent).toBe("paper.pdf is on the prompt. Type your message, then send. A copy is kept in kb.");
+    expect(screen.getByTestId("shared-open-terminal").getAttribute("href")).toBe("/terminals/t1");
   });
 
   it("an id the list does not carry yet is still 'Kept in kb', says it is being indexed and cannot send", async () => {

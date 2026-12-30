@@ -7,29 +7,29 @@ import { BLOCKED_FOOTER, blockedFooter } from "./convview/convState";
 
 describe("harnessCaps", () => {
   it("claude: a conversation and the background guard", () => {
-    expect(harnessCaps("claude")).toEqual({ conversation: true, backgroundGuard: true, expandKey: true, bangShell: true });
+    expect(harnessCaps("claude")).toEqual({ conversation: true, backgroundGuard: true, expandKey: true, bangShell: true, readsRefs: true });
   });
   it("omp: a conversation, no background guard", () => {
-    expect(harnessCaps("omp")).toEqual({ conversation: true, backgroundGuard: false, expandKey: false, bangShell: true });
+    expect(harnessCaps("omp")).toEqual({ conversation: true, backgroundGuard: false, expandKey: false, bangShell: true, readsRefs: true });
   });
   it.each(["codex", "grok", "opencode", "unknown", "", "constructor", "toString"])("%j has no capability", (h) => {
-    expect(harnessCaps(h)).toEqual({ conversation: false, backgroundGuard: false, expandKey: false, bangShell: false });
+    expect(harnessCaps(h)).toEqual({ conversation: false, backgroundGuard: false, expandKey: false, bangShell: false, readsRefs: false });
   });
 });
 
 describe("harnessCaps renderer (FSR2)", () => {
   it("a fullscreen Claude offers no Conversation view; the guard stays", () => {
-    expect(harnessCaps("claude", "fullscreen")).toEqual({ conversation: false, backgroundGuard: true, expandKey: true, bangShell: true });
+    expect(harnessCaps("claude", "fullscreen")).toEqual({ conversation: false, backgroundGuard: true, expandKey: true, bangShell: true, readsRefs: true });
   });
   it("classic and absent are the unchanged row", () => {
     expect(harnessCaps("claude", "classic")).toEqual(harnessCaps("claude"));
-    expect(harnessCaps("claude", undefined)).toEqual({ conversation: true, backgroundGuard: true, expandKey: true, bangShell: true });
+    expect(harnessCaps("claude", undefined)).toEqual({ conversation: true, backgroundGuard: true, expandKey: true, bangShell: true, readsRefs: true });
   });
   it("a fullscreen omp keeps the Conversation view: its prompt stays at the bottom of the screen", () => {
     expect(harnessCaps("omp", "fullscreen")).toEqual(harnessCaps("omp"));
   });
   it("another harness gains no capability from a renderer", () => {
-    expect(harnessCaps("codex", "fullscreen")).toEqual({ conversation: false, backgroundGuard: false, expandKey: false, bangShell: false });
+    expect(harnessCaps("codex", "fullscreen")).toEqual({ conversation: false, backgroundGuard: false, expandKey: false, bangShell: false, readsRefs: false });
   });
   it("only a fullscreen omp is the agent itself on the alternate screen", () => {
     expect(agentOnAltScreen("omp", "fullscreen")).toBe(true);
@@ -48,6 +48,13 @@ describe("harnessCaps renderer (FSR2)", () => {
 
 it("only omp keeps the pictures of a conversation where they can be read by their hash", () => {
   expect(["omp", "claude", "codex", "", "constructor"].filter(keepsPictures)).toEqual(["omp"]);
+});
+
+describe("harnessCaps readsRefs (ATTACH)", () => {
+  it("claude and omp read a file from its path on the prompt; nobody says it of the others", () => {
+    for (const h of ["claude", "omp"]) expect(harnessCaps(h).readsRefs, h).toBe(true);
+    for (const h of ["codex", "bash", "", "constructor"]) expect(harnessCaps(h).readsRefs, h).toBe(false);
+  });
 });
 
 describe("harnessCaps bangShell (RUN)", () => {

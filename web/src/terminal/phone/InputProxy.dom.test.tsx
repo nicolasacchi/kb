@@ -4,6 +4,7 @@
 import { act, createElement, type MutableRefObject } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { fakeDt } from "../upload.testkit";
 import { DEBUG_RING, InputDebugStrip, InputProxy, createDebugLog, type ProxyHandle, type ProxyTerm } from "./InputProxy";
 import { resetPhoneSuggestForTest, setPhoneSuggestOff } from "./phoneDirectPref";
 import { DEFAULT_VARIANT, SENTINEL, type DebugEvent, type ProxyVariant } from "./inputProxy";
@@ -39,7 +40,7 @@ function fakeTerm(opts: { bracketed?: boolean; cursorX?: number; cursorY?: numbe
   };
 }
 
-function mount(variant: ProxyVariant, send = vi.fn(() => true), term = fakeTerm(), log?: ReturnType<typeof createDebugLog>) {
+function mount(variant: ProxyVariant, send = vi.fn(() => true), term = fakeTerm(), log?: ReturnType<typeof createDebugLog>, onFiles?: (files: File[]) => void) {
   host = document.createElement("div");
   const viewport = document.createElement("div");
   viewport.getBoundingClientRect = () =>
@@ -48,7 +49,7 @@ function mount(variant: ProxyVariant, send = vi.fn(() => true), term = fakeTerm(
   document.body.appendChild(host);
   root = createRoot(viewport);
   const handleRef: MutableRefObject<ProxyHandle | null> = { current: null };
-  act(() => root!.render(createElement(InputProxy, { term, viewport, variant, send, handleRef, log })));
+  act(() => root!.render(createElement(InputProxy, { term, viewport, variant, send, handleRef, log, onFiles })));
   const el = viewport.querySelector("[data-kb-term-input]") as HTMLTextAreaElement | HTMLInputElement;
   return { el, send, viewport, handleRef };
 }
@@ -180,6 +181,24 @@ describe("the proxy element", () => {
     });
     expect(kd.defaultPrevented).toBe(true);
     expect(send.mock.calls).toEqual([["\r"]]);
+  });
+
+  it("ATTACH: pasted files are handed on and nothing is typed; text beside a picture stays text", () => {
+    const onFiles = vi.fn();
+    const { el, send } = mount(DEFAULT_VARIANT, vi.fn(() => true), fakeTerm(), undefined, onFiles);
+    const paste = (dt: DataTransfer): Event => {
+      const ev = new Event("paste", { cancelable: true, bubbles: true });
+      Object.defineProperty(ev, "clipboardData", { value: dt });
+      act(() => void el.dispatchEvent(ev));
+      return ev;
+    };
+    const png = new File(["x"], "p.png", { type: "image/png" });
+    expect(paste(fakeDt({ types: ["Files"], files: [png] })).defaultPrevented).toBe(true);
+    expect(onFiles.mock.calls).toEqual([[[png]]]);
+    expect(send).not.toHaveBeenCalled();
+    paste(fakeDt({ types: ["text/plain", "Files"], files: [png], text: "12.50" }));
+    expect(onFiles).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls).toEqual([["12.50"]]);
   });
 
   it("paste sends the text only (bracketed only when the terminal asked for it)", () => {

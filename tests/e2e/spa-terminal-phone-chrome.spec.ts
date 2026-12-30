@@ -113,26 +113,41 @@ for (const size of SIZES) {
     });
 
     for (const direct of [false, true]) {
-      test(`${direct ? "direct typing" : "composer"}: Type directly, Esc, Ctrl-C and Enter are whole and at least three arrows show`, async ({ page }) => {
+      test(`${direct ? "direct typing" : "composer"}: Type directly, Esc, Ctrl-C and Enter are whole${direct ? ", and Attach and Paste" : " and at least three arrows show"}`, async ({ page }) => {
         await openTerm(page, size, { direct });
-        const m = await page.evaluate(() => {
+        const m = await page.evaluate((extra) => {
           const rect = (s: string) => document.querySelector(s)!.getBoundingClientRect().toJSON() as { left: number; right: number; top: number; bottom: number; width: number };
           const bar = rect('[data-testid="kb-drive-keybar"]');
           const scroller = rect('[data-testid="kb-drive-keys"]');
           const inside = (r: { left: number; right: number }, c: { left: number; right: number }) => r.left >= c.left - 0.5 && r.right <= c.right + 0.5;
-          const pinned = ["kb-drive-direct-toggle", "kb-drive-key-Enter"].map((t) => ({ t, ok: inside(rect(`[data-testid="${t}"]`), bar), w: rect(`[data-testid="${t}"]`).width }));
+          const pinned = ["kb-drive-direct-toggle", ...extra, "kb-drive-key-Enter"].map((t) => ({ t, ok: inside(rect(`[data-testid="${t}"]`), bar), w: rect(`[data-testid="${t}"]`).width }));
           const mid = ["kb-drive-key-Esc", "kb-drive-key-C-c"].map((t) => ({ t, ok: inside(rect(`[data-testid="${t}"]`), scroller), w: rect(`[data-testid="${t}"]`).width }));
           const arrows = ["Left", "Down", "Up", "Right"].filter((n) => inside(rect(`[data-testid="kb-drive-key-${n}"]`), scroller));
           return { pinned, mid, arrows, toggleLeft: rect('[data-testid="kb-drive-direct-toggle"]').left - bar.left, enterRight: bar.right - rect('[data-testid="kb-drive-key-Enter"]').right };
-        });
+        }, direct ? ["kb-drive-key-attach", "kb-drive-key-paste"] : []);
         for (const k of [...m.pinned, ...m.mid]) {
           expect(k.ok, `${k.t} is fully visible: ${JSON.stringify(m)}`).toBe(true);
           expect(k.w, `${k.t} is 44 wide`).toBeGreaterThanOrEqual(43.5);
         }
-        expect(m.arrows.length, `arrows visible: ${m.arrows.join(",")}`).toBeGreaterThanOrEqual(3);
+        // With direct typing the composer's paperclip and paste stand in this row: the arrows are a swipe away.
+        if (!direct) expect(m.arrows.length, `arrows visible: ${m.arrows.join(",")}`).toBeGreaterThanOrEqual(3);
         // Pinned at the two ends of the bar.
         expect(m.toggleLeft).toBeLessThanOrEqual(2);
         expect(m.enterRight).toBeLessThanOrEqual(2);
+      });
+    }
+
+    if (size.width === 360) {
+      test("direct typing at 320 px: Esc and Ctrl-C still show without a swipe", async ({ page }) => {
+        await openTerm(page, { width: 320, height: 640 }, { direct: true });
+        const out = await page.evaluate(() => {
+          const c = document.querySelector('[data-testid="kb-drive-keys"]')!.getBoundingClientRect();
+          return ["kb-drive-key-Esc", "kb-drive-key-C-c"].filter((t) => {
+            const r = document.querySelector(`[data-testid="${t}"]`)!.getBoundingClientRect();
+            return r.left < c.left - 0.5 || r.right > c.right + 0.5;
+          });
+        });
+        expect(out, "keys that are cut").toEqual([]);
       });
     }
 

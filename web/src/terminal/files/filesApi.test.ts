@@ -35,6 +35,18 @@ describe("uploadFile", () => {
     expect(seen[0].headers["X-Kb-Intent"]).toBe("terminal");
   });
 
+  it("says keep=0 only for a file kb is to keep no copy of", async () => {
+    const urls: string[] = [];
+    const transport = async (r: TransportRequest) => {
+      urls.push(r.url);
+      return { status: 200, statusText: "OK", text: JSON.stringify(ANSWER) };
+    };
+    await uploadFile("t1", file("p.png"), { transport, keep: false });
+    await uploadFile("t1", file("p.png"), { transport, keep: true });
+    await uploadFile("t1", file("p.png"), { transport, keep: false, index: true });
+    expect(urls.map((u) => u.split("?")[1])).toEqual(["name=p.png&keep=0", "name=p.png", "name=p.png&index=1&keep=0"]);
+  });
+
   it("refuses 32 MiB + 1 and empty files with no request", async () => {
     const transport = vi.fn();
     await expect(uploadFile("t1", { size: FILE_MAX_BYTES + 1 } as File, { transport })).rejects.toThrow(/32 MiB/);
@@ -46,6 +58,11 @@ describe("uploadFile", () => {
     const mk = (status: number, body: object) => async () => ({ status, statusText: "x", text: JSON.stringify(body) });
     const quota = await uploadFile("t1", file(), { transport: mk(413, { type: "urn:kb:errors:terminal-upload-quota", detail: "q" }) }).catch((e) => e);
     expect(uploadMessage(quota)).toMatch(/Upload area is full/);
+    expect(uploadMessage(quota)).toBe("Upload area is full. q");
+    for (const detail of ["the terminal's upload area is full", undefined]) {
+      const plain = await uploadFile("t1", file(), { transport: mk(413, { type: "urn:kb:errors:terminal-upload-quota", detail }) }).catch((e) => e);
+      expect(uploadMessage(plain)).toBe("Upload area is full.");
+    }
     const big = await uploadFile("t1", file(), { transport: mk(413, { detail: "big" }) }).catch((e) => e);
     expect(uploadMessage(big)).toMatch(/32 MiB/);
     const down = await uploadFile("t1", file(), { transport: mk(503, { detail: "down" }) }).catch((e) => e);
@@ -64,11 +81,11 @@ describe("paste", () => {
   });
   afterEach(() => vi.unstubAllGlobals());
 
-  it("posts {text} only: no Enter, no enter key", async () => {
+  it("posts {text} only, a space after the path: no Enter, no enter key", async () => {
     await pastePath("t1", "/up/a.pdf");
     const [u, init] = fetchMock.mock.calls[0];
     expect(u).toBe("/api/terms/t1/paste");
-    expect(JSON.parse(init.body as string)).toEqual({ text: "/up/a.pdf" });
+    expect(JSON.parse(init.body as string)).toEqual({ text: "/up/a.pdf " });
     expect(init.body).not.toMatch(/\\[rn]/);
   });
 
@@ -91,7 +108,7 @@ describe("paste", () => {
       await pastePath("t1", p);
       bodies.push(JSON.parse(fetchMock.mock.calls.at(-1)![1].body as string).text);
     }
-    expect(bodies).toEqual(["'/up/a b.pdf'", "'/up/it'\\''s.txt'", "'/up/$(touch x).txt'"]);
+    expect(bodies).toEqual(["'/up/a b.pdf' ", "'/up/it'\\''s.txt' ", "'/up/$(touch x).txt' "]);
     const last = JSON.parse(fetchMock.mock.calls.at(-1)![1].body as string);
     expect(Object.keys(last)).toEqual(["text"]);
   });

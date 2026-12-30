@@ -10,7 +10,8 @@ import { installFakeTerminal, TERM_ID } from "./fixtures/fake-tap.mjs";
 // pasted text is the shell-quoted runner path (no Enter). CHROMIUM only.
 
 const NAME = "my out.txt";
-const RUNNER_PATH = `/run/synthetic/up/${NAME}`;
+// The runner stores a file under a name without spaces.
+const RUNNER_PATH = "/run/synthetic/up/my-out.txt";
 const LIST_URL = /\/api\/terms\/files\/kept(\?|$)/;
 
 async function admit(page: Page): Promise<void> {
@@ -133,10 +134,12 @@ test.describe("FXKEPT Kept in kb (desktop)", () => {
     await expect(page.locator('[data-testid="kept-runner-path"]')).toHaveText(RUNNER_PATH);
     expect(wire.keeps).toHaveLength(1);
 
-    // The path paste is shell-quoted, one line, no Enter.
+    // Written on the prompt by itself, one line, no Enter; the button writes it again.
+    await expect.poll(() => wire.pastes).toEqual([{ text: `${RUNNER_PATH} ` }]);
+    await expect(row.getByText("Send to this terminal")).toBeEnabled();
     await page.locator('[data-testid="kept-sent"]').getByText("Paste path into terminal").click();
-    await expect.poll(() => wire.pastes.length).toBe(1);
-    expect(wire.pastes[0]).toEqual({ text: `'${RUNNER_PATH}'` });
+    await expect.poll(() => wire.pastes.length).toBe(2);
+    expect(wire.pastes[1]).toEqual(wire.pastes[0]);
   });
 
   test("FLOORS3: a fresh profile keeps with the index box unchecked and sends index:false", async ({ page }) => {

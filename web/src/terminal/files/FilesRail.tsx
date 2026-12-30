@@ -16,6 +16,9 @@ import type { BrowseRootLabel } from "../../api/generated/BrowseRootLabel";
 import type { FsEntry } from "../../api/generated/FsEntry";
 import { toast } from "../../lib/toast";
 import { DriveError } from "../phone/driveApi";
+import { attachFiles, writtenSentence } from "../attach/attach";
+import { takeDropped } from "../attach/useFileDrop";
+import { askFocus } from "../focusIntent";
 import { useTermRail } from "../rail/context";
 import { displayName } from "./displayName";
 import { AgentRecentSection } from "./AgentRecentSection";
@@ -39,7 +42,7 @@ import { DownloadKept, errText, fmtBytes, fmtTime, PasteButton } from "./railSha
 import { PicturesSection } from "./PicturesSection";
 import { useRecent } from "./recentStore";
 import { RootSwitcher, rootLabel } from "./RootSwitcher";
-import { cancelUpload, clearUploads, enqueueFiles, useUploadQueue } from "./uploadRunner";
+import { cancelUpload, clearUploads, useUploadQueue } from "./uploadRunner";
 import { useFilesListing } from "./useFilesListing";
 import { fullySent, type QueueItem } from "./uploadQueue";
 import "./filesRail.css";
@@ -93,7 +96,7 @@ function ResultBlock({ termId, r, late = false }: { termId: string; r: FileUploa
       <code className="kb-filesrail__path" data-testid="files-runner-path">
         {displayName(r.path)}
       </code>
-      <PasteButton termId={termId} text={r.path} />
+      <PasteButton termId={termId} text={r.path} answer={r} />
       <KeepStatus termId={termId} name={r.name} kb={r.kb} />
     </div>
   );
@@ -134,8 +137,23 @@ function QueueRow({ termId, item }: { termId: string; item: QueueItem }): ReactE
   );
 }
 
-function UploadSection({ termId }: { termId: string }): ReactElement {
+/** Upload files from this tab: they are written on the terminal's prompt, and what they are is kept in kb. */
+function useRailUpload(): (files: File[], index: boolean) => void {
   const qc = useQueryClient();
+  const { termId, harness, onPasted } = useTermRail();
+  return (files, index) => {
+    // The computer: the keyboard goes to the prompt at once. The phone has its sheet over the terminal until then.
+    if (onPasted === undefined) askFocus(termId);
+    void attachFiles(termId, files, { harness, index, keepPictures: true, qc }).then(({ written }) => {
+      if (written.length === 0) return;
+      toast.ok(writtenSentence(harness, written));
+      onPasted?.();
+    });
+  };
+}
+
+function UploadSection({ termId }: { termId: string }): ReactElement {
+  const upload = useRailUpload();
   const q = useUploadQueue(termId);
   const [index, setIndex] = useState(true);
   const input = useRef<HTMLInputElement | null>(null);
@@ -159,7 +177,7 @@ function UploadSection({ termId }: { termId: string }): ReactElement {
           onChange={(e) => {
             const files = Array.from(e.target.files ?? []);
             e.target.value = "";
-            if (files.length > 0) enqueueFiles(termId, files, index, qc);
+            if (files.length > 0) upload(files, index);
           }}
         />
         {finished ? (
@@ -172,6 +190,7 @@ function UploadSection({ termId }: { termId: string }): ReactElement {
         <input id={idxId} type="checkbox" checked={index} data-testid="files-index" onChange={(e) => setIndex(e.target.checked)} />
         Index content in kb
       </label>
+      <p className="kb-filesrail__hint">Each file is also written on the terminal's prompt. Enter is never pressed.</p>
       <p className="kb-filesrail__hint">Text-like uploads are indexed so they are searchable in kb, unless you untick this. Session files may contain unscrubbed content.</p>
       <p className="kb-filesrail__hint">On a phone the chooser decides the sources (camera, gallery or files). On a desktop you can also drop files anywhere on this tab. Up to 32 MiB each.</p>
       {q.items.length > 0 ? (
@@ -456,7 +475,7 @@ function RecentSection({ termId }: { termId: string }): ReactElement | null {
 
 export function FilesRail(): ReactElement {
   const { termId } = useTermRail();
-  const qc = useQueryClient();
+  const upload = useRailUpload();
   const [over, setOver] = useState(false);
   const hasFiles = (e: DragEvent): boolean => Array.from(e.dataTransfer?.types ?? []).includes("Files");
   const onDragOver = useCallback((e: DragEvent) => {
@@ -468,8 +487,8 @@ export function FilesRail(): ReactElement {
     if (!hasFiles(e)) return;
     e.preventDefault();
     setOver(false);
-    const files = Array.from(e.dataTransfer?.files ?? []);
-    if (files.length > 0) enqueueFiles(termId, files, readIndex(e.currentTarget), qc);
+    const files = takeDropped(e.dataTransfer);
+    if (files.length > 0) upload(files, readIndex(e.currentTarget));
   };
   return (
     <div

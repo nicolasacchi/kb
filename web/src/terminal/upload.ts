@@ -1,102 +1,86 @@
-// FUTERMPASTE — the ONE home of picture upload (invariant #30): the type and
-// size gate, `POST …/upload`, and reading picture files out of a paste or a
-// drop. The phone Composer and the desktop panel's paste/drop hook both use
-// it; neither forks a check. The caller PASTES the returned path (never Enter).
+// FUTERMPASTE - reading files out of a paste or a drop. What is done with them is `attach/attach.ts`.
 
-import { TERMINAL_INTENT_HEADER, TERMINAL_INTENT_VALUE } from "../api/terms";
-import { DriveError, driveError, url } from "./phone/driveApi";
-
-/** The largest picture the relay accepts (the server holds the same number). */
-export const UPLOAD_MAX_BYTES = 8 * 1024 * 1024;
-
-/** The picture types the relay accepts, as the request `Content-Type`. */
+/** The picture types an agent shows as a chip. */
 export const UPLOAD_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"] as const;
 
-/** The server's stored-picture reply (`kb-server`'s `UploadData`; hand-written, not generated). */
-export interface UploadResult {
-  path: string;
-  bytes: number;
-  mime: string;
-  sha256: string;
-}
-
-/** Why a file cannot be uploaded, or null when it can (checked before any request). */
-export function uploadRefusal(file: { size: number; type: string }): string | null {
-  if (!(UPLOAD_TYPES as readonly string[]).includes(file.type)) {
-    return "Only PNG, JPEG, GIF and WebP pictures can be sent.";
-  }
-  if (file.size > UPLOAD_MAX_BYTES) {
-    return "That picture is over the 8 MiB limit.";
-  }
-  return null;
-}
-
-/**
- * `POST …/upload` with the raw file as the body. The runner stores it and
- * answers an absolute path; the caller PASTES the path (never Enter). Rejects
- * a wrong type or an oversize file before fetching.
- */
-export async function uploadImage(termId: string, file: File, signal?: AbortSignal): Promise<UploadResult> {
-  const refusal = uploadRefusal(file);
-  if (refusal !== null) throw new DriveError(0, null, refusal);
-  const res = await fetch(url(termId, "upload"), {
-    method: "POST",
-    headers: {
-      Accept: "application/json",
-      "Content-Type": file.type,
-      [TERMINAL_INTENT_HEADER]: TERMINAL_INTENT_VALUE,
-    },
-    body: file,
-    signal,
-  });
-  if (!res.ok) throw await driveError(res);
-  return (await res.json()) as UploadResult;
-}
-
-/**
- * The picture files of a paste, or `[]` when the paste is not a picture paste.
- * A clipboard that carries `text/plain` is a TEXT paste even when it also
- * carries an image (a spreadsheet cell, a web selection): it is left alone.
- */
-export function pastedPictureFiles(dt: DataTransfer | null): File[] {
-  if (dt === null) return [];
-  if (Array.from(dt.types ?? []).includes("text/plain")) return [];
-  const out: File[] = [];
-  for (const item of Array.from(dt.items ?? [])) {
-    if (item.kind !== "file" || !item.type.startsWith("image/")) continue;
-    const f = item.getAsFile();
-    if (f !== null) out.push(f);
-  }
-  if (out.length > 0) return out;
-  // Some browsers fill `files` but not `items`.
-  return Array.from(dt.files ?? []).filter((f) => f.type.startsWith("image/"));
-}
-
-/** Whether a file takes the picture route (`…/upload`); every other file takes `…/files`. */
+/** One of those pictures. kb keeps no copy of one that is pasted, dropped or attached. */
 export function isPicture(file: { type: string }): boolean {
   return (UPLOAD_TYPES as readonly string[]).includes(file.type);
 }
 
-/**
- * Every file of a paste (pictures and others), or `[]` for a text paste. Same
- * rule as `pastedPictureFiles`: a clipboard carrying `text/plain` is a TEXT paste.
- */
-export function pastedAnyFiles(dt: DataTransfer | null): File[] {
-  if (dt === null) return [];
-  if (Array.from(dt.types ?? []).includes("text/plain")) return [];
+function filesOf(dt: DataTransfer): File[] {
   const out: File[] = [];
   for (const item of Array.from(dt.items ?? [])) {
     if (item.kind !== "file") continue;
     const f = item.getAsFile();
     if (f !== null) out.push(f);
   }
-  if (out.length > 0) return out;
-  return Array.from(dt.files ?? []);
+  // Some browsers fill `files` but not `items`.
+  return out.length > 0 ? out : Array.from(dt.files ?? []);
 }
 
-/** Every file of a drop (pictures go to `…/upload`, the rest to `…/files`). */
-export function droppedFiles(dt: DataTransfer | null): File[] {
-  return dt === null ? [] : Array.from(dt.files ?? []);
+/** The clipboard's plain text; undefined when this clipboard cannot be asked. */
+function textOf(dt: DataTransfer): string | undefined {
+  return typeof dt.getData === "function" ? dt.getData("text/plain") : undefined;
+}
+
+function baseName(line: string): string {
+  let path = line.trim();
+  if (/^file:\/\//i.test(path)) {
+    try {
+      path = decodeURIComponent(path);
+    } catch {
+      // Not percent-encoded after all: the name as it stands.
+    }
+  }
+  return path.split(/[\\/]/).pop() ?? "";
+}
+
+/** The text is only what a file manager says of the files it copied: their paths, one on each line. */
+function namesFiles(text: string, files: readonly File[]): boolean {
+  const lines = text.split(/\r?\n/).filter((l) => l.trim() !== "");
+  const names = new Set(files.map((f) => f.name));
+  return lines.length > 0 && files.length > 0 && lines.every((l) => names.has(baseName(l)));
+}
+
+/**
+ * Every file of a paste, or `[]` for a text paste. A clipboard that carries `text/plain` is a TEXT paste even when
+ * it also carries a picture (a spreadsheet cell, a web selection), unless that text only names the files.
+ */
+export function pastedAnyFiles(dt: DataTransfer | null): File[] {
+  if (dt === null) return [];
+  if (!Array.from(dt.types ?? []).includes("text/plain")) return filesOf(dt);
+  const files = filesOf(dt);
+  return namesFiles(textOf(dt) ?? "", files) ? files : [];
+}
+
+/** A paste that has neither a file nor text (a picture pasted as plain text). */
+export function pastesNothing(dt: DataTransfer | null): boolean {
+  if (dt === null || pastedAnyFiles(dt).length > 0) return false;
+  const text = textOf(dt);
+  return text === undefined ? !Array.from(dt.types ?? []).includes("text/plain") : text === "";
+}
+
+/**
+ * What was dropped: the files, and the names of the folders, which cannot be uploaded. Read it in the drop itself:
+ * the browser empties the transfer right after.
+ */
+export function droppedParts(dt: DataTransfer | null): { files: File[]; folders: string[] } {
+  if (dt === null) return { files: [], folders: [] };
+  const folders: string[] = [];
+  const files: File[] = [];
+  for (const item of Array.from(dt.items ?? [])) {
+    if (item.kind !== "file") continue;
+    const entry = item.webkitGetAsEntry?.();
+    if (entry?.isDirectory) {
+      folders.push(entry.name);
+      continue;
+    }
+    const f = item.getAsFile();
+    if (f !== null) files.push(f);
+  }
+  // Without a folder the list itself is the whole of it, also where `items` is not filled.
+  return folders.length === 0 ? { files: Array.from(dt.files ?? []), folders } : { files, folders };
 }
 
 /** Whether a drag carries files (a text drag is left to xterm). */

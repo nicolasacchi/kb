@@ -31,6 +31,7 @@ vi.mock("../../files/filesApi", async (orig) => {
 });
 
 import type { ConvRow } from "../../../api/generated/ConvRow";
+import { answered } from "../../attach/attach.testkit";
 import { DriveError } from "../../phone/driveApi";
 import { PasteButton } from "../../files/railShared";
 import { TermRailContext } from "../context";
@@ -138,6 +139,25 @@ describe("Files PasteButton calls onPasted", () => {
     fireEvent.click(screen.getByText("Paste path into terminal"));
     await waitFor(() => expect(onPasted).toHaveBeenCalledTimes(1));
     expect(h.pastePath).toHaveBeenCalledWith("t1", "/work/out.txt");
+  });
+
+  it("an uploaded file is written in the agent's form, and then the shell hears of it", async () => {
+    const onPasted = vi.fn();
+    render(withPasted(<PasteButton termId="t1" text="/up/n.txt" answer={answered("n.txt")} />, onPasted));
+    fireEvent.click(screen.getByText("Paste path into terminal"));
+    await waitFor(() => expect(onPasted).toHaveBeenCalledTimes(1));
+    expect(h.pastePath).not.toHaveBeenCalled();
+    expect(h.sendText.mock.calls[0].slice(1)).toEqual(["@/up/n.txt ", { enter: false, toPrompt: true }]);
+    expect(h.toastOk).toHaveBeenCalledWith("n.txt is on the prompt. Type your message, then send.");
+  });
+
+  it("an uploaded file that could not be written leaves the sheet open", async () => {
+    h.sendText.mockRejectedValue(new DriveError(409, null, "session is waiting"));
+    const onPasted = vi.fn();
+    render(withPasted(<PasteButton termId="t1" text="/up/n.txt" answer={answered("n.txt")} />, onPasted));
+    fireEvent.click(screen.getByText("Paste path into terminal"));
+    await waitFor(() => expect(h.toastErr).toHaveBeenCalledWith(expect.stringMatching(/session is waiting/), expect.objectContaining({ label: "Try again" })));
+    expect(onPasted).not.toHaveBeenCalled();
   });
 
   it("never when the server refuses the paste", async () => {

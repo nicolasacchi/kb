@@ -949,6 +949,8 @@ describe("KeyBar PHUI-TERM layout", () => {
     window.localStorage.clear();
   });
 
+  const onAttach = vi.fn();
+  const onPaste = vi.fn();
   function directBar(withDirect: boolean) {
     const direct: DirectInput = {
       send: vi.fn(() => true),
@@ -961,7 +963,7 @@ describe("KeyBar PHUI-TERM layout", () => {
     m = mount(
       wrap(
         <DirectInputContext.Provider value={withDirect ? direct : null}>
-          <KeyBar drive={mkDrive()} onCaption={vi.fn()} onLong={vi.fn()} />
+          <KeyBar drive={mkDrive()} onCaption={vi.fn()} onLong={vi.fn()} onAttach={onAttach} onPaste={onPaste} />
         </DirectInputContext.Provider>,
       ),
     );
@@ -978,6 +980,34 @@ describe("KeyBar PHUI-TERM layout", () => {
     expect(kids[kids.length - 1].dataset.testid).toBe("kb-drive-key-Enter");
     expect(keys().contains(byId(m!.host, "kb-drive-direct-toggle"))).toBe(false);
     expect(keys().contains(byId(m!.host, "kb-drive-key-Enter"))).toBe(false);
+  });
+
+  it("ATTACH: with direct typing on, Attach and Paste stand right after the toggle, outside the scroller, so Esc still leads it", () => {
+    directBar(true);
+    const kids = [...bar().children] as HTMLElement[];
+    expect(kids.slice(0, 4).map((k) => k.dataset.testid)).toEqual(["kb-drive-direct-toggle", "kb-drive-key-attach", "kb-drive-key-paste", "kb-drive-keys"]);
+    expect(keys().querySelector("button")!.dataset.testid).toBe("kb-drive-key-Esc");
+    const ta = document.createElement("textarea");
+    document.body.appendChild(ta);
+    ta.focus();
+    for (const [id, ran] of [["kb-drive-key-attach", onAttach], ["kb-drive-key-paste", onPaste]] as const) {
+      ran.mockClear();
+      const b = byId(m!.host, id);
+      expect(b.tabIndex, id).toBe(-1);
+      expect(fingerTap(b).defaultPrevented, id).toBe(true);
+      expect(ran, id).toHaveBeenCalledTimes(1);
+      expect(document.activeElement, id).toBe(ta);
+    }
+    expect(byId(m!.host, "kb-drive-key-paste").textContent).toBe("Paste");
+    expect(byId(m!.host, "kb-drive-key-paste").getAttribute("aria-label")).toBe("Paste from the clipboard");
+    expect(rig.calls).toHaveLength(0);
+    ta.remove();
+  });
+
+  it("ATTACH: without direct typing neither exists (the composer has its own paperclip)", () => {
+    directBar(false);
+    expect(maybeById(m!.host, "kb-drive-key-attach")).toBeNull();
+    expect(maybeById(m!.host, "kb-drive-key-paste")).toBeNull();
   });
 
   it("the scrolling middle is Esc, Ctrl-C, the four arrows, Tab, S-Tab, Backspace, /, Ctrl-D, Ctrl-U in that order", () => {
@@ -1001,7 +1031,7 @@ describe("KeyBar PHUI-TERM layout", () => {
 
   it("the arrows, Backspace, Enter, Type directly and Long are icon-only with a stable name AND title; no key label is a glyph", () => {
     directBar(true);
-    for (const id of ["kb-drive-key-Left", "kb-drive-key-Down", "kb-drive-key-Up", "kb-drive-key-Right", "kb-drive-key-BSpace", "kb-drive-key-Enter", "kb-drive-direct-toggle", "kb-drive-key-long"]) {
+    for (const id of ["kb-drive-key-Left", "kb-drive-key-Down", "kb-drive-key-Up", "kb-drive-key-Right", "kb-drive-key-BSpace", "kb-drive-key-Enter", "kb-drive-direct-toggle", "kb-drive-key-long", "kb-drive-key-attach"]) {
       const b = byId(m!.host, id);
       expect(b.textContent, id).toBe("");
       expect(b.querySelector("svg"), id).not.toBeNull();

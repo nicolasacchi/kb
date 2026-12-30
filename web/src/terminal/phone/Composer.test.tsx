@@ -12,7 +12,10 @@ import { TERM_COMMANDS_KEY } from "../commands/settings/useTermCommands";
 import type { OverlayPut } from "../../api/generated/OverlayPut";
 import { Composer, DRAFT_DEBOUNCE_MS, DRAFT_TTL_MS, saveDraft, type ComposerHandle, type ComposerProps } from "./Composer";
 import type { Drive } from "./driveApi";
-import { UPLOAD_MAX_BYTES } from "../upload";
+import { answered, until } from "../attach/attach.testkit";
+import { FILE_MAX_BYTES, fetchTransport } from "../files/filesApi";
+import { resetRecent } from "../files/recentStore";
+import { resetUploads, setUploadTransport } from "../files/uploadRunner";
 import { CAPTION } from "./planSend";
 import { MoreActionsContext, createMoreActions, type MoreActionsStore } from "./moreActions";
 import { fakeDt } from "../upload.testkit";
@@ -38,14 +41,36 @@ beforeEach(() => {
   localStorage.clear();
   rig = rigFetch();
   more = createMoreActions();
+  setUploadTransport(fetchTransport);
 });
 
 afterEach(() => {
   m?.unmount();
   m = null;
+  resetUploads();
+  resetRecent();
+  setUploadTransport(undefined);
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
+
+const FILES = "/api/terms/abcd1234/files?name=";
+const PASTE = "/api/terms/abcd1234/paste";
+/** Hand files to the composer's file input. */
+const choose = (...files: File[]): void => {
+  const el = byId(m!.host, "kb-drive-file") as HTMLInputElement;
+  Object.defineProperty(el, "files", { value: files, configurable: true });
+  act(() => void el.dispatchEvent(new Event("change", { bubbles: true })));
+};
+const pasteInto = (types: string[], files: File[], text?: string): Event => {
+  const ev = new Event("paste", { bubbles: true, cancelable: true });
+  Object.defineProperty(ev, "clipboardData", { value: fakeDt({ types, files, ...(text === undefined ? {} : { text }) }) });
+  act(() => void byId(m!.host, "kb-drive-input").dispatchEvent(ev));
+  return ev;
+};
+const picture = (name = "p.png"): File => new File([new Uint8Array(16)], name, { type: "image/png" });
+const tooBig = (): File => Object.defineProperty(picture("big.png"), "size", { value: FILE_MAX_BYTES + 1 });
+const texts = (): unknown[] => rig.calls.filter((c) => c.url === PASTE).map((c) => c.json?.text);
 
 interface HostProps {
   drive: Drive;
@@ -355,75 +380,60 @@ describe("Composer", () => {
     }
   });
 
-  describe("attach a picture", () => {
-    const pick = async (file: File): Promise<void> => {
-      const el = byId(m!.host, "kb-drive-file") as HTMLInputElement;
-      Object.defineProperty(el, "files", { value: [file], configurable: true });
-      el.dispatchEvent(new Event("change", { bubbles: true }));
-      await settle(8);
-    };
-    const png = (size: number): File => new File([new Uint8Array(size)], "p.png", { type: "image/png" });
-    const SHA = "0123456789abcdef".repeat(4);
-
-    it("has no capture attribute and accepts exactly the four picture types", () => {
+  describe("attach files", () => {
+    it("opens the reader's files of any kind, several at once, and never the camera by itself", () => {
       m = mount(<Host drive={mkDrive()} />);
       const el = byId(m.host, "kb-drive-file");
       expect(el.getAttribute("capture")).toBeNull();
-      expect(el.getAttribute("accept")).toBe("image/png,image/jpeg,image/gif,image/webp");
+      expect(el.hasAttribute("accept")).toBe(false);
+      expect(el.hasAttribute("multiple")).toBe(true);
+      expect(byId(m.host, "kb-drive-attach").getAttribute("aria-label")).toBe("Attach files");
     });
 
-    it("uploads once, pastes the returned PATH without Enter and shows a chip", async () => {
-      rig.reply(200, { path: "/run/kb-term/s/abcd1234/up/x.png", bytes: 16, mime: "image/png", sha256: SHA });
+    it("uploads once, writes the returned PATH with a space and no Enter, and shows the file's name", async () => {
+      rig.reply(200, answered("p.png", "image"));
       m = mount(<Host drive={mkDrive()} />);
-      await pick(png(16));
-      expect(rig.urls()).toEqual(["/api/terms/abcd1234/upload", "/api/terms/abcd1234/paste"]);
-      expect(rig.calls[1].json?.text).toBe("/run/kb-term/s/abcd1234/up/x.png");
-      expect(byId(m.host, "kb-drive-chip").textContent).toBe("image-01234567.png");
+      choose(picture());
+      await until(() => expect(byId(m!.host, "kb-drive-chip").textContent).toBe("p.png"));
+      expect(rig.urls()).toEqual([`${FILES}p.png&keep=0`, PASTE]);
+      expect(rig.calls[1].json).toMatchObject({ text: "/up/p.png " });
+      expect(caption()).toBe("p.png is on the prompt. Type your message, then send.");
+      expect(maybeById(m.host, "kb-drive-chip-x")).toBeNull();
     });
 
-    it("rejects a 9 MiB picture client-side: no request, a toast", async () => {
+    it("refuses a file over 32 MiB client-side: no request, a toast that names it", async () => {
       const err = vi.spyOn(toast, "err");
       m = mount(<Host drive={mkDrive()} />);
-      await pick(png(9 * 1024 * 1024));
-      expect(UPLOAD_MAX_BYTES).toBe(8 * 1024 * 1024);
+      choose(tooBig());
+      await until(() => expect(err).toHaveBeenCalledWith("big.png: Over the 32 MiB per-file limit."));
       expect(rig.calls).toHaveLength(0);
-      expect(err).toHaveBeenCalledWith(expect.stringMatching(/8 MiB/));
     });
 
     describe("pasting a picture into the textarea", () => {
-      const paste = async (types: string[], files: File[]): Promise<Event> => {
-        const el = byId(m!.host, "kb-drive-input");
-        const ev = new Event("paste", { bubbles: true, cancelable: true });
-        Object.defineProperty(ev, "clipboardData", { value: fakeDt({ types, files }) });
-        el.dispatchEvent(ev);
-        await settle(8);
-        return ev;
-      };
-
-      it("uploads a pasted picture once and pastes its PATH without Enter", async () => {
-        rig.reply(200, { path: "/run/kb-term/s/abcd1234/up/x.png", bytes: 16, mime: "image/png", sha256: SHA });
+      it("uploads a pasted picture once and writes its PATH without Enter", async () => {
+        rig.reply(200, answered("p.png", "image"));
         m = mount(<Host drive={mkDrive()} />);
-        const ev = await paste(["Files"], [png(16)]);
-        expect(ev.defaultPrevented).toBe(true);
-        expect(rig.urls()).toEqual(["/api/terms/abcd1234/upload", "/api/terms/abcd1234/paste"]);
-        expect(rig.calls[1].json?.text).toBe("/run/kb-term/s/abcd1234/up/x.png");
+        expect(pasteInto(["Files"], [picture()]).defaultPrevented).toBe(true);
+        await until(() => expect(texts()).toEqual(["/up/p.png "]));
+        expect(rig.urls()).toEqual([`${FILES}p.png&keep=0`, PASTE]);
       });
 
       it("leaves a text paste alone (negative control)", async () => {
         m = mount(<Host drive={mkDrive()} />);
-        const ev = await paste(["text/plain"], []);
-        expect(ev.defaultPrevented).toBe(false);
+        expect(pasteInto(["text/plain"], [], "x").defaultPrevented).toBe(false);
+        await settle();
         expect(rig.calls).toHaveLength(0);
       });
     });
 
-    it("explains a server refusal with a toast and pastes nothing", async () => {
+    it("explains a server refusal with a toast and writes nothing", async () => {
       const err = vi.spyOn(toast, "err");
       rig.reply(415, { type: "urn:kb:errors:unsupported-media", detail: "not a picture" });
       m = mount(<Host drive={mkDrive()} />);
-      await pick(png(16));
-      expect(rig.urls()).toEqual(["/api/terms/abcd1234/upload"]);
-      expect(err).toHaveBeenCalledWith("not a picture");
+      choose(picture());
+      await until(() => expect(err).toHaveBeenCalledWith("p.png: not a picture"));
+      await settle();
+      expect(rig.urls()).toEqual([`${FILES}p.png&keep=0`]);
       expect(maybeById(m.host, "kb-drive-chip")).toBeNull();
     });
   });
@@ -706,85 +716,66 @@ describe("FUMINPHONE: picture paste hardening", () => {
   beforeEach(() => {
     localStorage.clear();
   });
-  const png = (size: number): File => new File([new Uint8Array(size)], "p.png", { type: "image/png" });
-  const SHA = "0123456789abcdef".repeat(4);
-  const paste = (types: string[], files: File[]): Event => {
-    const el = byId(m!.host, "kb-drive-input");
-    const ev = new Event("paste", { bubbles: true, cancelable: true });
-    Object.defineProperty(ev, "clipboardData", { value: fakeDt({ types, files }) });
-    act(() => {
-      el.dispatchEvent(ev);
-    });
-    return ev;
-  };
 
   it("an oversize pasted picture is refused client-side: nothing is requested, a toast says why", async () => {
     const err = vi.spyOn(toast, "err");
     m = mount(<Host drive={mkDrive()} />);
-    const ev = paste(["Files"], [png(UPLOAD_MAX_BYTES + 1)]);
-    await settle();
-    expect(ev.defaultPrevented).toBe(true);
+    expect(pasteInto(["Files"], [tooBig()]).defaultPrevented).toBe(true);
+    await until(() => expect(err).toHaveBeenCalledWith(expect.stringMatching(/32 MiB/)));
     expect(rig.calls).toHaveLength(0);
-    expect(err).toHaveBeenCalledWith(expect.stringMatching(/8 MiB/));
   });
 
   it("a clipboard with text AND a picture is a text paste: left alone, nothing uploaded", async () => {
     m = mount(<Host drive={mkDrive()} />);
-    const ev = paste(["text/plain", "Files"], [png(16)]);
+    expect(pasteInto(["text/plain", "Files"], [picture()], "12.50").defaultPrevented).toBe(false);
     await settle();
-    expect(ev.defaultPrevented).toBe(false);
     expect(rig.calls).toHaveLength(0);
   });
 
-  it("a second picture pasted while one is still uploading is not started (one upload in flight)", async () => {
-    let release: (r: Response) => void = () => {};
-    const calls: string[] = [];
-    vi.stubGlobal(
-      "fetch",
-      vi.fn((url: string) => {
-        calls.push(url);
-        return new Promise<Response>((res) => {
-          release = res;
-        });
-      }),
-    );
+  it("a second picture pasted during an upload waits its turn; a message waits for both, the writing does not", async () => {
+    const gates: Array<() => void> = [];
+    setUploadTransport(async (r) => {
+      await new Promise<void>((go) => gates.push(go));
+      const name = new URL(r.url, "http://x").searchParams.get("name")!;
+      return { status: 200, statusText: "OK", text: JSON.stringify(answered(name, "image")) };
+    });
     m = mount(<Host drive={mkDrive()} />);
-    paste(["Files"], [png(16)]);
+    pasteInto(["Files"], [picture("a.png")]);
+    expect(pasteInto(["Files"], [picture("b.png")]).defaultPrevented).toBe(true);
+    await until(() => expect(gates).toHaveLength(1));
+    typeInto(input(), "look at these");
+    expect(input().value).toBe("look at these");
+    expect((byId(m.host, "kb-drive-send") as HTMLButtonElement).disabled).toBe(true);
+    // Ctrl+Enter goes round the button.
+    act(() => void input().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true, cancelable: true })));
     await settle();
-    expect(calls).toEqual(["/api/terms/abcd1234/upload"]);
-    const second = paste(["Files"], [png(16)]);
-    await settle();
-    expect(second.defaultPrevented).toBe(true);
-    expect(calls).toEqual(["/api/terms/abcd1234/upload"]);
-    expect(caption()).toBe(CAPTION.attachBusy);
-    release(
-      new Response(JSON.stringify({ path: "/run/x/up/x.png", bytes: 16, mime: "image/png", sha256: SHA }), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      }),
-    );
-    await settle(12);
-    expect(calls).toEqual(["/api/terms/abcd1234/upload", "/api/terms/abcd1234/paste"]);
-    // Answer the paste too: the terminal's line would stay busy for the tests after this one.
-    release(new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } }));
-    await settle();
+    expect(rig.calls).toHaveLength(0);
+    expect(caption()).toBe(CAPTION.filesOnTheWay);
+    gates[0]();
+    await until(() => expect(gates).toHaveLength(2));
+    gates[1]();
+    await until(() => expect(byId(m!.host, "kb-drive-chip").textContent).toBe("2 files"));
+    expect(texts()).toEqual(["/up/a.png ", "/up/b.png "]);
+    await until(() => expect((byId(m!.host, "kb-drive-send") as HTMLButtonElement).disabled).toBe(false));
+    await send();
+    await until(() => expect(texts()).toEqual(["/up/a.png ", "/up/b.png ", "look at these"]));
+    // They went with that message.
+    await until(() => expect(maybeById(m!.host, "kb-drive-chip")).toBeNull());
   });
 
-  it("a multi-file paste uploads the first picture and says how many more were dropped", async () => {
-    rig.reply(200, { path: "/run/kb-term/s/abcd1234/up/x.png", bytes: 16, mime: "image/png", sha256: SHA });
+  it("a paste of three pictures takes all three, and writes them together", async () => {
+    for (const n of ["a.png", "b.png", "c.png"]) rig.reply(200, answered(n, "image"));
     m = mount(<Host drive={mkDrive()} />);
-    paste(["Files"], [png(16), png(17), png(18)]);
-    await settle(12);
-    expect(rig.urls()).toEqual(["/api/terms/abcd1234/upload", "/api/terms/abcd1234/paste"]);
-    expect(caption()).toContain(CAPTION.extraDropped(2));
+    pasteInto(["Files"], [picture("a.png"), picture("b.png"), picture("c.png")]);
+    await until(() => expect(texts()).toEqual(["/up/a.png /up/b.png /up/c.png "]));
+    await until(() => expect(caption()).toBe("3 files are on the prompt. Type your message, then send."));
   });
 
-  it("a single-picture paste does not mention dropped pictures", async () => {
-    rig.reply(200, { path: "/run/kb-term/s/abcd1234/up/x.png", bytes: 16, mime: "image/png", sha256: SHA });
+  it("the clipboard's one name for every picture is told apart by the time", async () => {
+    rig.reply(200, answered("x.png", "image"));
     m = mount(<Host drive={mkDrive()} />);
-    paste(["Files"], [png(16)]);
-    await settle(12);
-    expect(caption()).toBe(CAPTION.pastedOnly);
+    pasteInto(["Files"], [picture("image.png")]);
+    await until(() => expect(rig.urls()[0]).toMatch(/files\?name=screenshot-\d{6}\.png&keep=0$/));
   });
 });
 
@@ -877,7 +868,6 @@ describe("CMDKEYS: quick replies come from the catalogue", () => {
 
 // PHONEMIN2: the Long sheet closes on a SEND only; an attach also counts as typing but is not a send.
 describe("Composer PHONEMIN2: onSent is the send signal, onTyped stays the typing clock", () => {
-  const SHA = "0123456789abcdef".repeat(4);
 
   it("a successful send calls onTyped and onSent once each", async () => {
     const onTyped = vi.fn();
@@ -890,15 +880,13 @@ describe("Composer PHONEMIN2: onSent is the send signal, onTyped stays the typin
   });
 
   it("a successful attach calls onTyped but NOT onSent", async () => {
-    rig.reply(200, { path: "/run/kb-term/s/abcd1234/up/x.png", bytes: 16, mime: "image/png", sha256: SHA });
+    rig.reply(200, answered("p.png", "image"));
     const onTyped = vi.fn();
     const onSent = vi.fn();
     m = mount(<Host drive={mkDrive()} onTyped={onTyped} onSent={onSent} />);
-    const el = byId(m.host, "kb-drive-file") as HTMLInputElement;
-    Object.defineProperty(el, "files", { value: [new File([new Uint8Array(16)], "p.png", { type: "image/png" })], configurable: true });
-    el.dispatchEvent(new Event("change", { bubbles: true }));
-    await settle(8);
-    expect(rig.urls()).toEqual(["/api/terms/abcd1234/upload", "/api/terms/abcd1234/paste"]);
+    choose(picture());
+    await until(() => expect(onTyped).toHaveBeenCalled());
+    expect(texts()).toEqual(["/up/p.png "]);
     expect(onTyped).toHaveBeenCalledTimes(1);
     expect(onSent).not.toHaveBeenCalled();
   });
@@ -999,21 +987,16 @@ describe("PHUI-TERM composer", () => {
     slot.remove();
   });
 
-  it("an attachment chip has an X that dismisses it", async () => {
-    const SHA = "0123456789abcdef".repeat(4);
-    rig.reply(200, { path: "/run/kb-term/s/abcd1234/up/x.png", bytes: 16, mime: "image/png", sha256: SHA });
+  it("the chip of a file has no X: it stands on the prompt, and goes with the next message", async () => {
+    rig.reply(200, answered("p.png", "image"));
     m = mount(<Host drive={mkDrive()} />);
-    const el = byId(m.host, "kb-drive-file") as HTMLInputElement;
-    Object.defineProperty(el, "files", { value: [new File([new Uint8Array(16)], "p.png", { type: "image/png" })], configurable: true });
-    el.dispatchEvent(new Event("change", { bubbles: true }));
-    await settle(8);
-    expect(byId(m.host, "kb-drive-chip").textContent).toBe("image-01234567.png");
-    const x = byId(m.host, "kb-drive-chip-x");
-    expect(x.getAttribute("aria-label")).toBe("Dismiss attachment");
-    expect(x.getAttribute("title")).toBe("Dismiss attachment");
-    click(x);
-    expect(maybeById(m.host, "kb-drive-chip")).toBeNull();
-    expect(maybeById(m.host, "kb-drive-chip-x")).toBeNull();
+    choose(picture());
+    await until(() => expect(byId(m!.host, "kb-drive-chip").textContent).toBe("p.png"));
+    expect(byId(m.host, "kb-drive-attached").querySelector("button")).toBeNull();
+    typeInto(input(), "what is this");
+    await until(() => expect((byId(m!.host, "kb-drive-send") as HTMLButtonElement).disabled).toBe(false));
+    await send();
+    await until(() => expect(maybeById(m!.host, "kb-drive-chip")).toBeNull());
   });
 
   it("an empty Send stays enabled and sends nothing (the old behaviour, unchanged by the icon button)", async () => {
@@ -1028,10 +1011,7 @@ describe("PHUI-TERM composer", () => {
 });
 
 describe("files that are no pictures", () => {
-  const SHA = "0123456789abcdef".repeat(4);
-  const png = (): File => new File([new Uint8Array(4)], "p.png", { type: "image/png" });
   const txt = (): File => new File(["hi"], "n.txt", { type: "text/plain" });
-  const stored = { path: "/up/p.png", bytes: 4, mime: "image/png", sha256: SHA };
 
   /** Under a conversation, held by its handle. */
   function Held({ handleRef }: { handleRef: ComposerProps["handleRef"] }) {
@@ -1042,51 +1022,69 @@ describe("files that are no pictures", () => {
       </MoreActionsContext.Provider>
     );
   }
-
-  it("a picture and a text file go one after the other, each by its own door; the paths are pasted, not entered", async () => {
-    rig.reply(200, stored);
-    rig.reply(200, { path: "/up/n.txt" });
+  const held = (): ComposerHandle => {
     const handle = createRef<ComposerHandle>();
     m = mount(<Held handleRef={handle} />);
-    act(() => handle.current!.attachFiles([png(), txt()]));
-    await settle(12);
-    expect(rig.urls()).toEqual(["/api/terms/abcd1234/upload", "/api/terms/abcd1234/files?name=n.txt", "/api/terms/abcd1234/paste"]);
-    expect(rig.calls[2].json?.text).toBe("/up/p.png /up/n.txt");
-    expect(byId(m.host, "kb-drive-chip").textContent).toBe("2 files");
+    return handle.current!;
+  };
+
+  it("a picture and a text file go by one door, one after the other; the picture is written in a paste of its own", async () => {
+    rig.reply(200, answered("p.png", "image"));
+    rig.reply(200, answered("n.txt"));
+    const h = held();
+    act(() => h.attachFiles([picture(), txt()]));
+    await until(() => expect(texts()).toEqual(["/up/p.png ", "@/up/n.txt "]));
+    expect(rig.urls()).toEqual([`${FILES}p.png&keep=0`, `${FILES}n.txt`, PASTE, PASTE]);
+    await until(() => expect(byId(m!.host, "kb-drive-chip").textContent).toBe("2 files"));
   });
 
-  it("says which file was not taken and pastes the others", async () => {
+  it("says which file was not taken and writes the others", async () => {
     const err = vi.spyOn(toast, "err").mockImplementation(() => 0);
-    rig.reply(200, { path: "/up/n.txt" });
-    const handle = createRef<ComposerHandle>();
-    m = mount(<Held handleRef={handle} />);
-    act(() => handle.current!.attachFiles([new File([], "empty.log"), txt()]));
-    await settle(12);
-    expect(err).toHaveBeenCalledWith("empty.log was not taken: That file is empty.");
-    expect(rig.calls.at(-1)!.json?.text).toBe("/up/n.txt");
+    rig.reply(200, answered("n.txt"));
+    const h = held();
+    act(() => h.attachFiles([new File([], "empty.log"), txt()]));
+    await until(() => expect(texts()).toEqual(["@/up/n.txt "]));
+    expect(err.mock.calls.map((c) => c[0])).toEqual(["empty.log: That file is empty."]);
   });
 
-  it("paths that cannot be pasted are not blamed on the first file", async () => {
+  it("files that could not be written are not blamed on the first one, and are not uploaded again", async () => {
     const err = vi.spyOn(toast, "err").mockImplementation(() => 0);
-    rig.reply(200, stored);
-    rig.reply(200, { path: "/up/n.txt" });
+    rig.reply(200, answered("p.png", "image"));
+    rig.reply(200, answered("n.txt"));
     rig.reply(503, { type: "urn:kb:errors:terminal-runner-unavailable", detail: "down" });
-    const handle = createRef<ComposerHandle>();
-    m = mount(<Held handleRef={handle} />);
-    act(() => handle.current!.attachFiles([png(), txt()]));
-    await settle(12);
-    expect(err.mock.calls.map((c) => c[0])).toEqual(["down"]);
+    const h = held();
+    act(() => h.attachFiles([picture(), txt()]));
+    await until(() => expect(err.mock.calls.map((c) => c[0])).toEqual(["Uploaded, but not written on the prompt: down"]));
+    expect(maybeById(m!.host, "kb-drive-chip")).toBeNull();
+    act(() => err.mock.calls[0][1]!.onClick());
+    await until(() => expect(texts()).toEqual(["/up/p.png ", "/up/p.png ", "@/up/n.txt "]));
+    expect(rig.urls().filter((u) => u.startsWith(FILES))).toHaveLength(2);
+  });
+
+  it("a composer that is gone by then says in a notice what stands on the prompt", async () => {
+    const ok = vi.spyOn(toast, "ok");
+    rig.reply(200, answered("n.txt"));
+    const h = held();
+    act(() => h.attachFiles([txt()]));
+    m!.unmount();
+    m = null;
+    await until(() => expect(texts()).toEqual(["@/up/n.txt "]));
+    await until(() => expect(ok).toHaveBeenCalledWith("n.txt is on the prompt. Type your message, then send."));
+  });
+
+  it("files written by another door join the chip", () => {
+    const h = held();
+    act(() => h.attached("a.txt", 1));
+    expect(byId(m!.host, "kb-drive-chip").textContent).toBe("a.txt");
+    act(() => h.attached("2 files", 2));
+    expect(byId(m!.host, "kb-drive-chip").textContent).toBe("3 files");
   });
 
   it("a pasted text file (no text on the clipboard) is taken", async () => {
-    rig.reply(200, { path: "/up/n.txt" });
+    rig.reply(200, answered("n.txt"));
     m = mount(<Host drive={mkDrive()} />);
-    const ev = new Event("paste", { bubbles: true, cancelable: true });
-    Object.defineProperty(ev, "clipboardData", { value: fakeDt({ types: ["Files"], files: [txt()] }) });
-    byId(m.host, "kb-drive-input").dispatchEvent(ev);
-    await settle(12);
-    expect(ev.defaultPrevented).toBe(true);
-    expect(rig.urls()).toEqual(["/api/terms/abcd1234/files?name=n.txt", "/api/terms/abcd1234/paste"]);
-    expect(rig.calls[1].json?.text).toBe("/up/n.txt");
+    expect(pasteInto(["Files"], [txt()]).defaultPrevented).toBe(true);
+    await until(() => expect(texts()).toEqual(["@/up/n.txt "]));
+    expect(rig.urls()).toEqual([`${FILES}n.txt`, PASTE]);
   });
 });

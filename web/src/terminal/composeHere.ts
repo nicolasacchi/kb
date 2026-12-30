@@ -12,6 +12,10 @@ export interface ComposeHere {
   send(text: string): void;
   /** Show the terminal; `why` is said to the reader. */
   openTerminal(why: string): void;
+  /** Why nothing is written on the prompt now (the agent asks something), or null. */
+  refuses(): string | null;
+  /** `count` files were written on the prompt nobody sees: `label` names them until the next message goes. */
+  attached(label: string, count: number): void;
 }
 
 const composers = new Map<string, ComposeHere>();
