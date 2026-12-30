@@ -2,7 +2,7 @@
 // per terminal, in the list's order (the ones this tab holds, this project,
 // everywhere, then the ended ones). A mark IS the switch: a link to its
 // terminal, so nothing needs the list expanded first. The name is the hover
-// preview's (the peek card), never a native tooltip. Fetches nothing of its own.
+// preview's (the peek card), never a native tooltip.
 // 44 px have no room for a second control beside a mark: a held terminal is
 // disconnected from the open list or from its own title bar.
 //
@@ -22,6 +22,7 @@ import { needWord } from "../needs/needsYou";
 import { useTermAttention } from "../notify/attention";
 import { usePeekTrigger } from "../peek";
 import { useBesideId } from "../split/splitPage";
+import { useTermStarts } from "../starts/useTermStarts";
 import { opensHere, railMarkName } from "./railModel";
 import type { RunState } from "./runState";
 import { buildHubUrl, switchNavOptions, type HubRow } from "./termHub";
@@ -114,6 +115,8 @@ export function HubRail({ currentId }: { currentId: string | null }): ReactEleme
   const { rows, groups } = useSwitchGroups(currentId);
   const attention = useTermAttention();
   const besideId = useBesideId();
+  // Read before its New session is pressed, so the launcher opens with its projects.
+  useTermStarts();
   const location = useLocation();
   const navState = useMemo(() => switchNavOptions(location.state).state, [location.state]);
   const needs = useMemo(() => rows.reduce((n, r) => n + (r.run === "needs" ? 1 : 0), 0), [rows]);
@@ -209,7 +212,7 @@ export function HubRail({ currentId }: { currentId: string | null }): ReactEleme
       <div className="kb-hubrail__foot">
         <Link
           className="kb-hubrail__link"
-          to={buildHubUrl({ launch: true })}
+          to={buildHubUrl({ launch: true, from: currentId })}
           data-testid="hub-rail-new"
           aria-label="New session"
           title="New session"

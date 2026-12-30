@@ -115,7 +115,7 @@ describe("CorpusPicker", () => {
     expect(screen.queryByRole("button", { name: /more/ })).toBeNull();
     type("nothing");
     expect(texts()).toEqual([]);
-    expect(screen.getByRole("status").textContent).toBe("No corpus with this name");
+    expect(screen.getByText("No corpus with this name").getAttribute("role")).toBe("status");
     expect(field().hasAttribute("aria-activedescendant")).toBe(false);
   });
 

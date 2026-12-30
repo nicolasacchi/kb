@@ -22,7 +22,7 @@ static ONE_DAEMON: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// 2025-03-01, long before any move this test makes.
 const DAY: i64 = 1_740_823_200;
-const HOST: &str = "/home/me/project/docs";
+const HOST: &str = "/home/me/project/papers";
 
 struct Fx {
     _one: tokio::sync::MutexGuard<'static, ()>,
@@ -75,7 +75,10 @@ fn page(title: &str) -> String {
 }
 
 fn capture(root: &Path, s: Captured<'_>) {
-    write(root, &format!("sessions/{}.html", s.sid), &capture_html(&s));
+    // The start of a session is read from the name of its capture.
+    let start = chrono::DateTime::from_timestamp(s.at, 0).unwrap();
+    let name = format!("session-{}-{}.html", start.format("%Y%m%dT%H%M%SZ"), s.sid);
+    write(root, &format!("sessions/{name}"), &capture_html(&s));
 }
 
 /// A daemon over the corpora `docs`, `notes`, `memory` and `sessions`, filled
@@ -85,13 +88,13 @@ async fn boot(hosts: &[(&str, &str)], seed: impl FnOnce(&Path)) -> Fx {
     let one = ONE_DAEMON.lock().await;
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    for dir in ["docs", "notes", "memory", "sessions"] {
+    for dir in ["papers", "notes", "memory", "sessions"] {
         std::fs::create_dir_all(root.join(dir)).unwrap();
     }
     seed(root);
     let mut kb = BTreeMap::new();
     let mut files = Vec::new();
-    for name in ["docs", "notes", "memory", "sessions"] {
+    for name in ["papers", "notes", "memory", "sessions"] {
         let dir = root.join(name);
         files.push((name, std::fs::read_dir(&dir).unwrap().count()));
         let mut sec = section(dir);
@@ -228,23 +231,26 @@ async fn a_claude_transcript_with_host_paths_links_both_ways() {
         "crates/kb-core/tests/session_fixtures/tool-heavy-research.jsonl",
     ))
     .unwrap();
-    let fx = boot(&[("/home/user/project/demo/docs/notes", "docs")], |root| {
-        write(root, "docs/adapter-landscape.html", &page("Landscape"));
-        write(root, "docs/adapter-contract.html", &page("Contract"));
-        write(root, "sessions/s.html", &wrap_transcript(sid, &jsonl));
-    })
+    let fx = boot(
+        &[("/home/user/project/demo/docs/notes", "papers")],
+        |root| {
+            write(root, "papers/adapter-landscape.html", &page("Landscape"));
+            write(root, "papers/adapter-contract.html", &page("Contract"));
+            write(root, "sessions/s.html", &wrap_transcript(sid, &jsonl));
+        },
+    )
     .await;
 
     // The fixture also edits a file outside the corpus: not a document.
     assert_eq!(
         fx.documents(sid).await,
         [
-            doc("docs", "adapter-contract.html", "write"),
-            doc("docs", "adapter-landscape.html", "write"),
+            doc("papers", "adapter-contract.html", "write"),
+            doc("papers", "adapter-landscape.html", "write"),
         ]
     );
     assert_eq!(
-        fx.written_by("docs", "adapter-landscape.html").await,
+        fx.written_by("papers", "adapter-landscape.html").await,
         by(sid, "wrote", 0)
     );
     // The capture of the session is not a document it wrote.
@@ -315,9 +321,9 @@ async fn an_omp_session_and_its_helper_link_the_same_way() {
         omp_hook(hooks.path(), &hooks.path().join(file));
     }
 
-    let fx = boot(&[(HOST, "docs")], |root| {
-        write(root, "docs/plan.html", &page("Plan"));
-        write(root, "docs/helper.html", &page("Helper page"));
+    let fx = boot(&[(HOST, "papers")], |root| {
+        write(root, "papers/plan.html", &page("Plan"));
+        write(root, "papers/helper.html", &page("Helper page"));
         let mut n = 0;
         for f in std::fs::read_dir(hooks.path().join("captured")).unwrap() {
             let f = f.unwrap();
@@ -339,18 +345,18 @@ async fn an_omp_session_and_its_helper_link_the_same_way() {
 
     assert_eq!(
         fx.documents(root_sid).await,
-        [doc("docs", "plan.html", "edit")]
+        [doc("papers", "plan.html", "edit")]
     );
     assert_eq!(
         fx.documents(helper_sid).await,
-        [doc("docs", "helper.html", "write")]
+        [doc("papers", "helper.html", "write")]
     );
     assert_eq!(
-        fx.written_by("docs", "plan.html").await,
+        fx.written_by("papers", "plan.html").await,
         by(root_sid, "edited", 0)
     );
     // The helper wrote it; the session the person started is the one named.
-    let v = fx.sessions_of("docs", "helper.html").await;
+    let v = fx.sessions_of("papers", "helper.html").await;
     assert_eq!(v["sessions"][0]["session_id"], helper_sid);
     assert_eq!(v["written_by"]["session_id"], root_sid);
     assert_eq!(v["written_by"]["how"], "wrote");
@@ -364,19 +370,19 @@ async fn an_omp_session_and_its_helper_link_the_same_way() {
 #[tokio::test]
 async fn one_session_is_named_for_a_document() {
     let host = |rel: &str| format!("{HOST}/{rel}");
-    let fx = boot(&[(HOST, "docs")], |root| {
+    let fx = boot(&[(HOST, "papers")], |root| {
         for rel in ["plan.html", "seen.html", "fixed.html"] {
-            write(root, &format!("docs/{rel}"), &page(rel));
+            write(root, &format!("papers/{rel}"), &page(rel));
         }
         write(
             root,
-            "docs/tagged.html",
+            "papers/tagged.html",
             "<html><head><title>Tagged</title><meta name=\"kb-session\" content=\"tagger\"></head><body><p>x</p></body></html>",
         );
         // The first session of all touches 24 documents: a sweep.
         let bulk: Vec<String> = (0..21).map(|i| format!("bulk-{i:02}.html")).collect();
         for rel in &bulk {
-            write(root, &format!("docs/{rel}"), &page(rel));
+            write(root, &format!("papers/{rel}"), &page(rel));
         }
         let swept: Vec<String> = bulk
             .iter()
@@ -387,7 +393,8 @@ async fn one_session_is_named_for_a_document() {
         let swept: Vec<(&str, &str)> = swept.iter().map(|p| ("Write", p.as_str())).collect();
         let (plan, seen) = (host("plan.html"), host("seen.html"));
         let (fixed, tagged) = (host("fixed.html"), host("tagged.html"));
-        let sessions: [(&str, i64, &[(&str, &str)]); 6] = [
+        type Day<'a> = (&'a str, i64, &'a [(&'a str, &'a str)]);
+        let sessions: [Day; 6] = [
             ("sweep", 0, &swept),
             ("reader", 1, &[("Read", &plan), ("Read", &seen)]),
             ("editor", 2, &[("Edit", &plan), ("Edit", &fixed)]),
@@ -418,26 +425,26 @@ async fn one_session_is_named_for_a_document() {
     // The earliest that wrote it; the sweep does not count as the writer, but
     // it did change the document. Reads never count.
     assert_eq!(
-        fx.written_by("docs", "plan.html").await,
+        fx.written_by("papers", "plan.html").await,
         by("writer", "wrote", 3)
     );
     // Nobody but the sweep wrote it: the earliest that edited it.
     assert_eq!(
-        fx.written_by("docs", "fixed.html").await,
+        fx.written_by("papers", "fixed.html").await,
         by("editor", "edited", 1)
     );
     // Its own tag wins over every file row.
     assert_eq!(
-        fx.written_by("docs", "tagged.html").await,
+        fx.written_by("papers", "tagged.html").await,
         by("tagger", "wrote", 2)
     );
     // Only a sweep, or only a read: no session is named, both are still listed.
     for rel in ["bulk-00.html", "seen.html"] {
-        assert_eq!(fx.written_by("docs", rel).await, None, "{rel}");
-        let v = fx.sessions_of("docs", rel).await;
+        assert_eq!(fx.written_by("papers", rel).await, None, "{rel}");
+        let v = fx.sessions_of("papers", rel).await;
         assert_eq!(v["sessions"].as_array().unwrap().len(), 1, "{rel}");
     }
-    let v = fx.sessions_of("docs", "plan.html").await;
+    let v = fx.sessions_of("papers", "plan.html").await;
     assert_eq!(v["written_by"]["display_name"], "Work of the writer");
     assert_eq!(v["written_by"]["at"], DAY + 3 * 86_400);
 
@@ -449,8 +456,8 @@ async fn one_session_is_named_for_a_document() {
 
 #[tokio::test]
 async fn the_same_path_in_two_corpora_is_two_documents() {
-    let fx = boot(&[(HOST, "docs"), ("/home/me/memory", "memory")], |root| {
-        write(root, "docs/plan.html", &page("Plan"));
+    let fx = boot(&[(HOST, "papers"), ("/home/me/memory", "memory")], |root| {
+        write(root, "papers/plan.html", &page("Plan"));
         write(root, "notes/plan.html", &page("Another plan"));
         write(root, "memory/fact.html", &page("A fact"));
         capture(
@@ -474,10 +481,10 @@ async fn the_same_path_in_two_corpora_is_two_documents() {
     // A memory is not a document: it has its own place on the session page.
     assert_eq!(
         fx.documents("writer").await,
-        [doc("docs", "plan.html", "write")]
+        [doc("papers", "plan.html", "write")]
     );
     assert_eq!(
-        fx.written_by("docs", "plan.html").await,
+        fx.written_by("papers", "plan.html").await,
         by("writer", "wrote", 0)
     );
     let other = fx.sessions_of("notes", "plan.html").await;
@@ -489,8 +496,8 @@ async fn the_same_path_in_two_corpora_is_two_documents() {
 
 #[tokio::test]
 async fn a_document_that_moved_keeps_its_session() {
-    let fx = boot(&[(HOST, "docs")], |root| {
-        write(root, "docs/plan.html", &page("Plan"));
+    let fx = boot(&[(HOST, "papers")], |root| {
+        write(root, "papers/plan.html", &page("Plan"));
         capture(
             root,
             Captured {
@@ -508,7 +515,7 @@ async fn a_document_that_moved_keeps_its_session() {
     let old = ArtifactId::from_path("plan.html");
     let moved = fx
         .post(
-            &format!("/api/kb/docs/docs/{}/move", old.as_str()),
+            &format!("/api/kb/papers/docs/{}/move", old.as_str()),
             json!({"to": "archive/plan.html"}),
         )
         .await;
@@ -516,23 +523,23 @@ async fn a_document_that_moved_keeps_its_session() {
     assert_ne!(new, old.as_str());
 
     for id in [new, old.as_str()] {
-        let v = fx.sessions_of_id("docs", id).await;
+        let v = fx.sessions_of_id("papers", id).await;
         assert_eq!(v["written_by"]["session_id"], "writer", "{id}: {v}");
     }
-    let moved_to = [doc("docs", "archive/plan.html", "write")];
+    let moved_to = [doc("papers", "archive/plan.html", "write")];
     assert_eq!(fx.documents("writer").await, moved_to);
 
     // A new document at the old name is another one, in both directions.
-    write(fx.tmp.path(), "docs/plan.html", &page("Next year"));
-    common::wait_docs_listed(fx.addr, "docs", 2).await;
+    write(fx.tmp.path(), "papers/plan.html", &page("Next year"));
+    common::wait_docs_listed(fx.addr, "papers", 2).await;
     assert_eq!(fx.documents("writer").await, moved_to);
-    assert_eq!(fx.written_by("docs", "plan.html").await, None);
+    assert_eq!(fx.written_by("papers", "plan.html").await, None);
 }
 
 #[tokio::test]
 async fn relink_files_repairs_what_was_stored_before_the_host_paths() {
     let fx = boot(&[], |root| {
-        write(root, "docs/plan.html", &page("Plan"));
+        write(root, "papers/plan.html", &page("Plan"));
         capture(
             root,
             Captured {
@@ -541,8 +548,8 @@ async fn relink_files_repairs_what_was_stored_before_the_host_paths() {
                 cwd: "/home/me/project",
                 at: DAY,
                 files: &[
-                    ("Write", "docs/plan.html"),
-                    ("Write", "docs/thrown-away.html"),
+                    ("Write", "papers/plan.html"),
+                    ("Write", "papers/thrown-away.html"),
                     ("Write", "src/main.rs"),
                 ],
                 root: None,
@@ -551,10 +558,10 @@ async fn relink_files_repairs_what_was_stored_before_the_host_paths() {
     })
     .await;
     assert!(fx.documents("writer").await.is_empty());
-    assert_eq!(fx.written_by("docs", "plan.html").await, None);
+    assert_eq!(fx.written_by("papers", "plan.html").await, None);
 
     // What a restart with the `[host_paths]` line installs.
-    let served = fx.tmp.path().join("docs");
+    let served = fx.tmp.path().join("papers");
     let line = BTreeMap::from([(HOST.to_string(), served.to_string_lossy().into_owned())]);
     let mounts = corpus_mounts()
         .iter()
@@ -573,7 +580,7 @@ async fn relink_files_repairs_what_was_stored_before_the_host_paths() {
         "{dry}"
     );
     let docs = &dry["targets"][0];
-    assert_eq!(docs["kb"], "docs");
+    assert_eq!(docs["kb"], "papers");
     assert_eq!((&docs["linked"], &docs["on_disk"]), (&json!(2), &json!(1)));
     assert!(
         !dry.to_string().contains("/home/me"),
@@ -589,10 +596,10 @@ async fn relink_files_repairs_what_was_stored_before_the_host_paths() {
     assert_eq!(done["changed"], 2, "{done}");
     assert_eq!(
         fx.documents("writer").await,
-        [doc("docs", "plan.html", "write")]
+        [doc("papers", "plan.html", "write")]
     );
     assert_eq!(
-        fx.written_by("docs", "plan.html").await,
+        fx.written_by("papers", "plan.html").await,
         by("writer", "wrote", 0)
     );
     let again = fx.post(apply, json!({})).await;

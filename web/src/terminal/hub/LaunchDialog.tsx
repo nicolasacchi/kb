@@ -1,17 +1,22 @@
 // HUBLAUNCH — the kb-term launcher: a modal on desktop, a Sheet on phone.
 //
-// Its parts: the saved launches (terminal/launches/), a cwd combobox fed only
-// by data the SPA already holds, harness chips, a Resume tab over the existing
-// kb sessions list, and a MANDATORY confirm view that shows the exact cwd +
+// It opens at the operator's projects (terminal/starts/), with the saved launches
+// (terminal/launches/) above them: kb knows from past sessions where a new one
+// usually starts and in what. What it does not know is asked: `Change` and `New
+// project` open the form, and that form is all there is when kb knows no project.
+//
+// One press on a row that shows what it starts is the operator's word for it: a
+// saved launch, a project, `Go on`, and `Start` in the form that `Change` filled
+// in. What was typed anew is checked first: the confirm view shows the exact cwd +
 // harness (+ the session being resumed) before the single `POST /api/terms`.
-// Nothing is launched before the Launch click: not on open, not on a prefill
-// load, not on a tab change, and Enter in the cwd field only moves to the
-// confirm view. A saved launch was confirmed when it was saved, and its row
-// shows what it starts: a click on it launches, through the same request.
+// Nothing else launches: not opening the dialog, not a prefill, not a change of
+// view, not Enter in a text field, which only moves to the confirm view. What does
+// not count as a press is in launches/rowGuards.ts and pressGuards.ts.
 //
 // `prefill` is exactly `{ resumeSid }`. Harness and cwd are then derived from
-// the FETCHED session row, never from a caller-supplied string. Every session can
-// be gone on with: the resume form asks for the tool when it can go on in more
+// the FETCHED session row, never from a caller-supplied string. `first` names a
+// terminal or a project, never a folder: its row is looked up here. Every session
+// can be gone on with: the resume form asks for the tool when it can go on in more
 // than one, and for a folder when its own is not there any more. The confirm is
 // a second view of this same dialog (no `window.confirm`, no second
 // ConfirmModal), so the single confirm host rule (#32) stays intact. Server
@@ -31,8 +36,15 @@ import { Icon } from "@kb/ui/icons";
 import { Sheet, type Detent } from "@kb/ui/Sheet";
 import { useKeyboardInset, useKeyboardOpen } from "@kb/ui/useKeyboardOpen";
 import { fetchSessionStrict, fetchSessionsPage } from "../../api/sessions";
-import { loadLastTermHarness, loadRecentTermCwds } from "../../api/prefs";
+import {
+  loadGoneTermCwds,
+  loadLastTermHarness,
+  loadRecentTermCwds,
+  loadTermFullscreen,
+  saveGoneTermCwd,
+} from "../../api/prefs";
 import { usePhonePanel } from "../../hooks/useIsMobile";
+import { useNowTick } from "../../hooks/useNowTick";
 import {
   LAUNCH_HARNESSES,
   cwdSuggestions,
@@ -50,6 +62,7 @@ import type { TermLaunch } from "../launches/launchesApi";
 import { LaunchPlanLimit } from "../limits/PlanLimits";
 import { SavedLaunchList } from "../launches/SavedLaunchList";
 import { SaveLaunch } from "../launches/SaveLaunch";
+import { useSettledClick } from "../launches/rowGuards";
 import {
   isFolderGone,
   launchRefusal,
@@ -62,10 +75,25 @@ import {
 } from "../launches/startTerminal";
 import { useTermLaunches } from "../launches/useLaunches";
 import { isModelName, modelChoices, startsOnModel, usedModels } from "../model/models";
+import { ignoreHeldPress } from "../pressGuards";
 import { LaunchRules } from "../rules/LaunchRules";
+import type { TermStartLast, TermStarts } from "../starts/startsApi";
+import { OlderButton, StartsFoot, StartsView } from "../starts/StartsView";
+import {
+  doorProject,
+  goOnTarget,
+  rowKey,
+  startRows,
+  startTarget,
+  usualModel,
+  type StartProject,
+  type StartRow,
+  type StartsDoor,
+} from "../starts/startsModel";
+import { useTermStarts } from "../starts/useTermStarts";
 import { useTerms } from "../useTerms";
 import { TermLimitNote, useAtCap } from "./TermLimitNote";
-import { fullscreenGivesUp, useCanLaunchFullscreen } from "./useLaunchRenderers";
+import { fullscreenGivesUp, useCanLaunchFullscreen, useFullscreenHarnesses } from "./useLaunchRenderers";
 import { firstPromptIssue, firstPromptPresent, firstPromptText } from "./firstPrompt";
 import {
   groupCwdsByProject,
@@ -86,7 +114,25 @@ export type LaunchDialogProps = {
   prefill?: { resumeSid: string };
   /// Open at the past sessions, to choose one.
   past?: boolean;
+  /// Whose New session button was pressed: its project comes first.
+  first?: StartsDoor;
 };
+
+/// `start`: the projects, or the form when there are none. `all`: every project. `change`: the form as a row filled it
+/// in. `new`: the form for what kb does not know. `past`: the older sessions.
+type Page = "start" | "all" | "change" | "new" | "past";
+
+/// Where the focus goes once the view it is for is there. `row`: the one of that project.
+type Want = { sel: string; row?: string };
+const FIRST_START: Want = { sel: "[data-start], [data-saved]" };
+const byId = (id: string, row?: string): Want => ({ sel: `[data-testid="${id}"]`, ...(row === undefined ? {} : { row }) });
+
+/// What the dialog holds from its first answer until it closes, so that no row moves under a finger.
+interface Held {
+  answer: TermStarts;
+  door: StartProject | null;
+  saved: readonly TermLaunch[];
+}
 
 /// What the resume form reads of a session: a list row or the detail.
 type PastSession = Pick<SessionRow, "session_id" | "segment_of" | "harness" | "cwd" | "project_slug" | "display_name">;
@@ -101,13 +147,18 @@ export function LaunchDialog(props: LaunchDialogProps) {
   return <LaunchBody {...props} />;
 }
 
-function LaunchBody({ onClose, onLaunched, prefill, past }: LaunchDialogProps) {
+function LaunchBody({ onClose, onLaunched, prefill, past, first }: LaunchDialogProps) {
   const phone = usePhonePanel();
-  const [tab, setTab] = useState<"new" | "resume">(past === true ? "resume" : "new");
+  const [page, setPage] = useState<Page>(past === true ? "past" : "start");
+  // The view that Back leads to: a row can be changed from the full list too.
+  const [backTo, setBackTo] = useState<"start" | "all">("start");
+  // The project whose row led to the form, for the focus on the way back.
+  const [rowId, setRowId] = useState("");
+  const want = useRef<Want | null>(null);
   const [view, setView] = useState<"form" | "confirm">("form");
   const [harness, setHarness] = useState(() => pickLaunchHarness(loadLastTermHarness()));
-  // FSR2: the harness's own full-screen renderer. A launch-time choice (never remembered), offered only for a
-  // New terminal of a harness this runner reports it for. A tick is for the harness it was set on: another
+  // FSR2: the harness's own full-screen renderer. A launch-time choice, offered only for a New
+  // terminal of a harness this runner reports it for; the projects' rows take the last one (startsModel.ts). A tick is for the harness it was set on: another
   // one that is chosen afterwards starts without it, also where the box is not shown.
   const canFullscreen = useCanLaunchFullscreen(harness);
   const [fullscreenFor, setFullscreenFor] = useState<string | null>(null);
@@ -121,8 +172,16 @@ function LaunchBody({ onClose, onLaunched, prefill, past }: LaunchDialogProps) {
   // The resume form: what the operator chose instead of the session's own tool and folder.
   const [resumeIn, setResumeIn] = useState<string | null>(null);
   const [resumeCwd, setResumeCwd] = useState<string | null>(null);
-  // The folder the runner did not find.
+  // Going on was pressed on a project's row: Back leads there, not to the older sessions.
+  const [wentOn, setWentOn] = useState(false);
+  // The folder the runner did not find, for the session to go on with.
   const [goneCwd, setGoneCwd] = useState<string | null>(null);
+  // The same for a new session, and every folder this browser found gone.
+  const [goneStart, setGoneStart] = useState<{ cwd: string; harness: string } | null>(null);
+  const [goneCwds, setGoneCwds] = useState(loadGoneTermCwds);
+  const [query, setQuery] = useState("");
+  // A folder was typed in the form that stands in for the projects.
+  const [typed, setTyped] = useState(false);
   const launching = useLaunchUnderWay();
   const [error, setError] = useState<string | null>(null);
   const [detent, setDetent] = useState<Detent>("full");
@@ -142,6 +201,7 @@ function LaunchBody({ onClose, onLaunched, prefill, past }: LaunchDialogProps) {
   const listId = useId();
   const inflight = useRef<AbortController | null>(null);
   const dlg = useRef<HTMLDialogElement | null>(null);
+  const rootRef = useRef<HTMLDivElement | null>(null);
   const errorRef = useRef<HTMLParagraphElement | null>(null);
   const editingRef = useRef<HTMLParagraphElement | null>(null);
   // Phone: the sheet ends where the visual viewport does while the keyboard is up (LaunchDialog.css). The
@@ -176,7 +236,9 @@ function LaunchBody({ onClose, onLaunched, prefill, past }: LaunchDialogProps) {
     queryFn: ({ signal }) => fetchSessionsPage({ limit: 50 }, signal),
     staleTime: 60_000,
   });
-  const { terms } = useTerms();
+  const { terms, isLoading: termsLoading, isError: termsError } = useTerms();
+  // An empty list that comes from a read that failed says nothing.
+  const termsKnown = !termsLoading && !(termsError && terms.length === 0);
   const { atCap } = useAtCap();
   const groups = useMemo(() => groupCwdsByProject(sessionsQ.data?.sessions ?? []), [sessionsQ.data]);
   const suggestions = useMemo(
@@ -185,6 +247,48 @@ function LaunchBody({ onClose, onLaunched, prefill, past }: LaunchDialogProps) {
     // loadRecentTermCwds is read once per mount of the body on purpose.
     [groups, terms],
   );
+
+  const starts = useTermStarts();
+  const now = useNowTick();
+  const canFullscreenList = useFullscreenHarnesses();
+  const [fullscreenMemory] = useState(loadTermFullscreen);
+  const [door] = useState(first);
+  const [held, setHeld] = useState<Held | null>(null);
+  // The project of a terminal is looked up in the list of terminals, and the saved launches stand above the projects
+  // and hide those they start just the same: wait for both, or rows would move later. A form being filled in stays.
+  const needed = starts.data !== undefined && starts.data.projects.length > 0 && ((door !== undefined && termsLoading) || saved.loading);
+  const waiting = held === null && !typed && (starts.loading || needed);
+  if (held === null && starts.data !== undefined && !waiting) {
+    setHeld({ answer: starts.data, door: doorProject(door, starts.data, terms), saved: saved.items });
+  }
+  const latest = starts.data;
+  const rows = useMemo(
+    () =>
+      held === null
+        ? null
+        : startRows({
+            answer: held.answer,
+            latest: latest ?? held.answer,
+            door: held.door,
+            terms,
+            termsKnown,
+            saved: held.saved,
+            gone: goneCwds,
+            canFullscreen: canFullscreenList,
+            fullscreen: fullscreenMemory,
+            nowMs: now,
+          }),
+    [held, latest, terms, termsKnown, goneCwds, canFullscreenList, fullscreenMemory, now],
+  );
+  // The projects do not push away a form that is being filled in: it was offered while there were none.
+  const offered = rows !== null && rows.all.length > 0 && editing === null && !typed ? rows : null;
+  const shownRows = offered !== null && (page === "start" || page === "all") ? offered : null;
+  const listed: StartRow[] = [];
+  if (shownRows !== null && page === "all") listed.push(...shownRows.all);
+  else if (shownRows !== null) listed.push(...(shownRows.door === null ? [] : [shownRows.door]), ...shownRows.short);
+  const counts = useSettledClick([{ id: page }, ...listed.map((r) => ({ id: rowKey(r) }))]);
+
+  const usually = usualModel(starts.data, harness);
   const models = useMemo(() => modelChoices(harness, usedModels(harness), [], sessionsQ.data?.sessions ?? []), [harness, sessionsQ.data]);
   const groupOf = useMemo(() => new Map(groups.map((g) => [g.cwd, g.group])), [groups]);
 
@@ -192,7 +296,7 @@ function LaunchBody({ onClose, onLaunched, prefill, past }: LaunchDialogProps) {
     queryKey: ["term-launch-resume", q] as const,
     queryFn: ({ signal }) => fetchSessionsPage({ q: q || undefined, limit: 20 }, signal),
     staleTime: 30_000,
-    enabled: !prefill && tab === "resume",
+    enabled: !prefill && page === "past",
   });
   const resumeRows = useMemo(() => resumableRows(resumeQ.data?.sessions ?? []), [resumeQ.data]);
 
@@ -206,7 +310,7 @@ function LaunchBody({ onClose, onLaunched, prefill, past }: LaunchDialogProps) {
   });
 
   // The session to go on with; a prefilled one is derived from the fetched row only.
-  let resuming: PastSession | null = tab === "resume" ? picked : null;
+  let resuming: PastSession | null = page === "past" ? picked : null;
   let prefillError: string | null = null;
   // A server/network failure is an ERROR with a Retry; only a 404 is "unknown".
   let prefillRetry = false;
@@ -251,7 +355,7 @@ function LaunchBody({ onClose, onLaunched, prefill, past }: LaunchDialogProps) {
   const modelTrim = model.trim();
   const modelIssue = modelTrim === "" || isModelName(modelTrim) ? null : "A model is one name, without spaces.";
   let target: LaunchTarget | null;
-  if (prefillSid !== undefined || tab === "resume") target = resumeInvalid === null ? resumeAs : null;
+  if (prefillSid !== undefined || page === "past") target = resumeInvalid === null ? resumeAs : null;
   else {
     const fs = canFullscreen && fullscreen;
     const on = modelTrim === "" ? {} : { model: modelTrim };
@@ -270,9 +374,11 @@ function LaunchBody({ onClose, onLaunched, prefill, past }: LaunchDialogProps) {
     onClose();
   };
 
+  // Esc leaves the full list first, then the dialog.
+  const inAll = shownRows !== null && page === "all" && view === "form";
   // The cancel listener is bound once; it calls the latest close/onClose.
   const closeRef = useRef(close);
-  closeRef.current = close;
+  closeRef.current = () => (inAll ? showAll(false) : close());
 
   // Desktop: native <dialog> (focus trap, ::backdrop, Esc), like ConfirmModal.
   useEffect(() => {
@@ -295,6 +401,70 @@ function LaunchBody({ onClose, onLaunched, prefill, past }: LaunchDialogProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [phone]);
 
+  // The dialog opens ready to start its first row. Whoever has moved the focus into a view by then keeps it.
+  const opened = useRef(false);
+  const canStart = shownRows !== null && view === "form" && prefillSid === undefined;
+  useEffect(() => {
+    if (!canStart || opened.current) return;
+    opened.current = true;
+    if (want.current === null && !rootRef.current?.contains(document.activeElement)) want.current = FIRST_START;
+  }, [canStart]);
+  // After each change of view: the control the operator is most likely to use next has the focus.
+  useEffect(() => {
+    const w = want.current;
+    if (w === null) return;
+    want.current = null;
+    const all = [...(rootRef.current?.querySelectorAll<HTMLElement>(w.sel) ?? [])];
+    const el = all.find((x) => w.row === undefined || x.dataset.project === w.row);
+    // A row can be gone by then: the focus stays in the dialog.
+    (el ?? rootRef.current?.querySelector<HTMLElement>("[data-start], button"))?.focus();
+  });
+
+  /** Another page of the dialog, without what the last one was filled with. */
+  const go = (to: Page, focus: Want) => {
+    want.current = focus;
+    if (to !== "start" && to !== "all") setBackTo(page === "all" ? "all" : "start");
+    setPage(to);
+    setView("form");
+    setEditing(null);
+    setCwd("");
+    setTyped(false);
+    setFullscreenFor(null);
+    setModelFor(null);
+    setPrompt("");
+    setWithRules(true);
+    setTouched(false);
+    setPicked(null);
+    setResumeIn(null);
+    setResumeCwd(null);
+    setGoneCwd(null);
+    setGoneStart(null);
+    setWentOn(false);
+    setError(null);
+  };
+  // No text field takes the focus on a phone: its keyboard would cover the view.
+  const showAll = (all: boolean) => {
+    setQuery("");
+    go(all ? "all" : "start", !all ? byId("launch-start-all") : phone ? { sel: "[data-start]" } : byId("launch-start-search"));
+  };
+  const newProject = (tool?: string) => {
+    go("new", byId(phone ? "launch-form-back" : "launch-cwd"));
+    const known = starts.data?.last_harness;
+    setHarness(tool ?? pickLaunchHarness(isLaunchHarness(known) ? known : loadLastTermHarness()));
+  };
+  const older = () => go("past", byId(phone ? "launch-past-back" : "launch-resume-search"));
+  const change = (r: StartRow) => {
+    go("change", byId("launch-start-go"));
+    setHarness(r.harness);
+    setCwd(r.cwd);
+    setFullscreenFor(r.fullscreen ? r.harness : null);
+    setRowId(r.id);
+  };
+  const leavePage = () => {
+    const from = page === "change" ? byId("launch-start-change", rowId) : byId(page === "past" ? "launch-start-older" : "launch-start-new");
+    go(page === "change" ? backTo : "start", from);
+  };
+
   const review = () => {
     setTouched(true);
     if (!target) return;
@@ -313,8 +483,10 @@ function LaunchBody({ onClose, onLaunched, prefill, past }: LaunchDialogProps) {
   const promptIssue = firstPromptIssue(prompt);
   const promptSet = firstPromptPresent(prompt);
 
-  const start = (t: LaunchTarget, text: string, press: Press) => {
+  /** `fromSaved`: a saved launch stays in its list, whatever became of its folder. */
+  const start = (t: LaunchTarget, text: string, press: Press, fromSaved = false) => {
     setError(null);
+    setGoneStart(null);
     const ctl = new AbortController();
     inflight.current = ctl;
     startTerminal(t, text, press, ctl.signal).then(
@@ -326,9 +498,16 @@ function LaunchBody({ onClose, onLaunched, prefill, past }: LaunchDialogProps) {
       (e: unknown) => {
         if (ctl.signal.aborted) return;
         if (t.sid !== undefined && isFolderGone(e)) {
+          // The button that was pressed is gone with its view.
+          want.current = byId(phone ? "launch-resume-back" : "launch-cwd");
           setGoneCwd(t.cwd);
           setResumeCwd(null);
+          setPage("past");
           setView("form");
+        } else if (t.sid === undefined && !fromSaved && isFolderGone(e)) {
+          setGoneCwds(saveGoneTermCwd(t.cwd, Math.floor(Date.now() / 1000)));
+          setGoneStart({ cwd: t.cwd, harness: t.harness });
+          want.current = byId("launch-start-elsewhere");
         } else setError(launchRefusal(e));
       },
     );
@@ -350,12 +529,42 @@ function LaunchBody({ onClose, onLaunched, prefill, past }: LaunchDialogProps) {
     if (launchUnderWay()) return;
     const issue = savedIssue(l);
     if (issue !== null) setError(issue);
-    else start(savedTarget(l), l.prompt ?? "", press);
+    else start(savedTarget(l), l.prompt ?? "", press, true);
+  };
+
+  /** `Start` in the form: what the row filled in, as it was changed. */
+  const startForm = (e: ReactMouseEvent) => {
+    if (launchUnderWay() || atCap || !counts(e)) return;
+    setTouched(true);
+    if (!target) return;
+    // A first prompt that cannot be pasted is put right where it is typed.
+    if (promptIssue !== null) review();
+    else launch(e);
+  };
+
+  const startRow = (r: StartRow, press: Press) => {
+    if (!launchUnderWay()) start(startTarget(r), "", press);
+  };
+
+  const goOn = (r: StartRow, last: TermStartLast, press: Press) => {
+    if (launchUnderWay()) return;
+    // For the form that asks where it goes on, should its folder be gone.
+    setPicked({ session_id: last.session_id, harness: last.harness, cwd: last.cwd, project_slug: r.name, display_name: last.name });
+    setResumeIn(null);
+    setGoneCwd(null);
+    setWentOn(true);
+    setRowId(r.id);
+    setBackTo(page === "all" ? "all" : "start");
+    start(goOnTarget(last), "", press);
   };
 
   const editSaved = (l: TermLaunch) => {
     setEditing(l);
-    setTab("new");
+    // Where the projects are, the form is another page; else it is below the list already.
+    if (offered !== null || waiting) {
+      setPage("new");
+      setBackTo("start");
+    }
     setHarness(pickLaunchHarness(l.harness));
     setCwd(l.cwd);
     setFullscreenFor(l.renderer === "fullscreen" ? l.harness : null);
@@ -384,13 +593,6 @@ function LaunchBody({ onClose, onLaunched, prefill, past }: LaunchDialogProps) {
     queueMicrotask(() => group?.querySelector<HTMLElement>(`[data-testid="launch-harness-${nx}"]`)?.focus());
   };
 
-  const switchTab = (next: "new" | "resume") => {
-    if (next === "resume" && editing !== null) stopEditing();
-    setTab(next);
-    setPicked(null);
-    setError(null);
-  };
-
   const pickRow = (r: PastSession | null) => {
     setPicked(r);
     setResumeIn(null);
@@ -405,7 +607,32 @@ function LaunchBody({ onClose, onLaunched, prefill, past }: LaunchDialogProps) {
     setView(whole ? "confirm" : "form");
   };
 
-  const title = view === "confirm" ? "Confirm launch" : "Start a terminal";
+  const title = view === "confirm" ? "Confirm launch" : "New session";
+
+  const goneNote = goneStart !== null && (
+    <div role="alert" className="kb-launch__err kb-start__note" data-testid="launch-start-gone">
+      <p>This folder is not there any more: {goneStart.cwd}. It is not offered again.</p>
+      <button type="button" className="kb-launch__btn" data-testid="launch-start-elsewhere" onClick={() => newProject(goneStart.harness)}>
+        Choose another folder
+      </button>
+    </div>
+  );
+  const notes = (
+    <>
+      {launching && (
+        <p role="status" className="kb-launch__lead">
+          Launching…
+        </p>
+      )}
+      {error !== null && (
+        <p ref={errorRef} role="alert" className="kb-launch__err" data-testid="launch-error">
+          {error}
+        </p>
+      )}
+      {goneNote}
+      {atCap && <TermLimitNote variant="launch" />}
+    </>
+  );
 
   const confirmView = target && (
     <div className="kb-launch__confirm" data-testid="launch-confirm-view">
@@ -501,6 +728,7 @@ function LaunchBody({ onClose, onLaunched, prefill, past }: LaunchDialogProps) {
           {error}
         </p>
       )}
+      {goneNote}
       <TermLimitNote variant="launch" />
       {saving > 0 && target.sid === undefined && promptIssue === null && (
         <SaveLaunch
@@ -560,6 +788,11 @@ function LaunchBody({ onClose, onLaunched, prefill, past }: LaunchDialogProps) {
       </div>
     </div>
   );
+
+  const typeCwd = (v: string) => {
+    setCwd(v);
+    if (page === "start") setTyped(true);
+  };
 
   /** `issue`: what is wrong with it, once it was sent. */
   const cwdField = (value: string, set: (v: string) => void, issue: string | null) => {
@@ -687,7 +920,7 @@ function LaunchBody({ onClose, onLaunched, prefill, past }: LaunchDialogProps) {
       )}
       <div className="kb-launch__actions">
         {picked !== null ? (
-          <button type="button" className="kb-launch__btn" data-testid="launch-resume-back" onClick={() => pickRow(null)}>
+          <button type="button" className="kb-launch__btn" data-testid="launch-resume-back" onClick={() => (wentOn ? go(backTo, byId("launch-start-goon", rowId)) : pickRow(null))}>
             Back
           </button>
         ) : phone ? null : (
@@ -711,6 +944,7 @@ function LaunchBody({ onClose, onLaunched, prefill, past }: LaunchDialogProps) {
     <form
       className="kb-launch__form"
       data-testid="launch-new-form"
+      onKeyDownCapture={page === "change" ? ignoreHeldPress : undefined}
       onSubmit={(e) => {
         e.preventDefault();
         review();
@@ -726,7 +960,7 @@ function LaunchBody({ onClose, onLaunched, prefill, past }: LaunchDialogProps) {
           </button>
         </p>
       )}
-      {cwdField(cwd, setCwd, newInvalid)}
+      {cwdField(cwd, typeCwd, newInvalid)}
       {harnessField("Harness", LAUNCH_HARNESSES.map((h) => h.id), harness, setHarness)}
       <LaunchPlanLimit harness={harness} />
       {startsOnModel(harness) && (
@@ -739,7 +973,7 @@ function LaunchBody({ onClose, onLaunched, prefill, past }: LaunchDialogProps) {
               autoCorrect="off"
               spellCheck={false}
               data-testid="launch-model"
-              placeholder={`${agentName(harness)}'s own choice`}
+              placeholder={`${agentName(harness)}'s own choice${usually === undefined ? "" : `, usually ${usually}`}`}
               list={`${listId}-models`}
               value={model}
               onChange={(e) => setModelFor({ harness, name: e.target.value })}
@@ -775,24 +1009,38 @@ function LaunchBody({ onClose, onLaunched, prefill, past }: LaunchDialogProps) {
           </small>
         </div>
       )}
-      <div className="kb-launch__actions">
-        {phone ? null : (
+      {page !== "start" && notes}
+      <div className={`kb-launch__actions${page === "change" ? " kb-start__form" : ""}`}>
+        {page !== "start" ? (
+          <button type="button" className="kb-launch__btn" data-testid="launch-form-back" onClick={leavePage}>
+            Back
+          </button>
+        ) : phone ? null : (
           <button type="button" className="kb-launch__btn" data-testid="launch-cancel" onClick={close}>
             Cancel
           </button>
         )}
-        <button type="submit" className="kb-launch__btn kb-launch__btn--go" data-testid="launch-review">
-          Review launch
+        {/* The one that submits, so Enter in a field leads here and starts nothing. */}
+        <button
+          type="submit"
+          className={`kb-launch__btn${page === "change" ? "" : " kb-launch__btn--go"}`}
+          data-testid="launch-review"
+        >
+          {page === "change" ? "First message and more" : "Review launch"}
         </button>
+        {page === "change" && (
+          <button
+            type="button"
+            className="kb-launch__btn kb-launch__btn--go"
+            data-testid="launch-start-go"
+            aria-disabled={launching || atCap}
+            onClick={startForm}
+          >
+            Start
+          </button>
+        )}
       </div>
     </form>
-  );
-
-  // The panel is its own element: a form may not carry the tabpanel role.
-  const newTab = (
-    <div role="tabpanel" id={`${listId}-p-new`} aria-labelledby={`${listId}-tab-new`}>
-      {newForm}
-    </div>
   );
 
   const pastSessions = (
@@ -842,63 +1090,102 @@ function LaunchBody({ onClose, onLaunched, prefill, past }: LaunchDialogProps) {
     </>
   );
 
-  const resumeTab = (
-    <div className="kb-launch__resume" role="tabpanel" id={`${listId}-p-resume`} aria-labelledby={`${listId}-tab-resume`} data-testid="launch-resume-panel">
+  const pastPage = (
+    <div className="kb-launch__resume" role="group" aria-label="Older sessions" data-testid="launch-resume-panel">
+      {picked === null && (
+        <button type="button" className="kb-launch__btn kb-launch__up" data-testid="launch-past-back" onClick={leavePage}>
+          Back
+        </button>
+      )}
       {picked !== null ? resumeView : pastSessions}
     </div>
   );
 
+  /** `quiet`: the view around the list says what the last press came to. */
+  const savedList = (quiet: boolean) => (
+    <>
+      {saved.items.length > 0 && (
+        <SavedLaunchList
+          items={saved.items}
+          launching={launching}
+          quiet={quiet}
+          error={error}
+          errorRef={errorRef}
+          onLaunch={launchSaved}
+          onEdit={editSaved}
+        />
+      )}
+      {saved.broken !== null && (
+        <p role="alert" className="kb-launch__err" data-testid="launch-saved-broken">
+          {saved.broken}
+        </p>
+      )}
+    </>
+  );
+
+  const startPage =
+    shownRows !== null ? (
+      <StartsView
+        rows={shownRows}
+        all={page === "all"}
+        onAll={showAll}
+        query={query}
+        onQuery={setQuery}
+        saved={savedList(true)}
+        notes={notes}
+        idle={!launching && !atCap}
+        counts={counts}
+        onStart={startRow}
+        onGoOn={goOn}
+        onChange={change}
+        onNew={() => newProject()}
+        onOlder={older}
+      />
+    ) : waiting ? (
+      <div className="kb-starts" data-testid="launch-starts-loading">
+        {savedList(false)}
+        <p role="status" className="kb-launch__lead">
+          Loading your projects…
+        </p>
+        <StartsFoot onNew={() => newProject()} onOlder={older} />
+      </div>
+    ) : (
+      <>
+        {savedList(false)}
+        {goneNote}
+        {starts.failed && (
+          <div role="alert" className="kb-launch__err kb-start__note" data-testid="launch-start-failed">
+            <p>Your projects could not be loaded.</p>
+            <button type="button" className="kb-launch__btn" data-testid="launch-start-retry" disabled={starts.fetching} onClick={starts.retry}>
+              Try again
+            </button>
+          </div>
+        )}
+        <OlderButton onClick={older} />
+        {newForm}
+      </>
+    );
+
+  // Only for the Sheet, whose own Esc closes it: the native dialog asks `closeRef` first.
+  const leaveAll = (e: ReactKeyboardEvent) => {
+    if (!phone || e.key !== "Escape" || !inAll) return;
+    e.preventDefault();
+    e.stopPropagation();
+    showAll(false);
+  };
+
   const body = (
-    <div className="kb-launch" data-testid="launch-dialog">
+    <div ref={rootRef} className="kb-launch" data-testid="launch-dialog" onKeyDown={leaveAll}>
       {view === "confirm" && confirmView ? (
         confirmView
       ) : prefillSid !== undefined ? (
         resumeView
+      ) : page === "past" ? (
+        pastPage
+      ) : page === "new" || page === "change" ? (
+        newForm
       ) : (
-        <>
-          {saved.items.length > 0 && (
-            <SavedLaunchList
-              items={saved.items}
-              launching={launching}
-              error={error}
-              errorRef={errorRef}
-              onLaunch={launchSaved}
-              onEdit={editSaved}
-            />
-          )}
-          {saved.broken !== null && (
-            <p role="alert" className="kb-launch__err" data-testid="launch-saved-broken">
-              {saved.broken}
-            </p>
-          )}
-          <div role="tablist" aria-label="Launch mode" className="kb-launch__tabs">
-            {(["new", "resume"] as const).map((t) => (
-              <button
-                key={t}
-                type="button"
-                role="tab"
-                aria-selected={tab === t}
-                aria-controls={`${listId}-p-${t}`}
-                id={`${listId}-tab-${t}`}
-                tabIndex={tab === t ? 0 : -1}
-                onKeyDown={(e) => {
-                  if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
-                    e.preventDefault();
-                    const o = t === "new" ? "resume" : "new";
-                    switchTab(o);
-                    queueMicrotask(() => document.getElementById(`${listId}-tab-${o}`)?.focus());
-                  }
-                }}
-                className="kb-launch__tab"
-                data-testid={`launch-tab-${t}`}
-                onClick={() => switchTab(t)}
-              >
-                {t === "new" ? "New" : "Resume"}
-              </button>
-            ))}
-          </div>
-          {tab === "new" ? newTab : resumeTab}
-        </>
+        startPage
       )}
     </div>
   );
@@ -916,6 +1203,7 @@ function LaunchBody({ onClose, onLaunched, prefill, past }: LaunchDialogProps) {
             else setDetent("full");
           }}
           onClose={close}
+          ignoreEscape={() => inAll}
           title={title}
           id="kb-launch-sheet"
         >

@@ -343,6 +343,21 @@ const SESSIONS_PROJECT_ROWS_SQL: &str = "SELECT project_key, cwd, project_slug,
 /// latest first: a bound on what the daemon keeps in memory.
 const PROJECT_ROWS_MAX: u32 = 20_000;
 
+/// [`Db::sessions_start_rows`], over `idx_sessions_newest_started` (V0049). A
+/// name shows the start of a prompt, so a longer one is cut here.
+const SESSIONS_START_ROWS_SQL: &str = "SELECT COALESCE(segment_of, session_id),
+            started_at, ended_at, harness, cwd, project_key, repo_root,
+            project_slug, model, title, substr(first_user_prompt, 1, 2000)
+     FROM sessions
+     WHERE is_newest = 1
+       AND root_session_id IS NULL AND parent_session_id IS NULL
+       AND user_turns >= 2 AND substr(cwd, 1, 1) = '/'
+     ORDER BY started_at DESC, artifact_id ASC
+     LIMIT ?1";
+
+/// Most sessions one corpus answers [`Db::sessions_start_rows`] with.
+const START_ROWS_MAX: u32 = 3_000;
+
 /// [`Db::sessions_projects_stats`], over `idx_sessions_newest_started` (V0049).
 const SESSIONS_PROJECTS_STATS_SQL: &str = "SELECT project_key, repo_root, cwd, project_slug,
             COALESCE(segment_of, session_id), harness, started_at, error_count,
@@ -6989,6 +7004,31 @@ impl Db {
         Ok(rows)
     }
 
+    /// The sessions a person was at, the newest started first, for
+    /// [`crate::sessions::starts`]: the newest captures (#11) with two or more
+    /// user turns that no other session started.
+    pub fn sessions_start_rows(&self) -> Result<Vec<crate::sessions::starts::StartRow>> {
+        let mut stmt = self.conn.prepare_cached(SESSIONS_START_ROWS_SQL)?;
+        let rows = stmt
+            .query_map(params![START_ROWS_MAX], |r| {
+                Ok(crate::sessions::starts::StartRow {
+                    session_id: r.get(0)?,
+                    started_at: r.get(1)?,
+                    ended_at: r.get(2)?,
+                    harness: r.get(3)?,
+                    cwd: r.get(4)?,
+                    project_key: r.get(5)?,
+                    repo_root: r.get(6)?,
+                    project_slug: r.get(7)?,
+                    model: r.get(8)?,
+                    title: r.get(9)?,
+                    first_user_prompt: r.get(10)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
     /// The `/api/sessions/projects` facet of this corpus: the newest captures
     /// (#11) summed per project of `rule`, the latest started first. The rows
     /// are folded here and not in SQL because the rule groups them, and a
@@ -13578,6 +13618,47 @@ mod tests {
         }
     }
 
+    /// The launcher's list reads one index in its order, and leaves out what no
+    /// person was at.
+    #[test]
+    fn start_rows_are_the_sessions_a_person_was_at_the_newest_first() {
+        let mut db = db();
+        let plan = query_plan(&db, SESSIONS_START_ROWS_SQL);
+        assert!(plan.contains("idx_sessions_newest_started"), "{plan}");
+        assert_eq!(plan.lines().count(), 1, "nothing is sorted: {plan}");
+
+        let mut put = |id: &str, at: i64, turns: u32, change: &dyn Fn(&mut SessionRow)| {
+            let mut r = session_row(id, id, at);
+            r.cwd = Some("/w/garden".into());
+            r.user_turns = turns;
+            change(&mut r);
+            db.sessions_upsert(&r).unwrap();
+        };
+        put("one-turn", 90, 1, &|_| {});
+        put("child", 80, 5, &|r| r.root_session_id = Some("main".into()));
+        put("nephew", 80, 5, &|r| {
+            r.parent_session_id = Some("main".into())
+        });
+        put("nowhere", 70, 5, &|r| r.cwd = None);
+        put("relative", 70, 5, &|r| r.cwd = Some("w/garden".into()));
+        put("early", 10, 2, &|_| {});
+        put("main", 60, 2, &|r| {
+            r.model = Some("opus-x".into());
+            r.first_user_prompt = Some("p".repeat(5_000));
+        });
+        put("main-p02", 65, 3, &|r| r.segment_of = Some("main".into()));
+
+        let rows = db.sessions_start_rows().unwrap();
+        let got: Vec<(&str, i64)> = rows
+            .iter()
+            .map(|r| (r.session_id.as_str(), r.started_at))
+            .collect();
+        assert_eq!(got, [("main", 65), ("main", 60), ("early", 10)]);
+        assert_eq!(rows[1].model.as_deref(), Some("opus-x"));
+        let prompt = rows[1].first_user_prompt.as_deref().unwrap_or_default();
+        assert_eq!(prompt.len(), 2_000);
+    }
+
     #[test]
     fn read_path_lookups_seek_their_indexes() {
         let db = db();
@@ -16387,7 +16468,7 @@ mod tests {
             let row = linked(
                 art,
                 sid,
-                &format!("/srv/{kb}/README.md"),
+                &format!("/srv/{kb}/same.html"),
                 "edit",
                 kb,
                 "same",

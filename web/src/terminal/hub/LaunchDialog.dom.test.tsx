@@ -14,6 +14,7 @@ import { LiveTerminal } from "../focusTestKit";
 import { toast } from "../../lib/toast";
 import { setFullscreenHarnesses } from "../../api/terms";
 import { resetFirstPromptStash, takeFirstPrompt } from "./firstPromptStash";
+import { seedStarts } from "../starts/startsTestKit";
 import {
   loadLastTermHarness,
   loadRecentTermCwds,
@@ -103,8 +104,10 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+// Without a project to offer: the form, as it is there for a new one (the projects: starts/starts.dom.test.tsx).
 function mount(props: Partial<LaunchDialogProps> = {}) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  seedStarts(qc);
   const onClose = vi.fn();
   const onLaunched = vi.fn();
   const view = render(
@@ -156,7 +159,7 @@ describe("gating and layout", () => {
 });
 
 describe("nothing is sent before the Launch click", () => {
-  it("counts zero POSTs through open, typing, harness change, Enter, tabs and review; one after Launch; a double click is still one", async () => {
+  it("counts zero POSTs through open, typing, harness change, Enter, the older sessions and review; one after Launch; a double click is still one", async () => {
     mount();
     expect(posts()).toHaveLength(0);
     type("/tmp/x");
@@ -165,8 +168,8 @@ describe("nothing is sent before the Launch click", () => {
     expect(screen.getByTestId("launch-confirm-view")).toBeTruthy();
     expect(posts()).toHaveLength(0);
     fireEvent.click(screen.getByTestId("launch-back"));
-    fireEvent.click(screen.getByTestId("launch-tab-resume"));
-    fireEvent.click(screen.getByTestId("launch-tab-new"));
+    fireEvent.click(screen.getByTestId("launch-start-older"));
+    fireEvent.click(screen.getByTestId("launch-past-back"));
     expect(posts()).toHaveLength(0);
     type("/tmp/x");
     review();
@@ -347,7 +350,7 @@ describe("suggestions", () => {
   });
 });
 
-describe("resume tab", () => {
+describe("older sessions", () => {
   it("offers every row with a usable id, then confirms the row's own harness and cwd and sends its session", async () => {
     resumeRows = [
       srow({ session_id: "ok-claude", harness: "claude", cwd: "/r/claude", display_name: "Claude one" }),
@@ -361,7 +364,7 @@ describe("resume tab", () => {
       srow({ session_id: "-bad" }),
     ];
     mount();
-    fireEvent.click(screen.getByTestId("launch-tab-resume"));
+    fireEvent.click(screen.getByTestId("launch-start-older"));
     await waitFor(() => expect(screen.getAllByTestId("launch-resume-row").length).toBe(8));
     expect(screen.getAllByTestId("launch-resume-row").map((b) => b.getAttribute("data-sid"))).toEqual([
       "ok-claude",
@@ -390,7 +393,7 @@ describe("resume tab", () => {
     resumeRows = [srow({ session_id: "nocwd", harness: "omp", cwd: undefined, project_slug: "alpha" })];
     termRows = [{ id: "t1", cwd: "/srv/alpha" }];
     mount();
-    fireEvent.click(screen.getByTestId("launch-tab-resume"));
+    fireEvent.click(screen.getByTestId("launch-start-older"));
     fireEvent.click(await screen.findByTestId("launch-resume-row"));
     expect(screen.queryByTestId("launch-confirm-view")).toBeNull();
     fireEvent.click(screen.getByTestId("launch-resume-back"));
@@ -416,7 +419,7 @@ describe("resume tab", () => {
   it("debounces the search and queries with q", async () => {
     resumeRows = [srow({ session_id: "hit" })];
     mount();
-    fireEvent.click(screen.getByTestId("launch-tab-resume"));
+    fireEvent.click(screen.getByTestId("launch-start-older"));
     fireEvent.change(screen.getByTestId("launch-resume-search"), { target: { value: "needle" } });
     expect(calls.some((c) => c.url.includes("q=needle"))).toBe(false);
     await waitFor(() => expect(calls.some((c) => c.url.includes("q=needle") && c.url.includes("limit=20"))).toBe(true));
@@ -585,6 +588,7 @@ describe("close paths", () => {
   it("Esc (the dialog cancel event) aborts, closes, and uses the latest onClose", async () => {
     const sig = pendingPost();
     const qc = new QueryClient();
+    seedStarts(qc);
     const first = vi.fn();
     const second = vi.fn();
     const ui = (cb: () => void) => (
@@ -656,7 +660,7 @@ describe("prefill server error", () => {
 });
 
 describe("aria patterns", () => {
-  it("harness chips use roving tabindex and arrow keys; tabs link to panels", () => {
+  it("harness chips use roving tabindex and arrow keys", () => {
     mount();
     const chips = screen.getAllByRole("radio");
     expect(chips.filter((c) => c.tabIndex === 0)).toHaveLength(1);
@@ -664,18 +668,17 @@ describe("aria patterns", () => {
     fireEvent.keyDown(chips[checked], { key: "ArrowRight" });
     const after = screen.getAllByRole("radio").findIndex((c) => c.getAttribute("aria-checked") === "true");
     expect(after).toBe((checked + 1) % chips.length);
-    const tab = screen.getByTestId("launch-tab-new");
-    const panel = document.getElementById(tab.getAttribute("aria-controls") as string);
-    expect(panel?.getAttribute("role")).toBe("tabpanel");
-    expect(panel?.getAttribute("aria-labelledby")).toBe(tab.id);
   });
 
-  it("the New panel holds the form; the form itself carries no role (a form may not be a tabpanel)", () => {
+  it("there are no tabs; the older sessions are a named group, and Back has the focus on their button again", async () => {
     mount();
-    const form = screen.getByTestId("launch-new-form");
-    expect(form.tagName).toBe("FORM");
-    expect(form.hasAttribute("role")).toBe(false);
-    expect(screen.getByRole("tabpanel", { name: "New" }).contains(form)).toBe(true);
+    expect(screen.queryByRole("tab")).toBeNull();
+    fireEvent.click(screen.getByTestId("launch-start-older"));
+    expect(screen.getByRole("group", { name: "Older sessions" })).toBe(screen.getByTestId("launch-resume-panel"));
+    expect(document.activeElement).toBe(screen.getByTestId("launch-resume-search"));
+    fireEvent.click(screen.getByTestId("launch-past-back"));
+    expect(document.activeElement).toBe(screen.getByTestId("launch-start-older"));
+    expect(screen.getByTestId("launch-new-form")).toBeTruthy();
   });
 });
 
@@ -953,7 +956,7 @@ describe("phone launch sheet (PHUIHUB)", () => {
     expect(screen.getAllByTestId("launch-close")).toHaveLength(1);
     expect(screen.getByTestId("launch-close").classList.contains("kb-launch__x")).toBe(true);
     expect(screen.queryByTestId("launch-cancel")).toBeNull();
-    fireEvent.click(screen.getByTestId("launch-tab-resume"));
+    fireEvent.click(screen.getByTestId("launch-start-older"));
     expect(screen.queryByTestId("launch-cancel")).toBeNull();
     expect(screen.getAllByTestId("launch-close")).toHaveLength(1);
     fireEvent.click(screen.getByTestId("launch-close"));
@@ -1009,7 +1012,7 @@ describe("phone launch sheet (PHUIHUB)", () => {
     phone();
     resumeRows = [srow({ session_id: "r1", resume: "" })];
     mount();
-    fireEvent.click(screen.getByTestId("launch-tab-resume"));
+    fireEvent.click(screen.getByTestId("launch-start-older"));
     const row = await screen.findByTestId("launch-resume-row");
     expect(row.querySelector(".kb-launch__row-meta svg")).not.toBeNull();
   });
@@ -1142,13 +1145,13 @@ describe("FSR2: the full-screen choice", () => {
     expect(posts()[0].body).toEqual({ harness: "claude", cwd: "/tmp/x", renderer: "fullscreen" });
   });
 
-  it("the Resume tab never carries a renderer", async () => {
+  it("an older session never carries a renderer", async () => {
     launchRenderersField = FULL;
     resumeRows = [srow({ session_id: "s9" })];
     mount();
     await waitFor(() => expect(screen.getByTestId("launch-fullscreen")).toBeTruthy());
     fireEvent.click(screen.getByTestId("launch-fullscreen"));
-    fireEvent.click(screen.getByTestId("launch-tab-resume"));
+    fireEvent.click(screen.getByTestId("launch-start-older"));
     expect(screen.queryByTestId("launch-fullscreen")).toBeNull();
     const row = await screen.findByTestId("launch-resume-row");
     fireEvent.click(row);

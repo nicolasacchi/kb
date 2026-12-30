@@ -55,6 +55,7 @@ pub(crate) mod say;
 pub mod search;
 pub mod search_past;
 pub mod share_file;
+pub mod starts;
 pub mod tell;
 pub mod ticket;
 pub(crate) mod timers;

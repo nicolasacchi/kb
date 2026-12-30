@@ -175,13 +175,13 @@ fn file_path_link_resolves_in_corpus_and_stays_plain_out_of_corpus() {
     crate::sessions::set_corpus_mounts(vec![crate::sessions::CorpusMount {
         kb: "docs".into(),
         source_root: root.clone(),
-        host_roots: vec![("/home/user/project/docs".into(), root.clone())],
+        host_roots: vec![("/home/user/project/papers".into(), root.clone())],
     }]);
     let inc = read(&file.to_string_lossy());
     assert!(inc.contains(r#"data-kb="docs""#));
     assert!(inc.contains(r#"data-rel="guide.html""#));
     // The path of the machine the session ran on links to the same document.
-    let host = read("/home/user/project/docs/guide.html");
+    let host = read("/home/user/project/papers/guide.html");
     assert!(host.contains(r#"data-kb="docs""#));
     assert!(host.contains(r#"data-rel="guide.html""#));
 

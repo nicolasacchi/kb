@@ -11,12 +11,14 @@ const m = vi.hoisted(() => ({
   terms: { terms: [] as unknown[], isLoading: false, isError: false },
   prepare: vi.fn(),
   peek: vi.fn(),
+  starts: vi.fn(),
 }));
 vi.mock("../useTerms", () => ({ useTerms: () => m.terms }));
 vi.mock("../../hooks/useLiveSessions", () => ({ useLiveSessions: () => ({ rows: [], loading: false }) }));
 vi.mock("../../hooks/useNowTick", () => ({ useNowTick: () => 1_000_000_000_000 }));
 vi.mock("../enginePool", async () => ({ ...(await import("./openTestKit")), prepareTerminal: m.prepare }));
 vi.mock("../useOpenTerminals", () => import("./openTestKit"));
+vi.mock("../starts/useTermStarts", () => ({ useTermStarts: m.starts }));
 vi.mock("../peek", () => ({
   usePeekTrigger: (...args: unknown[]) => {
     m.peek(...args);
@@ -78,6 +80,7 @@ beforeEach(() => {
   m.terms = { terms: fixtureTerms(), isLoading: false, isError: false };
   m.prepare.mockClear();
   m.peek.mockClear();
+  m.starts.mockClear();
   window.localStorage.clear();
   stubMedia(false);
 });
@@ -416,7 +419,9 @@ describe("HubFrame mini rail", () => {
     render(frame("b", <Child tag="x" />));
     const fresh = screen.getByRole("link", { name: "New session" });
     expect(fresh).toBe(screen.getByTestId("hub-rail-new"));
-    expect(fresh.getAttribute("href")).toBe("/terminals?launch=1");
+    // The launcher offers the open terminal's project first, and has its projects by then.
+    expect(fresh.getAttribute("href")).toBe("/terminals?launch=1&from=b");
+    expect(m.starts).toHaveBeenCalled();
     const all = screen.getByRole("link", { name: "All terminals" });
     expect(all).toBe(screen.getByTestId("hub-rail-all"));
     expect(all.getAttribute("href")).toBe("/terminals");

@@ -58,6 +58,9 @@
   color: var(--ink);
   overflow-wrap: anywhere;
 }
+.kb-saved__all {
+  align-self: flex-start;
+}
 .kb-saved__form {
   display: flex;
   flex-wrap: wrap;

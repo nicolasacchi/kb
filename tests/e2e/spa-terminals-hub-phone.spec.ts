@@ -438,9 +438,9 @@ test.describe("HUBPHONE launch sheet stays inside the viewport", () => {
       await expect(page.locator('[data-testid="launch-dialog"]')).toHaveCount(0);
       expect(await page.evaluate(() => history.length)).toBe(before);
 
-      // Resume tab with 12 tall rows: the close X is still on screen without scrolling the sheet.
+      // The older sessions, 12 tall rows: the close X is still on screen without scrolling the sheet.
       await page.locator('[data-testid="hub-new"]').click();
-      await page.locator('[data-testid="launch-tab-resume"]').click();
+      await page.locator('[data-testid="launch-start-older"]').click();
       await expect(page.locator('[data-testid="launch-resume-row"]')).toHaveCount(12, { timeout: 15_000 });
       await inViewport(page, "launch-close");
 
@@ -452,7 +452,8 @@ test.describe("HUBPHONE launch sheet stays inside the viewport", () => {
 
       // Typed new form with the same long cwd.
       await page.locator('[data-testid="launch-back"]').click();
-      await page.locator('[data-testid="launch-tab-new"]').click();
+      await page.locator('[data-testid="launch-resume-back"]').click();
+      await page.locator('[data-testid="launch-past-back"]').click();
       await page.locator('[data-testid="launch-cwd"]').fill(LONG_CWD);
       await inViewport(page, "launch-review");
       await page.locator('[data-testid="launch-review"]').click();

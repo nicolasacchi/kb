@@ -160,24 +160,26 @@ export default function Preferences() {
           <>
             <fieldset className="settings__field settings__fieldset">
               <legend className="settings__label">Open artifacts in reading mode</legend>
-              <KbGroups rows={kbs} rowsClass="settings__hint settings__checks">
-                {(k) => (
-                  <label key={k.name}>
-                    <input
-                      type="checkbox"
-                      data-kb-act={`reading-default-${k.name}`}
-                      checked={prefs.readingDefault?.[k.name] === true}
-                      onChange={(e) => {
-                        const next = { ...(prefs.readingDefault ?? {}) };
-                        if (e.target.checked) next[k.name] = true;
-                        else delete next[k.name];
-                        setPrefs({ ...prefs, readingDefault: next });
-                      }}
-                    />{" "}
-                    {k.name}
-                  </label>
-                )}
-              </KbGroups>
+              <div className="settings__kinds">
+                <KbGroups rows={kbs} rowsClass="settings__hint settings__checks">
+                  {(k) => (
+                    <label key={k.name}>
+                      <input
+                        type="checkbox"
+                        data-kb-act={`reading-default-${k.name}`}
+                        checked={prefs.readingDefault?.[k.name] === true}
+                        onChange={(e) => {
+                          const next = { ...(prefs.readingDefault ?? {}) };
+                          if (e.target.checked) next[k.name] = true;
+                          else delete next[k.name];
+                          setPrefs({ ...prefs, readingDefault: next });
+                        }}
+                      />{" "}
+                      {k.name}
+                    </label>
+                  )}
+                </KbGroups>
+              </div>
             </fieldset>
             <p className="settings__hint">
               Artifacts opened from a ticked corpus start in kb&apos;s reading

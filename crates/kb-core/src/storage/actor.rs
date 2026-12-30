@@ -41,6 +41,7 @@ use crate::lists::{ImportMode, NewListEntry, Patch, PositionSpec, ResolutionUpda
 use crate::metrics::{PipelineMetrics, StorageKind};
 use crate::queue_wait::QueueWait;
 use crate::reading::{ReadMark, ReadingPlace, ReadingTurn};
+use crate::sessions::starts::StartRow;
 use crate::sessions::CorpusProjects;
 use crate::storage::lance::{
     CompactStats, DatasetStats, DocSummary, EmbeddingPair, RecallFilter, RecallQuery, RecallRow,
@@ -1451,6 +1452,10 @@ pub enum StorageMsg {
     SessionsProjectRows {
         reply: oneshot::Sender<Result<Vec<crate::sessions::ProjectRow>>>,
     },
+    /// The sessions a person was at (`Db::sessions_start_rows`).
+    SessionsStartRows {
+        reply: oneshot::Sender<Result<Vec<StartRow>>>,
+    },
     /// R9 — research queries aggregated by (cwd, kind, query).
     SessionsResearchRollup {
         /// Optional `?project=` filter (SQL WHERE).
@@ -2007,6 +2012,7 @@ fn is_read_lane(msg: &StorageMsg) -> bool {
             | StorageMsg::SessionsRecallCoverage { .. }
             | StorageMsg::SessionsProjectsStats { .. }
             | StorageMsg::SessionsProjectRows { .. }
+            | StorageMsg::SessionsStartRows { .. }
             | StorageMsg::SessionsResearchRollup { .. }
             | StorageMsg::SessionsFunnelCounts { .. }
             | StorageMsg::SessionFilesInFolder { .. }
@@ -2588,6 +2594,7 @@ impl MessageClass {
             | StorageMsg::SessionsRecallCoverage { .. }
             | StorageMsg::SessionsProjectsStats { .. }
             | StorageMsg::SessionsProjectRows { .. }
+            | StorageMsg::SessionsStartRows { .. }
             | StorageMsg::SessionsResearchRollup { .. }
             | StorageMsg::SessionsFunnelCounts { .. }
             | StorageMsg::SessionFilesInFolder { .. }
@@ -2707,6 +2714,9 @@ struct CorpusFacts {
     /// The last [`StorageHandle::session_projects`] read and a session epoch
     /// it holds for.
     session_projects: Mutex<Option<(u64, Arc<CorpusProjects>)>>,
+    /// The last [`StorageHandle::session_starts`] read and a session epoch it
+    /// holds for.
+    session_starts: Mutex<Option<(u64, Arc<Vec<StartRow>>)>>,
     /// See [`StorageHandle::doc_writes`].
     doc_writes: AtomicU64,
     folder_rows: Mutex<Option<FolderRows>>,
@@ -2930,6 +2940,33 @@ impl StorageHandle {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         kept.as_ref().map(|(_, known)| Arc::clone(known))
+    }
+
+    /// The sessions a person was at, for [`crate::sessions::starts`]. Kept
+    /// until a session is written, so opening the launcher reads nothing.
+    pub async fn session_starts(&self) -> Result<Arc<Vec<StartRow>>> {
+        let now = self.session_epoch();
+        let kept = self
+            .facts
+            .session_starts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some((epoch, rows)) = kept {
+            if epoch == now {
+                return Ok(rows);
+            }
+        }
+        let rows = self
+            .send_and_await(|reply| StorageMsg::SessionsStartRows { reply })
+            .await?;
+        let rows = Arc::new(rows);
+        *self
+            .facts
+            .session_starts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some((now, Arc::clone(&rows)));
+        Ok(rows)
     }
 
     /// Peak maintenance passes inside the off-loop spawn at once. `1` after
@@ -5013,6 +5050,9 @@ impl StorageActor {
             }
             StorageMsg::SessionsProjectRows { reply } => {
                 let _ = reply.send(self.db.sessions_project_rows());
+            }
+            StorageMsg::SessionsStartRows { reply } => {
+                let _ = reply.send(self.db.sessions_start_rows());
             }
             StorageMsg::SessionsResearchRollup {
                 project,
@@ -9455,6 +9495,41 @@ mod tests {
         assert_eq!(named(seen).as_deref(), Some("second"));
     }
 
+    /// The launcher's rows are read once, and once more after a session is
+    /// written.
+    #[tokio::test]
+    async fn session_starts_are_kept_until_a_session_is_written() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sqlite = tmp.path().join("index.db");
+        let tap = MessageTap::attach(&sqlite);
+        let h = StorageActor::spawn(tmp.path().join("lance"), sqlite, None)
+            .await
+            .unwrap();
+        let capture = |id: &str, at: i64| SessionRow {
+            artifact_id: format!("a-{id}"),
+            session_id: id.into(),
+            started_at: at,
+            ended_at: at,
+            user_turns: 2,
+            cwd: Some("/w/garden".into()),
+            ..Default::default()
+        };
+        h.sessions_upsert(capture("first", 1)).await.unwrap();
+        tap.take();
+        for _ in 0..3 {
+            assert_eq!(h.session_starts().await.unwrap().len(), 1);
+        }
+        assert_eq!(tap.take(), vec![MessageClass::SessionTables], "read once");
+
+        h.sessions_upsert(capture("second", 2)).await.unwrap();
+        tap.take();
+        for _ in 0..2 {
+            let rows = h.session_starts().await.unwrap();
+            assert_eq!(rows[0].session_id, "second");
+        }
+        assert_eq!(tap.take(), vec![MessageClass::SessionTables], "once more");
+    }
+
     /// The batch returns what one `code_refs_of` per id returns, in one message.
     #[tokio::test]
     async fn code_refs_of_many_matches_the_single_read() {
@@ -10302,6 +10377,7 @@ mod tests {
             reply
         }));
         assert!(lane(|reply| StorageMsg::SessionsProjectRows { reply }));
+        assert!(lane(|reply| StorageMsg::SessionsStartRows { reply }));
         assert!(lane(|reply| StorageMsg::ListsAll { reply }));
         assert!(lane(|reply| StorageMsg::GetAtlasLabels { reply }));
         // W3 T-a — the atlas time-lapse READS (V0028 frame list + points).

@@ -57,7 +57,10 @@ import { peekHandoff, clearHandoff } from "../terminal/sendfile/handoff";
 import { loadPrefs, prunePrefs, rememberNames, setLabel } from "../terminal/hub/termPrefs";
 import { filterHub, joinHub, type HubRow } from "../terminal/hub/termHub";
 import { forgetSearch } from "../terminal/hub/HubSearch";
+import { TERM_LAUNCHES_KEY } from "../terminal/launches/launchesApi";
 import { startTerminal } from "../terminal/launches/startTerminal";
+import type { TermStarts } from "../terminal/starts/startsApi";
+import { mkProject, mkStarts, seedStarts } from "../terminal/starts/startsTestKit";
 import { useSwitchRows } from "../terminal/hub/useSwitchRows";
 import { __resetMarks, setMarks } from "../terminal/notify/attention";
 import { writeMark } from "../terminal/looked";
@@ -107,8 +110,11 @@ function Where() {
   );
 }
 
-function mount(url = "/terminals") {
+function mount(url = "/terminals", starts?: TermStarts) {
   const qc = new QueryClient();
+  seedStarts(qc, starts);
+  // The launcher waits for the saved launches before it shows projects under them.
+  if (starts !== undefined) qc.setQueryData(TERM_LAUNCHES_KEY, { rev: 0, items: [] });
   const spy = vi.spyOn(qc, "invalidateQueries");
   render(
     <QueryClientProvider client={qc}>
@@ -1136,6 +1142,27 @@ describe("deep link ?launch=1&resume= (HUBHOST, H4)", () => {
     fireEvent.click(screen.getByTestId("launch-close"));
     fireEvent.click(screen.getByTestId("hub-new"));
     expect(screen.getByTestId("launch-new-form")).toBeTruthy();
+  });
+
+  it("?launch=1&from=<terminal> puts that terminal's project first, is stripped, and is for that opening alone", async () => {
+    m.terms = { terms: [term("t1", { cwd: "/w/kitchen" })], isLoading: false, isError: false };
+    const starts = mkStarts([mkProject("garden"), mkProject("kitchen")]);
+    const first = () => screen.getAllByTestId("launch-start-row")[0].getAttribute("data-project");
+    mount("/terminals?launch=1&from=t1", starts);
+    expect(first()).toBe("p-kitchen");
+    await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/terminals"));
+    expect(first()).toBe("p-kitchen");
+    expect(posts()).toHaveLength(0);
+    fireEvent.click(screen.getByTestId("launch-close"));
+    fireEvent.click(screen.getByTestId("hub-new"));
+    expect(first()).toBe("p-garden");
+  });
+
+  it("the page's project filter puts that project first", () => {
+    m.terms = { terms: [term("t1", { cwd: "/w/kitchen", project: "kitchen" })], isLoading: false, isError: false };
+    mount("/terminals?project=kitchen", mkStarts([mkProject("garden"), mkProject("kitchen")]));
+    fireEvent.click(screen.getByTestId("hub-new"));
+    expect(screen.getAllByTestId("launch-start-row").map((r) => r.getAttribute("data-project"))).toEqual(["p-kitchen", "p-garden"]);
   });
 
   it("remounting at the stripped URL does not reopen it", async () => {

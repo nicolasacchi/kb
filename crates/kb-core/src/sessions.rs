@@ -98,6 +98,11 @@ pub mod live_adapters;
 /// the repository's slug, the derived key) every list and filter asks.
 pub mod projects;
 
+/// The projects the operator works on, for the launcher of new sessions
+/// (`GET /api/term-starts`). For launching only, never for search or recall
+/// (#11).
+pub mod starts;
+
 /// CT-E5 — the PURE half of "save a session thread as a narrative reading
 /// list": lane ordering, de-duplication, entry notes, and the list
 /// description (incl. the inert-`code_url`-derived kb-code session-diff

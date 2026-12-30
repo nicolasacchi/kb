@@ -13,6 +13,7 @@ vi.mock("../hooks/useNowTick", () => ({ useNowTick: () => 1_000_000_000_000 }));
 vi.mock("../hooks/useArtifactHost", () => ({ useIdentity: () => ({ terminal_admitted: true }) }));
 vi.mock("./enginePool", async () => ({ ...(await import("./hub/openTestKit")), prepareTerminal: () => {} }));
 vi.mock("./useOpenTerminals", () => import("./hub/openTestKit"));
+vi.mock("./starts/useTermStarts", () => ({ useTermStarts: () => {} }));
 vi.mock("./peek", () => ({
   usePeekTrigger: () => ({ onPointerEnter() {}, onPointerLeave() {}, onFocus() {}, onBlur() {} }),
 }));

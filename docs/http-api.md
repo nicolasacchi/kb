@@ -6508,6 +6508,32 @@ DELETE /api/term-launches/{id}              remove one, answer the list;
                                             500 `launches-corrupt` (`launches-io`
                                             when it cannot be read or written)
                                             on every route [terminal]
+GET    /api/term-starts                     the projects the operator works on, for
+                                            the launcher: {projects:[{id, name,
+                                            cwd, harness, starts_30d,
+                                            last_start_unix, active_unix,
+                                            last:{session_id, name, harness,
+                                            cwd, active_unix, running}}],
+                                            models:{<harness>: <model>},
+                                            last_harness?}, most starts in
+                                            30 days first, then the newest
+                                            start; at most 200. Made from the
+                                            newest captures with two user turns
+                                            or more, without one-shot and
+                                            dispatched sessions and those in
+                                            temporary folders and worktrees.
+                                            `harness` can be launched: that of
+                                            the last two sessions when they
+                                            agree, else `last_harness`. `last`
+                                            is the session that was active last,
+                                            its name scrubbed; `running` when it
+                                            has not ended, in a terminal or
+                                            elsewhere. `models` is what each
+                                            tool ran on last, to be shown. For
+                                            launching only: no search or recall
+                                            reads it. The runner is not asked.
+                                            500 when no sessions corpus could be
+                                            read [terminal]
 GET    /api/term-looked                     when each session was last looked at,
                                             on any device: {rev, looks:[{session,
                                             at, turn}]} + ETag "<rev>", oldest

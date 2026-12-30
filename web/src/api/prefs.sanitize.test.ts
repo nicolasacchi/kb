@@ -1,7 +1,15 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installMemStorage } from "../lib/memStorage.testutil";
-import { DEFAULT_PREFS, loadPrefs, sanitizePrefs } from "./prefs";
+import {
+  DEFAULT_PREFS,
+  GONE_TERM_CWDS_MAX,
+  forgetGoneTermCwd,
+  loadGoneTermCwds,
+  loadPrefs,
+  sanitizePrefs,
+  saveGoneTermCwd,
+} from "./prefs";
 
 // BPH-A1: a persisted value of the wrong type must degrade to the default, never crash a
 // consumer on every reload.
@@ -37,6 +45,8 @@ describe("sanitizePrefs / loadPrefs with hostile localStorage", () => {
         readingDefault: "pages",
         lastTermHarness: 3,
         recentTermCwds: "/tmp",
+        goneTermCwds: { cwd: "/w/a" },
+        termFullscreen: ["omp"],
       }),
     );
     const p = loadPrefs();
@@ -53,6 +63,8 @@ describe("sanitizePrefs / loadPrefs with hostile localStorage", () => {
     expect(p.readingDefault).toEqual({});
     expect(p.lastTermHarness).toBeUndefined();
     expect(p.recentTermCwds).toEqual([]);
+    expect(p.goneTermCwds).toEqual([]);
+    expect(p.termFullscreen).toEqual({});
   });
 
   it("keeps valid values, filters list entries and drops the retired accent", () => {
@@ -63,6 +75,8 @@ describe("sanitizePrefs / loadPrefs with hostile localStorage", () => {
       recentKbs: ["docs", 4, "", "notes", "docs", "a", "b", "c", "d"],
       recentTermCwds: ["/a", 3, "", "/b"],
       readingDefault: { a: true, b: "no" },
+      goneTermCwds: [{ cwd: "/w/a", at: 5, x: 1 }, { cwd: "/w/b" }, { cwd: "", at: 1 }, null, "/w/c"],
+      termFullscreen: { omp: true, claude: "yes" },
       accent: "teal",
     });
     expect(p.theme).toBe("light");
@@ -71,6 +85,18 @@ describe("sanitizePrefs / loadPrefs with hostile localStorage", () => {
     expect(p.recentKbs).toEqual(["docs", "notes", "a", "b", "c"]);
     expect(p.recentTermCwds).toEqual(["/a", "/b"]);
     expect(p.readingDefault).toEqual({ a: true });
+    expect(p.goneTermCwds).toEqual([{ cwd: "/w/a", at: 5 }]);
+    expect(p.termFullscreen).toEqual({ omp: true });
     expect(p).not.toHaveProperty("accent");
+  });
+
+  it("remembers the newest folders found gone, each once, and forgets one that is there again", () => {
+    for (let i = 0; i <= GONE_TERM_CWDS_MAX; i++) saveGoneTermCwd(`/w/${i}`, i);
+    saveGoneTermCwd("/w/5", 99);
+    expect(loadGoneTermCwds()).toHaveLength(GONE_TERM_CWDS_MAX);
+    expect(loadGoneTermCwds()[0]).toEqual({ cwd: "/w/5", at: 99 });
+    expect(loadGoneTermCwds().some((g) => g.cwd === "/w/0")).toBe(false);
+    forgetGoneTermCwd("/w/5");
+    expect(loadGoneTermCwds().some((g) => g.cwd === "/w/5")).toBe(false);
   });
 });

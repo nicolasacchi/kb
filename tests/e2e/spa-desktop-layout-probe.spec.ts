@@ -706,6 +706,8 @@ test("every row is at or under its cap", () => {
   // surfaces already cap (switcher 517px, each door 87px).
   const BOUND_W = (r: Row): number | null => {
     if (r.region === "spine search") return 560;
+    // These pages are about no corpus: the pill says "Corpora", two letters more than the measured "canon".
+    if (r.region === "spine switcher" && /^(sessions|slates|slate-board)$/.test(r.surface)) return 531;
     if (/^spine-(chips|banners)$/.test(r.surface) && r.size === "1280x720") {
       if (r.region === "spine switcher") return 517;
       if (r.region === "spine doors") return 87;

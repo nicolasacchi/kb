@@ -1,0 +1,131 @@
+import { test, expect, type Page } from "./test";
+import { BASE } from "./helpers";
+import { installFakeTerminal, TERM_ID } from "./fixtures/fake-tap.mjs";
+
+// The launcher's first view: the projects of `/api/term-starts`, each one press
+// away from a new session. The answer is a route-level fake (synthetic names
+// only); the terminal is the fake tap. CHROMIUM only.
+
+const id = (t: string): string => `[data-testid="${t}"]`;
+const LONG = "a-project-with-a-name-that-needs-more-than-one-line-on-a-narrow-phone";
+
+function starts(): unknown {
+  const now = Math.floor(Date.now() / 1000);
+  const project = (name: string, harness = "omp") => ({
+    id: `p-${name}`,
+    name,
+    cwd: `/synthetic/${name}`,
+    harness,
+    starts_30d: 3,
+    last_start_unix: now - 7200,
+    active_unix: now - 3600,
+    last: {
+      session_id: `s-${name}`,
+      name: `Work on ${name}, with a title that goes on for longer than one line of a phone has room for`,
+      harness,
+      cwd: `/synthetic/${name}`,
+      active_unix: now - 3600,
+      running: false,
+    },
+  });
+  return {
+    projects: [project("garden"), project("kitchen", "claude"), project(LONG), project("porch"), project("attic"), project("shed")],
+    models: { omp: "luna-6", claude: "opus-9" },
+    last_harness: "omp",
+  };
+}
+
+/** The projects, and the launch route; what was posted is kept. */
+async function mock(page: Page): Promise<Record<string, unknown>[]> {
+  const posted: Record<string, unknown>[] = [];
+  await installFakeTerminal(page, { total: 300, seedLines: 100 });
+  await page.route("**/api/term-starts", (route) =>
+    route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(starts()) }),
+  );
+  await page.route("**/api/terms", (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    posted.push(route.request().postDataJSON() as Record<string, unknown>);
+    return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ id: TERM_ID }) });
+  });
+  return posted;
+}
+
+async function open(page: Page): Promise<void> {
+  await page.goto(`${BASE}/terminals`);
+  await page.locator(id("hub-new")).click({ timeout: 20_000 });
+  await expect(page.locator(id("launch-start-row"))).toHaveCount(5);
+}
+
+for (const vp of [
+  { name: "desktop 1280x720", width: 1280, height: 720, phone: false },
+  { name: "phone 390x844", width: 390, height: 844, phone: true },
+]) {
+  test.describe(`New session from past sessions (${vp.name})`, () => {
+    test.use({ viewport: { width: vp.width, height: vp.height }, ...(vp.phone ? { hasTouch: true, isMobile: true } : {}) });
+
+    test("opens at the projects, the first one ready; one press leads to the terminal", async ({ page }) => {
+      const posted = await mock(page);
+      await open(page);
+      const rows = page.locator(id("launch-start-row"));
+      await expect(rows.first()).toBeFocused();
+      await expect(rows.first()).toHaveAccessibleName("New session in garden, omp");
+      await expect(rows.first()).toContainText("usually luna-6");
+      expect(posted).toEqual([]);
+      if (vp.phone) {
+        // A tap on rows that have only just appeared starts nothing (700 ms).
+        await page.waitForTimeout(1_000);
+        await rows.first().tap();
+      } else {
+        await page.keyboard.press("Enter");
+      }
+      await expect(page).toHaveURL(new RegExp(`/terminals/${TERM_ID}$`), { timeout: 15_000 });
+      expect(posted).toEqual([{ harness: "omp", cwd: "/synthetic/garden" }]);
+    });
+
+    test("Esc leaves the full list first; the search finds a project; nothing is sent", async ({ page }) => {
+      const posted = await mock(page);
+      await open(page);
+      await page.locator(id("launch-start-all")).click();
+      const search = page.locator(id("launch-start-search"));
+      if (vp.phone) await expect(search).not.toBeFocused();
+      else await expect(search).toBeFocused();
+      await expect(page.locator(id("launch-start-row"))).toHaveCount(6);
+      await search.fill("SHED");
+      await expect(page.locator(id("launch-start-row"))).toHaveCount(1);
+      await page.locator(id("launch-start-row")).focus();
+      await page.keyboard.press("Escape");
+      await expect(page.locator(id("launch-start-row"))).toHaveCount(5);
+      await page.keyboard.press("Escape");
+      await expect(page.locator(id("launch-dialog"))).toHaveCount(0);
+      expect(posted).toEqual([]);
+    });
+
+    test("nothing is wider than the window, and on a phone every button is big enough", async ({ page }) => {
+      await mock(page);
+      await open(page);
+      const view = page.locator(id("launch-starts"));
+      const fits = async (): Promise<void> => {
+        expect(await page.locator(id("launch-dialog")).evaluate((e) => e.scrollWidth <= e.clientWidth)).toBe(true);
+        expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(vp.width);
+        if (!vp.phone) return;
+        for (const target of await page.locator(`${id("launch-dialog")} button:visible`).all()) {
+          const box = (await target.boundingBox())!;
+          expect(box.height).toBeGreaterThanOrEqual(43.5);
+        }
+      };
+      await expect(view).toBeVisible();
+      await fits();
+      if (vp.phone) {
+        // The line under a row and its Change share one line, apart from each other.
+        const go = (await page.locator(id("launch-start-goon")).first().boundingBox())!;
+        const change = (await page.locator(id("launch-start-change")).first().boundingBox())!;
+        expect(Math.abs(go.y - change.y)).toBeLessThanOrEqual(1);
+        expect(change.x - (go.x + go.width)).toBeGreaterThanOrEqual(4);
+      }
+      await page.locator(id("launch-start-change")).first().click();
+      await expect(page.locator(id("launch-start-go"))).toBeVisible();
+      await expect(page.locator(id("launch-cwd"))).toHaveValue("/synthetic/garden");
+      await fits();
+    });
+  });
+}

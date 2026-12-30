@@ -703,6 +703,10 @@ describe("URL builder", () => {
     expect(buildHubUrl({ launch: true, resume: "sess-1.a" })).toBe("/terminals?launch=1&resume=sess-1.a");
     expect(buildHubUrl({ launch: true, past: true })).toBe("/terminals?launch=1&past=1");
     expect(buildHubUrl({ resume: "sess-1" })).toBe("/terminals");
+    expect(buildHubUrl({ launch: true, from: "t1" })).toBe("/terminals?launch=1&from=t1");
+    expect(buildHubUrl({ launch: true, from: null })).toBe("/terminals?launch=1");
+    expect(buildHubUrl({ from: "t1" })).toBe("/terminals");
+    expect(buildHubUrl({ launch: true, resume: "sess-1", from: "t1" })).toBe("/terminals?launch=1&resume=sess-1");
     expect(buildHubUrl({ launch: true, resume: "bad value" })).toBe("/terminals?launch=1");
     expect(buildHubUrl({ filter: { harness: "nope" } })).toBe("/terminals");
     expect(
@@ -722,6 +726,7 @@ describe("parseHubUrl", () => {
     launch: false,
     resume: null,
     past: false,
+    from: null,
   };
   it("parses the grammar", () => {
     expect(parseHubUrl("/terminals", "")).toEqual(D);
@@ -732,11 +737,16 @@ describe("parseHubUrl", () => {
       launch: false,
       resume: null,
       past: false,
+      from: null,
     });
     expect(parseHubUrl("/terminals", new URLSearchParams("launch=1&resume=s1")).resume).toBe("s1");
     expect(parseHubUrl("/terminals", "launch=1&past=1").past).toBe(true);
     expect(parseHubUrl("/terminals", "launch=1&past=1&resume=s1").past).toBe(false);
     expect(parseHubUrl("/terminals", "past=1").past).toBe(false);
+    expect(parseHubUrl("/terminals", "launch=1&from=t1").from).toBe("t1");
+    for (const q of ["from=t1", "launch=1&resume=s1&from=t1", "launch=1&past=1&from=t1", "launch=1&from=../etc", "launch=1&from=T1"]) {
+      expect(parseHubUrl("/terminals", q).from, q).toBeNull();
+    }
   });
   it("degrades malformed input to defaults", () => {
     expect(parseHubUrl("/elsewhere/abc", "")).toEqual(D);
@@ -771,7 +781,7 @@ describe("parseHubUrl", () => {
     for (const [p, s] of hostile) {
       expect(() => parseHubUrl(p as string, s as string)).not.toThrow();
       const r = parseHubUrl(p as string, s as string);
-      expect(Object.keys(r).sort()).toEqual(["filter", "id", "launch", "past", "resume"]);
+      expect(Object.keys(r).sort()).toEqual(["filter", "from", "id", "launch", "past", "resume"]);
     }
   });
   it("is total over 500 seeded random strings", () => {
@@ -827,15 +837,21 @@ describe("round trip", () => {
         for (const harness of harnesses)
           for (const needs of [false, true])
             for (const launch of [false, true])
-              for (const [resume, past] of [...resumes.map((r) => [r, false] as const), [null, true] as const, ["s1", true] as const]) {
-                const u: HubUrl = { id, filter: { project, harness, needs }, launch, resume, past };
+              for (const [resume, past] of [...resumes.map((r) => [r, false] as const), [null, true] as const, ["s1", true] as const])
+              for (const from of [null, "t1"]) {
+                const u: HubUrl = { id, filter: { project, harness, needs }, launch, resume, past, from };
                 const url = buildHubUrl(u);
                 const [path, search = ""] = url.split("?");
-                const expected: HubUrl = { ...u, resume: launch ? resume : null, past: launch && past && resume === null };
+                const expected: HubUrl = {
+                  ...u,
+                  resume: launch ? resume : null,
+                  past: launch && past && resume === null,
+                  from: launch && !past && resume === null ? from : null,
+                };
                 expect(parseHubUrl(path, search)).toEqual(expected);
                 n++;
               }
-    expect(n).toBe(4 * 5 * 3 * 2 * 2 * 5);
+    expect(n).toBe(4 * 5 * 3 * 2 * 2 * 5 * 2);
   });
 });
 

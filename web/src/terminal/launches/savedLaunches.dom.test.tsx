@@ -21,6 +21,7 @@ import { dropFocusIntent } from "../focusIntent";
 import { resetFirstPromptStash, takeFirstPrompt } from "../hub/firstPromptStash";
 import { LaunchDialog } from "../hub/LaunchDialog";
 import { SETTLE_MS } from "../pressGuards";
+import { seedStarts } from "../starts/startsTestKit";
 import { SavedLaunchMenu } from "./SavedLaunchMenu";
 import { TERM_LAUNCHES_KEY, type TermLaunch } from "./launchesApi";
 import { TimerNews } from "./TimerNews";
@@ -129,6 +130,7 @@ afterEach(() => {
 
 function wrap(ui: React.ReactElement) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  seedStarts(qc);
   render(<QueryClientProvider client={qc}>{ui}</QueryClientProvider>);
   return qc;
 }

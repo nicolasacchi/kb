@@ -61,7 +61,7 @@ describe("DaemonConfig", () => {
     );
     render(<DaemonConfig />);
     const section = await screen.findByRole("region", { name: "knowledge bases" });
-    const shown = Array.from(section.querySelectorAll(".settings__group, .cfg__kb-name")).map((e) => e.textContent);
+    const shown = Array.from(section.querySelectorAll(".settings__kind, .cfg__kb-name")).map((e) => e.textContent);
     expect(shown).toEqual(["Documents", "added", "notes", "Sessions", "sessions"]);
   });
 

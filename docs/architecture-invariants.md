@@ -377,7 +377,7 @@ loopback bypass, token callers refused, no CLI verb (a recorded parity
 exemption), absent from the public-mirror allowlist. GETs use `gate_read`
 (`/ls`, `/file`, `/kept/{artifact_id}`, `GET /api/terms/commands`,
 `GET /api/term-prompts`, `GET /api/term-prompts/{project}`, `GET /api/term-launches`,
-`GET /api/term-push`, `GET /api/term-rules`); mutations use
+`GET /api/term-push`, `GET /api/term-rules`, `GET /api/term-starts`); mutations use
 `gate` (`/files`, `/files/keep`, `PUT`/`DELETE /api/terms/commands`,
 `PUT`/`DELETE /api/terms/{id}/go-on`, `PUT /api/terms/{id}/look`, the POST,
 PATCH and DELETE of the prompt queue and of the saved launches, `POST
@@ -2941,6 +2941,15 @@ something newer than that turn's beginning (`terminal::unsaved::is_saved`, veto
 `not_saved`). Unknown is not saved. The operator's own pause of a session with a `save`
 note `behind` or `missing` needs `confirm_unsaved`.
 
+*Addendum (2026-12-30): where a new session starts.* `GET /api/term-starts`
+(`kb_core::sessions::starts`, terminal tier) puts the newest captures together as
+projects for the launcher. It filters on the number of user turns and orders by how
+often and how lately sessions started. That is for launching only: no list of
+sessions, no search and no recall reads it, and it feeds no rank. It answers names
+and folders, the name of a project's last session through the secrets scrub, and
+never prompt or transcript text; nothing of it is logged, evented or persisted (the
+rows are held in memory until a session is written).
+
 ### 12. Meta edits rewrite the SOURCE
 
 The `PATCH /api/kb/{kb}/artifacts/{id}/meta` route edits tags/category by
@@ -3693,6 +3702,12 @@ if the answer is stale, and a manual Refresh. The launcher reads the same key an
 never polls. `["term","who-used",span,provider]` (`GET /api/usage-by-session`,
 `web/src/terminal/limits/useUsageBySession.ts`) is one more: finite `staleTime`
 (1 min), read only while "Who used it" is open, no poll, a manual Refresh.
+
+*Starts addendum (2026-12-30).* `["term","starts"]` (`GET /api/term-starts`,
+`web/src/terminal/starts/useTermStarts.ts`) is a no-SSE-tie exception: finite
+`staleTime` (1 min), no poll, read by the pages with a New session button and
+again when the launcher opens on an older answer. The launcher holds the order of
+the first answer until it closes: a refresh moves no row.
 
 *Day page addendum (2026-12-26).* `["changes","day",since,until]` (`GET
 /api/changes?detail=day`, `web/src/hooks/useDay.ts`) is bridged like

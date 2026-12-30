@@ -26,7 +26,7 @@ export default function KbGroups<T extends CorpusRow>({
         const drawn = g.rows.map((r) => children(r));
         return (
           <Fragment key={g.kind}>
-            {groups.length > 1 && <Heading className="settings__group">{g.title}</Heading>}
+            {groups.length > 1 && <Heading className="settings__kind">{g.title}</Heading>}
             {rowsClass ? <div className={rowsClass}>{drawn}</div> : drawn}
           </Fragment>
         );

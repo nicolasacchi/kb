@@ -4,6 +4,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { Icon } from "@kb/ui/icons";
 import { KeyboardHelp } from "@kb/ui/keys/KeyboardHelp";
 import { WhichKey } from "@kb/ui/keys/WhichKey";
+import { useExplicitKb } from "../../hooks/useActiveKb";
 import { useNavKb } from "../../hooks/useDocumentKb";
 import { useArtifactHostSuffix } from "../../hooks/useArtifactHost";
 import { useFocusTrap } from "../../hooks/useFocusTrap";
@@ -110,6 +111,8 @@ export default function HotkeyRoot() {
   // through a ref so the keydown listener sees the latest kb without
   // re-subscribing on every navigation. Settings stays global (no kb).
   const navKb = useNavKb();
+  // A link without a corpus, peeked at on this page, is one of the page's own corpus, whatever that holds.
+  const explicitKb = useExplicitKb();
   const kbRef = useRef(navKb);
   kbRef.current = navKb;
   // W2.6b — marks needs the CURRENT route's kb + source-relative path (to

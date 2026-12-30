@@ -3656,6 +3656,135 @@ async fn term_launches_if_match_flow_and_bounds_over_http() {
 }
 
 // ---------------------------------------------------------------------------
+// The projects the operator works on — `GET /api/term-starts`. What is in it is
+// unit-tested (`kb_core::sessions::starts`); these are the gate and one answer.
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn term_starts_is_terminal_tier_and_the_gate_answers_first() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path(), Default::default());
+    let intent = ("x-kb-intent", "terminal");
+    let (_off, addr) = boot(TerminalSection::default(), &fake, false).await;
+    let resp = client()
+        .get(format!("{}/api/term-starts", base_url(addr)))
+        .header(intent.0, intent.1)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 404);
+    assert_eq!(body_text(resp).await.1, "");
+
+    let (_on, addr) = boot(enabled_terminal(), &fake, true).await;
+    let token = format!("Bearer {FIXTURE_TOKEN}");
+    for (headers, urn) in [
+        // This client is on loopback: that alone opens nothing.
+        (vec![], "terminal-intent-required"),
+        (
+            vec![intent, ("Origin", "https://evil.example")],
+            "terminal-origin-refused",
+        ),
+        (
+            vec![intent, ("Authorization", token.as_str())],
+            "terminal-token-refused",
+        ),
+    ] {
+        let mut req = client().get(format!("{}/api/term-starts", base_url(addr)));
+        for (name, value) in headers {
+            req = req.header(name, value);
+        }
+        let resp = req.send().await.unwrap();
+        assert_eq!(resp.status().as_u16(), 403, "{urn}");
+        assert_problem(&body_text(resp).await.1, urn);
+    }
+    assert_eq!(fake.conns.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn term_starts_names_each_project_once_and_what_runs_there() {
+    use kb_core::storage::sqlite::{Db, SessionRow};
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path(), Default::default());
+    let (home, addr) = boot(enabled_terminal(), &fake, false).await;
+    let now = chrono::Utc::now().timestamp();
+    let name = home.path().file_name().unwrap().to_string_lossy();
+    let paths = KbPaths::rooted_at(home.path(), format!("test-{name}"));
+    let mut db = Db::open(&paths.kb_sqlite(&KbName::new("smoke").unwrap())).unwrap();
+    let mut put = |id: &str, folder: &str, harness: &str, days: i64, turns: u32| {
+        db.sessions_upsert(&SessionRow {
+            artifact_id: format!("art-{id}"),
+            session_id: id.into(),
+            started_at: now - days * 86_400,
+            ended_at: now - days * 86_400 + 60,
+            source_relative: format!("sessions/session-{id}.html"),
+            harness: harness.into(),
+            cwd: Some(folder.into()),
+            project_slug: folder.rsplit('/').next().map(str::to_string),
+            title: Some(format!("Title of {id}")),
+            user_turns: turns,
+            ..Default::default()
+        })
+        .unwrap();
+    };
+    put("s-water", "/w/garden", "omp", 1, 4);
+    put("s-beds", "/w/garden", "omp", 2, 4);
+    put("s-shelves", "/w/kitchen", "claude", 3, 2);
+    put("s-once", "/w/once", "claude", 0, 1);
+    put("s-try", "/tmp/try", "claude", 0, 9);
+    let beat = serde_json::json!({
+        "v": 1, "session_id": "s-water", "harness": "omp", "event": "start",
+        "at": now.to_string(), "cwd": "/w/garden", "detail": {},
+    });
+    let resp = client()
+        .post(format!("{}/api/sessions/beat", base_url(addr)))
+        .json(&beat)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 200);
+
+    let resp = client()
+        .get(format!("{}/api/term-starts", base_url(addr)))
+        .header("x-kb-intent", "terminal")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 200);
+    assert_eq!(resp.headers()["cache-control"], "no-store");
+    let got: serde_json::Value = resp.json().await.unwrap();
+    let projects = got["projects"].as_array().unwrap();
+    let short: Vec<serde_json::Value> = projects
+        .iter()
+        .map(|p| {
+            serde_json::json!([
+                p["name"],
+                p["cwd"],
+                p["harness"],
+                p["starts_30d"],
+                p["last"]["name"],
+                p["last"]["running"],
+            ])
+        })
+        .collect();
+    assert_eq!(
+        short,
+        [
+            serde_json::json!(["garden", "/w/garden", "omp", 2, "Title of s-water", true]),
+            serde_json::json!([
+                "kitchen",
+                "/w/kitchen",
+                "claude",
+                1,
+                "Title of s-shelves",
+                false
+            ]),
+        ]
+    );
+    assert_eq!(got["last_harness"], "omp");
+    assert_eq!(fake.conns.load(Ordering::SeqCst), 0);
+}
+
+// ---------------------------------------------------------------------------
 // When each session was last looked at — `/api/term-looked`. Same gate; the
 // newest look wins, and the runner is never dialled.
 // ---------------------------------------------------------------------------

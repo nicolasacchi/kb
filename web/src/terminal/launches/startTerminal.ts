@@ -5,8 +5,8 @@
 // while one waits for its answer, neither offers another.
 
 import { useSyncExternalStore } from "react";
-import { saveLastTermHarness, saveRecentTermCwd } from "../../api/prefs";
-import { launchTerm } from "../../api/terms";
+import { forgetGoneTermCwd, saveLastTermHarness, saveRecentTermCwd, saveTermFullscreen } from "../../api/prefs";
+import { getFullscreenHarnesses, launchTerm } from "../../api/terms";
 import { continueBody, isLaunchHarness, launchBody, validateCwd } from "../../lib/termLaunch";
 import { askFocus, type Press } from "../focusIntent";
 import { firstPromptIssue, firstPromptPresent, firstPromptText } from "../hub/firstPrompt";
@@ -74,6 +74,11 @@ export async function startTerminal(
   if (signal.aborted) return null;
   saveLastTermHarness(target.harness);
   saveRecentTermCwd(target.cwd);
+  forgetGoneTermCwd(target.cwd);
+  // Only where there was a choice: one that could not be made is not "no". A session that goes on has none.
+  if (target.sid === undefined && getFullscreenHarnesses().includes(target.harness)) {
+    saveTermFullscreen(target.harness, target.renderer === "fullscreen");
+  }
   if (body.model !== undefined) rememberModel(target.harness, body.model);
   if (firstPromptPresent(prompt)) stashFirstPrompt(id, firstPromptText(prompt));
   askFocus(id, press);

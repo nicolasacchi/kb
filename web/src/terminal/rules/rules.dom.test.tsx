@@ -7,6 +7,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { TermRules } from "../../api/generated/TermRules";
 import type { TermRulesWrite } from "../../api/generated/TermRulesWrite";
 import { LaunchDialog } from "../hub/LaunchDialog";
+import { seedStarts } from "../starts/startsTestKit";
 import { TOO_OLD } from "./LaunchRules";
 import RulesSection from "./RulesSection";
 import { CHANGED_ELSEWHERE } from "./RuleText";
@@ -54,8 +55,11 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const mount = (node: React.ReactElement) =>
-  render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>{node}</QueryClientProvider>);
+const mount = (node: React.ReactElement) => {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  seedStarts(qc);
+  render(<QueryClientProvider client={qc}>{node}</QueryClientProvider>);
+};
 
 async function reviewLaunch(cwd: string, harness = "claude"): Promise<void> {
   mount(<LaunchDialog open admitted onClose={() => {}} onLaunched={() => {}} />);

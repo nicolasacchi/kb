@@ -24,6 +24,8 @@ export interface SavedLaunches {
   items: readonly TermLaunch[];
   /** Why the daemon cannot read its file, or null. A daemon that does not answer at all shows no list. */
   broken: string | null;
+  /** The first read is on its way. One that failed is not waited for, also while it is tried again. */
+  loading: boolean;
 }
 
 export function useTermLaunches(): SavedLaunches {
@@ -35,7 +37,7 @@ export function useTermLaunches(): SavedLaunches {
   const e = q.error;
   const broken =
     e instanceof TermsApiError && e.type?.startsWith("urn:kb:errors:launches-") ? problemDetail(e.message) : null;
-  return { items: q.data?.items ?? NONE, broken };
+  return { items: q.data?.items ?? NONE, broken, loading: q.isPending && q.failureCount === 0 };
 }
 
 export interface LaunchActions {

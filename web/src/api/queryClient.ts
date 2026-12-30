@@ -321,6 +321,14 @@ export const queryClient = new QueryClient({
 //                                   plan is known is mounted (TanStack stops
 //                                   it while the page is hidden),
 //                                   refetchOnWindowFocus and a Refresh button.
+//   ["term", "starts"]             the projects the launcher offers
+//                                   (`GET /api/term-starts`,
+//                                   `terminal/starts/useTermStarts.ts`). A
+//                                   session starts or ends without an event that
+//                                   would change this list alone: finite
+//                                   staleTime (1 min), no poll, read by the
+//                                   pages with a New session button and again
+//                                   when the launcher opens on an older one.
 //   ["term", "who-used", span, provider]  whose tokens the last hours were
 //                                   (`GET /api/usage-by-session`,
 //                                   `terminal/limits/useUsageBySession.ts`). Read

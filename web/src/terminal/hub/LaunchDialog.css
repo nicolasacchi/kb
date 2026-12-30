@@ -45,24 +45,6 @@
 .kb-launch__modal .kb-launch {
   padding: 0;
 }
-.kb-launch__tabs {
-  display: flex;
-  gap: var(--pad-2);
-  border-bottom: 1px solid var(--rule);
-}
-.kb-launch__tab {
-  min-height: 36px;
-  padding: 0 var(--pad-3);
-  border: 0;
-  border-bottom: 2px solid transparent;
-  background: none;
-  color: var(--ink-mute);
-  cursor: pointer;
-}
-.kb-launch__tab[aria-selected="true"] {
-  color: var(--ink);
-  border-bottom-color: var(--accent);
-}
 .kb-launch__form,
 .kb-launch__resume,
 .kb-launch__confirm {
@@ -222,7 +204,6 @@
 }
 @media (pointer: coarse), (max-width: 860px) {
   .kb-launch__chip,
-  .kb-launch__tab,
   .kb-launch__btn,
   .kb-launch__row,
   .kb-launch__field input,
@@ -348,8 +329,8 @@
   padding-left: calc(var(--pad-2h) + 16px + var(--pad-2));
 }
 /* The button bar (terminalsHubPhone.css) sticks to the bottom of the scroller's CONTENT box: any padding
- * under it is a strip where the form shows below the bar. The bar brings its own padding; the Resume
- * list has no bar and keeps its room. What is scrolled into view stops above the bar. */
+ * under it is a strip where the form shows below the bar. The bar brings its own padding; the older
+ * sessions have no bar and keep their room (the projects: starts/starts.css). What is scrolled into view stops above the bar. */
 #kb-launch-sheet .kb-sheet__body {
   padding-bottom: 0;
   scroll-padding-bottom: calc(var(--touch-min) + var(--pad-4) + env(safe-area-inset-bottom, 0px));
@@ -392,15 +373,9 @@
   }
 }
 
-/* Forced colours drop every fill and draw a transparent border: the chosen tab and the chosen harness are
- * marked with the system's own selection colours. */
+/* Forced colours drop every fill and draw a transparent border: the chosen harness is marked with
+ * the system's own selection colours. */
 @media (forced-colors: active) {
-  .kb-launch__tab {
-    border-bottom-color: Canvas;
-  }
-  .kb-launch__tab[aria-selected="true"] {
-    border-bottom-color: Highlight;
-  }
   .kb-launch__chip[aria-checked="true"] {
     forced-color-adjust: none;
     background: Highlight;

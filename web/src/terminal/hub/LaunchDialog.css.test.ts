@@ -78,10 +78,8 @@ describe("the phone sheet with the soft keyboard up", () => {
 });
 
 describe("forced colours", () => {
-  it("the chosen tab and the chosen harness carry the system's selection colour", () => {
+  it("the chosen harness carries the system's selection colour", () => {
     const block = css.slice(css.indexOf("@media (forced-colors: active)"));
-    expect(block).toMatch(/\.kb-launch__tab\s*\{\s*border-bottom-color:\s*Canvas;/);
-    expect(block).toMatch(/\.kb-launch__tab\[aria-selected="true"\]\s*\{\s*border-bottom-color:\s*Highlight;/);
     const chip = /\.kb-launch__chip\[aria-checked="true"\]\s*\{([^}]*)\}/.exec(block)?.[1] ?? "";
     expect(chip).toMatch(/background:\s*Highlight;/);
     expect(chip).toMatch(/[^-]color:\s*HighlightText;/);

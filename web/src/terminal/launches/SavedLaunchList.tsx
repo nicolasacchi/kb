@@ -3,7 +3,8 @@
 // form), turning its timer off, and Delete, which asks first. The arrow keys walk the rows, and only one
 // row is a tab stop. A row that cannot start now (a launch under way, no room for
 // another terminal) keeps its focus and its actions. What does not count as a
-// press on a row is in rowGuards.ts and pressGuards.ts.
+// press on a row is in rowGuards.ts and pressGuards.ts. The first three are shown, the
+// rest behind one button: the projects under them (terminal/starts/) stay in sight.
 
 import { useId, useRef, useState, type KeyboardEvent, type ReactElement, type Ref } from "react";
 import { Icon } from "@kb/ui/icons";
@@ -20,10 +21,13 @@ import { useLaunchActions, writeRefusal } from "./useLaunches";
 import "./launches.css";
 
 export const MAX_NAME_CHARS = 60;
+/** How many are shown before "All saved launches". */
+export const SAVED_SHORT = 3;
 
 export function SavedLaunchList({
-  items,
+  items: every,
   launching,
+  quiet = false,
   error,
   errorRef,
   onLaunch,
@@ -31,6 +35,8 @@ export function SavedLaunchList({
 }: {
   items: readonly TermLaunch[];
   launching: boolean;
+  /** The view around it says itself that a launch waits, was refused or has no room. */
+  quiet?: boolean;
   /** Why the last one did not start: the dialog's own message. */
   error: string | null;
   errorRef: Ref<HTMLParagraphElement>;
@@ -42,6 +48,8 @@ export function SavedLaunchList({
   const confirm = useConfirmOptional();
   const { atCap } = useAtCap();
   const titleId = useId();
+  const [all, setAll] = useState(false);
+  const items = all ? every : every.slice(0, SAVED_SHORT);
   const heading = useRef<HTMLHeadingElement>(null);
   const [cursor, setCursor] = useState<string | null>(null);
   const [opened, setOpened] = useState<string | null>(null);
@@ -241,12 +249,23 @@ export function SavedLaunchList({
           </li>
         ))}
       </ul>
-      {launching && (
+      {every.length > SAVED_SHORT && (
+        <button
+          type="button"
+          className="kb-launch__btn kb-saved__all"
+          data-testid="launch-saved-all"
+          aria-expanded={all}
+          onClick={() => setAll(!all)}
+        >
+          {all ? "Fewer" : `All saved launches (${every.length})`}
+        </button>
+      )}
+      {launching && !quiet && (
         <p role="status" className="kb-launch__lead">
           Launching…
         </p>
       )}
-      {error !== null && (
+      {error !== null && !quiet && (
         <p ref={errorRef} role="alert" className="kb-launch__err" data-testid="launch-error">
           {error}
         </p>
@@ -256,7 +275,7 @@ export function SavedLaunchList({
           {refusal}
         </p>
       )}
-      {atCap && <TermLimitNote variant="launch" />}
+      {atCap && !quiet && <TermLimitNote variant="launch" />}
     </section>
   );
 }

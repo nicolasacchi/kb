@@ -8,8 +8,13 @@ import { useSyncExternalStore } from "react";
 import { getFullscreenHarnesses, subscribeFullscreenHarnesses } from "../../api/terms";
 import { harnessCaps } from "../harnessCaps";
 
+/** The tools this runner can launch with their own full-screen renderer. */
+export function useFullscreenHarnesses(): readonly string[] {
+  return useSyncExternalStore(subscribeFullscreenHarnesses, getFullscreenHarnesses, getFullscreenHarnesses);
+}
+
 export function useCanLaunchFullscreen(harness: string): boolean {
-  return useSyncExternalStore(subscribeFullscreenHarnesses, getFullscreenHarnesses, getFullscreenHarnesses).includes(harness);
+  return useFullscreenHarnesses().includes(harness);
 }
 
 /** The one line the launcher shows under the choice: what a full-screen terminal gives up. */

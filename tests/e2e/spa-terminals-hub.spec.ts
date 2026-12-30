@@ -474,7 +474,7 @@ test.describe("HUBSWITCH switcher column", () => {
     await expect(mark(SW_A)).toBeFocused();
     // Moving focus never switched terminal.
     await expect(page).toHaveURL(new RegExp(`/terminals/${TERM_ID}$`));
-    await expect(page.locator('[data-testid="hub-rail-new"]')).toHaveAttribute("href", "/terminals?launch=1");
+    await expect(page.locator('[data-testid="hub-rail-new"]')).toHaveAttribute("href", `/terminals?launch=1&from=${TERM_ID}`);
     await expect(page.locator('[data-testid="hub-rail-new"]')).toHaveAccessibleName("New session");
     await expect(page.locator('[data-testid="hub-rail-all"]')).toHaveAccessibleName("All terminals");
     await page.locator('[data-testid="hub-rail-all"]').click();

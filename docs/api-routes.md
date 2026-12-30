@@ -330,6 +330,7 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | POST | `/api/term-push/{id}/test` | `terminal::push::test` |
 | GET | `/api/term-rules` | `terminal::rules::list` |
 | PUT | `/api/term-rules` | `terminal::rules::write` |
+| GET | `/api/term-starts` | `terminal::starts::list` |
 | GET | `/api/terms` | `routes::terms::list` |
 | POST | `/api/terms` | `routes::terms::launch` |
 | DELETE | `/api/terms/commands` | `terminal::command_store::delete` |

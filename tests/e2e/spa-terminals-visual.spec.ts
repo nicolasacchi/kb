@@ -65,6 +65,23 @@ async function openHub(page: Page): Promise<void> {
   await page.route(/\/api\/sessions\?/, (route) =>
     route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ sessions: [], next_cursor: null }) }),
   );
+  // The launcher opens at these: active now, so the row says "today" on every run.
+  const now = Math.floor(Date.now() / 1000);
+  const project = (name: string, harness: string) => ({
+    id: `p-${name}`, name, cwd: `/synthetic/${name}`, harness, starts_30d: 3, last_start_unix: now, active_unix: now,
+    last: { session_id: `s-${name}`, name: `Work on ${name}`, harness, cwd: `/synthetic/${name}`, active_unix: now, running: false },
+  });
+  await page.route("**/api/term-starts", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        projects: [project("garden", "omp"), project("kitchen", "claude"), project("porch", "omp")],
+        models: { omp: "luna-6", claude: "opus-9" },
+        last_harness: "omp",
+      }),
+    }),
+  );
   await page.addInitScript(() => localStorage.setItem("kb:prefs", JSON.stringify({ theme: "dark" })));
   await page.goto(`${BASE}/terminals`);
   await expect(page.locator(id("hub-row"))).toHaveCount(3, { timeout: 20_000 });
@@ -108,7 +125,7 @@ for (const vp of [
     test("launch sheet", async ({ page }) => {
       await openHub(page);
       await page.locator(id("hub-new")).click();
-      await expect(page.locator(id("launch-dialog"))).toBeVisible();
+      await expect(page.locator(id("launch-start-row"))).toHaveCount(3);
       await shot(page, `hub-${vp.tag}-launch.png`);
     });
   });

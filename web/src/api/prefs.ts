@@ -89,7 +89,15 @@ export type Prefs = {
   // `lastKb`, OUT of the patchSettings allow-list; nothing daemon-side.
   lastTermHarness?: string;
   recentTermCwds?: string[];
+  // The launcher's start view: folders in which a start found nothing (newest
+  // first), and for each tool whether it was last started full screen. Same
+  // class as the two above.
+  goneTermCwds?: GoneTermCwd[];
+  termFullscreen?: Record<string, boolean>;
 };
+
+/// `at` is when it was found gone, in unix seconds.
+type GoneTermCwd = { cwd: string; at: number };
 
 const PREFS_KEY = "kb:prefs";
 
@@ -171,7 +179,27 @@ export function sanitizePrefs(parsed: unknown): Prefs {
       ? p.recentTermCwds.filter((x): x is string => typeof x === "string" && x !== "").slice(0, RECENT_TERM_CWDS_MAX)
       : [];
   }
+  if (p.goneTermCwds !== undefined) out.goneTermCwds = goneCwdsFrom(p.goneTermCwds);
+  if (p.termFullscreen !== undefined) out.termFullscreen = fullscreenFrom(p.termFullscreen);
   return out;
+}
+
+export const GONE_TERM_CWDS_MAX = 20;
+
+function goneCwdsFrom(v: unknown): GoneTermCwd[] {
+  if (!Array.isArray(v)) return [];
+  const out: GoneTermCwd[] = [];
+  for (const x of v as unknown[]) {
+    if (x === null || typeof x !== "object") continue;
+    const { cwd, at } = x as Record<string, unknown>;
+    if (typeof cwd === "string" && cwd !== "" && typeof at === "number" && Number.isFinite(at)) out.push({ cwd, at });
+  }
+  return out.slice(0, GONE_TERM_CWDS_MAX);
+}
+
+function fullscreenFrom(v: unknown): Record<string, boolean> {
+  if (v === null || typeof v !== "object" || Array.isArray(v)) return {};
+  return Object.fromEntries(Object.entries(v).filter((e): e is [string, boolean] => typeof e[1] === "boolean"));
 }
 
 function loadFamilyFrom(family: unknown): string {
@@ -469,4 +497,33 @@ export function saveRecentTermCwd(cwd: string) {
   const cur = loadPrefs();
   const rest = loadRecentTermCwds().filter((c) => c !== cwd);
   savePrefs({ ...cur, recentTermCwds: [cwd, ...rest].slice(0, RECENT_TERM_CWDS_MAX) });
+}
+
+/// The folders a start did not find any more, newest first.
+export function loadGoneTermCwds(): GoneTermCwd[] {
+  return goneCwdsFrom(loadPrefs().goneTermCwds ?? []);
+}
+
+/// Remember that `cwd` was gone at `at` (unix seconds). Answers the new list.
+export function saveGoneTermCwd(cwd: string, at: number): GoneTermCwd[] {
+  const next = [{ cwd, at }, ...loadGoneTermCwds().filter((g) => g.cwd !== cwd)].slice(0, GONE_TERM_CWDS_MAX);
+  savePrefs({ ...loadPrefs(), goneTermCwds: next });
+  return next;
+}
+
+/// A start in `cwd` worked: it is there.
+export function forgetGoneTermCwd(cwd: string) {
+  const held = loadGoneTermCwds();
+  if (!held.some((g) => g.cwd === cwd)) return;
+  savePrefs({ ...loadPrefs(), goneTermCwds: held.filter((g) => g.cwd !== cwd) });
+}
+
+export function loadTermFullscreen(): Record<string, boolean> {
+  return fullscreenFrom(loadPrefs().termFullscreen ?? {});
+}
+
+export function saveTermFullscreen(harness: string, on: boolean) {
+  const held = loadTermFullscreen();
+  if (held[harness] === on) return;
+  savePrefs({ ...loadPrefs(), termFullscreen: { ...held, [harness]: on } });
 }

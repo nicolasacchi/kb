@@ -13,7 +13,7 @@
 // HUBHOST: launching is a first-class action of this page. "New session" opens
 // the LaunchDialog; `?launch=1&resume=<sid>` OPENS it prefilled (a GET never
 // launches, the operator confirms); `?launch=1&past=1` opens it at the past
-// sessions. The params are stripped at once.
+// sessions, `?launch=1&from=<terminal id>` with that terminal's project first. The params are stripped at once.
 // The dialog is mounted above every state of the page (loading, error, empty).
 // HUBACT: every row carries HubRowActions (pin, End/Remove, restart, duplicate,
 // rename, copy attach command); labels and pins are the runner's, or this
@@ -47,6 +47,7 @@ import { SavedLaunchMenu } from "../terminal/launches/SavedLaunchMenu";
 import { TimerNews } from "../terminal/launches/TimerNews";
 import { launchUnderWay, useLaunchUnderWay } from "../terminal/launches/startTerminal";
 import { useTermLaunches } from "../terminal/launches/useLaunches";
+import { useTermStarts } from "../terminal/starts/useTermStarts";
 import { useConfirm } from "../components/ConfirmProvider";
 import { pruneLeftSuppressed } from "../terminal/phone/lineFact";
 import { prunePrefs } from "../terminal/hub/termPrefs";
@@ -133,16 +134,17 @@ function HubList(): ReactElement {
 
   // Deep link, consumed ONCE: latch `launch`/`resume` from the URL we mounted
   // at, then strip them (replace, filters kept) so reload and Back never
-  // reopen the dialog. Only the dialog's Launch click ever POSTs.
+  // reopen the dialog. Only a press in the dialog ever POSTs.
   const [deep] = useState(() => {
     const u = parseHubUrl(loc.pathname, loc.search);
-    return u.launch ? { resume: u.resume, past: u.past } : null;
+    return u.launch ? { resume: u.resume, past: u.past, from: u.from } : null;
   });
   const [launchOpen, setLaunchOpen] = useState(deep !== null);
   const [prefill, setPrefill] = useState<{ resumeSid: string } | undefined>(
     deep?.resume ? { resumeSid: deep.resume } : undefined,
   );
   const [launchPast, setLaunchPast] = useState(deep?.past === true);
+  const [launchFrom, setLaunchFrom] = useState<string | null>(deep?.from ?? null);
   const newBtn = useRef<HTMLButtonElement | null>(null);
   // The choice of several terminals for one message. Its way in keeps the focus when the choice is left.
   const choosing = useMany((s) => s.on);
@@ -158,18 +160,21 @@ function HubList(): ReactElement {
     consumedKey.current = loc.key;
     setPrefill(u.resume ? { resumeSid: u.resume } : undefined);
     setLaunchPast(u.past);
+    setLaunchFrom(u.from);
     setLaunchOpen(true);
     navigate(buildHubUrl({ filter }), { replace: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loc.key]);
   const refresh = useCallback(() => void qc.invalidateQueries({ queryKey: ["terms"] }), [qc]);
-  // Read with the page, so the launcher opens with its list and nothing moves down in it.
+  // Read with the page, so the launcher opens with its lists and nothing moves down in it.
   useTermLaunches();
+  useTermStarts();
   const launching = useLaunchUnderWay();
   const openLaunch = useCallback(() => {
     if (launchUnderWay()) return;
     setPrefill(undefined);
     setLaunchPast(false);
+    setLaunchFrom(null);
     setLaunchOpen(true);
   }, []);
   const closeLaunch = useCallback(() => {
@@ -592,6 +597,7 @@ function HubList(): ReactElement {
         admitted
         prefill={prefill}
         past={launchPast}
+        first={launchFrom !== null ? { term: launchFrom } : filter.project !== null ? { project: filter.project } : undefined}
         onClose={closeLaunch}
         onLaunched={onLaunched}
       />

@@ -128,6 +128,11 @@ fn same_name(folder: &str, name: &str) -> bool {
     plain(folder).eq(plain(name))
 }
 
+/// Whether the folder at `path` is called like the project `name`.
+pub(super) fn same_folder_name(path: &str, name: &str) -> bool {
+    same_name(folder_of(path), name)
+}
+
 /// What a session row knows about its project, as stored.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ProjectFacts<'a> {

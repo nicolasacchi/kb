@@ -1,0 +1,132 @@
+/* The launcher's first view: the projects, each one press away from a new session. The rows and buttons are
+ * the dialog's own (hub/LaunchDialog.css). Tokens only. */
+.kb-starts {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-3);
+}
+.kb-starts__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-2);
+}
+.kb-starts__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--pad-2);
+}
+/* The dialog scrolls, not a list in it: a second scroller would hide rows behind a finger. */
+.kb-starts .kb-launch__rows {
+  max-height: none;
+  overflow: visible;
+}
+.kb-start {
+  display: grid;
+  grid-template-areas:
+    "go change"
+    "next next";
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--pad-1);
+}
+.kb-start__go {
+  grid-area: go;
+  min-width: 0;
+}
+.kb-start__go .kb-launch__row-meta > svg {
+  flex: none;
+}
+.kb-start__go .kb-launch__row-meta > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.kb-start__change {
+  grid-area: change;
+}
+.kb-start__next {
+  grid-area: next;
+  display: flex;
+  align-items: center;
+  gap: var(--pad-2);
+  box-sizing: border-box;
+  min-width: 0;
+  min-height: 36px;
+  padding: 0 var(--pad-3);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--fs-sm);
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+}
+.kb-start__next > svg {
+  flex: none;
+}
+.kb-start__nexttext {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kb-start__go[aria-disabled="true"],
+.kb-start__next[aria-disabled="true"],
+.kb-launch__btn[aria-disabled="true"] {
+  opacity: 0.5;
+  cursor: default;
+}
+.kb-starts__all,
+.kb-launch__up {
+  align-self: flex-start;
+}
+.kb-starts__foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--pad-2);
+}
+.kb-starts__door {
+  display: inline-flex;
+  flex: 1 1 12em;
+  align-items: center;
+  justify-content: center;
+  gap: var(--pad-2);
+}
+.kb-start__note {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--pad-2);
+}
+.kb-start__note > p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.kb-start__form {
+  flex-wrap: wrap;
+}
+/* One column on a phone: the row's large part, then its last session and Change side by side. Each is a
+ * target of its own with room around it. */
+@media (pointer: coarse), (max-width: 860px) {
+  .kb-start {
+    grid-template-areas:
+      "go go"
+      "next change";
+    gap: var(--pad-2);
+  }
+  .kb-start__next,
+  .kb-start__change,
+  .kb-starts__all,
+  .kb-starts__door {
+    min-height: var(--touch-min);
+  }
+  .kb-starts .kb-launch__rows {
+    gap: var(--pad-3);
+  }
+}
+/* The phone sheet has no button bar in this view: its last row ends above the home indicator. */
+#kb-launch-sheet .kb-starts {
+  padding-bottom: max(var(--pad-4), env(safe-area-inset-bottom, 0px));
+}

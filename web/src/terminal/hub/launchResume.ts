@@ -1,4 +1,4 @@
-// HUBLAUNCH — the pure rules behind the LaunchDialog's Resume tab and its
+// HUBLAUNCH — the pure rules behind the LaunchDialog's older sessions and its
 // cwd suggestions. No React, no network.
 
 import type { SessionRow } from "../../api/generated/SessionRow";
@@ -18,7 +18,7 @@ export function resumeRefusal(row: Pick<SessionRow, "session_id">): string | nul
   return isPlainResumeToken(row.session_id) ? null : "this session's id cannot be resumed";
 }
 
-/// The rows the Resume tab may offer. Order is preserved.
+/// The rows of the older sessions that can be offered. Order is preserved.
 export function resumableRows<T extends SessionRow>(rows: readonly T[]): T[] {
   return rows.filter((r) => resumeRefusal(r) === null);
 }
