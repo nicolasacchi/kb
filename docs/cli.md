@@ -1966,6 +1966,14 @@ kb slate take <subject|'#n'> "…" [--anyway|--over <n>]
 kb slate done <n> "…" [--abandoned "…"] | hand <subject> "…" [--to H]
 kb slate drop <n> "…" [--anyway] | edit <n> "…" [--body -|MD] [--anyway]
 kb slate mark <n> [--pin|--unpin] | pin <n> | unpin <n>
+                                    A `now` posted with `--re` prints a hint:
+                                    it is not a reply (use `answer`, `warn`
+                                    or `take '#n'`). An unaccepted hand that
+                                    another session's later post names shows
+                                    `mentioned by X, 14 min ago`; only `take`
+                                    accepts it. A freeze or order for all is
+                                    `warn`; a shared number is reserved with
+                                    `take <name>`.
                                     The twelve kinds. `drop` removes the
                                     WHOLE post: every version of an edit
                                     chain goes (history keeps them); undo

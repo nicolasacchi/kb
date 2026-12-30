@@ -312,3 +312,23 @@ describe("SlateCard phone actions (PH2-SESB)", () => {
     expect(screen.getByRole("button", { name: "pin" }).getAttribute("aria-pressed")).toBe("false");
   });
 });
+
+describe("SlateCard mentioned hands", () => {
+  it("names who mentioned an unaccepted hand, which stays unacknowledged", () => {
+    mount(
+      ask({
+        kind: "hand",
+        acknowledged: false,
+        mentioned_by: { seq: 9, who: agent, age_secs: 840 },
+      }),
+    );
+    const chip = document.querySelector(".slate-card__mentioned");
+    expect(chip?.textContent).toBe("mentioned by omp/ab12, 14m ago");
+    expect(screen.getByText("UNACKNOWLEDGED")).toBeTruthy();
+  });
+
+  it("shows nothing without a mention", () => {
+    mount(ask({ kind: "hand", acknowledged: false }));
+    expect(document.querySelector(".slate-card__mentioned")).toBeNull();
+  });
+});

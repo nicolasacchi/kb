@@ -115,7 +115,8 @@ pub struct SlateSummary {
     pub ask_for_you: usize,
     /// D27 (v0.42) — how many distinct sessions have REPORTED a cursor
     /// here (`meta.cursors.len()`). Served, never "read": it is
-    /// attribution, not acknowledgement, and nothing expires it (D5).
+    /// attribution, not acknowledgement. A cursor is kept for 30 days after
+    /// its last advance and `rotate` clears them, so this can go down.
     pub sessions_served: usize,
     /// Posts in the CURRENT generation's ledger (tombstones included).
     /// Unlike `head_seq` this DROPS to 0 on `rotate`, so a "rotate is due"
@@ -1399,6 +1400,10 @@ pub async fn cursor(
     }
 }
 
+/// How long a read marker is kept. Without a limit `meta.json` grows by one
+/// row per session for ever and every advance rewrites all of it.
+const CURSOR_TTL_SECS: i64 = 30 * 24 * 60 * 60;
+
 /// The critical section: read `meta.json`, apply the monotonic rule,
 /// `write_atomic` only when the value actually moved. Returns the STORED
 /// seq and the head it was measured against. Caller holds the per-slug
@@ -1443,6 +1448,10 @@ fn cursor_locked(
                     at: now_unix,
                 },
             );
+            // Markers are dropped only when one is written, under the same
+            // lock; a read never touches them.
+            meta.cursors
+                .retain(|_, c| now_unix.saturating_sub(c.at) <= CURSOR_TTL_SECS);
             save_meta(paths, slug, &meta)?;
             Ok((seq, meta.head_seq))
         }
@@ -2359,6 +2368,51 @@ pub async fn reopen(
     no_store_json(StatusCode::OK, lifecycle_response(&slug, &meta))
 }
 
+/// The rotate critical section. Caller holds the per-slug lock. Read markers
+/// report what a session was served of the ledger now archived, so they go
+/// with it.
+fn rotate_locked(paths: &KbPaths, slug: &SlateSlug) -> kb_core::Result<Option<SlateMeta>> {
+    let Some(mut meta) = load_meta(paths, slug)? else {
+        return Ok(None);
+    };
+    let live = paths.slate_ledger_file(slug);
+    let archive = paths.slate_archive_file(slug, meta.generation);
+    if live.exists() {
+        std::fs::rename(&live, &archive)?;
+    }
+    // A fresh, empty ledger so a read between the rename and the next
+    // append sees an empty board rather than a missing file.
+    kb_core::fsx::write_private(&live, b"")?;
+    meta.rotated_from = Some(meta.generation);
+    meta.generation += 1;
+    meta.cursors.clear();
+    save_meta(paths, slug, &meta)?;
+    Ok(Some(meta))
+}
+
+/// Remove the temporary files a `meta.json` write left behind when the daemon
+/// was killed between the write and the rename. Boot only: nothing is writing
+/// yet. Best effort, a failure is logged and the daemon starts anyway.
+pub(crate) fn remove_leftover_meta_tmp(paths: &KbPaths) {
+    for slug in list_slugs(paths) {
+        let Ok(entries) = std::fs::read_dir(paths.slate_dir(&slug)) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if !entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("meta.json.tmp")
+            {
+                continue;
+            }
+            if let Err(e) = std::fs::remove_file(entry.path()) {
+                tracing::warn!(error = %e, path = %entry.path().display(), "leftover slate temporary file not removed");
+            }
+        }
+    }
+}
+
 /// `POST /api/slates/{slug}/rotate` — archive `ledger.jsonl` as
 /// `ledger.<gen>.jsonl`, start a fresh one, `generation + 1`,
 /// `rotated_from: <gen>` (rules matrix "Rotate and close": ONE directory
@@ -2385,24 +2439,7 @@ pub async fn rotate(
     let guard = lock.lock().await;
     let paths = state.paths.clone();
     let slug_owned = slug.clone();
-    let joined = tokio::task::spawn_blocking(move || -> kb_core::Result<Option<SlateMeta>> {
-        let Some(mut meta) = load_meta(&paths, &slug_owned)? else {
-            return Ok(None);
-        };
-        let live = paths.slate_ledger_file(&slug_owned);
-        let archive = paths.slate_archive_file(&slug_owned, meta.generation);
-        if live.exists() {
-            std::fs::rename(&live, &archive)?;
-        }
-        // A fresh, empty ledger so a read between the rename and the next
-        // append sees an empty board rather than a missing file.
-        kb_core::fsx::write_private(&live, b"")?;
-        meta.rotated_from = Some(meta.generation);
-        meta.generation += 1;
-        save_meta(&paths, &slug_owned, &meta)?;
-        Ok(Some(meta))
-    })
-    .await;
+    let joined = tokio::task::spawn_blocking(move || rotate_locked(&paths, &slug_owned)).await;
     drop(guard);
 
     let meta = match joined {
@@ -2516,6 +2553,81 @@ pub async fn purge(
 mod tests {
     use super::*;
     use kb_core::slate::Prov;
+
+    fn slate_with_markers(paths: &KbPaths, rows: &[(&str, i64)]) -> SlateSlug {
+        let slug = SlateSlug::new("demo").unwrap();
+        let mut meta = SlateMeta::new(&slug, 1_000);
+        meta.head_seq = 9;
+        for (sid, at) in rows {
+            meta.cursors.insert(
+                sid.to_string(),
+                CursorRow {
+                    seq: 1,
+                    harness: "omp".into(),
+                    at: *at,
+                },
+            );
+        }
+        std::fs::create_dir_all(paths.slate_dir(&slug)).unwrap();
+        save_meta(paths, &slug, &meta).unwrap();
+        slug
+    }
+
+    fn markers(paths: &KbPaths, slug: &SlateSlug) -> Vec<String> {
+        let meta = load_meta(paths, slug).unwrap().unwrap();
+        meta.cursors.keys().cloned().collect()
+    }
+
+    #[test]
+    fn writing_a_marker_drops_those_older_than_thirty_days() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = KbPaths::rooted_at(tmp.path(), "smoke".to_string());
+        let now = 100 * CURSOR_TTL_SECS;
+        let slug = slate_with_markers(
+            &paths,
+            &[
+                ("edge", now - CURSOR_TTL_SECS),
+                ("old", now - CURSOR_TTL_SECS - 1),
+            ],
+        );
+        let write = |sid: &str, seq| {
+            cursor_locked(&paths, &slug, sid.into(), seq, "omp".into(), now)
+                .unwrap_or_else(|_| panic!("cursor write failed"))
+        };
+        // A report that moves nothing writes nothing, so drops nothing.
+        write("edge", 1);
+        assert_eq!(markers(&paths, &slug), ["edge", "old"]);
+        write("new", 2);
+        assert_eq!(markers(&paths, &slug), ["edge", "new"]);
+    }
+
+    #[test]
+    fn rotate_clears_the_read_markers() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = KbPaths::rooted_at(tmp.path(), "smoke".to_string());
+        let slug = slate_with_markers(&paths, &[("a", 1), ("b", 2)]);
+        let meta = rotate_locked(&paths, &slug).unwrap().unwrap();
+        assert_eq!(meta.generation, 2);
+        assert!(markers(&paths, &slug).is_empty());
+    }
+
+    #[test]
+    fn boot_removes_leftover_meta_temporaries_and_nothing_else() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = KbPaths::rooted_at(tmp.path(), "smoke".to_string());
+        let slug = slate_with_markers(&paths, &[("a", 1)]);
+        let dir = paths.slate_dir(&slug);
+        for name in ["meta.json.tmp", "meta.json.tmp.12.ab", "ledger.jsonl"] {
+            std::fs::write(dir.join(name), b"x").unwrap();
+        }
+        remove_leftover_meta_tmp(&paths);
+        let mut left: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["ledger.jsonl", "meta.json"]);
+    }
 
     /// v044-X9 - a failure on the SECOND `done` must not discard the first:
     /// it is committed, so it is reported (and its event handed back for the

@@ -23,7 +23,8 @@ ask_for_you: number,
 /**
  * D27 (v0.42) — how many distinct sessions have REPORTED a cursor
  * here (`meta.cursors.len()`). Served, never "read": it is
- * attribution, not acknowledgement, and nothing expires it (D5).
+ * attribution, not acknowledgement. A cursor is kept for 30 days after
+ * its last advance and `rotate` clears them, so this can go down.
  */
 sessions_served: number, 
 /**

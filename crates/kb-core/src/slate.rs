@@ -564,7 +564,7 @@ impl Post {
 /// session has been SERVED. Recorded by `POST …/cursor` under the slate
 /// lock — never by a read, because a read that writes is a read that
 /// lies about who has seen what. It is attribution, not acknowledgement
-/// of reading, and nothing expires it (D5).
+/// of reading. Kept for 30 days after its last advance; `rotate` clears it.
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CursorRow {
@@ -2163,6 +2163,17 @@ pub struct AnswerBrief {
     pub age_secs: i64,
 }
 
+/// A later post by another session that names an unacknowledged hand. It
+/// says only that the hand was mentioned: acceptance is `take #n` alone.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandMention {
+    pub seq: u64,
+    pub who: Who,
+    /// Seconds since the naming post.
+    pub age_secs: i64,
+}
+
 /// One post as the digest shows it: the record plus everything derived at
 /// read time. NONE of the derived fields is ever written (§4).
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
@@ -2249,6 +2260,12 @@ pub struct Projected {
     /// only ([`item_text`]); the board shows the chips.
     #[serde(default)]
     pub seen_by: Vec<String>,
+    /// Unacknowledged hands only: the newest later post by another session
+    /// that names this one (`re`, a `post:#n` ref, or `#n` in its text),
+    /// rendered `mentioned by claude/4b7e, 14 min ago`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub mentioned_by: Option<HandMention>,
 }
 
 impl Projected {
@@ -2841,6 +2858,66 @@ fn build_projected(
             .map(author_tag),
         author_ended,
         seen_by: seen_by_for(cursors, p, p.seq),
+        mentioned_by: (acknowledged == Some(false))
+            .then(|| hand_mention(d, p))
+            .flatten(),
+    }
+}
+
+/// The newest post still in force, by a session other than the hand's author,
+/// that names any version of the hand. A `mark` is a circle, not a naming.
+fn hand_mention(d: &Derived<'_>, hand: &Post) -> Option<HandMention> {
+    // Strictly decreasing, like `chain_root`: a hand-edited ledger whose
+    // `supersedes` loops must not hang the read.
+    let mut versions = vec![hand.seq];
+    let mut at = hand.seq;
+    while let Some(&prev) = d.supersedes_of.get(&at).filter(|&&prev| prev < at) {
+        versions.push(prev);
+        at = prev;
+    }
+    let author = hand.prov.session_id.as_deref();
+    let p = d.posts.iter().rev().find(|p| {
+        p.seq > at
+            && !versions.contains(&p.seq)
+            && !matches!(p.kind, Kind::Mark | Kind::Drop)
+            // A drop takes every version of a post, and an edit replaces it.
+            && !d.drop_hidden(p.seq)
+            && !d.superseded_by.contains_key(&p.seq)
+            && p.prov
+                .session_id
+                .as_deref()
+                .is_some_and(|s| Some(s) != author)
+            && versions.iter().any(|&n| names_post(p, n))
+    })?;
+    Some(HandMention {
+        seq: p.seq,
+        who: who_of(p),
+        age_secs: (d.now_unix - p.at).max(0),
+    })
+}
+
+fn names_post(p: &Post, n: u64) -> bool {
+    let needle = format!("#{n}");
+    let in_text = |s: &str| {
+        s.match_indices(&needle).any(|(i, _)| {
+            let before = s[..i].chars().next_back();
+            let after = s[i + needle.len()..].chars().next();
+            !before.is_some_and(char::is_alphanumeric) && !after.is_some_and(char::is_alphanumeric)
+        })
+    };
+    p.re == Some(n)
+        || p.refs.iter().any(|r| *r == format!("post:{needle}"))
+        || in_text(&p.line)
+        || p.body.as_deref().is_some_and(in_text)
+}
+
+/// `<1 min`, `14 min`, `3 h`, `2 d` — the spelled-out age of a mention.
+fn mention_age(secs: i64) -> String {
+    match secs.max(0) {
+        s if s < 60 => "<1 min".to_string(),
+        s if s < 3600 => format!("{} min", s / 60),
+        s if s < 86_400 => format!("{} h", s / 3600),
+        s => format!("{} d", s / 86_400),
     }
 }
 
@@ -2998,6 +3075,13 @@ fn item_text(p: &Projected) -> String {
     s.push(']');
     if p.kind == Kind::Hand && p.acknowledged == Some(false) {
         s.push_str(" UNACKNOWLEDGED");
+    }
+    if let Some(m) = &p.mentioned_by {
+        s.push_str(&format!(
+            " · mentioned by {}, {} ago",
+            m.who.tag,
+            mention_age(m.age_secs)
+        ));
     }
     if p.contested {
         s.push_str(" CONTESTED");
@@ -5145,6 +5229,123 @@ mod tests {
 
     fn project_now(posts: &[Post]) -> SlateDigest {
         project(posts, NOW, &LivePolicy::default(), &[], &opts())
+    }
+
+    /// An unacknowledged hand that a later post of another session names
+    /// says so; it is not acknowledged by that.
+    #[test]
+    fn a_named_but_unacknowledged_hand_says_who_mentioned_it() {
+        let by = |sid: &str| prov("claude", Some(sid), Origin::Agent);
+        let post = |seq: u64, kind: Kind, line: &str, sid: &str| {
+            stored(seq, kind, line, 900 - seq as i64 * 10, by(sid))
+        };
+        let hand = post(1, Kind::Hand, "gate is yours", "aaaa1111");
+        let hand_of = |later: Vec<Post>| {
+            let mut ledger = vec![hand.clone()];
+            ledger.extend(later);
+            let d = project_now(&ledger);
+            let h = d.sections.hand[0].clone();
+            assert_eq!(h.acknowledged, Some(false));
+            (h.mentioned_by, d.text)
+        };
+
+        let named = Post {
+            at: NOW - 14 * 60,
+            ..post(2, Kind::Now, "picking up #1, gate next", "bbbb2222")
+        };
+        let (m, text) = hand_of(vec![named.clone()]);
+        let m = m.expect("mentioned");
+        assert_eq!((m.seq, m.who.tag.as_str()), (2, "claude/bbbb"));
+        assert!(
+            text.contains("UNACKNOWLEDGED · mentioned by claude/bbbb, 14 min ago"),
+            "{text}"
+        );
+        assert!(!text.contains("accepted by"), "{text}");
+
+        for p in [
+            Post {
+                re: Some(1),
+                ..post(2, Kind::Warn, "gate", "bbbb2222")
+            },
+            Post {
+                refs: vec!["post:#1".into()],
+                ..post(2, Kind::Found, "gate", "bbbb2222")
+            },
+        ] {
+            assert!(hand_of(vec![p]).0.is_some());
+        }
+
+        // Its own author, a longer number, a mark, a dropped post, an edit
+        // that no longer names it and a post dropped after an edit: no.
+        for later in [
+            vec![post(2, Kind::Now, "waiting on #1", "aaaa1111")],
+            vec![post(2, Kind::Now, "see #12 and repo#1x", "bbbb2222")],
+            vec![Post {
+                re: Some(1),
+                ..post(2, Kind::Mark, "", "bbbb2222")
+            }],
+            vec![
+                post(2, Kind::Found, "about #1", "bbbb2222"),
+                Post {
+                    re: Some(2),
+                    ..post(3, Kind::Drop, "noise", "bbbb2222")
+                },
+            ],
+            vec![
+                post(2, Kind::Found, "about #1", "bbbb2222"),
+                Post {
+                    supersedes: Some(2),
+                    ..post(3, Kind::Found, "about the gate", "bbbb2222")
+                },
+            ],
+            vec![
+                post(2, Kind::Found, "about #1", "bbbb2222"),
+                Post {
+                    supersedes: Some(2),
+                    ..post(3, Kind::Found, "still about #1", "bbbb2222")
+                },
+                Post {
+                    re: Some(3),
+                    ..post(4, Kind::Drop, "noise", "bbbb2222")
+                },
+            ],
+        ] {
+            let (m, text) = hand_of(later);
+            assert!(m.is_none() && !text.contains("mentioned by"), "{text}");
+        }
+    }
+
+    /// The hand's own edit chain: a post that named an older version counts,
+    /// and a `supersedes` that points forward ends the walk.
+    #[test]
+    fn a_mention_follows_the_hands_edits_and_survives_a_looping_chain() {
+        let post = |seq: u64, kind: Kind, line: &str, sid: &str| {
+            let by = prov("claude", Some(sid), Origin::Agent);
+            stored(seq, kind, line, 900 - seq as i64 * 10, by)
+        };
+        let edited = Post {
+            supersedes: Some(1),
+            ..post(3, Kind::Hand, "gate is yours, tests red", "aaaa1111")
+        };
+        let ledger = [
+            post(1, Kind::Hand, "gate is yours", "aaaa1111"),
+            post(2, Kind::Found, "about #1", "bbbb2222"),
+            edited,
+        ];
+        let d = project_now(&ledger);
+        let h = &d.sections.hand[0];
+        assert_eq!(
+            (h.seq, h.mentioned_by.as_ref().map(|m| m.seq)),
+            (3, Some(2))
+        );
+
+        let looping = Post {
+            supersedes: Some(1),
+            ..post(1, Kind::Hand, "gate is yours", "aaaa1111")
+        };
+        let derived_from = [looping.clone()];
+        let d = Derived::build(&derived_from, NOW, &LivePolicy::default(), &[]);
+        assert!(hand_mention(&d, &looping).is_none());
     }
 
     #[test]

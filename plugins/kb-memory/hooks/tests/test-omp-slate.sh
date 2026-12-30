@@ -250,6 +250,7 @@ test("the slate-ask paragraph and omp delivery line ride the post tool descripti
   const { tools } = makePi();
   const d = tools.get("kb_slate_post").description as string;
   expect(d).toContain(M.SLATE_ASK_PROTOCOL);
+  expect(d).toContain(M.SLATE_VERBS_PROTOCOL);
   expect(d).toContain(M.SLATE_ASK_DELIVERY_OMP);
   expect(M.SLATE_ASK_DELIVERY_OMP).toContain("never run kb slate wait");
   expect(d).toContain("never run kb slate wait"); // the tool description, not just the const

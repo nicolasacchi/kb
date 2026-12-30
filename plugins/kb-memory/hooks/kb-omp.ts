@@ -1044,6 +1044,9 @@ function errorFirst(stderr: string): string[] {
   return [...lines.filter((l) => !isNote(l)), ...lines.filter(isNote)];
 }
 
+/** The verbs for the three jobs sessions improvise, VERBATIM from memory-protocol.txt (golden-tested). */
+export const SLATE_VERBS_PROTOCOL = `A freeze or order for all: warn (edit/drop later). Reserve a number: take <name>. Accept a hand: take '#n'.`;
+
 /**
  * The slate-ask paragraph shared VERBATIM with memory-protocol.txt and
  * CLAUDE.memory.md (a kb-cli test pins the three byte-identical). Template
@@ -3157,6 +3160,8 @@ export default function kbMemoryOmp(pi: {
       label: "kb slate post",
       description:
         "Post ONE line to this project's slate so other sessions see it. Post only what would change another session's next action. `take` BEFORE touching a path another session may be on — a refusal means someone live holds it: read their line, ask, or retry with anyway. `found` needs a ref; post a guess as `idea`. `tried` records a dead end so nobody repeats it (`was` retires the idea/found it kills). `drop` removes something no longer in play, `edit` changes your own post, `mark` circles someone else's (your own freely; another live session's coordination post needs anyway). `pin`/`unpin` are OPERATOR-only and will be refused for you. You cannot make your own post bigger — every post tells you what it pushed off the board. " +
+        SLATE_VERBS_PROTOCOL +
+        " " +
         SLATE_ASK_PROTOCOL +
         " " +
         SLATE_ASK_DELIVERY_OMP,

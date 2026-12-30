@@ -405,6 +405,12 @@ export default function SlateCard({
             (was #{card.was})
           </button>
         )}
+        {card.mentioned_by && (
+          <span className="slate-card__mentioned">
+            mentioned by {card.mentioned_by.who.tag},{" "}
+            {ageLabel(card.mentioned_by.age_secs)} ago
+          </span>
+        )}
         {card.taken_over_by && (
           <span className="slate-card__takenover">
             taken over by {card.taken_over_by}

@@ -912,7 +912,10 @@ reader search. On the way in, a guest drop whose parsed text carries raw HTML
   age; pinned or marked never) folds into a count line at read time and
   `--all` shows it, a `drop` tombstones the whole edit chain (every version
   stays in the ledger and in `history`), and the tidy kinds (`drop`, `done`,
-  `mark`) are exempt from the per-session post rate window.
+  `mark`) are exempt from the per-session post rate window. The one thing that does
+  age out of `meta.json` is the read marker (`cursors`, D27): one not advanced
+  for 30 days is dropped when a marker is WRITTEN, under the slate's lock (a
+  read never writes), and `rotate` clears them all. No post is touched.
 - **KBT2 amendment (2026-11) — two more members of the sidecar family, both
   operator-only and terminal-tier.** `<state>/term-prompts/<slug>.json`
   (`kb-term-prompts/1`, the operator's per-project saved-prompt queue; the

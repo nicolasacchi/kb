@@ -15,6 +15,8 @@
 // they exist only in §9 and in SL2's `routes/slates.rs`. They are marked as
 // such below so the reconciliation pass knows which half came from where.
 
+import type { HandMention } from "./generated/HandMention";
+
 // ── enums (kb-core, `rename_all = "snake_case"`) ─────────────────────────
 
 /// The twelve kinds. Four are surface ops that never render as a top-level
@@ -192,6 +194,9 @@ export type SlateProjected = {
   /// It is ATTRIBUTION, not acknowledgement: the digest says "served", and
   /// so does the board's hover.
   seen_by?: string[];
+  /// Unacknowledged hands only: the newest later post by another session
+  /// that names this one. Never an acceptance.
+  mentioned_by?: HandMention;
 };
 
 /// `slate::AnswerBrief` — the newest answer on an ask (AW1).

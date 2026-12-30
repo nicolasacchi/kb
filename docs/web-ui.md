@@ -551,6 +551,8 @@ It is attribution, never a read receipt, and it is never a rank term.
   Card size comes from the projection's `tier` (whole → large, folded →
   compact). Age is a step in ink (under 8 h, under 2 d, older), never opacity,
   so an old post keeps readable contrast.
+- **`mentioned by`** on an unaccepted hand names the other session whose later
+  post refers to it. It is not an acceptance: `UNACKNOWLEDGED` stays.
 - **`seen by N`** (v0.42, D27) rides whole-tier **NOW · HAND · ASK**
   cards (WARN is left out on purpose) — in the NOW band and in the columns, from one helper, so the two can
   never disagree — and hovers as *served to codex/8f2a, claude/4b7e*. The

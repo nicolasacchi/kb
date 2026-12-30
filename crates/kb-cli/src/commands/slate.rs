@@ -186,6 +186,21 @@ pub(crate) fn render_posted(post: &Value, slug: &str) -> String {
     }
 }
 
+/// A `now` is a status line, so one posted `re` another post reaches nobody
+/// as a reply: name the verbs that do. A number is bare or quoted: an
+/// unquoted `#` starts a shell comment.
+pub(crate) fn now_reply_hint(post: &Value) -> Option<String> {
+    if post.get("kind").and_then(Value::as_str) != Some("now")
+        || post.get("supersedes").and_then(Value::as_u64).is_some()
+    {
+        return None;
+    }
+    let n = post.get("re").and_then(Value::as_u64)?;
+    Some(format!(
+        "hint: a now is not a reply — use answer {n} (a question), warn (for everyone) or take '#{n}' (accept a hand)"
+    ))
+}
+
 /// One raw ledger `Post` as a watch/history line. Kind, author tag and
 /// line only — the unfolded view is `kb slate show #n`.
 pub(crate) fn render_post_row(post: &Value) -> String {
@@ -550,6 +565,10 @@ fn print_append(ctx: &Ctx, resp: &Value) -> Result<()> {
     }
     let post = resp.get("post").cloned().unwrap_or(Value::Null);
     println!("{}", render_posted(&post, &ctx.slug));
+    // stdout: the omp tool shows nothing else from a post that succeeded.
+    if let Some(hint) = now_reply_hint(&post) {
+        println!("{hint}");
+    }
     let displaced: Vec<Value> = resp
         .get("displaced")
         .and_then(Value::as_array)
@@ -2876,7 +2895,12 @@ pub(crate) fn looks_token_shaped(s: &str) -> Option<&'static str> {
             continue;
         }
         // A secret word within the 24 characters before the separator …
-        let from = i.saturating_sub(OPAQUE_MIN);
+        // Stepping back counts bytes, so move on to a char boundary: an
+        // accent, a dash or an ellipsis may straddle the cut.
+        let mut from = i.saturating_sub(OPAQUE_MIN);
+        while !lower.is_char_boundary(from) {
+            from -= 1;
+        }
         let before = &lower[from..i];
         if !SECRET_WORDS.iter().any(|w| before.contains(w)) {
             continue;
@@ -3480,6 +3504,40 @@ mod tests {
         assert!(looks_token_shaped("ghp_0123456789abcdefghijklmnopqrstuvwx").is_some());
         assert!(looks_token_shaped("KB_TOKEN=Zm9vYmFyYmF6cXV4MTIzNDU2Nzg5MA==").is_some());
         assert!(looks_token_shaped("-----BEGIN OPENSSH PRIVATE KEY-----").is_some());
+    }
+
+    /// The 24-byte step back from a `:` or `=` can land inside a multi-byte
+    /// character; that used to panic instead of answering.
+    #[test]
+    fn token_lint_survives_a_multi_byte_char_at_the_cut() {
+        for ch in ["è", "–", "…"] {
+            // Every offset of the cut inside `ch`, with and without a hit.
+            for pad in (OPAQUE_MIN - ch.len())..=OPAQUE_MIN {
+                let fill = "x".repeat(pad);
+                let clean = format!("aa{ch}{fill}: nothing here");
+                assert!(looks_token_shaped(&clean).is_none(), "{clean}");
+                let eq = format!("aa{ch}{fill}= nothing here");
+                assert!(looks_token_shaped(&eq).is_none(), "{eq}");
+            }
+            let hit = format!("{ch}{ch} token: Zm9vYmFyYmF6cXV4MTIzNDU2Nzg5MA");
+            assert!(looks_token_shaped(&hit).is_some(), "{hit}");
+        }
+    }
+
+    #[test]
+    fn a_now_posted_with_re_gets_a_hint_and_nothing_else_does() {
+        let hint = now_reply_hint(&json!({"seq": 9, "kind": "now", "re": 7})).unwrap();
+        for verb in ["answer 7 ", "warn", "take '#7'"] {
+            assert!(hint.contains(verb), "{hint}");
+        }
+        for post in [
+            json!({"seq": 9, "kind": "now"}),
+            json!({"seq": 9, "kind": "found", "re": 7}),
+            // an edit of a `now` is not a new reply
+            json!({"seq": 9, "kind": "now", "re": 7, "supersedes": 8}),
+        ] {
+            assert!(now_reply_hint(&post).is_none(), "{post}");
+        }
     }
 
     #[test]

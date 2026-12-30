@@ -2998,6 +2998,35 @@ mod tests {
         );
     }
 
+    /// The verbs for an order to everyone, a shared number and a handoff are
+    /// ONE line in both protocol copies and in omp's post tool.
+    #[test]
+    fn the_slate_verbs_line_is_identical_across_protocol_copies() {
+        let dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/kb-memory/hooks");
+        let ts = std::fs::read_to_string(dir.join("kb-omp.ts")).expect("read kb-omp.ts");
+        let start = ts
+            .find("SLATE_VERBS_PROTOCOL = `")
+            .expect("SLATE_VERBS_PROTOCOL in kb-omp.ts")
+            + "SLATE_VERBS_PROTOCOL = `".len();
+        let line = &ts[start..start + ts[start..].find('`').expect("closing backtick")];
+        for needle in ["for all: warn ", "take <name>", "take '#n'"] {
+            assert!(line.contains(needle), "verbs line lost: {needle}");
+        }
+        for name in ["memory-protocol.txt", "CLAUDE.memory.md"] {
+            let text = std::fs::read_to_string(dir.join(name)).expect("read protocol copy");
+            assert_eq!(
+                text.lines().filter(|l| *l == line).count(),
+                1,
+                "{name} must carry the shared verbs line once"
+            );
+        }
+        assert!(
+            ts.contains("SLATE_VERBS_PROTOCOL +\n"),
+            "the post tool description must carry the verbs line"
+        );
+    }
+
     /// What a session must know before it reads a message kb dispatch pasted
     /// into its terminal: which line is kb's, and what a claimed sender is
     /// worth. The same two lines in both protocol copies.
