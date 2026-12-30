@@ -223,6 +223,8 @@ describe("phone sheet", () => {
       await tick();
     });
     expect(onClose).toHaveBeenCalledTimes(1);
+    // The sheet's entry went by a Back, but it was the button that asked for it.
+    expect(onClose).toHaveBeenCalledWith(false, false);
     expect(window.location.search).toBe("");
     await act(async () => {
       window.history.back();

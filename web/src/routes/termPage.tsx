@@ -245,23 +245,22 @@ export default function TermPageRoute(): ReactElement {
     ) : undefined;
   /** No terminal stays: another page takes the place of this one. */
   const leave = (url: string): void => agentLarge.move({ url, ids: [], state: () => null });
-  const close = (id: string, byFinger = false): void => {
+  /** The panel's Close, and the phone's Back over it (`back`). */
+  const close = (id: string, byFinger = false, back = false): void => {
     // One of two: the other one stays, alone, with the keyboard. Back does not open again what was closed.
     const rest = otherPane(ids, id);
     if (rest !== null) {
       const start = (): void => (byFinger ? dropFocusIntent() : askFocus(rest));
       return agentLarge.move({ url: buildHubUrl({ id: rest }), ids: [rest], state: keptState, start });
     }
+    // An entry reached from the Terminals page pops straight back to it, with its filters and its scroll (depth
+    // counts the switches too). Any other one: Close opens the Terminals page in its place, on every screen.
+    const depth = hubDepth(location.state);
+    if (depth > 0) return void navigate(-depth);
+    // A Back is no Close: it goes on to the terminal's session page, where such a terminal is opened from.
     const its = resolveBinding(rowOf(id));
-    const sessionId = its.presumed ? undefined : its.sid;
-    // HUBPHONE: on a phone, an entry reached from the hub pops straight back to it (depth counts the
-    // switches too); anything else leaves as before: its session page, else the hub (replace).
-    if (narrow) {
-      const depth = hubDepth(location.state);
-      if (depth > 0) return void navigate(-depth);
-      return leave(sessionId ? `/sessions/${encodeURIComponent(sessionId)}` : buildHubUrl({}));
-    }
-    leave(sessionId ? `/sessions/${encodeURIComponent(sessionId)}` : "/sessions");
+    const sessionId = back && !its.presumed ? its.sid : undefined;
+    leave(sessionId ? `/sessions/${encodeURIComponent(sessionId)}` : buildHubUrl({}));
   };
   const rewrite = (to: PaneIds): void => agentLarge.move({ url: splitUrl(to), ids: to, state: keptState });
   const reviewed = changesOf(location.search);
@@ -300,7 +299,7 @@ export default function TermPageRoute(): ReactElement {
               row={rowOf(id)}
               binding={resolveBinding(rowOf(id))}
               fitOnOpen={launched.current.has(id)}
-              onClose={(byFinger) => close(id, byFinger)}
+              onClose={(byFinger, back) => close(id, byFinger, back)}
               onEnded={retry}
               onSwapSides={pair ? () => rewrite(swapPanes(ids)) : undefined}
               onRemoved={() => {

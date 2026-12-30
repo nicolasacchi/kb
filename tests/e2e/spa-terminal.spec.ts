@@ -315,9 +315,11 @@ test.describe("T14 — desktop terminal panel", () => {
     await expect
       .poll(async () => (await bufferInfo(page)).phase, { timeout: 30_000 })
       .toBe("live");
-    // The panel's own Close unmounts (disconnect only) via the slot.
+    // The panel's own Close disconnects and leaves for the Terminals page; Back is the session it was opened from.
     await page.locator('[data-testid="kb-term-close"]').click();
     await expect(page.locator("[data-kb-term]")).toHaveCount(0);
+    await expect(page).toHaveURL(`${BASE}/terminals`);
+    await page.goBack();
     await expect(page.locator('[data-testid="kb-term-open"]')).toHaveText("Open terminal");
     await expect.poll(() => stats.closes).toContain(1000);
     const tickets = stats.tickets;

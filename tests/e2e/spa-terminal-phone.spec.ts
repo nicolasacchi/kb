@@ -890,6 +890,8 @@ test.describe("FUPHONEMODE landscape phone and iOS Back @phone", () => {
     await expect(page.locator("[data-kb-sheet]")).toBeAttached({ timeout: 15_000 });
     await page.locator('[data-testid="kb-term-close"]').click();
     await expect(page.locator("[data-kb-sheet]")).toHaveCount(0);
+    // The button goes to the Terminals page, as on a computer; a Back (the test above) to the session page.
+    await expect(page).toHaveURL(`${BASE}/terminals`);
     await expect.poll(() => page.evaluate(() => (history.state as { kbSheet?: string } | null)?.kbSheet ?? null)).toBeNull();
   });
 });

@@ -255,6 +255,8 @@ export function TerminalPanel(props: TerminalPanelProps) {
   // close is waiting on it.
   const leaveThenRef = useRef<((done: () => void) => void) | null>(null);
   const leavingRef = useRef(false);
+  /** The phone's Hide was pressed. Without CloseWatcher the panel then goes away by a Back of its own, which is still the button's. */
+  const hideRef = useRef(false);
   const fs = useFullscreen(panelEl, props.termId, {
     onChange: (on) => {
       fullRef.current = on;
@@ -631,7 +633,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
     // re-enters here with the entry gone and closes for real.
     if (isMobileRef.current && popSheetEntry()) return;
     // Without a host to unmount this panel, the connection goes and the panel stays, empty.
-    if (props.onClose) props.onClose(byFinger);
+    if (props.onClose) props.onClose(byFinger, isMobileRef.current && !hideRef.current);
     else close();
   };
   /** The panel goes away; its terminal stays open for the next look (the phone's Hide, Back, a swipe). */
@@ -655,6 +657,10 @@ export function TerminalPanel(props: TerminalPanelProps) {
     } else leaveNow(byFinger);
   };
   const leavePanel = (): void => leave(false);
+  const hidePanel = (): void => {
+    hideRef.current = true;
+    leavePanel();
+  };
   /** Close: the panel goes away and the terminal is disconnected (the program runs on). */
   const closePanel = (e: MouseEvent): void => {
     closeOnLeave();
@@ -1061,7 +1067,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
           quiet={quiet}
           onStreamEl={bindPhoneStreamEl}
           caption={transient ?? shownCaption}
-          onClose={leavePanel}
+          onClose={hidePanel}
           onReconnect={() => engineRef.current?.reconnect()}
           overlayFirstConnect={firstConnect}
           announce={announce}

@@ -1646,6 +1646,7 @@ test("FUTERMFULL: the overlay maximises the panel and fits the grid to the scree
 
   // a reload mid-full-screen leaves nothing stuck
   await gridIs(c.api, c.term.id, pageGrid);
+  await page.goBack(); // Close went to the Terminals page
   await page.locator('[data-testid="kb-term-open"]').click();
   await expect(page.locator("[data-kb-term]")).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
   // The reopened panel is at the page's grid and font, not at the screen's grid shrunk into the page's box.
@@ -1732,6 +1733,7 @@ test("FUTERMFULL: Close inside a still unanswered entering take: the leaving tak
 
   hold = false;
   await gridIs(c.api, c.term.id, pageGrid);
+  await page.goBack(); // Close went to the Terminals page
   await page.locator('[data-testid="kb-term-open"]').click();
   await expect(page.locator("[data-kb-term]")).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
   await expect

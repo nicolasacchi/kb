@@ -21,7 +21,7 @@ const TERMINAL_STACK = process.env.KB_E2E_TERMINAL === "1";
 const STACK_SPEC = /spa-terminal-stack(-files|-alt|-holder)?\.spec\.ts/;
 
 // T17 - the phone terminal spec runs on the phone projects only.
-const PHONE_SPEC = /spa-terminal(s-hub)?-phone(-direct)?\.spec\.ts/;
+const PHONE_SPEC = /spa-terminal(s-hub)?-phone(-direct|-back)?\.spec\.ts/;
 
 // v0.44 F1 -- when KB_WITNESS_DIR is set (CI), ALSO write Playwright's JSON
 // report there. scripts/ci/witness.py decides the lane from that file
@@ -210,8 +210,8 @@ export default defineConfig({
           },
         ]
       : []),
-    // T17 - the phone terminal view. Only spa-terminal-phone.spec.ts runs on
-    // these three projects (and the two projects above ignore that file, so
+    // T17 - the phone terminal view. Only the PHONE_SPEC files run on
+    // these three projects (and the projects above ignore them, so
     // their counts do not move). Touch is on; the Chromium ones keep the
     // shared launch args, WebKit must override them like firefox does (the
     // host-resolver switch is Chromium-only).

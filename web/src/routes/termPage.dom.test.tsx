@@ -28,7 +28,7 @@ vi.mock("../terminal/TerminalPanel.lazy", async () => {
     termId: string;
     sid: string;
     harness: string;
-    onClose?: () => void;
+    onClose?: (byFinger?: boolean, back?: boolean) => void;
     headerActions?: React.ReactNode;
     switcher?: React.ReactNode;
     binding?: React.ReactNode;
@@ -48,8 +48,11 @@ vi.mock("../terminal/TerminalPanel.lazy", async () => {
       <button type="button" data-testid="mock-panel-close" onClick={() => p.onClose?.()}>
         Close
       </button>
+      <button type="button" data-testid="mock-panel-back" onClick={() => p.onClose?.(false, true)}>
+        Back
+      </button>
       {shownEnded.on ? (
-        <TermStateOverlay phase="ended" caption="" exitCode={3} blockedReason={null} firstConnect={false} onBack={p.onClose} compact={false} />
+        <TermStateOverlay phase="ended" caption="" exitCode={3} blockedReason={null} firstConnect={false} onBack={() => p.onClose?.()} compact={false} />
       ) : null}
     </div>
   ),
@@ -478,23 +481,23 @@ describe("/terminals/:id", () => {
     expect((await screen.findByTestId("mock-panel")).getAttribute("data-initial")).toBe("<none>");
   });
 
-  it("Close goes to the bound session, else to /sessions", async () => {
+  it("Close goes to the Terminals page, with a session or without", async () => {
     listRows = [{ ...ROW, session_id: "s-9" }];
     mountAt("/terminals/t1");
     fireEvent.click(await screen.findByTestId("mock-panel-close"));
-    await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/sessions/s-9"));
+    await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/terminals"));
     cleanup();
     listRows = [ROW];
     mountAt("/terminals/t1");
     fireEvent.click(await screen.findByTestId("mock-panel-close"));
-    await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/sessions"));
+    await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/terminals"));
   });
 });
 
 describe("/terminals/:id presumed binding (BINDFIX)", () => {
   const HINT = { session_id: "s-guess", via: "cwd" };
 
-  it("a hint-only row reads from the guessed sid, shows the linked-by-folder chip, and Close never targets the guess", async () => {
+  it("a hint-only row reads from the guessed sid, shows the linked-by-folder chip, and neither Close nor Back targets the guess", async () => {
     listRows = [{ ...ROW, session_id: null, session_hint: HINT }];
     mountAt("/terminals/t1");
     const panel = await screen.findByTestId("mock-panel");
@@ -503,7 +506,11 @@ describe("/terminals/:id presumed binding (BINDFIX)", () => {
     expect(within(screen.getByTestId("mock-panel-actions")).getByTestId("binding-presumed").textContent).toBe("Session linked by folder");
     expect(within(screen.getByTestId("mock-panel-binding")).getByTestId("binding-presumed").textContent).toBe("Session linked by folder");
     fireEvent.click(screen.getByTestId("mock-panel-close"));
-    await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/sessions"));
+    await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/terminals"));
+    cleanup();
+    mountAt("/terminals/t1");
+    fireEvent.click(await screen.findByTestId("mock-panel-back"));
+    await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/terminals"));
   });
 
   it("a verified id wins over a hint and shows no chip", async () => {
@@ -545,6 +552,15 @@ describe("/terminals/:id phone Back to the hub (HUBPHONE)", () => {
     );
   }
 
+  it("computer: Close pops back to the Terminals page the row was opened from, across a switch too", async () => {
+    listRows = [{ ...ROW, session_id: "s-9" }, { ...ROW, id: "t2" }];
+    mountEntries(["/before", "/terminals?needs=1", { pathname: "/terminals/t1", state: FROM_HUB_STATE }], 2, "/terminals/t2");
+    fireEvent.click(await screen.findByTestId("do-switch"));
+    await waitFor(() => expect(screen.getByTestId("mock-panel").getAttribute("data-term")).toBe("t2"));
+    fireEvent.click(screen.getByTestId("mock-panel-close"));
+    await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/terminals"));
+  });
+
   it("phone: Close pops the entry the row pushed instead of pushing or replacing another", async () => {
     phoneMedia();
     mountEntries(["/terminals?needs=1", { pathname: "/terminals/t1", state: FROM_HUB_STATE }], 1);
@@ -552,11 +568,15 @@ describe("/terminals/:id phone Back to the hub (HUBPHONE)", () => {
     await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/terminals"));
   });
 
-  it("phone: a cold deep link to a session-bound terminal has nothing to pop, so Close replaces it with its session page", async () => {
+  it("phone: a cold deep link to a session-bound terminal has nothing to pop: Close replaces it with the hub, a Back with its session page", async () => {
     phoneMedia();
     listRows = [{ ...ROW, session_id: "s-9" }];
     mountEntries(["/terminals/t1"], 0);
     fireEvent.click(await screen.findByTestId("mock-panel-close"));
+    await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/terminals"));
+    cleanup();
+    mountEntries(["/terminals/t1"], 0);
+    fireEvent.click(await screen.findByTestId("mock-panel-back"));
     await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/sessions/s-9"));
   });
 
@@ -575,6 +595,25 @@ describe("/terminals/:id phone Back to the hub (HUBPHONE)", () => {
     await waitFor(() => expect(screen.getByTestId("mock-panel")).toBeTruthy());
     fireEvent.click(await screen.findByTestId("mock-panel-close"));
     await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/terminals"));
+  });
+
+  // A phone on its side is wider than the narrow breakpoint, and its panel is still the phone's.
+  it("a phone on its side, opened from the hub: Close goes back to the hub", async () => {
+    const height = window.innerHeight;
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 412 });
+    try {
+      vi.stubGlobal(
+        "matchMedia",
+        (q: string) =>
+          ({ matches: q.includes("(pointer: coarse)"), media: q, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} }) as unknown as MediaQueryList,
+      );
+      listRows = [{ ...ROW, session_id: "s-9" }];
+      mountEntries(["/terminals?needs=1", { pathname: "/terminals/t1", state: FROM_HUB_STATE }], 1);
+      fireEvent.click(await screen.findByTestId("mock-panel-close"));
+      await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/terminals"));
+    } finally {
+      Object.defineProperty(window, "innerHeight", { configurable: true, value: height });
+    }
   });
 
   it("phone: an entry NOT pushed from the hub is replaced by the hub, never popped to an unrelated page", async () => {

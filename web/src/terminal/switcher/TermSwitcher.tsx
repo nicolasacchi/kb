@@ -62,6 +62,7 @@ import { focusTerminalPane } from "../commands/palette/sendEntry";
 import { focusBack, inDialog } from "../barFocus";
 import { useTermAttention } from "../notify/attention";
 import { HubSheet, type HubSheetApi } from "../hub/HubSheet";
+import { offSheetEntry } from "../phone/useSheetHistory";
 import { buildSwitcher, type SwitcherGroup, type SwitcherModel, type SwitcherRow } from "./switcherModel";
 import { chordOf, nextId, nextNeedsId } from "./switcherKeys";
 import type { TermSwitcherProps } from "./switcherProps";
@@ -333,8 +334,8 @@ function Switcher({
   const uid = useId();
   const optId = (id: string): string => `${uid}-opt-${id}`;
 
-  // The open sheet's way out (set while it renders): a switch closes it first, so the navigation
-  // never lands on top of the sheet's own history entry.
+  // The open sheet's way out (set while it renders): a switch closes it first. `offSheetEntry` then keeps the
+  // navigation off the history entry of the terminal's sheet.
   const dismissRef = useRef<HubSheetApi["dismiss"] | null>(null);
   const latest = useRef<{ model: typeof model; currentId: string; otherId: string | null; go: (id: string, keyboard: boolean, beside?: boolean) => void }>({
     model,
@@ -357,8 +358,10 @@ function Switcher({
       // would make the next Back do nothing.
       const nav = (): void => {
         if (id === currentId) return;
-        if (beside || asking) openBeside(navigate, currentId, id, switchNavOptions(loc.state));
-        else openTerminal(navigate, id, switchNavOptions(loc.state), currentId);
+        offSheetEntry(() => {
+          if (beside || asking) openBeside(navigate, currentId, id, switchNavOptions(loc.state));
+          else openTerminal(navigate, id, switchNavOptions(loc.state), currentId);
+        });
       };
       if (sheet && open && dismissRef.current) {
         dismissRef.current(nav);
@@ -526,7 +529,7 @@ function Switcher({
   const refocus = useRef<string | null>(null);
   const disconnect = (id: string): void => {
     if (id === currentId) {
-      const leave = (): void => void disconnectShown(id, navigate, loc.state);
+      const leave = (): void => offSheetEntry(() => void disconnectShown(id, navigate, loc.state));
       if (dismissRef.current) {
         dismissRef.current(leave);
         return;

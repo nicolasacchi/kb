@@ -1,12 +1,15 @@
 // PHUIHUB — the one bottom sheet the phone hub, its row menu and the terminal
-// switcher share. It wraps the shared `Sheet` and gives it Back: where the
-// platform has no CloseWatcher (Safari, iOS) `useSheetHistory` owns ONE history
-// entry while the sheet is open, so the edge swipe closes the sheet instead of
-// leaving the page. Mount it only while the sheet is open (it is always active).
+// switcher share. It wraps the shared `Sheet` and gives it Back where the
+// platform has no CloseWatcher (Safari, iOS), through `useSheetHistory`. On the
+// Terminals page it owns ONE history entry while it is open, so the edge swipe
+// closes the sheet instead of leaving the page. Over a terminal, whose sheet has
+// that entry already, it is a layer: Back closes it and the terminal stays.
+// Mount it only while the sheet is open (it is always active).
 //
 // `dismiss(after)` is the one way out: it closes the sheet and then runs `after`
-// (a navigation, a focus move) once the history entry is gone, so a navigation
-// never lands on top of a stray sheet entry.
+// (a navigation, a focus move) once the sheet's own entry is gone. As a layer it
+// has none and moves no history: an `after` that leaves the terminal's page goes
+// through `offSheetEntry`.
 
 import { useRef, type ReactNode } from "react";
 import { Sheet } from "@kb/ui/Sheet";

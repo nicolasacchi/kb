@@ -99,8 +99,8 @@ export interface TermPaneProps {
   binding: TermBinding;
   /** This terminal was launched from this window just now. */
   fitOnOpen: boolean;
-  /** The panel asked to go (`byFinger`: with a touch). Whether its terminal stays open is the panel's to say (`TerminalPanelProps.onClose`). */
-  onClose: (byFinger?: boolean) => void;
+  /** The panel asked to go (`byFinger`: with a touch; `back`: by the phone's Back). Whether its terminal stays open is the panel's to say (`TerminalPanelProps.onClose`). */
+  onClose: (byFinger?: boolean, back?: boolean) => void;
   /** After an End: the list is read again. */
   onEnded: () => void;
   /** Desktop, two terminals on the page: they trade places. */

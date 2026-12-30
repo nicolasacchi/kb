@@ -18,12 +18,12 @@
 
 import { useRef, type KeyboardEvent } from "react";
 import { Icon } from "@kb/ui/icons";
-import { useCloseRequest } from "@kb/ui/useCloseRequest";
 import { CommandList, refocusTermInput as refocusProxy } from "../commands/palette/CommandList";
 import type { Drive } from "./driveApi";
 import { useLandscapePhone } from "./useLandscapePhone";
 import { usePhoneFind } from "./phoneFind";
 import { IconBtn } from "./IconBtn";
+import { useTermLayer } from "./useSheetHistory";
 
 export interface CommandSheetProps {
   drive: Drive;
@@ -40,8 +40,8 @@ export function CommandSheet({ drive, onClose, onTyped }: CommandSheetProps) {
     refocusProxy();
     onClose();
   };
-  // Android Back closes the overlay before it leaves the page (a no-op without CloseWatcher).
-  useCloseRequest(true, close);
+  // Back closes the overlay before it leaves the page.
+  useTermLayer(true, close);
   // A landscape phone has no room for the search field next to three rows: it sits behind a toggle.
   const landscape = useLandscapePhone();
   // PHONEMIN: Find in the terminal's buffer (Watch mode only: the context is absent otherwise).

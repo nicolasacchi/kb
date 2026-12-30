@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter, Route, Routes, useLocation, useNavigationType } from "react-router-dom";
+import { BrowserRouter, MemoryRouter, Route, Routes, useLocation, useNavigate, useNavigationType } from "react-router-dom";
 import type { TermRow } from "../../api/terms";
 import { __resetMarks, setMarks } from "../notify/attention";
 import { setLabel } from "../hub/termPrefs";
@@ -47,6 +47,8 @@ vi.mock("../../hooks/useLiveSessions", () => ({
 
 import { PaneContext, paneRole } from "../split/paneContext";
 import { closedIds, hold, resetOpen, setLastShown } from "../hub/openTestKit";
+import { FROM_HUB_STATE, hubDepth } from "../hub/termHub";
+import { useSheetHistory } from "../phone/useSheetHistory";
 import TermSwitcher, { switcherName } from "./TermSwitcher";
 
 function term(id: string, o: Partial<TermRow> = {}): TermRow {
@@ -921,6 +923,86 @@ describe("TermSwitcher iconOnly and sheet (PHUIHUB)", () => {
     chord("ArrowUp");
     await waitFor(() => expect(where()).toBe("/terminals/b"));
     await waitFor(() => expect(document.querySelector("[data-kb-sheet]")).toBeNull());
+  });
+});
+
+// Without CloseWatcher (jsdom has none) the terminal's own sheet has a history entry while the list is over it.
+describe("the sheet over a terminal opened from the hub, in a browser's history", () => {
+  function Panel({ id }: { id: string }) {
+    const navigate = useNavigate();
+    const { state } = useLocation();
+    const close = (): void => void navigate(-hubDepth(state));
+    const pop = useSheetHistory(true, close);
+    return (
+      <>
+        <button data-testid="panel-close" onClick={() => (pop() ? undefined : close())} />
+        <TermSwitcher currentId={id} sheet />
+      </>
+    );
+  }
+  function Page() {
+    const id = /^\/terminals\/(.+)$/.exec(useLocation().pathname)?.[1];
+    return (
+      <>
+        <Where />
+        {id === undefined ? null : <Panel key={id} id={id} />}
+      </>
+    );
+  }
+  const settle = (): Promise<void> => act(() => new Promise<void>((r) => setTimeout(r, 40)));
+  const onSheetEntry = (): boolean => typeof (window.history.state as { kbSheet?: unknown } | null)?.kbSheet === "string";
+
+  beforeEach(() => {
+    window.history.pushState({ idx: 0, key: "hub", usr: null }, "", "/terminals");
+    window.history.pushState({ idx: 1, key: "a", usr: FROM_HUB_STATE }, "", "/terminals/a");
+    render(
+      <BrowserRouter>
+        <Page />
+      </BrowserRouter>,
+    );
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it("a tap outside closes the list; the terminal stays and history has its length", async () => {
+    const length = window.history.length;
+    fireEvent.click(btn());
+    fireEvent.click(document.querySelector("[data-kb-scrim]")!);
+    await settle();
+    expect(document.querySelector("[data-kb-sheet]")).toBeNull();
+    expect(where()).toBe("/terminals/a");
+    expect(onSheetEntry()).toBe(true);
+    expect(window.history.length).toBe(length);
+  });
+
+  it("choosing another terminal is one navigation, and Close then lands on the hub", async () => {
+    const push = vi.spyOn(window.history, "pushState");
+    fireEvent.click(btn());
+    fireEvent.click(rowOf("c"));
+    await settle();
+    expect(where()).toBe("/terminals/c");
+    // The terminal's page, and its sheet's entry.
+    expect(push).toHaveBeenCalledTimes(2);
+    fireEvent.click(screen.getByTestId("panel-close"));
+    await settle();
+    expect(where()).toBe("/terminals");
+  });
+
+  it("choosing the terminal on screen only closes the list", async () => {
+    fireEvent.click(btn());
+    fireEvent.click(rowOf("a"));
+    await settle();
+    expect(document.querySelector("[data-kb-sheet]")).toBeNull();
+    expect(where()).toBe("/terminals/a");
+    expect(onSheetEntry()).toBe(true);
+  });
+
+  it("disconnecting the terminal on screen leads to the hub", async () => {
+    act(() => hold(["a", "c"]));
+    fireEvent.click(btn());
+    const row = [...screen.getByTestId("kb-term-switcher-open").querySelectorAll("a")].find((el) => el.getAttribute("data-term") === "a")!;
+    fireEvent.click(row.parentElement!.querySelector('[data-testid="kb-term-switcher-disconnect"]')!);
+    await settle();
+    expect(where()).toBe("/terminals");
   });
 });
 

@@ -6,8 +6,9 @@
 // nothing open, history is untouched.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render } from "@testing-library/react";
-import { StrictMode } from "react";
-import { useSheetHistory } from "./useSheetHistory";
+import { StrictMode, useState, type ReactElement } from "react";
+import { HubSheet, type HubSheetApi } from "../hub/HubSheet";
+import { offSheetEntry, useSheetHistory, useTermLayer } from "./useSheetHistory";
 
 let popOwnEntry: () => boolean = () => false;
 function Probe(props: { active: boolean; onClose: () => void }) {
@@ -208,5 +209,254 @@ describe("useSheetHistory", () => {
       await tick();
     });
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});
+
+// What opens over the terminal's sheet closes first, one layer for each Back.
+describe("layers over the sheet", () => {
+  let log: string[] = [];
+  let openLayer: (name: string) => void = () => {};
+  let dismiss: HubSheetApi["dismiss"] = () => {};
+
+  function Layer({ close }: { close: () => void }): null {
+    useTermLayer(true, close);
+    return null;
+  }
+
+  /** A terminal sheet and what is open over it, in the order it was opened. "list" is the Terminals list. */
+  function Stack({ first = [] }: { first?: string[] }): ReactElement {
+    const [open, setOpen] = useState<string[]>(first);
+    const [on, setOn] = useState(true);
+    openLayer = (name) => setOpen((o) => [...o, name]);
+    popOwnEntry = useSheetHistory(on, () => {
+      log.push("terminal");
+      setOn(false);
+    });
+    const closer = (name: string) => (): void => {
+      log.push(name);
+      setOpen((o) => o.filter((x) => x !== name));
+    };
+    return (
+      <>
+        {open.map((name) =>
+          name === "list" ? (
+            <HubSheet key={name} title="Terminals" id="list" onClose={closer(name)}>
+              {(api) => {
+                dismiss = api.dismiss;
+                return null;
+              }}
+            </HubSheet>
+          ) : (
+            <Layer key={name} close={closer(name)} />
+          ),
+        )}
+      </>
+    );
+  }
+
+  const show = (name: string): void => act(() => openLayer(name));
+  const back = (): Promise<void> =>
+    act(async () => {
+      window.history.back();
+      await tick();
+    });
+
+  beforeEach(() => {
+    log = [];
+    window.history.replaceState({ idx: 4, key: "page" }, "", "/terminals/a");
+  });
+  // A sheet that is still open pops its entry when it goes; the next test starts after that.
+  afterEach(async () => {
+    cleanup();
+    await tick();
+  });
+
+  it("Back closes the top layer, then the next one, then the terminal; one entry is put back each time", async () => {
+    const push = vi.spyOn(window.history, "pushState");
+    render(<Stack />);
+    const entry = window.history.state as unknown;
+    show("conversation");
+    show("more");
+    expect(push).toHaveBeenCalledTimes(1);
+    await back();
+    expect(log).toEqual(["more"]);
+    expect(window.history.state).toEqual(entry);
+    expect(push).toHaveBeenCalledTimes(2);
+    await back();
+    expect(log).toEqual(["more", "conversation"]);
+    expect(window.history.state).toEqual(entry);
+    await back();
+    expect(log).toEqual(["more", "conversation", "terminal"]);
+    expect(sheetKey()).toBeUndefined();
+    expect(window.location.pathname).toBe("/terminals/a");
+  });
+
+  it("StrictMode's replay pushes one entry and registers each layer once", async () => {
+    const push = vi.spyOn(window.history, "pushState");
+    render(
+      <StrictMode>
+        <Stack first={["conversation"]} />
+      </StrictMode>,
+    );
+    await act(tick);
+    expect(push).toHaveBeenCalledTimes(1);
+    await back();
+    expect(log).toEqual(["conversation"]);
+    await back();
+    expect(log).toEqual(["conversation", "terminal"]);
+  });
+
+  it("the sheet's own Close closes the terminal, whatever is open over it", async () => {
+    render(<Stack />);
+    show("conversation");
+    await act(async () => {
+      expect(popOwnEntry()).toBe(true);
+      await tick();
+    });
+    expect(log).toEqual(["terminal"]);
+    expect(sheetKey()).toBeUndefined();
+  });
+
+  it("the Terminals list over a terminal: closing it moves no history and keeps the terminal", async () => {
+    render(<Stack />);
+    const entry = sheetKey();
+    const length = window.history.length;
+    const step = vi.spyOn(window.history, "back");
+    show("list");
+    expect(window.history.length).toBe(length);
+    await act(async () => {
+      dismiss();
+      await tick();
+    });
+    expect(log).toEqual(["list"]);
+    expect(step).not.toHaveBeenCalled();
+    expect(sheetKey()).toBe(entry);
+    expect(window.history.length).toBe(length);
+  });
+
+  it("the Terminals list over a terminal: Back closes the list only", async () => {
+    render(<Stack />);
+    show("list");
+    await back();
+    expect(log).toEqual(["list"]);
+    await back();
+    expect(log).toEqual(["list", "terminal"]);
+  });
+
+  it("the Terminals list on its own page still owns one entry", async () => {
+    const onClose = vi.fn();
+    render(
+      <HubSheet title="Terminals" id="alone" onClose={onClose}>
+        {null}
+      </HubSheet>,
+    );
+    expect(sheetKey()).toBeTruthy();
+    await back();
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(sheetKey()).toBeUndefined();
+  });
+
+  it("a Back that leaves a page of the address over the terminal closes neither a layer nor the terminal", async () => {
+    render(<Stack />);
+    show("conversation");
+    const entry = sheetKey();
+    window.history.pushState({ idx: 5, key: "agent" }, "", "/terminals/a?agent=x");
+    window.history.pushState({ idx: 6, key: "changes" }, "", "/terminals/a?changes=a");
+    await back();
+    expect(window.location.search).toBe("?agent=x");
+    await back();
+    expect(sheetKey()).toBe(entry);
+    expect(log).toEqual([]);
+    await back();
+    expect(log).toEqual(["conversation"]);
+  });
+
+  // A new terminal's page clears the launch from its entry's state, which by then is the sheet's.
+  it("an entry the router wrote over is still the sheet's", async () => {
+    render(<Stack />);
+    window.history.replaceState({ idx: 4, key: "cleared" }, "", "/terminals/a");
+    show("list");
+    window.history.pushState({ idx: 5, key: "changes" }, "", "/terminals/a?changes=a");
+    await back();
+    expect(log).toEqual([]);
+    await back();
+    expect(log).toEqual(["list"]);
+    await back();
+    expect(log).toEqual(["list", "terminal"]);
+  });
+
+  // The router and React run before the hook hears of a Back: the page of a new terminal has then cleared the
+  // launch from the entry below too, which has another key by now.
+  it.each([
+    { over: [], log: ["terminal"] },
+    { over: ["more"], log: ["more", "terminal"] },
+  ])("a Back counts although the page rewrites the entry it arrives at (over the terminal: $over)", async ({ over, log: want }) => {
+    const rewrite = (): void => {
+      if ((window.history.state as { key?: string }).key === "page") window.history.replaceState({ idx: 4, key: "again" }, "", "/terminals/a");
+    };
+    window.addEventListener("popstate", rewrite);
+    try {
+      render(<Stack first={over} />);
+      window.history.replaceState({ idx: 4, key: "cleared" }, "", "/terminals/a");
+      for (let i = 1; i <= want.length; i++) {
+        await back();
+        expect(log).toEqual(want.slice(0, i));
+      }
+      expect(window.history.state).toEqual({ idx: 4, key: "again" });
+    } finally {
+      window.removeEventListener("popstate", rewrite);
+    }
+  });
+
+  it("offSheetEntry gives the entry up without closing the terminal, then goes; a second call is ignored", async () => {
+    render(<Stack />);
+    const step = vi.spyOn(window.history, "back");
+    const go = vi.fn(() => expect(sheetKey()).toBeUndefined());
+    const late = vi.fn();
+    await act(async () => {
+      offSheetEntry(go);
+      offSheetEntry(late);
+      expect(go).not.toHaveBeenCalled();
+      await tick();
+    });
+    expect(go).toHaveBeenCalledTimes(1);
+    expect(late).not.toHaveBeenCalled();
+    expect(step).toHaveBeenCalledTimes(1);
+    expect(log).toEqual([]);
+    // With no sheet's entry on top there is nothing to wait for.
+    offSheetEntry(late);
+    expect(late).toHaveBeenCalledTimes(1);
+  });
+
+  it("with a CloseWatcher nothing is pushed and each Back closes one layer, once", () => {
+    class Watcher {
+      static live: Watcher[] = [];
+      oncancel: ((e: Event) => void) | null = null;
+      onclose: ((e: Event) => void) | null = null;
+      constructor() {
+        Watcher.live.push(this);
+      }
+      destroy(): void {
+        Watcher.live = Watcher.live.filter((w) => w !== this);
+      }
+      requestClose(): void {
+        this.destroy();
+        this.onclose?.(new Event("close"));
+      }
+      close(): void {
+        this.requestClose();
+      }
+    }
+    (window as unknown as { CloseWatcher: unknown }).CloseWatcher = Watcher;
+    const push = vi.spyOn(window.history, "pushState");
+    render(<Stack />);
+    show("conversation");
+    show("more");
+    expect(Watcher.live).toHaveLength(2);
+    act(() => Watcher.live[1].requestClose());
+    expect(log).toEqual(["more"]);
+    act(() => Watcher.live[0].requestClose());
+    expect(log).toEqual(["more", "conversation"]);
+    expect(push).not.toHaveBeenCalled();
   });
 });

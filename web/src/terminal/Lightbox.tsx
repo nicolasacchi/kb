@@ -1,19 +1,19 @@
 // T15 - the picture lightbox: a tapped terminal picture, full size.
 //
 // Esc closes through an explicit keydown handler on the dialog (focus is
-// inside it), so it works in every browser. `useCloseRequest` is added for
-// Android Back where the CloseWatcher API exists; both paths are
+// inside it), so it works in every browser. `useTermLayer` is added for
+// Back on a phone; both paths are
 // idempotent. Like the phone's More sheet it owns no history entry. The shared
 // focus trap keeps Tab inside and gives the focus back on close. React 18.3 and
 // 19 compatible (common APIs only).
 
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Icon } from "@kb/ui/icons";
-import { useCloseRequest } from "@kb/ui/useCloseRequest";
 import { useFocusTrap } from "../hooks/useFocusTrap";
 import type { MediaCache } from "./gfx/media";
 import type { OpenPicture } from "./gfx/attach";
 import "./gfx/lightbox.css";
+import { useTermLayer } from "./phone/useSheetHistory";
 
 export interface LightboxProps {
   picture: OpenPicture | null;
@@ -32,7 +32,7 @@ export function Lightbox({ picture, media, onClose }: LightboxProps) {
   const close = useCallback(() => {
     onClose();
   }, [onClose]);
-  useCloseRequest(open, close);
+  useTermLayer(open, close);
   // Before the effect that moves the focus: the trap notes where it was.
   useFocusTrap(dialogRef, open);
 

@@ -270,16 +270,21 @@ export function ConvPanel(props: ConvPanelProps): ReactElement {
   const run = useConvRunHost({ termId, harness, state: convRunState(live, alive && bound !== undefined) });
 
   // Close lets go of the terminal too, if this tab holds it from an earlier look.
+  const hideRef = useRef(false);
   const leave = (byFinger: boolean): void => {
     if (phone && popSheetEntry()) return;
-    props.onClose?.(byFinger);
+    props.onClose?.(byFinger, phone && !hideRef.current);
   };
   const close = (e: MouseEvent): void => {
     closeOpenTerminal(termId);
     leave(byTouch(e));
   };
-  const hide = (): void => leave(false);
-  const popSheetEntry = useSheetHistory(phone, hide);
+  const back = (): void => leave(false);
+  const hide = (): void => {
+    hideRef.current = true;
+    leave(false);
+  };
+  const popSheetEntry = useSheetHistory(phone, back);
   const [detent, setDetent] = useState<Detent>("full");
   useVisualHeight(phone ? panelEl : null);
   useTouchGuard(phone ? panelEl : null);
@@ -387,7 +392,7 @@ export function ConvPanel(props: ConvPanelProps): ReactElement {
         title="Conversation"
         titleHidden
         slim
-        onClose={hide}
+        onClose={back}
         ignoreEscape={terminalOwnsEscape}
         initialFocus={phonePanelFocus()}
       >

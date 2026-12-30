@@ -7,10 +7,10 @@
 // Close = the Close button, Escape in the field, or the platform close request (no history entry).
 
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactElement } from "react";
-import { useCloseRequest } from "@kb/ui/useCloseRequest";
 import { beforeMoved, findNext, FIND_START, type FindHit, type FindLineSource } from "../find";
 import { useWholeHistory, type HistoryState } from "../shortHistory";
 import { findNote } from "./phoneFind";
+import { useTermLayer } from "./useSheetHistory";
 
 /** The slice of the xterm Terminal the bar uses (a fake in the dom test). */
 export interface FindTerm {
@@ -97,8 +97,8 @@ export function PhoneFindBar({ term, history = "whole", onNeedHistory, onClose, 
     onClose();
     restoreFocus?.();
   };
-  // Android Back / Escape anywhere closes the bar first (no history entry, a no-op without CloseWatcher).
-  useCloseRequest(true, close);
+  // Back, and on Android Escape anywhere, closes the bar first (no history entry of its own).
+  useTermLayer(true, close);
 
   const reveal = (h: FindHit): void => {
     const t = termRef.current;

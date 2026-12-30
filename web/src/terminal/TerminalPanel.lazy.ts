@@ -24,8 +24,9 @@ export interface TerminalPanelProps {
    * The panel asks its host to unmount it: the reader pressed Close, or on a phone Hide or Back.
    * Close also disconnects the terminal; after any other unmount it stays open (`enginePool.ts`).
    * `byFinger`: a finger pressed it, so no other terminal gets the keyboard for it (`focusIntent.ts`).
+   * `back`: no button of the panel was pressed. It was the phone's Back, or a swipe that put the sheet away.
    */
-  onClose?: (byFinger?: boolean) => void;
+  onClose?: (byFinger?: boolean, back?: boolean) => void;
   /** The program rang the bell while nobody was looking (FUTERMATTN). */
   onBell?: () => void;
   /**

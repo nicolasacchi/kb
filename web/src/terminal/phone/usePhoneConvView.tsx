@@ -15,7 +15,6 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MutableRefObject, type ReactNode } from "react";
 import { flushSync } from "react-dom";
-import { useCloseRequest } from "@kb/ui/useCloseRequest";
 import type { ConversationResult } from "../../api/sessions";
 import { tailShows } from "../../hooks/useConvTail";
 import { useConversation } from "../../hooks/useConversation";
@@ -30,6 +29,7 @@ import { useConvViewPin } from "../convview/useConvViewPin";
 import { toast } from "../../lib/toast";
 import { agentOnAltScreen, harnessCaps } from "../harnessCaps";
 import { keyboardOpen, sampleKeyboardBaseline } from "./keyboardOpen";
+import { useTermLayer } from "./useSheetHistory";
 
 export const PHONE_CONV_NO_CAPTURE_TEXT = "No conversation has been captured for this session yet.";
 export const PHONE_CONV_READ_FAILED_TEXT = "Could not read the conversation. Try again.";
@@ -413,7 +413,7 @@ export function usePhoneConvView(o: PhoneConvOpts): PhoneConv {
 
   // Registered with the first measured box, never in the commit that mounts the panel: the Sheet's own watcher
   // is then the older one, and Back closes the view first.
-  useCloseRequest(showing && geo !== null, close);
+  useTermLayer(showing && geo !== null, close);
 
   const view: ReactNode =
     sid !== undefined ? (

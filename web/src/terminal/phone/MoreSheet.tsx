@@ -8,10 +8,9 @@
 // where it was), the panel takes focus only when nothing editable has it, and closing hands it back to the
 // proxy (direct typing) or to the More button. It is modal all the same: its scrim lies over everything else, and
 // Tab goes round inside it (a Tab typed into the proxy is still the program's).
-// Android Back and Escape close it through `useCloseRequest`
-// (a CloseWatcher, never a history entry); it deliberately owns no `useSheetHistory` entry, because the
-// terminal sheet already owns the page's one entry and a second hook would ADOPT that entry, so a Back would
-// close the whole panel instead of just this sheet.
+// Android Back and Escape close it through `useTermLayer`. It owns no history entry in any browser: where there is
+// no CloseWatcher (iOS) the terminal sheet owns the page's one entry (`useSheetHistory`) and this is a layer over it,
+// so a Back closes More and leaves the terminal.
 //
 // The verbs live elsewhere: Fit/Release (dock), Commands (key bar) and Edit quick replies (replies) arrive
 // through the phone-local action registry (`moreActions.ts`); text size and full screen are the panel's own
@@ -21,7 +20,6 @@
 
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode, type Ref } from "react";
 import { Icon } from "@kb/ui/icons";
-import { useCloseRequest } from "@kb/ui/useCloseRequest";
 import { refocusTermInput } from "../commands/palette/CommandList";
 import { phoneIconGuide } from "./iconGuide";
 import { kbdPlatform } from "./inputProxy";
@@ -30,6 +28,7 @@ import { usePhoneDirectPref, usePhoneSuggestOff } from "./phoneDirectPref";
 import type { MoreItem } from "./moreItem";
 import { EXPAND_LABEL, EXPAND_TITLE, type ExpandState } from "../expandKey";
 import { endLabel } from "../moreVerbs";
+import { useTermLayer } from "./useSheetHistory";
 
 export interface MoreSheetProps {
   onClose: () => void;
@@ -130,7 +129,7 @@ export function MoreSheet(props: MoreSheetProps) {
   /** The row that turns to the other view: Icon guide in the menu, Back in the guide. */
   const turn = useRef<HTMLButtonElement | null>(null);
   const seen = useRef(view);
-  useCloseRequest(true, onClose);
+  useTermLayer(true, onClose);
   // Focus goes into the panel only when nothing editable holds it: with direct typing the proxy keeps it
   // (soft keyboard up, viewport unchanged), and a composer keeps its caret. The same when the menu and the
   // guide change places: the pressed row is gone, so the focus goes to the row that leads back to it.

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef } from "react";
+import { useCloseRequest, type CloseRequestOptions } from "@kb/ui/useCloseRequest";
 
 // Back for the phone terminal sheet where the platform has no CloseWatcher
 // (Safari, iOS): while the sheet is open the hook owns ONE history entry, so
@@ -12,22 +13,80 @@ import { useCallback, useEffect, useRef } from "react";
 //   `history.back()`, so closing never leaves a stray entry behind.
 // - The existing `history.state` is kept (the router stores its index there).
 // - StrictMode's effect replay reuses the entry instead of pushing a second.
-// - An entry that is already current (a switch to another terminal remounts the
-//   hook while the old sheet's entry is still on top; a reload keeps the state)
-//   is ADOPTED, never stacked: one Back always closes the sheet once. The
-//   previous owner's deferred pop checks the registry and stands down.
+// - An entry whose owner is gone (a switch to another terminal remounts the hook
+//   while the old sheet's entry is still on top; a reload keeps the state) is
+//   ADOPTED, never stacked: one Back always closes the sheet once. The previous
+//   owner's deferred pop checks the registry and stands down.
+//
+// What opens OVER the sheet (the conversation, More, Commands, Find, the panels,
+// the Terminals list) owns no entry. It is a layer in one stack, in the order the
+// layers opened. A Back that takes the sheet's entry away while a layer is open puts
+// the same entry back and closes the top layer; with no layer it closes the sheet.
+// `useTermLayer` is for a layer; an instance of `useSheetHistory` that starts while
+// another one is alive is a layer too.
+//
+// Review changes and an agent's page are entries of the address, above the sheet's:
+// a Back that leaves one of them closes nothing here.
 
 const KEY = "kbSheet";
+
+/** Where an entry stands: the router's index and key. The sheet's entry carries those of the entry under it. */
+interface Place {
+  idx: unknown;
+  key: unknown;
+}
+
+/** The hook instance an entry belongs to. */
+interface Owner {
+  place: Place;
+  /** Mounted and active. Off at once in the cleanup; the pop itself is deferred. */
+  alive: boolean;
+  /** A pop is in flight (back() is async): a second Close before the popstate must not leave the page. */
+  popping: boolean;
+  /** Its entry is given up for a move to another page (`offSheetEntry`): the pop closes nothing. */
+  released: boolean;
+}
 
 // entry id -> the hook instance that currently owns it. A release (cleanup) pops
 // the entry only while its instance is still the owner; an adopting instance
 // takes over before the deferred pop runs.
-const owners = new Map<string, object>();
+const owners = new Map<string, Owner>();
 
-const currentKey = (): string | undefined => {
-  const v = (window.history.state as Record<string, unknown> | null)?.[KEY];
+interface Layer {
+  close: () => void;
+}
+
+/** The open layers, the top one last. */
+const layers: Layer[] = [];
+
+/** Puts a layer on top of the stack. Returns what takes it off again (safe to call twice). */
+function registerLayer(close: () => void): () => void {
+  const layer: Layer = { close };
+  layers.push(layer);
+  return () => {
+    const i = layers.indexOf(layer);
+    if (i !== -1) layers.splice(i, 1);
+  };
+}
+
+const entryState = (): Record<string, unknown> => (window.history.state ?? {}) as Record<string, unknown>;
+
+const keyOf = (state: Record<string, unknown>): string | undefined => {
+  const v = state[KEY];
   return typeof v === "string" && v !== "" ? v : undefined;
 };
+const currentKey = (): string | undefined => keyOf(entryState());
+
+const placeOf = ({ idx, key }: Record<string, unknown>): Place => ({ idx, key });
+
+/**
+ * Whether the entry with this state (the current one unless given) is the sheet's. The router may have written over
+ * it (it clears what an entry's state says once), and then it has the same index and a key of its own.
+ */
+function onEntry(id: string, own: Place, state = entryState()): boolean {
+  const at = placeOf(state);
+  return keyOf(state) === id || (at.idx === own.idx && at.key !== own.key);
+}
 
 function hasCloseWatcher(): boolean {
   return typeof window !== "undefined" && typeof (window as unknown as { CloseWatcher?: unknown }).CloseWatcher === "function";
@@ -39,71 +98,133 @@ function hasCloseWatcher(): boolean {
 // the entry below) and returns true; else false and the caller closes directly.
 // Closing by replacing the URL on top of our entry would strand it and make
 // Back re-open the sheet from the `?term=` entry underneath.
+// A layer has no entry: it leaves the stack and returns false, and history does not move.
 export function useSheetHistory(active: boolean, onClose: () => void): () => boolean {
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
   const entryRef = useRef<string | null>(null);
-  const aliveRef = useRef(false);
-  // A pop is in flight (back() is async): a second Close before the popstate
-  // must not issue a second back(), which would leave the page.
-  const poppingRef = useRef(false);
-  const tokenRef = useRef<object>({});
+  const layerOff = useRef<(() => void) | null>(null);
+  const ownerRef = useRef<Owner>({ place: { idx: undefined, key: undefined }, alive: false, popping: false, released: false });
 
   const popOwnEntry = useCallback((): boolean => {
+    if (layerOff.current !== null) {
+      layerOff.current();
+      layerOff.current = null;
+      return false;
+    }
     if (entryRef.current === null) return false;
-    if (poppingRef.current) return true;
-    const cur = (window.history.state as Record<string, unknown> | null)?.[KEY];
-    if (cur !== entryRef.current) return false;
-    poppingRef.current = true;
+    const owner = ownerRef.current;
+    if (owner.popping || owner.released) return true;
+    if (!onEntry(entryRef.current, owner.place)) return false;
+    owner.popping = true;
     window.history.back();
     return true;
   }, []);
 
   useEffect(() => {
     if (!active || typeof window === "undefined" || hasCloseWatcher()) return;
-    aliveRef.current = true;
-    const token = tokenRef.current;
-    const existing = entryRef.current === null ? currentKey() : undefined;
-    if (existing !== undefined) {
-      // The entry on top is a sheet entry nobody owns any more: take it over.
-      entryRef.current = existing;
-      owners.set(existing, token);
-    } else if (entryRef.current === null) {
-      const id = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
-      const base = (window.history.state ?? {}) as Record<string, unknown>;
-      window.history.pushState({ ...base, [KEY]: id }, "");
-      entryRef.current = id;
-      owners.set(id, token);
+    const owner = ownerRef.current;
+    if (entryRef.current === null && [...owners.values()].some((o) => o !== owner && o.alive)) {
+      // Opened over a sheet that has the entry.
+      const off = registerLayer(() => onCloseRef.current());
+      layerOff.current = off;
+      return () => {
+        off();
+        layerOff.current = null;
+      };
     }
-    const onPop = (): void => {
+    owner.alive = true;
+    if (entryRef.current === null) {
+      let id = currentKey();
+      // With an id, the entry on top is a sheet entry nobody owns any more: it is taken over.
+      if (id === undefined) {
+        id = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+        window.history.pushState({ ...entryState(), [KEY]: id }, "");
+      }
+      entryRef.current = id;
+      owner.place = placeOf(entryState());
+      owner.released = false;
+      owners.set(id, owner);
+    }
+    const onPop = (e: PopStateEvent): void => {
+      const id = entryRef.current;
+      // The state Back arrived at, not the one there now. The router hears of the Back first, and React draws the page
+      // before this listener runs: a page that clears its entry's state then has given the entry below a new key, and
+      // it would pass for the sheet's own.
+      const arrived = (e.state ?? {}) as Record<string, unknown>;
+      if (id !== null && onEntry(id, owner.place, arrived)) return;
+      if (id !== null && !owner.released) {
+        const at = placeOf(arrived);
+        const own = owner.place;
+        // Still above our entry: from one page over the sheet back to another.
+        if (typeof at.idx === "number" && typeof own.idx === "number" && at.idx > own.idx) return;
+        const top = layers[layers.length - 1];
+        if (top !== undefined && !owner.popping && at.idx === own.idx) {
+          owner.place = placeOf(entryState());
+          window.history.pushState({ ...entryState(), [KEY]: id }, "");
+          top.close();
+          return;
+        }
+      }
       // Our entry is gone (Back): the sheet closes, nothing more to pop.
-      const cur = (window.history.state as Record<string, unknown> | null)?.[KEY];
-      if (cur === entryRef.current) return;
-      if (entryRef.current !== null) owners.delete(entryRef.current);
+      if (id !== null) owners.delete(id);
       entryRef.current = null;
-      aliveRef.current = false;
-      poppingRef.current = false;
+      owner.alive = false;
+      owner.popping = false;
+      if (owner.released) {
+        owner.released = false;
+        return;
+      }
       onCloseRef.current();
     };
     window.addEventListener("popstate", onPop);
     return () => {
       window.removeEventListener("popstate", onPop);
-      aliveRef.current = false;
-      poppingRef.current = false;
+      owner.alive = false;
+      owner.popping = false;
       const id = entryRef.current;
       if (id === null) return;
       // Deferred one microtask so a StrictMode replay (same task) keeps the entry.
       queueMicrotask(() => {
-        if (aliveRef.current || entryRef.current !== id) return;
+        if (owner.alive || entryRef.current !== id) return;
         entryRef.current = null;
         // Another hook instance adopted this entry meanwhile: it is theirs to pop.
-        if (owners.get(id) !== token) return;
+        if (owners.get(id) !== owner) return;
         owners.delete(id);
-        const cur = (window.history.state as Record<string, unknown> | null)?.[KEY];
-        // Only pop an entry that is still ours (a route change moved on).
-        if (cur === id) window.history.back();
+        // Only pop an entry that is still ours (a route change moved on), and not one on its way out.
+        if (currentKey() === id && !owner.released) window.history.back();
       });
     };
   }, [active]);
   return popOwnEntry;
+}
+
+/**
+ * Something that opened over the terminal and that Back closes first: `useCloseRequest` where the browser has
+ * CloseWatcher, a layer over the sheet's entry where it has not. Never both, so one Back closes one layer.
+ */
+export function useTermLayer(active: boolean, close: () => void, opts?: CloseRequestOptions): void {
+  useCloseRequest(active, close, opts);
+  const closeRef = useRef(close);
+  closeRef.current = close;
+  useEffect(() => {
+    if (!active || hasCloseWatcher()) return;
+    return registerLayer(() => closeRef.current());
+  }, [active]);
+}
+
+/**
+ * Run `go`, which leaves the terminal's page for another one, from the page's own entry. While the sheet's entry is
+ * on top it is popped first, and the sheet is not closed by that. A page opened on top of it would leave it in
+ * between, where the way back to the hub, which counts the pages (`hubDepth`), falls one short.
+ */
+export function offSheetEntry(go: () => void): void {
+  const found = [...owners].find(([id, o]) => o.alive && onEntry(id, o.place));
+  if (found === undefined) return go();
+  const owner = found[1];
+  // Already on the way, to another page or closed: the first one counts.
+  if (owner.released || owner.popping) return;
+  owner.released = true;
+  window.addEventListener("popstate", () => go(), { once: true });
+  window.history.back();
 }

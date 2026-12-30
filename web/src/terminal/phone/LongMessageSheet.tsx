@@ -6,8 +6,8 @@
 
 import type { KeyboardEvent, ReactNode } from "react";
 import { Icon } from "@kb/ui/icons";
-import { useCloseRequest } from "@kb/ui/useCloseRequest";
 import { IconBtn } from "./IconBtn";
+import { useTermLayer } from "./useSheetHistory";
 
 export interface LongMessageSheetProps {
   onClose: () => void;
@@ -15,7 +15,7 @@ export interface LongMessageSheetProps {
 }
 
 export function LongMessageSheet({ onClose, children }: LongMessageSheetProps) {
-  useCloseRequest(true, onClose);
+  useTermLayer(true, onClose);
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
     if (e.key !== "Escape") return;
     e.preventDefault();

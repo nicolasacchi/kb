@@ -8,10 +8,10 @@
 // bar made (a selection the operator made themselves stays).
 
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactElement, type RefObject } from "react";
-import { useCloseRequest } from "@kb/ui/useCloseRequest";
 import { findNext, FIND_START, type FindHit, type FindLineSource } from "../find";
 import type { HistoryState } from "../shortHistory";
 import { findNote } from "./phoneFind";
+import { useTermLayer } from "./useSheetHistory";
 
 /** The placeholder line of a picture (ReadView renders it as `[image]`); never a match. */
 const IMAGE_LINE = "[image]";
@@ -116,7 +116,7 @@ export function ReadFindBar({ getText, rev, history = "whole", scroller, pre, on
     clearMine();
     onClose();
   };
-  useCloseRequest(true, close);
+  useTermLayer(true, close);
 
   const step = (dir: 1 | -1): void => {
     if (query === "") {

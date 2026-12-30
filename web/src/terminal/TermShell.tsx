@@ -32,7 +32,6 @@ import {
   type ReactNode,
 } from "react";
 import { Icon } from "@kb/ui/icons";
-import { useCloseRequest } from "@kb/ui/useCloseRequest";
 import { useKeyboardInset } from "@kb/ui/useKeyboardOpen";
 import { usePhonePanel } from "../hooks/useIsMobile";
 import { isRailTabId, railTabs, type RailTab, type RailTabId } from "./rail/registry";
@@ -51,6 +50,7 @@ import { useTerminalScrollLock } from "./useScrollPin";
 import "./termShell.css";
 import "./scrollpin.css";
 import "./phone/sheetTouch.css";
+import { useTermLayer } from "./phone/useSheetHistory";
 
 export interface TermShellProps {
   termId: string;
@@ -411,8 +411,8 @@ export function TermShell(props: TermShellProps): ReactElement {
     focusNext.current = "tab";
     jumpToPending();
   }, [jumpToPending]);
-  // CloseWatcher / platform close request: no history entry, no listener while collapsed.
-  useCloseRequest(phone && sheetOpen, collapseSheet);
+  // Back closes the panels first: no history entry, nothing registered while collapsed.
+  useTermLayer(phone && sheetOpen, collapseSheet);
 
   // SCROLLPIN: the page behind a terminal never scrolls while the shell is mounted.
   const shellRef = useRef<HTMLElement | null>(null);
