@@ -23,6 +23,7 @@ use crate::commands::memory::{
     aliased_corpus_name, confirm_derived_project, corpus_names, current_repo_slug,
     current_repo_slug_in, derived_project_miss_line, fetch_kbs, local_project_slug_aliases,
 };
+use crate::commands::turn::degraded_note;
 use crate::http;
 use anyhow::{anyhow, Result};
 
@@ -107,7 +108,8 @@ async fn fetch(
     let client = http::client_with_timeout_and_bearer(secs, bearer)?;
     let mut req = client
         .get(format!("{url}/api/context"))
-        .query(&[("q", query)]);
+        .query(&[("q", query)])
+        .query(&[("deadline_ms", route_deadline_ms(secs))]);
     if let Some(c) = cwd {
         req = req.query(&[("cwd", c)]);
     }
@@ -132,7 +134,33 @@ async fn fetch(
     if let Some(obj) = pack.as_object_mut() {
         obj.insert("note".into(), serde_json::Value::String(PACK_NOTE.into()));
     }
+    mark_partial(&mut pack);
     Ok(pack)
+}
+
+/// The route's own budget: 80% of the client timeout, so a slow lane is
+/// dropped and named instead of the whole call timing out.
+fn route_deadline_ms(timeout_secs: u64) -> u64 {
+    timeout_secs.saturating_mul(800)
+}
+
+/// The route's scent for an empty pack. Hooks compare the `--json` value with
+/// this exact text, so it is never reworded there.
+const EMPTY_SCENT: &str = "no prior context";
+
+/// A pack with degraded lanes says so in both shapes (`degraded_note`). An
+/// empty one adds that only the lanes that answered were looked at.
+fn mark_partial(pack: &mut serde_json::Value) {
+    let Some(line) = degraded_note(pack) else {
+        return;
+    };
+    let mut line = format!("partial answer: {}", line.trim_start_matches("kb: "));
+    if pack["scent"].as_str() == Some(EMPTY_SCENT) {
+        line.push_str("; nothing found in the lanes that answered");
+    }
+    if let Some(obj) = pack.as_object_mut() {
+        obj.insert("degraded_note".into(), line.into());
+    }
 }
 
 /// ux-01 — keep a derived project filter only when `GET /api/kbs` confirms
@@ -206,10 +234,15 @@ fn render_human(pack: &serde_json::Value) -> String {
     if let Some(cwd) = pack["cwd"].as_str() {
         s.push_str(&format!("cwd: {cwd}\n"));
     }
-    s.push_str(&format!(
-        "{}\n",
-        pack["scent"].as_str().unwrap_or("no prior context")
-    ));
+    let scent = pack["scent"].as_str().unwrap_or(EMPTY_SCENT);
+    let partial = pack["degraded_note"].as_str();
+    // An empty partial pack must not read as "nothing known".
+    if partial.is_none() || scent != EMPTY_SCENT {
+        s.push_str(&format!("{scent}\n"));
+    }
+    if let Some(line) = partial {
+        s.push_str(&format!("{line}\n"));
+    }
     s.push('\n');
 
     render_memories(pack, &mut s);
@@ -541,6 +574,54 @@ mod tests {
         let out = render_human(&p);
         assert!(out.contains("⚠ disputed: ✗ didn't work: the bad idea"));
         assert!(out.contains("[⚠ 3 drift-flagged citation(s)]"));
+    }
+
+    #[test]
+    fn the_route_deadline_is_80_percent_of_the_client_timeout() {
+        assert_eq!(route_deadline_ms(30), 24_000);
+        assert_eq!(route_deadline_ms(1), 800);
+        assert_eq!(route_deadline_ms(u64::MAX), u64::MAX);
+    }
+
+    #[test]
+    fn a_degraded_empty_pack_never_reads_as_nothing_known() {
+        let mut p = empty_pack();
+        p["degraded"] = json!([
+            {"kb": "a", "lane": "recall", "error_class": "timeout"},
+            {"kb": "b", "lane": "recall", "error_class": "timeout"},
+            {"kb": "a", "lane": "recollect", "error_class": "storage"},
+        ]);
+        mark_partial(&mut p);
+        let line = "partial answer: recall skipped (timeout); recollect skipped (storage); \
+                    nothing found in the lanes that answered";
+        assert_eq!(p["degraded_note"], line);
+        // kb-recall.sh drops exactly this scent; any other text would be
+        // injected as "kb has prior context for this task".
+        assert_eq!(p["scent"], "no prior context");
+        let out = render_human(&p);
+        assert!(out.contains(&format!("{line}\n")), "{out}");
+        assert!(!out.contains("no prior context"), "{out}");
+    }
+
+    #[test]
+    fn a_degraded_pack_with_hits_keeps_its_counts_line() {
+        let mut p = empty_pack();
+        p["scent"] = json!("2 memories");
+        p["degraded"] = json!([{"kb": "a", "lane": "recollect", "error_class": "timeout"}]);
+        mark_partial(&mut p);
+        let out = render_human(&p);
+        assert!(
+            out.contains("2 memories\npartial answer: recollect skipped (timeout)\n"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_healthy_pack_is_not_marked_partial() {
+        let mut p = empty_pack();
+        let before = p.clone();
+        mark_partial(&mut p);
+        assert_eq!(p, before);
     }
 
     #[test]

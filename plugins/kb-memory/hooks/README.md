@@ -1309,6 +1309,10 @@ dropped. `pin`/`unpin` are operator-only (`--as you`, which the tool
 deliberately never sends), so an agent that calls them gets the daemon's own
 `pin-is-human` refusal.
 
+Models fill every optional parameter, so in all these tools `0`, `""`, `false`
+and `[]` count as not given; a real value on the wrong `kind` is still refused.
+When a call fails, the error is shown before any `note:` line.
+
 Exit codes are read as §9's contract — 0 ok · 1 error · 2 not found · **3
 refused**. A 3 is surfaced as `kb slate REFUSED: <the daemon's own
 sentence>` with the `holder: #7 claude/ab12 (live, 3m)` line beneath it and

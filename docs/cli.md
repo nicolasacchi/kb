@@ -1795,7 +1795,11 @@ kb recall <query> [--scope auto|all|global|project] [--project NAME]
 kb context <query> [--cwd PATH] [--budget N] [--session SID] [--no-floor]
    [--timeout SECS] [--daemon URL] [--json]
                                     --timeout is the client timeout (default
-                                    30).
+                                    30). 80% of it goes to the daemon as
+                                    `deadline_ms`; a lane that misses it is
+                                    left out and named in one `partial
+                                    answer: ...` line (`degraded_note` in
+                                    --json, where `scent` stays the daemon's).
                                     CT-D1 (v0.38): the ONE context pack for a
                                     task — recalled memories WITH their score
                                     decomposition, prior-session POINTERS

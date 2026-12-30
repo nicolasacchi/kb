@@ -957,9 +957,7 @@ async function cli(bin: string, args: string[], timeoutMs = 30_000): Promise<Too
   if (!r) return fail(`${bin}: could not be started (is it on PATH?).`);
   const out = (r.stdout ?? "").trim();
   if (r.code !== 0) {
-    const detail = (r.stderr ?? "")
-      .trim()
-      .split("\n")
+    const detail = errorFirst(r.stderr ?? "")
       .slice(0, 4)
       .join(" ")
       .slice(0, 400);
@@ -1019,6 +1017,31 @@ function slateSeq(v: unknown): number | null {
   if (!m) return null;
   const n = Number(m[1]);
   return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+// Models fill EVERY optional parameter of a tool call (`over: 0`, `was: 0`,
+// `to: ""`, `anyway: false`, `refs: []`), so those values mean "not given".
+
+/** True for a real optional value: not null, false, 0, blank text or an empty list. */
+function filled(v: unknown): boolean {
+  if (v === undefined || v === null || v === false || v === 0) return false;
+  if (typeof v === "string") return v.trim() !== "";
+  return !Array.isArray(v) || v.length > 0;
+}
+
+/** True for a real optional number: finite and not the filler 0. */
+function givenNumber(v: unknown): v is number {
+  return typeof v === "number" && Number.isFinite(v) && v !== 0;
+}
+
+/** stderr lines with the real error first: `note:` lines are side remarks. */
+function errorFirst(stderr: string): string[] {
+  const lines = stderr
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const isNote = (l: string) => l.startsWith("note:");
+  return [...lines.filter((l) => !isNote(l)), ...lines.filter(isNote)];
 }
 
 /**
@@ -1085,33 +1108,33 @@ export function slatePostArgs(
     }
     args.push("--anyway");
   }
-  if (params?.over !== undefined && params?.over !== null) {
+  if (filled(params?.over)) {
     const n = slateSeq(params.over);
     if (kind !== "take") return { error: "kb_slate_post: `over` applies to `take` only." };
     if (n === null) return { error: "kb_slate_post: `over` must be a post number." };
     args.push("--over", String(n));
   }
-  if (params?.was !== undefined && params?.was !== null) {
+  if (filled(params?.was)) {
     const n = slateSeq(params.was);
     if (kind !== "tried") return { error: "kb_slate_post: `was` applies to `tried` only." };
     if (n === null) return { error: "kb_slate_post: `was` must be a post number." };
     args.push("--was", String(n));
   }
-  if (params?.failed) {
+  if (filled(params?.failed)) {
     if (kind !== "tried") return { error: "kb_slate_post: `failed` applies to `tried` only." };
     args.push(`--failed=${String(params.failed)}`);
   }
-  if (params?.re !== undefined && params?.re !== null) {
+  if (filled(params?.re)) {
     const n = slateSeq(params.re);
     if (n === null) return { error: "kb_slate_post: `re` must be a post number." };
     args.push("--re", String(n));
   }
-  if (params?.to !== undefined && params?.to !== null && String(params.to).trim() !== "") {
+  if (filled(params?.to)) {
     if (kind !== "ask") return { error: "kb_slate_post: `to` applies to `ask` only." };
     args.push(`--to=${String(params.to).trim()}`);
   }
-  if (params?.topic) args.push(`--topic=${String(params.topic)}`);
-  if (params?.body) args.push(`--body=${String(params.body)}`);
+  if (filled(params?.topic)) args.push(`--topic=${String(params.topic)}`);
+  if (filled(params?.body)) args.push(`--body=${String(params.body)}`);
   for (const r of Array.isArray(params?.refs) ? params.refs : []) {
     const v = String(r).trim();
     if (v) args.push(`--ref=${v}`);
@@ -2886,7 +2909,7 @@ export default function kbMemoryOmp(pi: {
         const args = ["context", "--json"];
         const cwd = ctx?.sessionManager?.getCwd?.() ?? ctx?.cwd;
         if (cwd) args.push("--cwd", String(cwd));
-        if (typeof params?.budget === "number" && Number.isFinite(params.budget)) {
+        if (givenNumber(params?.budget)) {
           args.push("--budget", String(Math.trunc(params.budget)));
         }
         const sid = ctx?.sessionManager?.getSessionId?.();
@@ -2910,7 +2933,7 @@ export default function kbMemoryOmp(pi: {
       async execute(_id: string, params: any, _signal: any, _onUpdate: any, ctx: any) {
         if (kbOff()) return ok(DISABLED);
         const args = ["recall"];
-        if (typeof params?.limit === "number" && Number.isFinite(params.limit)) {
+        if (givenNumber(params?.limit)) {
           args.push("--limit", String(Math.max(1, Math.trunc(params.limit))));
         }
         // Project-aware recall (mirrors kb_context above): --cwd lets the
@@ -2969,7 +2992,7 @@ export default function kbMemoryOmp(pi: {
           ? params.links.map((s: unknown) => String(s)).filter(Boolean)
           : [];
         if (links.length) args.push(`--link=${links.join(",")}`);
-        if (typeof params?.salience === "number" && Number.isFinite(params.salience)) {
+        if (givenNumber(params?.salience)) {
           args.push("--salience", String(Math.min(1, Math.max(0, params.salience))));
         }
         const tags = Array.isArray(params?.tags)
@@ -3015,7 +3038,7 @@ export default function kbMemoryOmp(pi: {
         const q = String(params?.query ?? "").trim();
         if (!q) return fail("kb_recollect: `query` is required.");
         const args = ["recollect"];
-        if (typeof params?.limit === "number" && Number.isFinite(params.limit)) {
+        if (givenNumber(params?.limit)) {
           args.push("--limit", String(Math.max(1, Math.trunc(params.limit))));
         }
         args.push("--", q);
@@ -3062,7 +3085,7 @@ export default function kbMemoryOmp(pi: {
         if (kbOff()) return ok(DISABLED);
         const args = ["slate", "open", ...slateCommon(ctx)];
         if (params?.topic) args.push(`--topic=${String(params.topic)}`);
-        if (typeof params?.budget === "number" && Number.isFinite(params.budget)) {
+        if (givenNumber(params?.budget)) {
           args.push("--budget", String(Math.max(200, Math.trunc(params.budget))));
         }
         if (params?.all === true) args.push("--all");
@@ -3084,10 +3107,10 @@ export default function kbMemoryOmp(pi: {
       async execute(_id: string, params: any, _signal: any, _onUpdate: any, ctx: any) {
         if (kbOff()) return ok(DISABLED);
         const args = ["slate", "delta", ...slateCommon(ctx)];
-        if (typeof params?.since === "number" && Number.isFinite(params.since)) {
+        if (givenNumber(params?.since)) {
           args.push("--since", String(Math.max(0, Math.trunc(params.since))));
         }
-        if (typeof params?.budget === "number" && Number.isFinite(params.budget)) {
+        if (givenNumber(params?.budget)) {
           args.push("--budget", String(Math.max(200, Math.trunc(params.budget))));
         }
         return cli(KB, args, 20_000);
@@ -3106,10 +3129,7 @@ export default function kbMemoryOmp(pi: {
       if (!r) return fail("kb: could not be started (is it on PATH?).");
       const out = (r.stdout ?? "").trim();
       if (r.code === 0) return ok(out || "kb slate: nothing to show.");
-      const errLines = (r.stderr ?? "")
-        .split("\n")
-        .map((l) => l.trim())
-        .filter(Boolean);
+      const errLines = errorFirst(r.stderr ?? "");
       const first = (errLines[0] ?? "").slice(0, 400);
       if (r.code === 3) {
         const holder = errLines.find((l) => l.startsWith("holder:")) ?? "";
@@ -3228,7 +3248,7 @@ export default function kbMemoryOmp(pi: {
         const args = ["slate", "history", ...slateCommon(ctx)];
         const since = slateSeq(params?.since);
         if (since !== null) args.push("--since", String(since));
-        if (typeof params?.limit === "number" && Number.isFinite(params.limit)) {
+        if (givenNumber(params?.limit)) {
           args.push("--limit", String(Math.max(1, Math.trunc(params.limit))));
         }
         return slateCli(args, 20_000);
@@ -3285,7 +3305,7 @@ export default function kbMemoryOmp(pi: {
         if (!q) return fail("kbcode_search: `query` is required.");
         const args = ["search"];
         if (params?.repo) args.push(`--repo=${String(params.repo)}`);
-        if (typeof params?.limit === "number" && Number.isFinite(params.limit)) {
+        if (givenNumber(params?.limit)) {
           args.push("--limit", String(Math.max(1, Math.trunc(params.limit))));
         }
         args.push("--", q);
@@ -3320,7 +3340,7 @@ export default function kbMemoryOmp(pi: {
         if ("out" in r) return r.out;
         const args = ["usages", `--repo=${r.repo}`];
         if (params?.ref) args.push(`--ref=${String(params.ref)}`);
-        if (typeof params?.limit === "number" && Number.isFinite(params.limit)) {
+        if (givenNumber(params?.limit)) {
           args.push("--limit", String(Math.max(1, Math.trunc(params.limit))));
         }
         args.push("--", target);
@@ -3351,7 +3371,7 @@ export default function kbMemoryOmp(pi: {
         const r = await needRepo(params?.repo ? String(params.repo) : undefined, cwd);
         if ("out" in r) return r.out;
         const target =
-          typeof params?.line === "number" && Number.isFinite(params.line)
+          givenNumber(params?.line)
             ? `${path}:${Math.max(1, Math.trunc(params.line))}`
             : path;
         return cli(KBCODE, ["why", `--repo=${r.repo}`, "--", target], 45_000);
@@ -3383,7 +3403,7 @@ export default function kbMemoryOmp(pi: {
         const r = await needRepo(params?.repo ? String(params.repo) : undefined, cwd);
         if ("out" in r) return r.out;
         const args = ["pack", `--repo=${r.repo}`];
-        if (typeof params?.budget === "number" && Number.isFinite(params.budget)) {
+        if (givenNumber(params?.budget)) {
           args.push("--budget", String(Math.max(1, Math.trunc(params.budget))));
         }
         args.push("--", ...paths);

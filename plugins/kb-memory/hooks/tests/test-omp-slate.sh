@@ -65,6 +65,11 @@ cat >"$TMPROOT/bin/kb" <<'FAKE'
 # One write per log line: two fakes running at once must not tear a line.
 printf -v argv ' %s' "$@"
 printf 'CALL%s\n' "$argv" >>"$KB_FAKE_LOG"
+if [ -n "${KB_FAKE_NOTES:-}" ]; then
+  printf 'note: side remark %s\n' 1 2 3 4 5 >&2
+  echo "the real error" >&2
+  exit 1
+fi
 if [ "${1:-}" != "slate" ]; then echo "unexpected: $*" >&2; exit 1; fi
 case "${2:-}" in
   watch)
@@ -157,6 +162,7 @@ fi
 # --- 2. the pure helpers + a fake-pi drive of the real tools -----------------
 cat >"$TMPROOT/omp-slate.test.ts" <<'TS'
 import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 
 const M: any = await import(process.env.KB_OMP_TS!);
 const SID = "omp-session-abcdef";
@@ -322,6 +328,58 @@ test("a flag the CLI does not accept for this kind is REFUSED, never dropped", (
   expect(M.slatePostArgs({ kind: "found", line: "x", anyway: true }).error).toContain("take/drop/edit");
   expect(M.slatePostArgs({ kind: "found", line: "x", was: 2 }).error).toContain("`tried` only");
   expect(M.slatePostArgs({ kind: "drop", post: 2, line: "x", over: 2 }).error).toContain("`take` only");
+  expect(M.slatePostArgs({ kind: "found", line: "x", failed: "y" }).error).toContain("`tried` only");
+});
+
+test("every kind accepts the all-fields-filled shape models send", () => {
+  const filler = {
+    subject: "", post: 0, topic: "", body: "", refs: [], failed: "", was: 0,
+    over: 0, re: 0, to: "", anyway: false,
+  };
+  for (const kind of M.SLATE_POST_KINDS as string[]) {
+    const real: any = { kind, line: "x?" };
+    if (kind === "take" || kind === "hand") real.subject = "a.rs";
+    if (["done", "answer", "drop", "mark", "edit", "pin", "unpin"].includes(kind)) real.post = 4;
+    const bare = M.slatePostArgs(real);
+    expect(bare.error).toBeUndefined();
+    expect(M.slatePostArgs({ ...filler, ...real })).toEqual(bare);
+  }
+});
+
+test("a 0 number from a model never reaches the CLI as a value", async () => {
+  const { tools } = makePi();
+  const log = () => readFileSync(process.env.KB_FAKE_LOG!, "utf8");
+  const from = log().length;
+  const run = (name: string, params: any) => tools.get(name).execute("id", params, null, null, ctx);
+  await run("kb_slate_open", { topic: "", budget: 0, all: false });
+  await run("kb_slate_delta", { since: 0, budget: 0 });
+  await run("kb_slate_history", { since: 0, limit: 0 });
+  await run("kb_context", { query: "q", budget: 0 });
+  await run("kb_recall", { query: "q", limit: 0 });
+  await run("kb_recollect", { query: "q", limit: 0 });
+  await run("kb_remember", { fact: "f", summary: "s", title: "", links: [], salience: 0, tags: [], source: "" });
+  const calls = log().slice(from);
+  for (const verb of ["slate delta", "context", "recall", "recollect", "remember"]) {
+    expect(calls).toContain(`CALL ${verb}`);
+  }
+  for (const flag of ["--budget", "--since", "--limit", "--all", "--topic", "--salience", "--title", "--link", "--tags", "--source"]) {
+    expect(calls).not.toContain(flag);
+  }
+});
+
+test("a failed call shows the real error before the note: lines", async () => {
+  const { tools } = makePi();
+  process.env.KB_FAKE_NOTES = "1";
+  try {
+    for (const [name, params] of [["kb_slate_ls", {}], ["kb_recall", { query: "q" }]] as const) {
+      const text = (await tools.get(name).execute("id", params, null, null, ctx)).content[0].text as string;
+      expect(text).toContain("the real error");
+      const note = text.indexOf("note: side remark");
+      if (note >= 0) expect(text.indexOf("the real error")).toBeLessThan(note);
+    }
+  } finally {
+    delete process.env.KB_FAKE_NOTES;
+  }
 });
 TS
 
