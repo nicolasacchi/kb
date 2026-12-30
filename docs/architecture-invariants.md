@@ -3129,7 +3129,9 @@ actor no message: `row_kinds()` (which row kinds a corpus holds) and
 `memory_counts_by_session()` (documents per origin session, transcripts not
 counted). The actor reads both on its own loop, together with the generation
 they hold for. `count_rows()` is kept the same way, under the generation read
-before the count was asked for. The rows of one folder (`docs_in_folder()`, the
+before the count was asked for. `newest_doc_at()` (the newest arrival, for the
+corpus menu) is kept against `first_seen_writes()` instead: an arrival is
+recorded after its row, so the generation has already moved. The rows of one folder (`docs_in_folder()`, the
 Desk) are kept beside them but against `doc_writes()`: the Desk shows
 `mtime_unix`, and `TouchMtimes` changes that without moving the generation. That
 count moves for every lance write except the ones `writes_doc_rows` names, so a
@@ -4762,10 +4764,21 @@ Load-bearing:
   `/sessions` stays bare). That only builds an explicit link. It never
   selects: the active kb stays a pure function of the URL. The Memory door
   carries no kb, because `/memory?kb=X` means "memories visible to X".
+- **On Memory and the Worklog pages the pill names no corpus** (`outsideDocuments`:
+  it says "Corpora"), because none is in force there; a pick goes to
+  `/?kb=NAME`. The menu (`CorpusPicker`, one list for the computer and the
+  phone) and the Ctrl+K rows list corpora of documents; a memory or sessions
+  corpus is found by typing its name and opens its own page. Every pick goes
+  through `useSwitchCorpus` and only writes the URL.
 - **`lastKb` (in the `prefs.ts` blob) is read ONCE on a cold bare-"/" entry**
-  (ref-guarded, validated against the live kb list — ghost-kb guard #13, skipped
-  when it equals `kbs[0]`) and `navigate(replace)`d to; written on every
-  active-kb change. It is deliberately **OUT of the `patchSettings` allow-list**
+  (ref-guarded, validated against the live document corpora — ghost-kb guard
+  #13, skipped when it is the default) and `navigate(replace)`d to; an address
+  with a query string is not bare. It is written on every EXPLICIT choice (the
+  corpus is in the address and holds documents), never for the fallback: the
+  writing effect runs before the reading one and would replace what it is about
+  to read (`useRememberedCorpus`). `recentKbs` (at most five) is written with it
+  and only offers rows in the menu, it never selects. Both are deliberately
+  **OUT of the `patchSettings` allow-list**
   (browser-local nav preference, not daemon UI state) — no new query/SSE (#23),
   no BroadcastChannel (#24). `search.tsx` uses the shared `useKbs()` (not a
   private `fetchKbs`) so its default matches the pill's.
@@ -4989,7 +5002,7 @@ together, with goldens.
 | Reader chrome action-model (v0.20) | `web/src/components/chrome/ContextBar.tsx` (artifact verbs + fullscreen) + `web/src/routes/detail.tsx` (ReaderDock `dock-*` pills, `o`/immersive) + `web/src/components/PreviewInspector.tsx` (`.kb-pinsp__icons` rail) + `web/src/hooks/useInspectorTab.ts` (semantics: invariant #30) |
 | Resilience: confirm/toast/error-boundary (v0.20) | `web/src/components/ConfirmProvider.tsx` (`useConfirm`) + `web/src/components/settings/ConfirmModal.tsx` (optional `expectedToken`) + `web/src/lib/toast.ts` + `web/src/components/{Toasts,ErrorBoundary}.tsx` (semantics: invariant #32) |
 | Scroll restoration (v0.20) | `web/src/hooks/useScrollRestoration.ts` + `web/src/lib/lastGalleryUrl.ts` (gallery records, ContextBar back replays) + `history.scrollRestoration="manual"` in `web/src/main.tsx` (semantics: invariant #31) |
-| kb-select cold-seed + daemon-down (v0.20) | `web/src/api/prefs.ts` (`lastKb`, `loadLastKb`/`saveLastKb`) + `web/src/app.tsx` (cold-seed) + `web/src/hooks/useActiveKb.ts` (`useExplicitKb`/`useActiveKb`) + `web/src/hooks/useDocumentKb.ts` + `web/src/lib/corpora.ts` + `web/src/components/chrome/DaemonDownBanner.tsx` (semantics: invariant #33) |
+| kb-select cold-seed + daemon-down (v0.20) | `web/src/api/prefs.ts` (`lastKb`, `recentKbs`, `rememberKb`) + `web/src/hooks/useRememberedCorpus.ts` (cold-seed) + `web/src/components/chrome/CorpusPicker.tsx` + `web/src/lib/corpusGroups.ts` + `web/src/hooks/useSwitchCorpus.ts` + `web/src/hooks/useActiveKb.ts` (`useExplicitKb`/`useActiveKb`) + `web/src/hooks/useDocumentKb.ts` + `web/src/lib/corpora.ts` + `web/src/components/chrome/DaemonDownBanner.tsx` (semantics: invariant #33) |
 | Lazy CodeMirror at composer mount (v0.20) | `web/src/components/LazyMarkdownEditor.tsx` (React.lazy wrapper, forwardRef-preserving) — imported by `CommentsPanel`/`CommentModal`/`NoteEditor`; `editor.css` ships in the `MarkdownEditor` lazy chunk (was eager in `main.tsx`) |
 | Permalink OpenGraph meta (v0.20) | `crates/kb-server/src/routes/spa.rs` (`serve_artifact_shell`/`artifact_meta_tags`/`inject_head_meta`/`escape_html_attr`) (semantics: invariant #34) |
 | Quick capture — engine (staged uploads, provenance stamping, opt-in sanitize) | `crates/kb-core/src/capture.rs` (filename policy + collision loop, md front-matter / html head-splice stamping, `ammonia` sanitize profile, url/text stub builder, id derivation shared with the indexer — #27) + `[server.capture]`/`capture_dir` in `crates/kb-core/src/config.rs` |

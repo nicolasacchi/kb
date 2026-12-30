@@ -82,4 +82,15 @@ test.describe("kb-space continuity across the top nav", () => {
     await expect(page).toHaveURL(/\/search\?kb=canon$/);
     await expect(page.locator(".kb-ws-name")).toHaveText("canon");
   });
+
+  test("a bare / opens the corpus chosen last, never a memory corpus", async ({ page }) => {
+    await page.goto(`${BASE}/?kb=nocode`);
+    await expect(page.locator(".kb-card").first()).toBeVisible();
+    // A look at a memory does not replace the choice.
+    await page.goto(`${BASE}/a/mem/pref-tabs.html`);
+    await expect(page.locator(".detail__frame")).toBeVisible();
+    await page.goto(`${BASE}/`);
+    await expect(page).toHaveURL(/\/\?kb=nocode$/);
+    await expect(page.locator(".kb-ws-name")).toHaveText("nocode");
+  });
 });

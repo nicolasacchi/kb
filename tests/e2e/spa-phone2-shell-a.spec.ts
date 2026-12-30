@@ -69,10 +69,10 @@ test.describe("phone frame (390x760)", () => {
       expect((await r.boundingBox())!.height).toBeGreaterThanOrEqual(43.5);
     }
     await expect(sheet.getByRole("option", { selected: true })).toContainText("canon");
-    await sheet.getByRole("option", { name: /^mem/ }).click();
-    await expect(page).toHaveURL(/[?&]kb=mem/);
+    await sheet.getByRole("option", { name: /^nocode/ }).click();
+    await expect(page).toHaveURL(/[?&]kb=nocode/);
     await expect(sheet).toHaveCount(0);
-    await expect(page.locator(".kb-ws-name")).toHaveText("mem");
+    await expect(page.locator(".kb-ws-name")).toHaveText("nocode");
   });
 
   test("an unscoped pill is not dimmed and the sheet says why", async ({ page }) => {
@@ -81,7 +81,9 @@ test.describe("phone frame (390x760)", () => {
     await expect(ws).toBeVisible();
     expect(await ws.evaluate((el) => getComputedStyle(el).opacity)).toBe("1");
     await ws.click();
-    await expect(page.getByTestId("kb-picker-caption")).toBeVisible();
+    await expect(page.getByTestId("kb-picker-caption")).toHaveText("Pick a corpus to open its documents.");
+    // The list opens without the on-screen keyboard.
+    await expect(page.getByRole("combobox", { name: "Find a corpus" })).not.toBeFocused();
   });
 
   test("the tab bar is five tabs, each at least 44 wide and tall, and Search/Capture are not among them", async ({ page }) => {

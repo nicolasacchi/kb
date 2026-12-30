@@ -79,7 +79,19 @@ with kb-code), plus a per-view control row. It replaced the old 52px header,
   runner holds them. On the terminal page it sits in the shell's strip under
   the header.
 - **Snooze.** A waiting or blocked session can be snoozed from its Now-band row or its page for 15 minutes, 1 hour, until 08:00 tomorrow, or until it changes (7 days at most). It is kept in this browser, quiets the chip, badge, banner and toasts, never hides the session, and ends when the session's state or request changes.
-- **Spine.** Left: the kb selector (and the view toggle). Centre: the search
+- **Corpus menu.** The pill at the top left names the corpus in view. It opens a
+  search field, **Recent** (the last five you opened), **Active** (a new document
+  in the last 60 days, newest first) and one closed row **N more** for the quiet,
+  empty and paused ones. With eight corpora or fewer everything is listed.
+  Typing searches all of them, the closed ones too. The menu lists places of
+  documents: a corpus of memories or sessions is found by typing its name, and
+  opens the Memory or the Sessions page. On those pages the pill says
+  **Corpora**, and a pick opens that corpus in the Library. In Ctrl+K, two
+  letters or more from the start of a name offer **Go to corpus NAME**, which
+  opens the Library when the page in view shows no corpus. An
+  address without a corpus (`/`) opens the last corpus you chose. The last
+  corpora are kept in this browser.
+- **Spine.** Left: the corpus menu (and the view toggle). Centre: the search
   button, which opens the Cmd+K palette (it is absent on `/search`, which has
   its own search box; Cmd+K still works there). Right: identity, the inbox, waiting,
   desk and capture chips, saved queries, the keyboard help, the theme control,

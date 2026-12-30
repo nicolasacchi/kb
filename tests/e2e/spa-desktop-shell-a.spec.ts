@@ -3,7 +3,7 @@ import { BASE } from "./helpers";
 import { expectAllChips, seedAllChips } from "./fixtures/desk-fixtures";
 
 // DKSHELLA (DK-SHELL-A) - the desktop Spine on the shared primitives, at 1280x720 with a fine pointer:
-// the workspace selector is a keyboard-driven listbox Menu, saved queries take their name inline (no browser
+// the corpus menu is a search field over a keyboard-driven list, saved queries take their name inline (no browser
 // prompt), the theme cycles in one click, the key-help button opens the sheet, the blocked chip's word is
 // painted from 1500px up and clipped below, and the bar stays inside the window at 861, 1024 and 1280.
 // The phone Spine is pinned by Header.phone.dom.test and spa-phone2-shell-a.
@@ -30,8 +30,13 @@ test("the workspace selector: ArrowDown + Enter picks a kb, Esc closes and retur
   await expect(listbox).toBeVisible();
   const options = listbox.getByRole("option");
   expect(await options.count()).toBeGreaterThan(1);
-  const names = (await options.allInnerTexts()).map((t) => t.trim());
-  await expect(options.first()).toBeFocused();
+  // The name alone: a row also carries its document count.
+  const names = (await options.locator(".kb-picker__name").allInnerTexts()).map((t) => t.trim());
+  expect(names).toContain("nocode");
+  expect(names).not.toContain("mem");
+  const field = page.getByRole("combobox", { name: "Find a corpus" });
+  await expect(field).toBeFocused();
+  await expect(field).toHaveAttribute("aria-activedescendant", (await options.first().getAttribute("id"))!);
   // Esc first: the listbox closes and focus returns to the pill.
   await page.keyboard.press("Escape");
   await expect(listbox).toHaveCount(0);
@@ -44,6 +49,27 @@ test("the workspace selector: ArrowDown + Enter picks a kb, Esc closes and retur
   await expect(page).toHaveURL(new RegExp(`kb=${names[1]}`));
   await expect(page).toHaveURL(/view=list/);
   await expect(page.locator(".kb-ws-name")).toHaveText(names[1]);
+});
+
+test("the corpus menu finds a memory corpus by its name and opens Memory", async ({ page }) => {
+  await page.goto(`${BASE}/?kb=canon`);
+  await page.locator(".kb-selector-wrap .kb-ws").click();
+  await page.keyboard.type("mem");
+  const row = page.getByRole("option", { name: "mem, in Memory" });
+  await expect(row).toBeVisible();
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(/\/memory\?scope=global$/);
+  await expect(page.locator(".kb-ws-name")).toHaveText("Corpora");
+});
+
+test("Ctrl+K goes to a corpus by the start of its name", async ({ page }) => {
+  await page.goto(`${BASE}/?kb=canon`);
+  await expect(page.locator(".kb-ws-name")).toHaveText("canon");
+  await page.keyboard.press("Control+k");
+  await page.getByRole("textbox", { name: "search query" }).fill("noc");
+  await page.getByRole("option", { name: "Go to corpus nocode" }).click();
+  await expect(page).toHaveURL(/\?kb=nocode$/);
+  await expect(page.locator(".kb-ws-name")).toHaveText("nocode");
 });
 
 test("saved queries: the name is typed inline (no browser prompt), saved, restored, removed", async ({ page }) => {

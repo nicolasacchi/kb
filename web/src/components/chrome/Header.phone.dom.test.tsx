@@ -15,7 +15,8 @@ vi.mock("../../hooks/useKbs", () => ({
   useKbs: () => ({
     data: [
       { name: "canon", doc_count: 3 },
-      { name: "mem", doc_count: 2 },
+      { name: "notes", doc_count: 2 },
+      { name: "sessions", kind: "sessions", doc_count: 9 },
     ],
   }),
 }));
@@ -64,8 +65,28 @@ describe("Header phone branch (frozen)", () => {
     );
     fireEvent.click(container.querySelector(".kb-selector-wrap .kb-ws")!);
     expect(document.querySelector("#kb-picker")).not.toBeNull();
-    expect(document.querySelector('[role="listbox"][aria-label="knowledge base"]')).not.toBeNull();
+    expect(document.querySelector('[role="listbox"][aria-label="corpora"]')).not.toBeNull();
     expect(document.querySelector(".kb-popover")).toBeNull();
     expect(document.querySelectorAll('[role="option"]').length).toBe(2);
+    // The search field is there, but the on-screen keyboard stays down.
+    const field = document.querySelector('[role="combobox"]');
+    expect(field).not.toBeNull();
+    expect(document.activeElement).not.toBe(field);
+    expect(document.querySelector('[data-testid="kb-picker-caption"]')).toBeNull();
+  });
+
+  it("on Memory the pill says Corpora and the sheet says what a pick does", () => {
+    const { container } = render(
+      <MemoryRouter initialEntries={["/memory"]}>
+        <Header onOpenCmdk={() => {}} onToggleDrawer={() => {}} />
+      </MemoryRouter>,
+    );
+    const pill = container.querySelector(".kb-selector-wrap .kb-ws")!;
+    expect(pill.querySelector(".kb-ws-name")!.textContent).toBe("Corpora");
+    expect(pill.classList.contains("kb-ws--unscoped")).toBe(true);
+    fireEvent.click(pill);
+    expect(document.querySelector('[data-testid="kb-picker-caption"]')!.textContent).toBe(
+      "Pick a corpus to open its documents.",
+    );
   });
 });

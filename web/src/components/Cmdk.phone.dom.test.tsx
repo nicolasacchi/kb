@@ -13,6 +13,7 @@ const search = vi.hoisted(() => ({
 
 vi.mock("../hooks/useSearch", () => ({ useSearch: () => search.state }));
 vi.mock("../hooks/useDocumentKb", () => ({ useNavKb: () => "docs" }));
+vi.mock("../hooks/useKbs", () => ({ useKbs: () => ({ data: [] }) }));
 vi.mock("../hooks/useCodeUrlForKb", () => ({ useCodeUrlForKb: () => null }));
 vi.mock("../hooks/useNavState", () => ({ useNavItems: () => [] }));
 vi.mock("../hooks/useArtifactHost", () => ({ useIdentity: () => null }));

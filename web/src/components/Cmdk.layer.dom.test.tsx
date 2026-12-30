@@ -13,6 +13,15 @@ const search = vi.hoisted(() => ({
 }));
 vi.mock("../hooks/useSearch", () => ({ useSearch: () => search.state }));
 vi.mock("../hooks/useDocumentKb", () => ({ useNavKb: () => "docs" }));
+vi.mock("../hooks/useKbs", () => ({
+  useKbs: () => ({
+    data: [
+      { name: "docs", kind: "documents" },
+      { name: "memory-yak", kind: "memory", memory_scope: "project" },
+      { name: "yak-notes", kind: "documents" },
+    ],
+  }),
+}));
 vi.mock("../hooks/useCodeUrlForKb", () => ({ useCodeUrlForKb: () => null }));
 vi.mock("../hooks/useNavState", () => ({ useNavItems: () => [] }));
 vi.mock("../hooks/useArtifactHost", () => ({ useIdentity: () => null }));
@@ -110,6 +119,68 @@ describe("the command palette as a layer", () => {
     render(<App at="/a/docs/plan.html" />);
     openIt();
     expect(screen.getByRole("option", { name: /reading list…/ })).toBeTruthy();
+  });
+
+  describe("a corpus row", () => {
+    const Where = () => <output data-testid="where">{useLocation().pathname + useLocation().search}</output>;
+    const type = (text: string, at = "/?kb=docs&view=list") => {
+      render(
+        <MemoryRouter initialEntries={[at]}>
+          <Cmdk kb="docs" onClose={() => {}} />
+          <Where />
+        </MemoryRouter>,
+      );
+      fireEvent.change(input(), { target: { value: text } });
+    };
+    const jumps = () => screen.queryAllByRole("option", { name: /^Go to corpus/ }).map((o) => o.textContent!.trim());
+
+    it("is offered for the start of a name, from two letters on, and only for documents", () => {
+      type("ya");
+      expect(jumps()).toEqual(["Go to corpus yak-notes"]);
+      for (const text of ["y", "notes", "memory-y", ""]) {
+        fireEvent.change(input(), { target: { value: text } });
+        expect(jumps(), text).toEqual([]);
+      }
+    });
+
+    it("comes before the hits, and Enter opens it: only the corpus of the page changes", () => {
+      search.state = { ...search.state, hits: [{ id: "h1", title: "a hit", source_relative: "a.html" }] };
+      type("YAK");
+      const rows = screen.getAllByRole("option");
+      expect(rows.map((r) => r.textContent!.trim())).toEqual(["Go to corpus yak-notes", expect.stringContaining("a hit")]);
+      expect(pointed()).toBe(rows[0]);
+      fireEvent.keyDown(input(), { key: "ArrowDown" });
+      expect(pointed()).toBe(rows[1]);
+      fireEvent.keyDown(input(), { key: "ArrowUp" });
+      fireEvent.keyDown(input(), { key: "Enter" });
+      expect(screen.getByTestId("where").textContent).toBe("/?kb=yak-notes&view=list");
+    });
+
+    it("a click from an open document goes to the corpus's Library", () => {
+      type("yak", "/a/docs/plan.html");
+      fireEvent.click(screen.getByRole("option", { name: "Go to corpus yak-notes" }));
+      expect(screen.getByTestId("where").textContent).toBe("/?kb=yak-notes");
+    });
+  });
+
+  it("a corpus row never stays on a page that shows no corpus; a search keeps its words", () => {
+    const Where = () => <output data-testid="where">{useLocation().pathname + useLocation().search}</output>;
+    for (const [at, to] of [
+      ["/terminals?term=t1", "/?kb=yak-notes"],
+      ["/settings", "/?kb=yak-notes"],
+      ["/search?q=tea&kb=docs", "/search?q=tea&kb=yak-notes"],
+    ]) {
+      render(
+        <MemoryRouter initialEntries={[at]}>
+          <Cmdk kb="docs" onClose={() => {}} />
+          <Where />
+        </MemoryRouter>,
+      );
+      fireEvent.change(input(), { target: { value: "yak" } });
+      fireEvent.click(screen.getByRole("option", { name: "Go to corpus yak-notes" }));
+      expect(screen.getByTestId("where").textContent, at).toBe(to);
+      cleanup();
+    }
   });
 
   describe("a session row", () => {

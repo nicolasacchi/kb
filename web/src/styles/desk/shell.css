@@ -88,13 +88,27 @@
     opacity: 1;
     border-style: dashed;
   }
-  :root:root .kb-selector-wrap .kb-menu__nocheck {
-    display: inline-block;
-    width: 14px;
-    height: 14px;
+  /* The corpus menu keeps its search field in sight; the list under it scrolls. */
+  :root:root .kb-selector-wrap .kb-popover {
+    width: 300px;
+    max-width: calc(100vw - var(--pad-3) * 2);
+    padding: var(--pad-2);
   }
-  :root:root .kb-selector-wrap .kb-menu__item.is-on {
-    color: var(--accent);
+  :root:root .kb-popover .kb-picker {
+    display: flex;
+    flex-direction: column;
+    gap: var(--pad-1);
+    min-height: 0;
+    max-height: min(480px, calc(100dvh - var(--topbar-h) - var(--pad-4)));
+  }
+  :root:root .kb-popover .kb-picker__field {
+    flex: none;
+  }
+  :root:root .kb-popover .kb-picker__scroll {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
   }
 
   /* The saved-query name field is its own small surface under the bookmark button. */

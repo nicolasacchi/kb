@@ -123,6 +123,110 @@
   border-radius: var(--radius-md);
   box-shadow: var(--shadow);
 }
+/* The corpus menu (components/chrome/CorpusPicker.tsx): the same rows in the
+ * computer popover and in the phone sheet. The sheets under desk/ and phone/ set
+ * what differs: who scrolls, and the row height. */
+.kb-picker__about,
+.kb-picker__caption,
+.kb-picker__none {
+  margin: 0;
+  padding: var(--pad-1) var(--pad-2);
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+}
+.kb-picker__about a {
+  color: var(--accent);
+}
+.kb-picker__field {
+  width: 100%;
+  min-width: 0;
+  height: var(--ctl-h);
+  padding: 0 var(--pad-2);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-md);
+  background: var(--bg-card);
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--fs-sm);
+}
+.kb-picker__field:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+.kb-picker__heading {
+  padding: var(--pad-2) var(--pad-2) var(--pad-1);
+  color: var(--ink-mute);
+  font-size: var(--fs-xs);
+}
+.kb-picker__row,
+.kb-picker__more {
+  display: flex;
+  align-items: center;
+  gap: var(--pad-2);
+  width: 100%;
+  min-height: var(--ctl-h);
+  padding: 0 var(--pad-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--fs-sm);
+  text-align: left;
+  cursor: pointer;
+}
+.kb-picker__more {
+  margin-top: var(--pad-1);
+  color: var(--ink-mute);
+}
+.kb-picker__more[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+.kb-picker__row:hover,
+.kb-picker__more:hover {
+  background: var(--bg-card-hi);
+}
+.kb-picker__row.is-on {
+  color: var(--accent);
+}
+/* Where the arrows are: only while the keyboard is in the menu. */
+.kb-picker:focus-within .kb-picker__row.is-at {
+  background: var(--accent-bg);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+@media (pointer: coarse) {
+  .kb-picker__field,
+  .kb-picker__row,
+  .kb-picker__more {
+    min-height: var(--touch-min);
+  }
+}
+.kb-picker__check {
+  display: inline-flex;
+  flex: none;
+  width: 14px;
+}
+.kb-picker__name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-family: var(--font-mono);
+}
+.kb-picker__word {
+  flex: none;
+  color: var(--ink-mute);
+  font-size: var(--fs-xs);
+}
+.kb-picker__count {
+  flex: none;
+  margin-left: auto;
+  color: var(--ink-mute);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+}
 .kb-popover__item {
   display: flex;
   align-items: center;

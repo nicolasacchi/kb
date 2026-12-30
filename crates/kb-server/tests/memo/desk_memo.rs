@@ -1,5 +1,6 @@
 //! `GET /api/desk` and `GET /api/kbs` answer from rows the storage handle keeps
-//! until a document changes (`StorageHandle::{docs_in_folder, count_rows}`).
+//! until a document changes (`StorageHandle::{docs_in_folder, count_rows,
+//! newest_doc_at}`).
 //! After everything that can change a document, the kept answer must be, byte
 //! for byte, the one a fresh read gives.
 
@@ -163,7 +164,8 @@ impl Daemon {
 
     fn doc_writes(&self) -> u64 {
         let kbs = self.handles.kbs.values();
-        kbs.map(|ctx| ctx.storage.doc_writes()).sum()
+        kbs.map(|ctx| ctx.storage.doc_writes() + ctx.storage.first_seen_writes())
+            .sum()
     }
 
     /// How many corpora were asked for the rows of their folder since the last
@@ -354,6 +356,32 @@ async fn the_kept_desk_is_the_fresh_desk_after_every_change() {
     })
     .await;
     d.after("a reindex", |i| i.len() == 1).await;
+}
+
+/// The corpus list says when the newest document arrived, also when the list
+/// was read before the arrival was recorded.
+#[tokio::test]
+async fn the_corpus_list_follows_the_newest_arrival() {
+    let _lance_guard = common::atlas_lance_lock().lock().await;
+    let d = boot().await;
+    d.after("the first two drafts", |i| i.len() == 2).await;
+    let newest = || async {
+        let kbs: Value = serde_json::from_str(&d.text("/api/kbs").await).unwrap();
+        let of = |kb: &str| {
+            let row = kbs.as_array().unwrap().iter().find(|r| r["name"] == kb);
+            row.unwrap()["newest_doc_at"].clone()
+        };
+        (of("docs"), of("other"))
+    };
+    let (docs, other) = newest().await;
+    let later = docs.as_i64().expect("documents have arrived") + 1_000;
+    let kb = KbName::new("docs").unwrap();
+    let storage = &d.handles.kbs[&kb].storage;
+    storage
+        .first_seen_insert_ignore("one-more".into(), later)
+        .await
+        .unwrap();
+    assert_eq!(newest().await, (json!(later), other));
 }
 
 /// A change in one corpus leaves the rows of the others where they are.

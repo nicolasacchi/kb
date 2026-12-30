@@ -1053,6 +1053,10 @@ pub enum StorageMsg {
         rows: Vec<(String, String)>,
         reply: oneshot::Sender<Result<usize>>,
     },
+    /// When the newest document arrived (`None` = no document).
+    FirstSeenNewest {
+        reply: oneshot::Sender<Result<Option<i64>>>,
+    },
     /// v0.33 X2 — is `doc_first_seen` empty? (bring-up seed gate).
     FirstSeenIsEmpty {
         reply: oneshot::Sender<Result<bool>>,
@@ -1970,6 +1974,7 @@ fn is_read_lane(msg: &StorageMsg) -> bool {
             | StorageMsg::ReadingLastSession { .. }
             | StorageMsg::FirstSeenForIds { .. }
             | StorageMsg::FirstSeenIsEmpty { .. }
+            | StorageMsg::FirstSeenNewest { .. }
             | StorageMsg::EmbeddingModelGet { .. }
             | StorageMsg::ListEntryUserOverridesForList { .. }
             // Shares / corkboard / pins / memory-link READS.
@@ -2141,6 +2146,21 @@ fn writes_doc_rows(msg: &StorageMsg) -> bool {
                 | StorageMsg::CompactAll { .. }
                 | StorageMsg::CompactAllWithRetention { .. }
         )
+}
+
+/// Whether `msg` may change `doc_first_seen`: a document that arrives, moves or
+/// goes away. Not covered by the index generation, because a document's arrival
+/// is recorded after its row is stored.
+fn writes_first_seen(msg: &StorageMsg) -> bool {
+    matches!(
+        msg,
+        StorageMsg::FirstSeenInsertIgnore { .. }
+            | StorageMsg::FirstSeenSeed { .. }
+            | StorageMsg::CascadeDeleteDoc { .. }
+            | StorageMsg::RelocateDocs { .. }
+            | StorageMsg::SweepOrphans { .. }
+            | StorageMsg::DropKbData { .. }
+    )
 }
 
 /// Answer one [`is_lance_read`] message. Never touches sqlite and never bumps
@@ -2675,6 +2695,11 @@ struct CorpusFacts {
     /// The last [`StorageHandle::count_rows`] read and an index generation it
     /// holds for.
     row_count: Mutex<Option<(u64, u64)>>,
+    /// The last [`StorageHandle::newest_doc_at`] read and a
+    /// [`StorageHandle::first_seen_writes`] number it holds for.
+    newest_doc_at: Mutex<Option<(u64, Option<i64>)>>,
+    /// See [`StorageHandle::first_seen_writes`].
+    first_seen_writes: AtomicU64,
     /// See [`StorageHandle::has_session_rows`]. Only ever set, never cleared.
     has_session_rows: AtomicBool,
     /// See [`StorageHandle::session_epoch`].
@@ -2697,6 +2722,9 @@ impl CorpusFacts {
     fn note_write(&self, msg: &StorageMsg) {
         if writes_doc_rows(msg) {
             self.doc_writes.fetch_add(1, Ordering::Release);
+        }
+        if writes_first_seen(msg) {
+            self.first_seen_writes.fetch_add(1, Ordering::Release);
         }
         match msg {
             StorageMsg::SessionsUpsert { .. } => {
@@ -4610,6 +4638,9 @@ impl StorageActor {
             StorageMsg::FirstSeenIsEmpty { reply } => {
                 let _ = reply.send(self.db.first_seen_is_empty());
             }
+            StorageMsg::FirstSeenNewest { reply } => {
+                let _ = reply.send(self.db.first_seen_newest());
+            }
             StorageMsg::IdentityBackfill {
                 operator,
                 now_unix,
@@ -5777,6 +5808,37 @@ impl StorageHandle {
         Ok(rows)
     }
 
+    /// Grows with every message that may have changed when a document arrived.
+    /// Sync load.
+    pub fn first_seen_writes(&self) -> u64 {
+        self.facts.first_seen_writes.load(Ordering::Acquire)
+    }
+
+    /// When the newest document arrived (first indexed, unix seconds), `None`
+    /// for an empty corpus. Kept like [`Self::count_rows`], and for the same
+    /// listing, but by [`Self::first_seen_writes`]: the arrival is recorded
+    /// after the row, so the index generation has moved on before it.
+    pub async fn newest_doc_at(&self) -> Result<Option<i64>> {
+        let writes = self.first_seen_writes();
+        let kept = *self
+            .facts
+            .newest_doc_at
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some((_, newest)) = kept.filter(|(at, _)| *at == writes) {
+            return Ok(newest);
+        }
+        let newest = self
+            .send_and_await(|reply| StorageMsg::FirstSeenNewest { reply })
+            .await?;
+        *self
+            .facts
+            .newest_doc_at
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some((writes, newest));
+        Ok(newest)
+    }
+
     /// GC-B2 — cumulative typed-decode skips since this kb's `Storage` was
     /// opened. See `StorageMsg::DecodeSkipCount`.
     pub async fn decode_skip_count(&self) -> Result<u64> {
@@ -6165,8 +6227,9 @@ impl StorageHandle {
         Ok(rows)
     }
 
-    /// Drop what [`Self::docs_in_folder`] and [`Self::count_rows`] keep, so a
-    /// test can compare a kept answer with a fresh one.
+    /// Drop what [`Self::docs_in_folder`], [`Self::count_rows`] and
+    /// [`Self::newest_doc_at`] keep, so a test can compare a kept answer with a
+    /// fresh one.
     #[doc(hidden)]
     pub fn forget_kept_rows(&self) {
         *self
@@ -6177,6 +6240,11 @@ impl StorageHandle {
         *self
             .facts
             .row_count
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
+        *self
+            .facts
+            .newest_doc_at
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = None;
     }
@@ -8508,6 +8576,47 @@ mod tests {
         assert_eq!(h.count_rows().await.unwrap(), 1);
         h.drop_kb_data().await.unwrap();
         assert_eq!(h.count_rows().await.unwrap(), 0);
+    }
+
+    /// The newest arrival costs one message until an arrival is recorded, which
+    /// happens after the row is stored and does not move the index generation.
+    #[tokio::test]
+    async fn the_newest_arrival_is_kept_until_another_is_recorded() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sqlite = tmp.path().join("index.db");
+        let tap = MessageTap::attach(&sqlite);
+        let h = StorageActor::spawn(tmp.path().join("lance"), sqlite, None)
+            .await
+            .unwrap();
+        assert_eq!(h.newest_doc_at().await.unwrap(), None);
+        let id = |name: &str| ArtifactId::from_path(&format!("{name}.html"));
+        for (name, at) in [("a", 100), ("b", 200)] {
+            let id = id(name);
+            h.upsert_doc(Doc::placeholder(id.as_str(), format!("/tmp/{name}.html")))
+                .await
+                .unwrap();
+            // Read between the row and its arrival, as a listing may.
+            h.newest_doc_at().await.unwrap();
+            h.first_seen_insert_ignore(id.as_str().into(), at)
+                .await
+                .unwrap();
+            assert_eq!(h.newest_doc_at().await.unwrap(), Some(at));
+        }
+        tap.take();
+        assert_eq!(h.newest_doc_at().await.unwrap(), Some(200));
+        assert_eq!(h.clone().newest_doc_at().await.unwrap(), Some(200));
+        assert!(tap.take().is_empty(), "a warm answer sends no message");
+
+        // An older document arrives, then a known one is indexed again.
+        h.first_seen_insert_ignore("c".into(), 50).await.unwrap();
+        h.first_seen_insert_ignore(id("a").as_str().into(), 900)
+            .await
+            .unwrap();
+        assert_eq!(h.newest_doc_at().await.unwrap(), Some(200));
+        h.cascade_delete_doc(id("b"), "/tmp/b.html".into(), CascadeMode::Full)
+            .await
+            .unwrap();
+        assert_eq!(h.newest_doc_at().await.unwrap(), Some(100));
     }
 
     /// A move that fails in sqlite has already moved the lance row, so what was

@@ -1,14 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Link, matchPath, useLocation, useNavigate } from "react-router-dom";
-import { type KbSummary } from "../../api/client";
 import { useAnchors } from "../../hooks/useAnchors";
 import { useIdentity } from "../../hooks/useArtifactHost";
 import { useInbox } from "../../hooks/useInbox";
-import { useKbs } from "../../hooks/useKbs";
 import { useActiveKb, useExplicitKb } from "../../hooks/useActiveKb";
 import { useNavKb } from "../../hooks/useDocumentKb";
 import { useSavedQueries } from "../../hooks/useSavedQueries";
-import { useUrl } from "../../hooks/useUrl";
 import { cycleTheme, loadPrefs, PREFS_CHANGED_EVENT } from "../../api/prefs";
 import { Icon } from "@kb/ui/icons";
 import { iconFor } from "@kb/ui/iconVerbs";
@@ -18,8 +15,10 @@ import { SearchLauncher } from "@kb/ui/SearchLauncher";
 import { InlineNameField } from "@kb/ui/InlineNameField";
 import { useIsMobile } from "../../hooks/useIsMobile";
 import { SlimSheet } from "./NavPanels";
+import { outsideDocuments } from "../../lib/corpora";
 import { withKb } from "../../lib/navItems";
 import { useNavItems } from "../../hooks/useNavState";
+import CorpusPicker from "./CorpusPicker";
 import DoorStrip from "./DoorStrip";
 import WaitingChip from "./WaitingChip";
 import DeskPill from "./DeskPill";
@@ -67,11 +66,9 @@ export default function Header({
   // fake search input becomes an icon button, and the `?` key-help button (it
   // names key chords) is not rendered. Desktop renders today's tree exactly.
   const isMobile = useIsMobile();
-  const { set, navigate } = useUrl();
   // OL-SIBL2 - the reader's Code chip; null everywhere else (and on mobile).
   const siblingChip = useSiblingChip();
 
-  const { data: kbs = [] } = useKbs();
   // Resolved kb drives the workspace pill (never blank once kbs load) and the
   // explicit kb says whether it is in force. The doors carry `navKb`: a corpus
   // of documents only, null on an unscoped view.
@@ -79,14 +76,6 @@ export default function Header({
   const explicitKb = useExplicitKb();
   const navKb = useNavKb();
   const navItems = useNavItems();
-  // The reader (/a/:kb/*) and list detail (/lists/:kb/:id) own their kb in
-  // the path, so switching the workspace there must LEAVE to the gallery —
-  // the open item belongs to the old kb. Everywhere else we re-scope the
-  // current section in place.
-  const onPathKbRoute =
-    !!matchPath({ path: "/a/:kb/*" }, loc.pathname) ||
-    !!matchPath({ path: "/lists/:kb/:id" }, loc.pathname);
-
   // The phone's Capture node is frozen markup (`Header.phone.dom.test`): a plain `.kb-iconbtn`. The desktop
   // one is an `IconBtn` in the right cluster (DKSHELLA).
   const phoneCaptureButton = (
@@ -135,12 +124,8 @@ export default function Header({
           <>
             <KbSelector
               kb={activeKb || "—"}
-              kbs={kbs}
               scoped={explicitKb !== null}
-              onChange={(name) => {
-                if (onPathKbRoute) navigate(`/?kb=${encodeURIComponent(name)}`);
-                else set("kb", name);
-              }}
+              outside={outsideDocuments(loc.pathname)}
             />
             <DoorStrip
               items={navItems}
@@ -423,143 +408,138 @@ function ThemeToggle() {
   );
 }
 
-function KbSelector(props: {
+type KbSelectorProps = {
+  /// The corpus the pill names: the one in the address, else the default.
   kb: string;
-  kbs: KbSummary[];
-  // K1 — false on a section view with no explicit kb: the pill is showing the
-  // DEFAULT corpus, not a hard selection. Render it dashed + "click to pin" so
-  // the selector is honest about where you are, instead of silently implying
-  // you picked the first kb. The displayed name stays the fallback (unchanged).
+  // K1 — false on a view with no explicit kb: the pill is showing the DEFAULT
+  // corpus, not a hard selection. Render it dashed + "click to pin" so the
+  // selector is honest about where you are, instead of silently implying you
+  // picked it. The displayed name stays the fallback.
   scoped: boolean;
-  onChange: (name: string) => void;
-}) {
-  // PH2SHELLA - on a phone the picker is a slim sheet, not an anchored popover.
-  // The pick still goes through `onChange` (the URL stays the one source of
-  // truth, #33); only the surface differs.
+  /// Memory and the Worklog pages: about no corpus, so the pill names none.
+  outside: boolean;
+};
+
+/// The corpus pill. What it opens is the same list everywhere (CorpusPicker);
+/// only the surface differs: a popover on the computer, a slim sheet on a phone.
+/// A pick only writes the URL, the one source of truth (#33).
+function KbSelector(props: KbSelectorProps) {
   const isMobile = useIsMobile();
   return isMobile ? <PhoneKbSelector {...props} /> : <DeskKbSelector {...props} />;
 }
 
-function useSortedKbs(kbs: KbSummary[]) {
-  return useMemo(() => [...kbs].sort((a, b) => a.name.localeCompare(b.name)), [kbs]);
+/// How the closed pill reads and looks.
+function pillProps({ kb, scoped, outside }: KbSelectorProps) {
+  const inForce = scoped && !outside;
+  return {
+    name: outside ? "Corpora" : kb,
+    attrs: {
+      className: `kb-ws${inForce ? "" : " kb-ws--unscoped"}`,
+      "data-scope": inForce ? "one" : "unscoped",
+      title: outside
+        ? "Pick a corpus to open its documents"
+        : scoped
+          ? undefined
+          : "default scope — click to pin a corpus",
+    },
+  };
 }
 
-// Desktop: the shared Menu (listbox variant). Arrow keys move, Enter picks, Esc
-// closes and returns focus to the pill. The `.kb-popover` class stays as a hook.
-function DeskKbSelector({
-  kb,
-  kbs,
-  scoped,
-  onChange,
-}: {
-  kb: string;
-  kbs: KbSummary[];
-  scoped: boolean;
-  onChange: (name: string) => void;
-}) {
-  const sorted = useSortedKbs(kbs);
-  const Check = Icon[iconFor("resolve")];
-  const items: MenuItem[] =
-    sorted.length > 0
-      ? sorted.map((k) => ({
-          id: k.name,
-          label: k.name,
-          icon: k.name === kb ? <Check aria-hidden /> : <span className="kb-menu__nocheck" aria-hidden="true" />,
-          ...(k.name === kb ? { className: "is-on" } : {}),
-          attrs: { "aria-selected": String(k.name === kb), title: `${k.doc_count} artifacts` },
-          onSelect: () => onChange(k.name),
-        }))
-      : [{ id: "none", label: "no knowledge bases", disabled: true, onSelect: () => {} }];
+function DeskKbSelector(props: KbSelectorProps) {
+  const [open, setOpen] = useState(false);
+  const wrap = useRef<HTMLSpanElement>(null);
+  const pill = useRef<HTMLButtonElement>(null);
+  const pillId = useId();
+  const popoverId = useId();
+  const { name, attrs } = pillProps(props);
+
+  // A press outside closes without taking the focus from what was pressed.
+  useEffect(() => {
+    if (!open) return;
+    const away = (e: Event) => {
+      if (e.target instanceof Node && !wrap.current?.contains(e.target)) setOpen(false);
+    };
+    document.addEventListener("pointerdown", away, true);
+    return () => document.removeEventListener("pointerdown", away, true);
+  }, [open]);
+
   return (
     <div className="kb-selector-wrap">
-      <Menu
-        variant="listbox"
-        className="kb-popover"
-        items={items}
-        trigger={({ toggle, ref, aria, triggerId }) => (
-          <button
-            ref={ref}
-            id={triggerId}
-            type="button"
-            className={`kb-ws${scoped ? "" : " kb-ws--unscoped"}`}
-            data-scope={scoped ? "one" : "unscoped"}
-            onClick={toggle}
-            {...aria}
-            title={scoped ? undefined : "default scope — click to pin a corpus"}
-          >
-            <span className="kb-ws-k" aria-hidden="true">
-              K
-            </span>
-            <span className="kb-ws-name">{kb}</span>
-            <Icon.ChevDown />
-          </button>
+      <span
+        className="kb-menu"
+        ref={wrap}
+        onBlur={(e) => {
+          // Tab out closes. A null relatedTarget (the window lost the focus) does not.
+          const to = e.relatedTarget;
+          if (open && to instanceof Node && !e.currentTarget.contains(to)) setOpen(false);
+        }}
+      >
+        <button
+          ref={pill}
+          id={pillId}
+          type="button"
+          {...attrs}
+          onClick={() => setOpen(!open)}
+          aria-haspopup="listbox"
+          aria-expanded={open}
+          aria-controls={open ? popoverId : undefined}
+        >
+          <span className="kb-ws-k" aria-hidden="true">
+            K
+          </span>
+          <span className="kb-ws-name">{name}</span>
+          <Icon.ChevDown />
+        </button>
+        {open && (
+          <div className="kb-popover" id={popoverId}>
+            <CorpusPicker
+              current={props.outside ? null : props.kb}
+              autoFocus
+              onClose={() => {
+                setOpen(false);
+                pill.current?.focus();
+              }}
+            />
+          </div>
         )}
-      />
+      </span>
     </div>
   );
 }
 
-// Phone: the slim sheet. Frozen markup (`Header.phone.dom.test`).
-function PhoneKbSelector({
-  kb,
-  kbs,
-  scoped,
-  onChange,
-}: {
-  kb: string;
-  kbs: KbSummary[];
-  scoped: boolean;
-  onChange: (name: string) => void;
-}) {
+// Phone: the slim sheet. The closed pill is frozen markup (`Header.phone.dom.test`).
+function PhoneKbSelector(props: KbSelectorProps) {
   const [open, setOpen] = useState(false);
-  const sorted = useSortedKbs(kbs);
-  const Check = Icon[iconFor("resolve")];
+  const { name, attrs } = pillProps(props);
 
   return (
     <div className="kb-selector-wrap">
       <button
-        className={`kb-ws${scoped ? "" : " kb-ws--unscoped"}`}
-        data-scope={scoped ? "one" : "unscoped"}
+        className={attrs.className}
+        data-scope={attrs["data-scope"]}
         onClick={() => setOpen((o) => !o)}
         aria-haspopup="listbox"
         aria-expanded={open}
-        title={scoped ? undefined : "default scope — click to pin a corpus"}
+        title={attrs.title}
       >
         <span className="kb-ws-k" aria-hidden="true">
           K
         </span>
-        <span className="kb-ws-name">{kb}</span>
+        <span className="kb-ws-name">{name}</span>
         <Icon.ChevDown />
       </button>
       {open && (
-        <SlimSheet title="Knowledge base" id="kb-picker" onClose={() => setOpen(false)}>
-          {!scoped && (
+        <SlimSheet title="Corpora" id="kb-picker" onClose={() => setOpen(false)}>
+          {(props.outside || !props.scoped) && (
             <p className="kb-picker__caption" data-testid="kb-picker-caption">
-              Default corpus. Pick one to pin it.
+              {props.outside ? "Pick a corpus to open its documents." : "Default corpus. Pick one to pin it."}
             </p>
           )}
-          <ul className="kb-picker" role="listbox" aria-label="knowledge base">
-            {sorted.map((k) => (
-              <li key={k.name}>
-                <button
-                  type="button"
-                  role="option"
-                  aria-selected={k.name === kb}
-                  className={`kb-picker__row ${k.name === kb ? "is-on" : ""}`}
-                  onClick={() => {
-                    onChange(k.name);
-                    setOpen(false);
-                  }}
-                >
-                  <span className="kb-picker__check" aria-hidden="true">
-                    {k.name === kb && <Check />}
-                  </span>
-                  <span className="kb-picker__name">{k.name}</span>
-                  <span className="kb-picker__count">{k.doc_count}</span>
-                </button>
-              </li>
-            ))}
-          </ul>
+          <CorpusPicker
+            current={props.outside ? null : props.kb}
+            autoFocus={false}
+            onClose={() => setOpen(false)}
+          />
         </SlimSheet>
       )}
     </div>

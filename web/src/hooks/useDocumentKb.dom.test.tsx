@@ -4,7 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import { saveLastKb } from "../api/prefs";
+import { rememberKb } from "../api/prefs";
 import { setLastGalleryUrl } from "../lib/lastGalleryUrl";
 import type { CorpusRow } from "../lib/corpora";
 import { useActiveKb } from "./useActiveKb";
@@ -48,13 +48,13 @@ describe("useNavKb and useDocumentKb", () => {
   });
 
   it("an unscoped document page stays without a corpus, even with one remembered", () => {
-    saveLastKb("papers");
+    rememberKb("papers");
     expect(at("/")).toBe("null|notes|notes");
   });
 
   it("from a memory, a session or their pages, go back to this tab's last document corpus", () => {
     setLastGalleryUrl("/?kb=papers", "papers");
-    saveLastKb("notes");
+    rememberKb("notes");
     expect(at("/a/memory-alpha/x.html")).toBe("papers|papers|memory-alpha");
     expect(at("/search?kb=sessions")).toBe("papers|papers|sessions");
     expect(at("/memory")).toBe("papers|papers|notes");
@@ -63,7 +63,7 @@ describe("useNavKb and useDocumentKb", () => {
   });
 
   it("a new tab uses the remembered corpus, and so does a tab whose last gallery was a memory corpus", () => {
-    saveLastKb("papers");
+    rememberKb("papers");
     expect(at("/a/memory-alpha/x.html")).toBe("papers|papers|memory-alpha");
     setLastGalleryUrl("/?kb=memory-alpha", "memory-alpha");
     expect(at("/memory")).toBe("papers|papers|notes");
@@ -71,21 +71,21 @@ describe("useNavKb and useDocumentKb", () => {
 
   it("adds no corpus to the links when the last one is the default: they lead there anyway", () => {
     setLastGalleryUrl("/", "notes");
-    saveLastKb("papers");
+    rememberKb("papers");
     for (const url of ["/memory", "/sessions", "/day"]) expect(at(url)).toBe("null|notes|notes");
     expect(at("/a/memory-alpha/x.html")).toBe("null|notes|memory-alpha");
   });
 
   it("never leads back to a memory corpus or to one that is gone", () => {
     for (const kb of ["memory-alpha", "gone"]) {
-      saveLastKb(kb);
+      rememberKb(kb);
       expect(at("/a/memory-alpha/x.html")).toBe("null|notes|memory-alpha");
     }
   });
 
   it("keeps the corpus in the address while the list has not loaded", () => {
     h.kbs = undefined;
-    saveLastKb("papers");
+    rememberKb("papers");
     expect(at("/a/memory-alpha/x.html")).toBe("memory-alpha|memory-alpha|memory-alpha");
     expect(at("/memory")).toBe("null|null|null");
   });

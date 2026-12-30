@@ -3,6 +3,12 @@ import type { CorpusKind } from "./CorpusKind";
 
 export type KbSummary = { name: string, path: string, doc_count: number, last_index_at: number | null, 
 /**
+ * When the newest document arrived (first indexed, unix seconds). `None`
+ * for a corpus without documents. Lets the corpus menu list the corpora
+ * that still receive documents first.
+ */
+newest_doc_at: number | null, 
+/**
  * v0.9 M2 — `"global"` | `"project"` when this is a memory corpus;
  * `None` for ordinary artifact corpora. Lets the SPA render the
  * `/memory` view distinct from kb-docs/research.

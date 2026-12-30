@@ -4,7 +4,6 @@ import {
   Route,
   Routes,
   useLocation,
-  useNavigate,
   useSearchParams,
 } from "react-router-dom";
 import Header from "./components/chrome/Header";
@@ -40,16 +39,8 @@ import SafeModeStrip from "./components/SafeModeStrip";
 import { useDegradedHosts } from "./lib/degradedHosts";
 import { isSafeMode } from "./lib/safeMode";
 import { useIdentity } from "./hooks/useArtifactHost";
-import { useActiveKb, useExplicitKb } from "./hooks/useActiveKb";
 import { useDocumentKb } from "./hooks/useDocumentKb";
-import { useKbs } from "./hooks/useKbs";
-import {
-  loadLastKb,
-  saveLastKb,
-  coldSeedKb,
-  coldSeedShell,
-  loadHome,
-} from "./api/prefs";
+import { useRememberedCorpus } from "./hooks/useRememberedCorpus";
 import { verifyAgainstIdentity } from "./lib/artifactHost";
 import { parseCapturedParam } from "./lib/capturedParam";
 import { toast } from "./lib/toast";
@@ -125,58 +116,15 @@ export default function App() {
   const [navPanel, setNavPanel] = useState<NavPanel | null>(null);
   const [captureOpen, setCaptureOpen] = useState(false);
   const [params] = useSearchParams();
-  // Resolved active kb (path kb on a reader, else ?kb=, else the first document
-  // corpus).
-  const activeKb = useActiveKb() ?? undefined;
   // The command palette searches the documents: the corpus the user is in, or,
   // with a memory or a session open, the document corpus used last. Memories
   // and sessions have their own groups there.
   const documentKb = useDocumentKb() ?? undefined;
   const loc = useLocation();
-  const navigate = useNavigate();
   const isMobile = useIsMobile();
 
-  // K1 — remember the active corpus across sessions. Write on every change…
-  const explicitKb = useExplicitKb();
-  const { data: kbs } = useKbs();
-  useEffect(() => {
-    if (activeKb) saveLastKb(activeKb);
-  }, [activeKb]);
-  // …and read ONCE, on a truly cold entry (bare "/", no explicit kb), to land
-  // the user back in their last space instead of always the first corpus.
-  // Per-tab live selection stays the URL (so two tabs on different kbs never
-  // fight); lastKb only seeds the very first view. Validated against the live
-  // kb list so a reconfigured daemon never resurrects a dead corpus (#13), and
-  // skipped when it already equals the kbs[0] default (no spurious ?kb=).
-  //
-  // W3.M-d rides the SAME one-shot: `Prefs.home` decides only where a truly
-  // bare "/" lands (`coldSeedShell`, which refuses anything carrying a query
-  // string). It defaults to "grid" and the operator must flip it in Settings
-  // — the evidence gate for map-home (criterion recorded in api/prefs.ts).
-  // Both seeds fold into ONE `navigate`, so a map-home operator who also has
-  // a remembered corpus gets `/?kb=…&shell=map` in a single replace.
-  const coldSeeded = useRef(false);
-  useEffect(() => {
-    if (coldSeeded.current) return;
-    if (!kbs || kbs.length === 0) return; // wait for the kb list to load
-    coldSeeded.current = true; // one-shot for the app's lifetime
-    const target = coldSeedKb({
-      kbs: kbs.map((k) => k.name),
-      explicitKb,
-      pathname: loc.pathname,
-      lastKb: loadLastKb(),
-    });
-    const shell = coldSeedShell({
-      home: loadHome(),
-      pathname: loc.pathname,
-      search: loc.search,
-    });
-    if (!target && !shell) return;
-    const p = new URLSearchParams();
-    if (target) p.set("kb", target);
-    if (shell) p.set("shell", shell);
-    navigate(`/?${p.toString()}`, { replace: true });
-  }, [kbs, explicitKb, loc.pathname, loc.search, navigate]);
+  // Remember the corpus the user chose, and open it again on a bare "/".
+  useRememberedCorpus();
   // Detail (/a/:kb/*) has no filter rail, so the drawer shows nav only there.
   const isDetail = loc.pathname.startsWith("/a/");
 

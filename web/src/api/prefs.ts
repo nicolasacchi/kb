@@ -42,11 +42,14 @@ export type Prefs = {
   // is gone: a stored `accent` is ignored on load and never written back.
   themeFamily: string;
   density: Density;
-  // K1 — the last corpus the user was in, written on every active-kb change
-  // and read ONCE on a cold bare-"/" entry to restore their space across
-  // sessions. Browser-local only — deliberately OUT of the patchSettings
-  // allow-list (it's a per-browser nav preference, not daemon UI state).
+  // K1 — the last corpus of documents the user CHOSE (it was in the address),
+  // read ONCE on a cold bare-"/" entry to restore their space across sessions.
+  // Browser-local only — deliberately OUT of the patchSettings allow-list (it's
+  // a per-browser nav preference, not daemon UI state).
   lastKb?: string | null;
+  // The last few corpora chosen, newest first, for the "Recent" rows of the
+  // corpus menu. It only offers and never selects. Same class as `lastKb`.
+  recentKbs?: string[];
   // W3.M-d — the cold-entry home (see `Home` above). Same class as `lastKb`:
   // a browser-local UI preference, deliberately OUT of the patchSettings
   // allow-list (the daemon's `ui` blob carries theme/accent/density only) and
@@ -161,6 +164,7 @@ export function sanitizePrefs(parsed: unknown): Prefs {
     }
     out.readingDefault = rd;
   }
+  if (p.recentKbs !== undefined) out.recentKbs = recentNames(p.recentKbs);
   if (p.lastTermHarness !== undefined && typeof p.lastTermHarness !== "string") delete out.lastTermHarness;
   if (p.recentTermCwds !== undefined) {
     out.recentTermCwds = Array.isArray(p.recentTermCwds)
@@ -182,16 +186,32 @@ export function savePrefs(prefs: Prefs) {
 
 export const PREFS_CHANGED_EVENT = "kb:prefs-changed";
 
-// K1 — last-corpus persistence. saveLastKb is a no-op when unchanged so the
-// per-active-kb-change writer doesn't thrash localStorage.
+export const RECENT_KBS_MAX = 5;
+
+/// A stored list of corpus names as it may be used: names only, each once, capped.
+function recentNames(v: unknown): string[] {
+  if (!Array.isArray(v)) return [];
+  const names = v.filter((x): x is string => typeof x === "string" && x !== "");
+  return [...new Set(names)].slice(0, RECENT_KBS_MAX);
+}
+
+// K1 — last-corpus persistence.
 export function loadLastKb(): string | null {
   return loadPrefs().lastKb ?? null;
 }
 
-export function saveLastKb(kb: string) {
+export function loadRecentKbs(): string[] {
+  return loadPrefs().recentKbs ?? [];
+}
+
+/// Remember an explicit choice: `lastKb` and the front of `recentKbs`, in one
+/// write. No write when both say so already. The caller checks that the name is
+/// a live corpus of documents (hooks/useRememberedCorpus.ts).
+export function rememberKb(kb: string) {
   const cur = loadPrefs();
-  if (cur.lastKb === kb) return;
-  savePrefs({ ...cur, lastKb: kb });
+  const recent = cur.recentKbs ?? [];
+  if (cur.lastKb === kb && recent[0] === kb) return;
+  savePrefs({ ...cur, lastKb: kb, recentKbs: recentNames([kb, ...recent]) });
 }
 
 // K1 — decide whether a cold app entry should restore the last-used corpus,
@@ -199,15 +219,17 @@ export function saveLastKb(kb: string) {
 // leave the URL untouched. Pure so the gating — the bug-prone part — is
 // unit-tested without a router.
 export function coldSeedKb(opts: {
-  kbs: string[]; // live kb names, in configured order
+  kbs: string[]; // live corpora of documents, the default one first
   explicitKb: string | null; // path/?kb= selection, if any
   pathname: string;
+  search?: string; // an address that already says something is left alone
   lastKb: string | null;
 }): string | null {
-  const { kbs, explicitKb, pathname, lastKb } = opts;
+  const { kbs, explicitKb, pathname, search = "", lastKb } = opts;
   if (kbs.length === 0) return null; // kb list not loaded yet
   if (explicitKb) return null; // the user already has an explicit selection
   if (pathname !== "/") return null; // only a bare "/" cold entry seeds
+  if (search !== "" && search !== "?") return null; // `/?view=list` is not bare
   if (!lastKb) return null; // nothing remembered
   if (lastKb === kbs[0]) return null; // already the kbs[0] default → no-op
   if (!kbs.includes(lastKb)) return null; // ghost-kb guard (#13)

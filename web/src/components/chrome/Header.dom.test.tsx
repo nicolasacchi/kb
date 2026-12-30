@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 //
 // DKSHELLA - the desktop Spine: names and titles on every icon-only control, the keyboard-help and theme
-// controls, the workspace selector as a listbox Menu, saved queries with an inline name field (no browser
+// controls, the corpus pill and its popover (the list itself: CorpusPicker.dom.test), saved queries with an inline name field (no browser
 // prompt), and no `window.prompt` anywhere in Header.tsx.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
@@ -25,13 +25,14 @@ vi.mock("../../hooks/useIsMobile", () => ({ useIsMobile: () => false }));
 vi.mock("../../hooks/useKbs", () => ({
   useKbs: () => ({
     data: [
-      { name: "mem", doc_count: 2 },
+      { name: "notes", doc_count: 2 },
+      { name: "memory-alpha", kind: "memory", memory_scope: "project", doc_count: 4 },
       { name: "canon", doc_count: 3 },
     ],
   }),
 }));
 vi.mock("../../hooks/useActiveKb", () => ({
-  useActiveKb: () => "canon",
+  useActiveKb: () => h.explicitKb ?? "canon",
   useExplicitKb: () => h.explicitKb,
 }));
 vi.mock("../../hooks/useAnchors", () => ({ useAnchors: () => ({ count: 2 }) }));
@@ -156,30 +157,69 @@ describe("Header desktop (DKSHELLA)", () => {
   });
 });
 
-describe("workspace selector Menu (DKSHELLA)", () => {
-  it("opens a listbox with aria-selected options; arrows move, Esc closes and returns focus", () => {
+describe("the corpus pill (DKSHELLA)", () => {
+  it("opens the list with the keyboard in its field; arrows move, Esc closes and returns focus", () => {
     const { container } = mount();
     const trigger = container.querySelector<HTMLElement>(".kb-selector-wrap .kb-ws")!;
     fireEvent.click(trigger);
-    const list = screen.getByRole("listbox");
-    expect(list.className).toContain("kb-popover");
+    expect(screen.getByRole("listbox").closest(".kb-popover")).not.toBeNull();
     const opts = screen.getAllByRole("option");
-    expect(opts.map((o) => o.textContent)).toEqual(["canon", "mem"]);
+    expect(opts.map((o) => o.querySelector(".kb-picker__name")!.textContent)).toEqual(["canon", "notes"]);
     expect(opts[0].getAttribute("aria-selected")).toBe("true");
     expect(opts[1].getAttribute("aria-selected")).toBe("false");
-    expect(document.activeElement).toBe(opts[0]);
-    fireEvent.keyDown(opts[0], { key: "ArrowDown" });
-    expect(document.activeElement).toBe(opts[1]);
-    fireEvent.keyDown(opts[1], { key: "Escape" });
+    const field = screen.getByRole("combobox", { name: "Find a corpus" });
+    expect(document.activeElement).toBe(field);
+    expect(field.getAttribute("aria-activedescendant")).toBe(opts[0].id);
+    fireEvent.keyDown(field, { key: "ArrowDown" });
+    expect(field.getAttribute("aria-activedescendant")).toBe(opts[1].id);
+    expect(document.activeElement).toBe(field);
+    fireEvent.keyDown(field, { key: "Escape" });
     expect(screen.queryByRole("listbox")).toBeNull();
     expect(document.activeElement).toBe(trigger);
+  });
+
+  it("a press outside and a Tab out close it without pulling the focus back", () => {
+    const { container } = mount();
+    const trigger = container.querySelector<HTMLElement>(".kb-selector-wrap .kb-ws")!;
+    fireEvent.click(trigger);
+    fireEvent.pointerDown(screen.getByTestId("where"));
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(document.activeElement).not.toBe(trigger);
+    fireEvent.click(trigger);
+    fireEvent.blur(screen.getByRole("combobox"), { relatedTarget: screen.getByLabelText("Settings") });
+    expect(screen.queryByRole("listbox")).toBeNull();
   });
 
   it("picking a kb sets ?kb= (the URL stays the one source of truth)", () => {
     const { container } = mount("/?view=list&kb=canon");
     fireEvent.click(container.querySelector(".kb-selector-wrap .kb-ws")!);
-    fireEvent.click(screen.getByRole("option", { name: /mem/ }));
-    expect(screen.getByTestId("where").textContent).toBe("/?view=list&kb=mem");
+    fireEvent.click(screen.getByRole("option", { name: /notes/ }));
+    expect(screen.getByTestId("where").textContent).toBe("/?view=list&kb=notes");
+    expect(screen.queryByRole("listbox")).toBeNull();
+  });
+
+  it("on Memory and the Worklog pages it names no corpus, and a pick opens the Library", () => {
+    for (const at of ["/memory?kb=canon", "/sessions", "/sessions/s1", "/slates/notes", "/replay/sessions/s1", "/day"]) {
+      const { container } = mount(at);
+      const pill = container.querySelector<HTMLElement>(".kb-selector-wrap .kb-ws")!;
+      expect(pill.querySelector(".kb-ws-name")!.textContent, at).toBe("Corpora");
+      expect(pill.getAttribute("data-scope"), at).toBe("unscoped");
+      expect(pill.getAttribute("title"), at).toBe("Pick a corpus to open its documents");
+      fireEvent.click(pill);
+      expect(screen.queryByRole("option", { selected: true }), at).toBeNull();
+      fireEvent.click(screen.getByRole("option", { name: /notes/ }));
+      expect(screen.getByTestId("where").textContent, at).toBe("/?kb=notes");
+      cleanup();
+    }
+  });
+
+  it("an old link to a memory corpus keeps its real name in the pill", () => {
+    h.explicitKb = "memory-alpha";
+    const { container } = mount("/?kb=memory-alpha");
+    const pill = container.querySelector<HTMLElement>(".kb-selector-wrap .kb-ws")!;
+    expect(pill.querySelector(".kb-ws-name")!.textContent).toBe("memory-alpha");
+    fireEvent.click(pill);
+    expect(screen.getByTestId("kb-picker-about").textContent).toContain("memory-alpha holds memories.");
   });
 
   it("an unscoped pill is dashed by class (never dimmed) and says 'click to pin'", () => {

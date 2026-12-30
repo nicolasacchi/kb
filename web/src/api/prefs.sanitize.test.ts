@@ -28,6 +28,7 @@ describe("sanitizePrefs / loadPrefs with hostile localStorage", () => {
         density: { x: 1 },
         themeFamily: ["a"],
         lastKb: 5,
+        recentKbs: { notes: true },
         home: "nowhere",
         lastSessionsView: null,
         hideSessionsTrivial: "yes",
@@ -43,6 +44,7 @@ describe("sanitizePrefs / loadPrefs with hostile localStorage", () => {
     expect(p.density).toBe("comfy");
     expect(p.themeFamily).toBe("kb-classic");
     expect(p.lastKb).toBeNull();
+    expect(p.recentKbs).toEqual([]);
     expect(p.home).toBe("grid");
     expect(p.lastSessionsView).toBe("list");
     expect(p.hideSessionsTrivial).toBe(false);
@@ -58,6 +60,7 @@ describe("sanitizePrefs / loadPrefs with hostile localStorage", () => {
       theme: "light",
       density: "compact",
       lastKb: "docs",
+      recentKbs: ["docs", 4, "", "notes", "docs", "a", "b", "c", "d"],
       recentTermCwds: ["/a", 3, "", "/b"],
       readingDefault: { a: true, b: "no" },
       accent: "teal",
@@ -65,6 +68,7 @@ describe("sanitizePrefs / loadPrefs with hostile localStorage", () => {
     expect(p.theme).toBe("light");
     expect(p.density).toBe("compact");
     expect(p.lastKb).toBe("docs");
+    expect(p.recentKbs).toEqual(["docs", "notes", "a", "b", "c"]);
     expect(p.recentTermCwds).toEqual(["/a", "/b"]);
     expect(p.readingDefault).toEqual({ a: true });
     expect(p).not.toHaveProperty("accent");

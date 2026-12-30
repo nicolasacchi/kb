@@ -3671,6 +3671,15 @@ impl Db {
         Ok(n)
     }
 
+    /// When the newest document arrived. `None` when there is none.
+    pub fn first_seen_newest(&self) -> Result<Option<i64>> {
+        Ok(self.conn.query_row(
+            "SELECT MAX(first_indexed_unix) FROM doc_first_seen",
+            [],
+            |r| r.get(0),
+        )?)
+    }
+
     /// True when `doc_first_seen` has zero rows (bring-up seed gate).
     pub fn first_seen_is_empty(&self) -> Result<bool> {
         let n: i64 = self
@@ -12350,6 +12359,16 @@ mod tests {
         assert_eq!(map.get("art-a"), Some(&100), "original ts preserved");
         assert!(!map.contains_key("missing"));
         assert!(!db.first_seen_is_empty().unwrap());
+    }
+
+    #[test]
+    fn first_seen_newest_is_the_latest_arrival() {
+        let mut db = db();
+        assert_eq!(db.first_seen_newest().unwrap(), None);
+        for (id, ts) in [("a", 20), ("b", 30), ("c", 10)] {
+            db.first_seen_insert_ignore(id, ts).unwrap();
+        }
+        assert_eq!(db.first_seen_newest().unwrap(), Some(30));
     }
 
     #[test]

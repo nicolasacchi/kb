@@ -7,6 +7,8 @@
 export type CmdkRowKind =
   | "recent"
   | "command"
+  // "Go to corpus NAME" (lib/corpusGroups.ts corpusJumps).
+  | "corpus"
   | "hit"
   | "note"
   | "memory"
@@ -17,6 +19,8 @@ export type CmdkRowKind =
 export type CmdkCounts = {
   recents: number;
   commands: number;
+  // Optional so callers that predate the row stay valid.
+  corpora?: number;
   hits: number;
   notes: number;
   memories: number;
@@ -30,6 +34,7 @@ export type CmdkCounts = {
 const ORDER: CmdkRowKind[] = [
   "recent",
   "command",
+  "corpus",
   "hit",
   "note",
   "memory",
@@ -43,6 +48,8 @@ function countOf(kind: CmdkRowKind, c: CmdkCounts): number {
       return c.recents;
     case "command":
       return c.commands;
+    case "corpus":
+      return c.corpora ?? 0;
     case "hit":
       return c.hits;
     case "note":
@@ -57,9 +64,7 @@ function countOf(kind: CmdkRowKind, c: CmdkCounts): number {
 }
 
 export function cmdkTotalRows(c: CmdkCounts): number {
-  return (
-    c.recents + c.commands + c.hits + c.notes + c.memories + c.sessions + (c.code ?? 0)
-  );
+  return ORDER.reduce((n, kind) => n + countOf(kind, c), 0);
 }
 
 // The flat index of the FIRST row of `kind` — the base offset a render adds its

@@ -20,6 +20,7 @@ function kb(name: string, memory_scope: string | null): KbSummary {
     path: `/srv/${name}`,
     doc_count: 0,
     last_index_at: null,
+    newest_doc_at: null,
     memory_scope,
     kind: memory_scope ? "memory" : "documents",
     default_search_category: null,

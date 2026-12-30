@@ -18,6 +18,10 @@ pub struct KbSummary {
     pub path: String,
     pub doc_count: u64,
     pub last_index_at: Option<i64>,
+    /// When the newest document arrived (first indexed, unix seconds). `None`
+    /// for a corpus without documents. Lets the corpus menu list the corpora
+    /// that still receive documents first.
+    pub newest_doc_at: Option<i64>,
     /// v0.9 M2 — `"global"` | `"project"` when this is a memory corpus;
     /// `None` for ordinary artifact corpora. Lets the SPA render the
     /// `/memory` view distinct from kb-docs/research.
@@ -64,8 +68,8 @@ pub struct KbSummary {
 }
 
 /// `GET /api/kbs?counts=false` — config fields only. Same field names as
-/// [`KbSummary`] minus `doc_count`/`last_index_at` (absent, not zero: a zero
-/// would read as "empty corpus").
+/// [`KbSummary`] minus `doc_count`/`last_index_at`/`newest_doc_at` (absent, not
+/// zero: a zero would read as "empty corpus").
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct KbConfigSummary {
     pub name: String,
@@ -156,11 +160,13 @@ async fn list_with_counts(state: &Arc<KbHandles>) -> Vec<KbSummary> {
                 .ok()
                 .flatten()
                 .and_then(|r| r.finished_at_unix);
+            let newest_doc_at = ctx.storage.newest_doc_at().await.unwrap_or(None);
             KbSummary {
                 name: name.to_string(),
                 path: ctx.source_path.to_string_lossy().to_string(),
                 doc_count,
                 last_index_at,
+                newest_doc_at,
                 memory_scope: ctx.memory_scope.clone(),
                 kind: ctx.kind,
                 default_search_category: ctx.default_search_category.clone(),

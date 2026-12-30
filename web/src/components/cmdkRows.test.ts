@@ -72,3 +72,22 @@ describe("cmdkRows geometry: the OL S1 code row", () => {
   });
 });
 
+
+describe("cmdkRows geometry: the corpus rows", () => {
+  const c = { recents: 0, commands: 2, corpora: 2, hits: 1, notes: 0, memories: 0, sessions: 1, code: 1 };
+
+  it("stand after the commands and before the hits", () => {
+    expect(cmdkTotalRows(c)).toBe(7);
+    expect(cmdkRowBase("corpus", c)).toBe(2);
+    expect(cmdkRowBase("hit", c)).toBe(4);
+    expect(cmdkRowAt(1, c)).toEqual({ kind: "command", idx: 1 });
+    expect(cmdkRowAt(2, c)).toEqual({ kind: "corpus", idx: 0 });
+    expect(cmdkRowAt(3, c)).toEqual({ kind: "corpus", idx: 1 });
+    expect(cmdkRowAt(4, c)).toEqual({ kind: "hit", idx: 0 });
+    expect(cmdkRowAt(6, c)).toEqual({ kind: "code", idx: 0 });
+  });
+
+  it("are absent unless the caller supplies them", () => {
+    expect(cmdkRowBase("hit", { ...c, corpora: undefined })).toBe(2);
+  });
+});

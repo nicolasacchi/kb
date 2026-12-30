@@ -18,6 +18,8 @@ import { useModalLayer } from "../hooks/useModalLayer";
 import { useSearch } from "../hooks/useSearch";
 import { useNavKb } from "../hooks/useDocumentKb";
 import { useCodeUrlForKb } from "../hooks/useCodeUrlForKb";
+import { useKbs } from "../hooks/useKbs";
+import { useSwitchCorpus } from "../hooks/useSwitchCorpus";
 import { codeSearchHref } from "../lib/codeSearchHref";
 import { isNoEmbeddingModelError } from "../lib/searchControls";
 import CmdkCodeRow from "./CmdkCodeRow";
@@ -44,6 +46,7 @@ import {
 } from "./cmdkRows";
 import { artifactHref } from "../lib/artifactHref";
 import { defaultKb } from "../lib/corpora";
+import { corpusJumps } from "../lib/corpusGroups";
 import { withKb } from "../lib/navItems";
 import { useNavItems } from "../hooks/useNavState";
 import { navCommands } from "../lib/navCommands";
@@ -524,6 +527,18 @@ export default function Cmdk({
     );
   }, [q, navItems, currentRel]);
 
+  // "Go to corpus NAME": a pick in the corpus menu, but one that always ends at the corpus.
+  const { data: kbs } = useKbs();
+  const switchCorpus = useSwitchCorpus();
+  const jumps = useMemo(() => corpusJumps(kbs, q), [kbs, q]);
+  const goToCorpus = useCallback(
+    (name: string) => {
+      onClose();
+      switchCorpus(name, { go: true });
+    },
+    [onClose, switchCorpus],
+  );
+
   // G8 — Recent shows only when the user has typed nothing. Excludes
   // the currently-open artifact (same kb + source_relative). The list
   // was already deduped + filtered at fetch time.
@@ -572,6 +587,7 @@ export default function Cmdk({
     () => ({
       recents: visibleRecents.length,
       commands: visibleCommands.length,
+      corpora: jumps.length,
       hits: result.hits.length + (showExact ? 1 : 0),
       notes: visibleNotes.length,
       memories: memories.length,
@@ -582,6 +598,7 @@ export default function Cmdk({
       codeHref,
       visibleRecents.length,
       visibleCommands.length,
+      jumps.length,
       result.hits.length,
       showExact,
       visibleNotes.length,
@@ -658,6 +675,11 @@ export default function Cmdk({
           case "command":
             visibleCommands[at.idx]?.run({ navigate, onClose, kb: navKb });
             return;
+          case "corpus": {
+            const jump = jumps[at.idx];
+            if (jump) goToCorpus(jump.name);
+            return;
+          }
           case "hit": {
             const hit =
               showExact && at.idx === 0
@@ -713,7 +735,9 @@ export default function Cmdk({
       cursor,
       cycleMode,
       navKb,
+      goToCorpus,
       goToFullSearch,
+      jumps,
       kb,
       memories,
       navigate,
@@ -871,10 +895,31 @@ export default function Cmdk({
                   </button>
                 );
               })}
-              {result.hits.length > 0 && !showExact && (
-                <div className="cmdk__section">Search results</div>
-              )}
             </>
+          )}
+          {jumps.length > 0 && (
+            <>
+              <div className="cmdk__section">Corpora</div>
+              {jumps.map((k, i) => {
+                const rowIdx = cmdkRowBase("corpus", counts) + i;
+                return (
+                  <button
+                    key={k.name}
+                    type="button"
+                    {...rowProps(rowIdx)}
+                    className={`cmdk__hit cmdk__hit--cmd ${rowIdx === cursor ? "is-active" : ""}`}
+                    onClick={() => goToCorpus(k.name)}
+                  >
+                    <span className="cmdk__hit-title">
+                      <Icon.Grid aria-hidden="true" /> Go to corpus {k.name}
+                    </span>
+                  </button>
+                );
+              })}
+            </>
+          )}
+          {visibleCommands.length + jumps.length > 0 && result.hits.length > 0 && !showExact && (
+            <div className="cmdk__section">Search results</div>
           )}
           {result.loading && <div className="cmdk__hint">searching…</div>}
           {!result.loading &&
@@ -882,6 +927,7 @@ export default function Cmdk({
             q &&
             result.hits.length === 0 &&
             !showExact &&
+            jumps.length === 0 &&
             visibleNotes.length === 0 &&
             memories.length === 0 &&
             visibleSessions.length === 0 && (
@@ -893,12 +939,8 @@ export default function Cmdk({
               <Link
                 key={`exact-${exact.id}`}
                 to={artifactHref(kb, exact.source_relative)}
-                {...rowProps(visibleRecents.length + visibleCommands.length)}
-                className={`cmdk__hit ${
-                  visibleRecents.length + visibleCommands.length === cursor
-                    ? "is-active"
-                    : ""
-                }`}
+                {...rowProps(cmdkRowBase("hit", counts))}
+                className={`cmdk__hit ${cmdkRowBase("hit", counts) === cursor ? "is-active" : ""}`}
                 onClick={(e) => {
                   void recordSearch(kb, q);
                   if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0)
@@ -919,8 +961,7 @@ export default function Cmdk({
             <div className="cmdk__section">Search results</div>
           )}
           {result.hits.map((h, i) => {
-            const rowIdx =
-              visibleRecents.length + visibleCommands.length + (showExact ? 1 : 0) + i;
+            const rowIdx = cmdkRowBase("hit", counts) + (showExact ? 1 : 0) + i;
             return kb ? (
               // Real anchor so ctrl/⌘/middle-click opens the result in a
               // new kb tab natively. recordSearch still fires (same H4

@@ -34,9 +34,9 @@ else comes from the daemon over HTTP + SSE.
 
 | Component | Renders | Key props |
 |---|---|---|
-| `chrome/Header` | The one 44px `@kb/ui/Spine`: kb selector, six doors (`lib/navItems.ts`; Terminals only when the caller is admitted), search button, chips, theme, Settings and `chrome/DaemonStatus` (the status dot + popover that replaced the footer status bar). Mobile: `chrome/NavSheet` on `@kb/ui/Sheet`. | `onOpenCmdk` |
+| `chrome/Header` | The one 44px `@kb/ui/Spine`: corpus pill (its list is `chrome/CorpusPicker`), six doors (`lib/navItems.ts`; Terminals only when the caller is admitted), search button, chips, theme, Settings and `chrome/DaemonStatus` (the status dot + popover that replaced the footer status bar). Mobile: `chrome/NavSheet` on `@kb/ui/Sheet`. | `onOpenCmdk` |
 | `chrome/Sidebar` | Gallery sidebar filters: tags, folders, capabilities, date range, index-only. Reads URL params. | (reads URL/daemon) |
-| `Cmdk` | ⌘K search modal; hybrid/keyword/semantic; navigates to detail on Enter. | `kb?`, `onClose` |
+| `Cmdk` | ⌘K search modal; hybrid/keyword/semantic; navigates to detail on Enter. Offers "Go to corpus NAME" for the start of a name. | `kb?`, `onClose` |
 | `Card` | Shelf card: serif title, two-line excerpt, at most two tags, one meta line, 2px progress bar. | `doc`, `kb`, `progress?` |
 | `ListRow` | Compact list row (id-chip, title, folder, category). | `doc`, `kb` |
 | `VirtualGrid` | Window-virtualized card grid; computes columns from width; `onEnd` paginates. | `docs`, `kb`, `progress`, `onEnd?`, `hasMore?` |

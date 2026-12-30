@@ -8,11 +8,12 @@ import {
   loadLastSessionsView,
   loadPinchZoom,
   loadReadingDefault,
+  loadRecentKbs,
   saveReadingDefault,
   loadPrefs,
   saveHome,
   savePrefs,
-  saveLastKb,
+  rememberKb,
   saveLastSessionsView,
   settingsPatchBody,
   DEFAULT_PREFS,
@@ -77,6 +78,14 @@ describe("coldSeedKb (K1 cold-entry gating)", () => {
     expect(
       coldSeedKb({ kbs: KBS, explicitKb: null, pathname: "/", lastKb: "alpha" }),
     ).toBeNull();
+  });
+
+  it("leaves an address that already says something alone", () => {
+    const at = (search: string) =>
+      coldSeedKb({ kbs: KBS, explicitKb: null, pathname: "/", search, lastKb: "beta" });
+    expect(at("")).toBe("beta");
+    expect(at("?")).toBe("beta");
+    for (const search of ["?view=list", "?captured=alpha:x.md", "?tags=x"]) expect(at(search)).toBeNull();
   });
 
   it("ghost-kb guard: ignores a remembered kb no longer configured (#13)", () => {
@@ -148,12 +157,30 @@ describe("lastKb persistence", () => {
 
   it("round-trips through localStorage", () => {
     expect(loadLastKb()).toBeNull();
-    saveLastKb("beta");
+    rememberKb("beta");
     expect(loadLastKb()).toBe("beta");
   });
 
+  it("keeps the last five chosen, newest first, each once", () => {
+    expect(loadRecentKbs()).toEqual([]);
+    for (const kb of ["a", "b", "c", "a", "d", "e", "f"]) rememberKb(kb);
+    expect(loadLastKb()).toBe("f");
+    expect(loadRecentKbs()).toEqual(["f", "e", "d", "a", "c"]);
+  });
+
+  it("writes nothing when the choice is already on record", () => {
+    rememberKb("beta");
+    const write = vi.spyOn(localStorage, "setItem");
+    rememberKb("beta");
+    expect(write).not.toHaveBeenCalled();
+    // `lastKb` from before the list existed: the choice still has to go in it.
+    localStorage.setItem("kb:prefs", JSON.stringify({ lastKb: "beta" }));
+    rememberKb("beta");
+    expect(loadRecentKbs()).toEqual(["beta"]);
+  });
+
   it("is kept out of the other prefs (theme/family/density preserved)", () => {
-    saveLastKb("beta");
+    rememberKb("beta");
     const p = loadPrefs();
     expect(p.lastKb).toBe("beta");
     // The styling prefs keep their defaults — lastKb rides the same blob but is
@@ -263,7 +290,7 @@ describe("settingsPatchBody (OL S1: the family travels to the daemon)", () => {
   });
 
   it("stays out of the browser-local nav prefs", () => {
-    const body = settingsPatchBody({ ...DEFAULT_PREFS, lastKb: "beta", home: "map" });
+    const body = settingsPatchBody({ ...DEFAULT_PREFS, lastKb: "beta", recentKbs: ["beta"], home: "map" });
     expect(Object.keys(body).sort()).toEqual(["density", "themeFamily", "theme"].sort());
   });
 });

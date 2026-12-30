@@ -111,8 +111,11 @@ GET  /api/identity                          daemon name + version + kbs, plus
 GET  /api/users                             v0.34 — configured ∪ observed users
                                             {name,display,configured,observed}
 GET  /api/kbs[?counts=false]                list configured kbs. Default: with
-                                            doc_count + last_index_at (one
-                                            storage-actor read per corpus).
+                                            doc_count, last_index_at and
+                                            newest_doc_at (when the newest
+                                            document arrived, null without
+                                            documents). The counts and the
+                                            arrival are kept until they change.
                                             counts=false: config fields only
                                             (name, path, memory_scope, kind,
                                             default_search_category,
