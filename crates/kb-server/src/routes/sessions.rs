@@ -1587,8 +1587,12 @@ pub struct RecallCoverageParams {
 #[derive(Debug, Serialize, PartialEq)]
 pub struct RecallCoverageHarness {
     pub harness: String,
-    /// Newest-capture sessions in the window.
+    /// Newest-capture MAIN sessions in the window. Every turn count and
+    /// percentage below is over these only.
     pub sessions: u64,
+    /// Subagent sessions recognised in the window (`root_session_id` set),
+    /// a segmented one once. In no other number here.
+    pub subagents: u64,
     /// `sessions.user_turns` summed.
     pub user_turns: u64,
     /// Distinct turns a capture parse found a memory injection on — the
@@ -1625,10 +1629,14 @@ fn pct1(num: u64, den: u64) -> Option<f64> {
     (den > 0).then(|| ((num as f64 / den as f64) * 1000.0).round() / 10.0)
 }
 
-fn coverage_entry(harness: &str, sessions: u64, u: u64, l: u64, x: u64) -> RecallCoverageHarness {
+fn coverage_entry(
+    harness: &str,
+    [sessions, u, l, x, subagents]: [u64; 5],
+) -> RecallCoverageHarness {
     RecallCoverageHarness {
         harness: harness.to_string(),
         sessions,
+        subagents,
         user_turns: u,
         landed_turns: l,
         lost_turns: x,
@@ -1638,14 +1646,16 @@ fn coverage_entry(harness: &str, sessions: u64, u: u64, l: u64, x: u64) -> Recal
 }
 
 /// Fold per-session rows into per-harness tallies (sorted by harness) plus a
-/// grand total, skipping `live` sessions. Pure so the arithmetic is pinned
+/// grand total, skipping `live` sessions. Subagent rows are only counted
+/// (`subagents`): the hooks serve memories to the main conversation, so their
+/// turns would read as sessions that got none. Pure so the arithmetic is pinned
 /// without a daemon. A session can appear in two kbs' rows only if both hold
 /// a capture; the per-(harness) sums are then additive by design.
 pub fn aggregate_recall_coverage(
     rows: &[kb_core::storage::sqlite::RecallCoverageRow],
     live: &std::collections::HashSet<String>,
 ) -> (Vec<RecallCoverageHarness>, RecallCoverageHarness, u64) {
-    let mut by: std::collections::BTreeMap<String, [u64; 4]> = std::collections::BTreeMap::new();
+    let mut by: std::collections::BTreeMap<String, [u64; 5]> = std::collections::BTreeMap::new();
     // V0045/seg1 — turn sums are per capture (a segmented session's parts
     // are disjoint slices, so they add), but a SESSION counts once however
     // many parts it has, and the live registry knows only the raw id. A row
@@ -1666,13 +1676,18 @@ pub fn aggregate_recall_coverage(
         let counts_as_session = !continuation
             || (!heads.contains(r.logical_id.as_str())
                 && counted.insert((r.harness.as_str(), r.logical_id.as_str())));
+        if r.is_subagent {
+            let e = by.entry(r.harness.clone()).or_insert([0; 5]);
+            e[4] += u64::from(counts_as_session);
+            continue;
+        }
         if live.contains(&r.logical_id) || live.contains(&r.session_id) {
             if counts_as_session {
                 excluded += 1;
             }
             continue;
         }
-        let e = by.entry(r.harness.clone()).or_insert([0; 4]);
+        let e = by.entry(r.harness.clone()).or_insert([0; 5]);
         if counts_as_session {
             e[0] += 1;
         }
@@ -1680,17 +1695,17 @@ pub fn aggregate_recall_coverage(
         e[2] += r.landed_turns;
         e[3] += r.lost_turns;
     }
-    let mut tot = [0u64; 4];
+    let mut tot = [0u64; 5];
     let harnesses: Vec<RecallCoverageHarness> = by
         .iter()
         .map(|(h, e)| {
             for (t, v) in tot.iter_mut().zip(e) {
                 *t += v;
             }
-            coverage_entry(h, e[0], e[1], e[2], e[3])
+            coverage_entry(h, *e)
         })
         .collect();
-    let total = coverage_entry("all", tot[0], tot[1], tot[2], tot[3]);
+    let total = coverage_entry("all", tot);
     (harnesses, total, excluded)
 }
 
@@ -1711,7 +1726,8 @@ pub(crate) fn live_session_ids(
 }
 
 /// `GET /api/sessions/recall-coverage?days=7` — per harness, over the
-/// trailing window and NEWEST captures only: user turns vs turns where a
+/// trailing window and NEWEST captures of main sessions only (subagents are
+/// counted apart): user turns vs turns where a
 /// memory injection landed vs serves that never landed. Derived per request
 /// from V0035/V0042 columns (no new table); sessions the live registry still
 /// tracks are excluded (capture lag). Surfaced, never scored (#10).
@@ -1768,6 +1784,7 @@ mod f10_tests {
         RecallCoverageRow {
             session_id: sid.into(),
             logical_id: sid.into(),
+            is_subagent: false,
             harness: h.into(),
             user_turns: u,
             landed_turns: l,
@@ -1812,6 +1829,31 @@ mod f10_tests {
         assert!(!flag_on(None));
     }
 
+    /// Subagent transcripts never enter the headline: they are counted, a
+    /// segmented one once, and a harness seen only through them still shows.
+    #[test]
+    fn recall_coverage_counts_subagents_apart() {
+        let child = |sid: &str, logical: &str, h: &str| RecallCoverageRow {
+            logical_id: logical.into(),
+            is_subagent: true,
+            ..row(sid, h, 7, 0, 2)
+        };
+        let rows = vec![
+            row("main", "omp", 10, 9, 1),
+            child("a", "a", "omp"),
+            child("b", "b", "omp"),
+            child("b-p02", "b", "omp"),
+            child("c", "c", "codex"),
+        ];
+        let live: std::collections::HashSet<String> = ["a".to_string()].into();
+        let (hs, total, excluded) = aggregate_recall_coverage(&rows, &live);
+        assert_eq!(excluded, 0, "only main sessions are reported as excluded");
+        assert_eq!(hs[0], coverage_entry("codex", [0, 0, 0, 0, 1]));
+        assert_eq!(hs[1], coverage_entry("omp", [1, 10, 9, 1, 2]));
+        assert_eq!(total, coverage_entry("all", [1, 10, 9, 1, 3]));
+        assert_eq!(total.landed_pct, Some(90.0));
+    }
+
     /// Per-harness tallies and the total add up, percentages are computed
     /// from the summed counts (not averaged), and a live session is excluded
     /// from every number and counted in `excluded_live`.
@@ -1827,12 +1869,12 @@ mod f10_tests {
         let (hs, total, excluded) = aggregate_recall_coverage(&rows, &live);
         assert_eq!(excluded, 1);
         assert_eq!(hs.len(), 2);
-        assert_eq!(hs[0], coverage_entry("claude", 2, 20, 8, 1));
+        assert_eq!(hs[0], coverage_entry("claude", [2, 20, 8, 1, 0]));
         assert_eq!(hs[0].landed_pct, Some(40.0));
         assert_eq!(hs[1].harness, "codex");
         assert_eq!(hs[1].landed_pct, Some(0.0));
         assert_eq!(hs[1].lost_pct, Some(100.0));
-        assert_eq!(total, coverage_entry("all", 3, 25, 8, 4));
+        assert_eq!(total, coverage_entry("all", [3, 25, 8, 4, 0]));
         assert_eq!(total.landed_pct, Some(32.0));
     }
 
@@ -14612,6 +14654,7 @@ mod seg1_tests {
         let r = |sid: &str, logical: &str, u: u64, l: u64, x: u64| RecallCoverageRow {
             session_id: sid.into(),
             logical_id: logical.into(),
+            is_subagent: false,
             harness: "omp".into(),
             user_turns: u,
             landed_turns: l,
@@ -14628,19 +14671,19 @@ mod seg1_tests {
         assert_eq!(excluded, 0);
         assert_eq!(
             hs[0],
-            coverage_entry("omp", 2, 30, 15, 1),
+            coverage_entry("omp", [2, 30, 15, 1, 0]),
             "2 sessions, summed turns"
         );
-        assert_eq!(total, coverage_entry("all", 2, 30, 15, 1));
+        assert_eq!(total, coverage_entry("all", [2, 30, 15, 1, 0]));
         let live: std::collections::HashSet<String> = ["raw".to_string()].into();
         let (hs, _, excluded) = aggregate_recall_coverage(&rows, &live);
         assert_eq!(excluded, 1, "the chain is ONE excluded session");
-        assert_eq!(hs[0], coverage_entry("omp", 1, 6, 6, 0));
+        assert_eq!(hs[0], coverage_entry("omp", [1, 6, 6, 0, 0]));
         // Head row outside the window: the surviving continuation still counts
         // as the chain exactly once.
         let tail_only = vec![r("raw-p02", "raw", 10, 3, 0), r("raw-p03", "raw", 4, 1, 0)];
         let (hs, _, _) = aggregate_recall_coverage(&tail_only, &none);
-        assert_eq!(hs[0], coverage_entry("omp", 1, 14, 4, 0));
+        assert_eq!(hs[0], coverage_entry("omp", [1, 14, 4, 0, 0]));
     }
 
     #[test]

@@ -6801,6 +6801,10 @@ impl Db {
     /// (M7), so they are not a second count: landed turns are the canonical
     /// recall, served rows only feed this diagnostic. Derived per call from
     /// V0035/V0042 columns; nothing is stored.
+    ///
+    /// Subagent transcripts are returned too, marked `is_subagent` by the
+    /// list's own `tree=collapsed` predicate (`root_session_id` set), so the
+    /// caller can keep them out of the headline and still count them.
     pub fn sessions_recall_coverage(&self, since_unix: i64) -> Result<Vec<RecallCoverageRow>> {
         let sql = format!(
             "SELECT s.session_id, s.harness, s.user_turns,
@@ -6808,7 +6812,8 @@ impl Db {
                       WHERE mr.artifact_id = s.artifact_id AND mr.turn_id IS NOT NULL),
                     (SELECT COUNT(DISTINCT mr.recalled_at) FROM memory_recalls mr
                       WHERE mr.session_id = s.session_id AND {served}),
-                    COALESCE(s.segment_of, s.session_id)
+                    COALESCE(s.segment_of, s.session_id),
+                    s.root_session_id IS NOT NULL
                FROM sessions s
               WHERE s.is_newest = 1 AND s.started_at >= ?1
               ORDER BY s.started_at DESC, s.artifact_id ASC",
@@ -6824,6 +6829,7 @@ impl Db {
                     landed_turns: r.get::<_, i64>(3)?.max(0) as u64,
                     lost_turns: r.get::<_, i64>(4)?.max(0) as u64,
                     logical_id: r.get(5)?,
+                    is_subagent: r.get(6)?,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -9151,6 +9157,8 @@ pub struct RecallCoverageRow {
     /// additive); only the SESSION count and the live-registry exclusion
     /// (which knows the raw id) group by it.
     pub logical_id: String,
+    /// The capture is a subagent's transcript (`root_session_id` set).
+    pub is_subagent: bool,
     pub harness: String,
     pub user_turns: u64,
     pub landed_turns: u64,
@@ -15207,6 +15215,37 @@ mod tests {
         assert_eq!(
             r.lost_turns, 1,
             "two uncovered serves share one instant = one turn"
+        );
+    }
+
+    /// A subagent's capture (tree root stamped) is marked as one; a parent id
+    /// alone is not, matching what `GET /api/sessions` hides by default.
+    #[test]
+    fn sessions_recall_coverage_marks_subagent_captures() {
+        let mut db = db();
+        let main = session_row("cap-main", "sid-main", 1_700_000_000);
+        db.sessions_upsert(&main).unwrap();
+        let mut child = session_row("cap-child", "sid-child", 1_700_000_100);
+        child.parent_session_id = Some("sid-main".into());
+        child.root_session_id = Some("sid-main".into());
+        db.sessions_upsert(&child).unwrap();
+        let mut stray = session_row("cap-stray", "sid-stray", 1_700_000_200);
+        stray.parent_session_id = Some("sid-main".into());
+        db.sessions_upsert(&stray).unwrap();
+        let mut rows: Vec<(String, bool)> = db
+            .sessions_recall_coverage(0)
+            .unwrap()
+            .into_iter()
+            .map(|r| (r.session_id, r.is_subagent))
+            .collect();
+        rows.sort();
+        assert_eq!(
+            rows,
+            vec![
+                ("sid-child".to_string(), true),
+                ("sid-main".to_string(), false),
+                ("sid-stray".to_string(), false),
+            ]
         );
     }
 

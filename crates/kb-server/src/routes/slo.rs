@@ -196,12 +196,7 @@ async fn compute(
         .await
         .map_err(|e| error_to_problem_json(&e))?;
     let live = crate::routes::sessions::live_session_ids(state, now);
-    let (recall_landed_turns, recall_lost_turns) = coverage_rows
-        .iter()
-        .filter(|r| !live.contains(&r.session_id))
-        .fold((0u64, 0u64), |(l, x), r| {
-            (l + r.landed_turns, x + r.lost_turns)
-        });
+    let (recall_landed_turns, recall_lost_turns) = recall_turn_sums(&coverage_rows, &live);
 
     let inputs = SloInputs {
         coderef_total,
@@ -223,6 +218,18 @@ async fn compute(
         &ctx.slo_targets,
         chrono::Utc::now().timestamp(),
     ))
+}
+
+/// Landed and lost turns of the main sessions: live sessions (capture lag) and
+/// subagent transcripts (no memory is served to them) are left out, as in
+/// `/api/sessions/recall-coverage`.
+fn recall_turn_sums(
+    rows: &[kb_core::storage::sqlite::RecallCoverageRow],
+    live: &std::collections::HashSet<String>,
+) -> (u64, u64) {
+    rows.iter()
+        .filter(|r| !r.is_subagent && !live.contains(&r.session_id))
+        .fold((0, 0), |(l, x), r| (l + r.landed_turns, x + r.lost_turns))
 }
 
 /// `(docs_carrying_a_session, docs_whose_session_resolves_nowhere)`.
@@ -280,4 +287,30 @@ async fn orphan_counts(
         .map(|(_, n)| *n)
         .sum();
     (docs_with_kb_session, orphans)
+}
+
+#[cfg(test)]
+mod recall_turn_sums_tests {
+    use super::recall_turn_sums;
+    use kb_core::storage::sqlite::RecallCoverageRow;
+
+    #[test]
+    fn subagent_and_live_rows_are_left_out() {
+        let row = |sid: &str, is_subagent: bool, l: u64, x: u64| RecallCoverageRow {
+            session_id: sid.into(),
+            logical_id: sid.into(),
+            is_subagent,
+            harness: "omp".into(),
+            user_turns: 1,
+            landed_turns: l,
+            lost_turns: x,
+        };
+        let rows = [
+            row("main", false, 3, 1),
+            row("child", true, 0, 9),
+            row("live", false, 5, 5),
+        ];
+        let live: std::collections::HashSet<String> = ["live".to_string()].into();
+        assert_eq!(recall_turn_sums(&rows, &live), (3, 1));
+    }
 }

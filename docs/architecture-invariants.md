@@ -1775,7 +1775,9 @@ folder facet, projects stats + harness mix, research-rollup `sessions`, the
 funnel's `*_sessions`, the funnel `commented` input, the ledger's
 `totals.sessions`, recall-coverage's session count and live-registry
 exclusion), while every event sum (tokens, edits, commits, tool calls) stays a
-plain sum over newest captures. Capture-grain counters (the recall census,
+plain sum over newest captures. Recall coverage (route, SLO indicator and the
+`kb doctor --hooks` census) is over MAIN sessions: a subagent capture
+(`root_session_id` set) is counted apart and enters no ratio. Capture-grain counters (the recall census,
 `kb doctor --hooks`) deliberately stay per part. `GET /api/sessions` shows
 every part (additive `segment_of`/`segment_idx`/`segment_count`, all absent for
 an ordinary session); `?collapse=logical` is opt-in and a pure SQL WHERE term

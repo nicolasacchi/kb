@@ -1495,7 +1495,11 @@ const BACKUP_FRESH_MAX_SECS: i64 = 48 * 3_600;
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct HarnessRecallCensus {
     harness: String,
+    /// Main-session captures; every number below is over these only.
     captures: u64,
+    /// Subagent captures (`root_session_id` set): no memory is injected into
+    /// them, so they are counted and not judged.
+    subagents: u64,
     /// Newest captures whose `recall_marker_parsed` is non-NULL. NULL is
     /// "not yet censused", not a measured zero.
     censused: u64,
@@ -1521,11 +1525,26 @@ fn expected_zero(r: &HarnessRecallCensus) -> bool {
         && r.failed == 0
 }
 
+/// ` (+N subagent captures, not judged)`, or nothing.
+fn subagent_note(n: u64) -> String {
+    if n == 0 {
+        String::new()
+    } else {
+        format!(" (+{n} subagent captures, not judged)")
+    }
+}
+
 fn decide_recall_outcomes(rows: &[HarnessRecallCensus]) -> HookCheck {
-    if rows.is_empty() || rows.iter().all(|r| r.captures == 0) {
+    if rows.iter().all(|r| r.captures == 0) {
+        let subagents = subagent_note(rows.iter().map(|r| r.subagents).sum());
+        let main = if subagents.is_empty() {
+            ""
+        } else {
+            "main-session "
+        };
         return HookCheck::skip(
             "recall-outcomes",
-            "sessions census has no captures — nothing to check",
+            format!("sessions census has no {main}captures{subagents} — nothing to check"),
         );
     }
     let (exempt, judged): (Vec<&HarnessRecallCensus>, Vec<&HarnessRecallCensus>) = rows
@@ -1563,8 +1582,13 @@ fn decide_recall_outcomes(rows: &[HarnessRecallCensus]) -> HookCheck {
             .iter()
             .map(|r| {
                 format!(
-                    "{}: {} captures, marker_parsed={}, fallback={}, failed={}",
-                    r.harness, r.captures, r.marker_parsed, r.fallback, r.failed
+                    "{}: {} captures{}, marker_parsed={}, fallback={}, failed={}",
+                    r.harness,
+                    r.captures,
+                    subagent_note(r.subagents),
+                    r.marker_parsed,
+                    r.fallback,
+                    r.failed
                 )
             })
             .collect::<Vec<_>>()
@@ -1606,11 +1630,12 @@ fn decide_recall_outcomes(rows: &[HarnessRecallCensus]) -> HookCheck {
         .filter(|r| r.marker_parsed > 0)
         .map(|r| r.harness.as_str())
         .collect();
+    let subagents = subagent_note(rows.iter().map(|r| r.subagents).sum());
     HookCheck::pass(
         "recall-outcomes",
         noted(format!(
             "{} harness(es) with captures have parsed recall markers ({}; \
-             marker_parsed={marker_parsed}, fallback={fallback}, failed={failed})",
+             marker_parsed={marker_parsed}, fallback={fallback}, failed={failed}){subagents}",
             harnesses.len(),
             harnesses.join(", ")
         )),
@@ -1641,16 +1666,17 @@ fn resolve_kb_paths(config: Option<&PathBuf>) -> Option<kb_core::paths::KbPaths>
     kb_core::paths::KbPaths::new(name).ok()
 }
 
-/// Read-only `sqlite3 -json`. Never creates a database: the caller must
-/// have already checked the file exists, and `-ifexists` is the backstop.
+/// Read-only `sqlite3 -json`. Never creates a database: the file is checked
+/// first, and `-readonly` is the backstop.
 fn sqlite_json(db: &Path, sql: &str) -> Result<serde_json::Value, String> {
     if !db.is_file() {
         return Err(format!("no sqlite file at {}", db.display()));
     }
     let output = std::process::Command::new("sqlite3")
-        .arg("-noinit")
+        // Not `-noinit` and `-ifexists`: an sqlite3 of 2024 refuses both.
+        .arg("-init")
+        .arg("/dev/null")
         .arg("-readonly")
-        .arg("-ifexists")
         .arg("-json")
         .arg("-bail")
         .arg("-cmd")
@@ -1686,11 +1712,12 @@ fn query_harness_census(db: &Path) -> Result<Vec<HarnessRecallCensus>, String> {
     let value = sqlite_json(
         db,
         "SELECT harness, \
-                COUNT(*) AS captures, \
-                SUM(CASE WHEN recall_marker_parsed IS NOT NULL THEN 1 ELSE 0 END) AS censused, \
-                COALESCE(SUM(recall_marker_parsed), 0) AS marker_parsed, \
-                COALESCE(SUM(recall_fallback_parsed), 0) AS fallback, \
-                COALESCE(SUM(recall_failed), 0) AS failed \
+                SUM(CASE WHEN root_session_id IS NULL THEN 1 ELSE 0 END) AS captures, \
+                SUM(CASE WHEN root_session_id IS NULL THEN 0 ELSE 1 END) AS subagents, \
+                SUM(CASE WHEN root_session_id IS NULL AND recall_marker_parsed IS NOT NULL THEN 1 ELSE 0 END) AS censused, \
+                COALESCE(SUM(CASE WHEN root_session_id IS NULL THEN recall_marker_parsed END), 0) AS marker_parsed, \
+                COALESCE(SUM(CASE WHEN root_session_id IS NULL THEN recall_fallback_parsed END), 0) AS fallback, \
+                COALESCE(SUM(CASE WHEN root_session_id IS NULL THEN recall_failed END), 0) AS failed \
          FROM sessions \
          WHERE is_newest = 1 \
          GROUP BY harness",
@@ -1711,6 +1738,7 @@ fn query_harness_census(db: &Path) -> Result<Vec<HarnessRecallCensus>, String> {
         out.push(HarnessRecallCensus {
             harness,
             captures: row.get("captures").map(u64_from_json).unwrap_or(0),
+            subagents: row.get("subagents").map(u64_from_json).unwrap_or(0),
             censused: row.get("censused").map(u64_from_json).unwrap_or(0),
             marker_parsed: row.get("marker_parsed").map(u64_from_json).unwrap_or(0),
             fallback: row.get("fallback").map(u64_from_json).unwrap_or(0),
@@ -1724,6 +1752,7 @@ fn merge_census(into: &mut Vec<HarnessRecallCensus>, rows: Vec<HarnessRecallCens
     for row in rows {
         if let Some(existing) = into.iter_mut().find(|e| e.harness == row.harness) {
             existing.captures += row.captures;
+            existing.subagents += row.subagents;
             existing.censused += row.censused;
             existing.marker_parsed += row.marker_parsed;
             existing.fallback += row.fallback;
@@ -1832,6 +1861,9 @@ const HARNESS_MEMORY_MAX_PAGES: usize = 4;
 struct HarnessMemoryRow {
     harness: String,
     captures: u64,
+    /// Subagent sessions under those captures (the list's `child_count`; the
+    /// default list hides their own rows).
+    subagents: u64,
     memories: u64,
 }
 
@@ -1842,6 +1874,8 @@ struct SessionCaptureLite {
     started_at: i64,
     #[serde(default)]
     memory_count: u64,
+    #[serde(default)]
+    child_count: u64,
 }
 
 #[derive(Debug, Clone, serde::Deserialize)]
@@ -1868,11 +1902,13 @@ fn fold_harness_memories(sessions: &[SessionCaptureLite], now: i64) -> Vec<Harne
         };
         if let Some(row) = rows.iter_mut().find(|r| r.harness == harness) {
             row.captures += 1;
+            row.subagents = row.subagents.saturating_add(s.child_count);
             row.memories = row.memories.saturating_add(s.memory_count);
         } else {
             rows.push(HarnessMemoryRow {
                 harness,
                 captures: 1,
+                subagents: s.child_count,
                 memories: s.memory_count,
             });
         }
@@ -1895,8 +1931,10 @@ fn decide_harness_memories(rows: &[HarnessMemoryRow], window_complete: bool) -> 
             String::from("harness with captures in the last 7 days and zero successful memories:");
         for r in &silent {
             detail.push_str(&format!(
-                "\n      {}: {} captures, 0 memories",
-                r.harness, r.captures
+                "\n      {}: {} captures{}, 0 memories",
+                r.harness,
+                r.captures,
+                subagent_note(r.subagents)
             ));
         }
         return HookCheck::warn("harness-memories", detail);
@@ -4066,11 +4104,56 @@ mod tests {
         HarnessRecallCensus {
             harness: harness.into(),
             captures,
+            subagents: 0,
             censused,
             marker_parsed: marker,
             fallback,
             failed,
         }
+    }
+
+    /// A harness seen only through subagent captures is not a silent one, and
+    /// the census SQL keeps their markers out of the main numbers.
+    #[test]
+    fn recall_outcomes_counts_subagent_captures_apart() {
+        let mut only_subagents = census("omp", 0, 0, 0, 0, 0);
+        only_subagents.subagents = 40;
+        let c = decide_recall_outcomes(std::slice::from_ref(&only_subagents));
+        assert_eq!(c.status, CheckStatus::Skip);
+        assert!(
+            c.detail
+                .contains("no main-session captures (+40 subagent captures, not judged)"),
+            "{}",
+            c.detail
+        );
+        let c = decide_recall_outcomes(&[census("claude", 2, 2, 3, 0, 0), only_subagents]);
+        assert_eq!(c.status, CheckStatus::Pass, "{}", c.detail);
+        assert!(c.detail.contains("+40 subagent captures"), "{}", c.detail);
+
+        if std::process::Command::new("sqlite3")
+            .arg("-version")
+            .output()
+            .is_err()
+        {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("s.sqlite");
+        let made = std::process::Command::new("sqlite3")
+            .arg(&db)
+            .arg(
+                "CREATE TABLE sessions (harness TEXT, is_newest INT, root_session_id TEXT, \
+                 recall_marker_parsed INT, recall_fallback_parsed INT, recall_failed INT); \
+                 INSERT INTO sessions VALUES ('omp', 1, NULL, 2, 0, 0), \
+                 ('omp', 1, 'r', 0, 0, 5), ('omp', 1, 'r', NULL, NULL, NULL);",
+            )
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let rows = query_harness_census(&db).unwrap();
+        let mut want = census("omp", 1, 1, 2, 0, 0);
+        want.subagents = 2;
+        assert_eq!(rows, vec![want]);
     }
 
     #[test]
@@ -4794,6 +4877,7 @@ mod tests {
             harness: harness.into(),
             started_at,
             memory_count: memories,
+            child_count: 0,
         }
     }
 
@@ -4824,6 +4908,21 @@ mod tests {
         assert!(
             !c.detail.contains("codex"),
             "a capture older than 7 days is not in the window: {}",
+            c.detail
+        );
+    }
+
+    #[test]
+    fn harness_memories_names_the_subagents_apart_from_the_captures() {
+        let now = 1_700_000_000;
+        let mut main = capture("omp", now - 60, 0);
+        main.child_count = 310;
+        let c = decide_harness_memories(&fold_harness_memories(&[main], now), true);
+        assert_eq!(c.status, CheckStatus::Warn);
+        assert!(
+            c.detail
+                .contains("omp: 1 captures (+310 subagent captures, not judged), 0 memories"),
+            "{}",
             c.detail
         );
     }

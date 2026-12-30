@@ -458,7 +458,7 @@ pub(crate) fn render_coverage(body: &serde_json::Value) -> String {
         n(&body["days"]),
         n(&body["excluded_live"])
     );
-    out.push_str("  harness      sessions  user_turns  landed   lost  landed%  lost%\n");
+    out.push_str("  harness      sessions  user_turns  landed   lost  landed%  lost%  subagents\n");
     let mut rows: Vec<&serde_json::Value> = body["harnesses"]
         .as_array()
         .map(|a| a.iter().collect())
@@ -466,7 +466,7 @@ pub(crate) fn render_coverage(body: &serde_json::Value) -> String {
     rows.push(&body["total"]);
     for r in rows {
         out.push_str(&format!(
-            "  {:<12} {:>8}  {:>10}  {:>6}  {:>5}  {:>7}  {:>5}\n",
+            "  {:<12} {:>8}  {:>10}  {:>6}  {:>5}  {:>7}  {:>5}  {:>9}\n",
             r["harness"].as_str().unwrap_or("?"),
             n(&r["sessions"]),
             n(&r["user_turns"]),
@@ -474,11 +474,16 @@ pub(crate) fn render_coverage(body: &serde_json::Value) -> String {
             n(&r["lost_turns"]),
             pct(&r["landed_pct"]),
             pct(&r["lost_pct"]),
+            // `-` against a daemon that does not split them out.
+            r["subagents"]
+                .as_u64()
+                .map_or_else(|| "-".to_string(), |n| n.to_string()),
         ));
     }
     out.push_str(
         "  landed = turns with a captured injection (a floor, not 100%: no relevant memory \
-         lands nothing) · lost = serves no capture covers\n",
+         lands nothing) · lost = serves no capture covers · sessions and turns are main sessions only; \
+         subagents are counted apart\n",
     );
     out
 }
@@ -3544,6 +3549,26 @@ mod f10_tests {
         assert_eq!(parse_since("12h", now).unwrap(), now - 12 * 3_600);
         assert_eq!(parse_since("2026-01-02", now).unwrap(), 1_767_312_000);
         assert!(parse_since("last tuesday", now).is_err());
+    }
+
+    #[test]
+    fn render_coverage_prints_subagents_apart_and_a_dash_for_an_old_daemon() {
+        let body = json!({
+            "days": 7, "excluded_live": 0,
+            "harnesses": [{"harness": "omp", "sessions": 4, "subagents": 1274,
+                "user_turns": 20, "landed_turns": 8, "lost_turns": 0}],
+            "total": {"harness": "all", "sessions": 4, "user_turns": 20,
+                "landed_turns": 8, "lost_turns": 0}
+        });
+        let out = render_coverage(&body);
+        let line = |name: &str| {
+            out.lines()
+                .find(|l| l.trim_start().starts_with(name))
+                .unwrap()
+                .to_string()
+        };
+        assert!(line("omp").ends_with("1274"), "{out}");
+        assert!(line("all").ends_with('-'), "{out}");
     }
 
     #[test]

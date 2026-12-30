@@ -1543,7 +1543,20 @@ GET  /api/sessions[?cursor=<unix>&limit=N   Cross-kb list of captured Claude
 GET  /api/sessions/recall-coverage[?days=7]  v0.44 F10 — recall-hook coverage
                                             per harness over the trailing
                                             window (default 7, clamp 1-365),
-                                            newest captures only:
+                                            newest captures of MAIN
+                                            sessions only. Subagent
+                                            captures (`root_session_id`
+                                            set, what `tree=collapsed`
+                                            hides) are only counted, in an
+                                            additive `subagents` per row;
+                                            they are in no other number.
+                                            Only omp captures carry that
+                                            stamp (older ones after `kb
+                                            sessions backfill-tree
+                                            --apply`); a capture without it
+                                            counts as a main session.
+                                            A segmented session counts
+                                            once. Per row: `sessions`,
                                             `user_turns`, `landed_turns`
                                             (distinct turns a capture parse
                                             found an injection on — the

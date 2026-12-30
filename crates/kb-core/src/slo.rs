@@ -155,8 +155,9 @@ pub enum SloKey {
     /// **Definition (v0.44 F10).** Of the memory-injection turns the harness
     /// answered in the trailing window, the percentage whose injection LANDED
     /// in a capture: `landed / (landed + lost) * 100`, summed over the newest
-    /// capture per session, with sessions the live registry still tracks
-    /// excluded (capture lag is not loss).
+    /// capture per main session (a subagent is served no memory), with
+    /// sessions the live registry still tracks excluded (capture lag is not
+    /// loss).
     ///
     /// `landed` = distinct turns on which the capture parse found a memory
     /// injection; `lost` = distinct serve instants of live-serve rows that no
@@ -418,7 +419,7 @@ pub struct SloInputs {
     /// empty.
     pub newest_session_started_at: Option<i64>,
     /// v0.44 F10 recall-coverage sums (newest captures in the trailing
-    /// window, live sessions excluded): turns whose injection landed...
+    /// window, live sessions and subagents excluded): turns whose injection landed...
     pub recall_landed_turns: u64,
     /// ...and served turns no capture covers.
     pub recall_lost_turns: u64,
@@ -630,7 +631,7 @@ fn recall_coverage_indicator(inputs: &SloInputs, targets: &SloTargets) -> SloInd
         format!(
             "{} of {} served memory injections landed in a capture over the trailing {window}d \
              window ({} lost: the hook answered but no capture saw the injection; live \
-             sessions are excluded)",
+             sessions and subagents are excluded)",
             inputs.recall_landed_turns, served, inputs.recall_lost_turns,
         ),
     )
