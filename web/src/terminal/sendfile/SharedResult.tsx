@@ -10,8 +10,8 @@ import { useEffect, useMemo, useState, type ReactElement } from "react";
 import { Link } from "react-router-dom";
 import { invalidateNow } from "../../api/eventRefresh";
 import type { KeptFile } from "../../api/generated/KeptFile";
-import type { TermRow } from "../../api/terms";
-import { termHarness, UNKNOWN_FACT } from "../hub/termHub";
+import { termHarness } from "../hub/termHub";
+import { isOpen, termLabel } from "../termRow";
 import { toast } from "../../lib/toast";
 import { useTerms } from "../useTerms";
 import { displayName } from "../files/displayName";
@@ -23,13 +23,6 @@ import { addRecent } from "../files/recentStore";
 import { currentUploadTransport } from "../files/uploadRunner";
 import { formatBytes } from "./sendFileModel";
 import { refusalSentence, type Reason } from "./sharedParams";
-
-const isOpen = (t: TermRow): boolean => !t.pane_dead && !t.stale && t.ended === undefined;
-
-function termLabel(t: TermRow): string {
-  const base = typeof t.cwd === "string" ? (t.cwd.split("/").filter(Boolean).pop() ?? t.cwd) : UNKNOWN_FACT;
-  return `${termHarness(t)} · ${displayName(base)} (${t.id})`;
-}
 
 /** The indexer lags the write by a debounce: poll the list this many times for ids it has not listed yet. */
 const MAX_POLLS = 8;

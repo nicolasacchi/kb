@@ -1,10 +1,11 @@
-// FILEPICS - the Pictures section of the Files tab (desktop rail and phone
+// FILEPICS - "Pictures in the conversation", a section of the Files tab (desktop rail and phone
 // sheet: the same component). It reuses the session page's Images strip and
 // the data it already reads (`GET /api/sessions/{sid}/view`, turns only) for
 // the bound or presumed session; no new route and no new fetch path. kb keeps
 // picture references, not pixels: a tile shows bytes only on an admitted
 // browser whose media route can serve that sha, every other tile is a plain
-// caption. Freshness is "as of the last capture", never live. All text is
+// caption. The Files tab shows it only for a program that keeps them where they
+// can be read (`keepsPictures`). Freshness is "as of the last capture", never live. All text is
 // rendered as text nodes. No xterm import.
 
 import { useEffect, useId, useState, type ReactElement } from "react";
@@ -106,7 +107,7 @@ export function PicturesSection({ mediaOptions }: { mediaOptions?: MediaCacheOpt
   return (
     <section className="kb-filesrail__section" aria-labelledby={`${hid}-h`} data-testid="files-pictures">
       <h3 className="kb-filesrail__h" id={`${hid}-h`}>
-        Pictures
+        Pictures in the conversation
       </h3>
       {presumed ? <PresumedCaption className="kb-filesrail__hint" /> : null}
       {fresh}

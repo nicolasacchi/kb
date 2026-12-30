@@ -1,27 +1,37 @@
-// FXUI — the Files tab of the terminal's right rail: Upload (queue, progress,
-// cancel), Browse (the working tree and the uploads over `ls`), Download and
-// Recent (this browser session's uploads). Desktop-first; single column so it
-// also sits in the phone sheet. File names, paths and server messages are DATA:
-// every one renders as a React text node through `displayName`, never as HTML
-// and never as an href. Nothing is read from terminal bytes. No xterm import.
+// FXUI — the Files tab of the terminal's right rail (and of the phone's sheet: the same component). Lists come first,
+// each with its first rows: what the session showed, what changed in the folder, what is attached to the terminal,
+// what is kept in kb. Browsing the folders and saving a text are folds below them.
+//
+// A terminal that does not run has no runner to ask: one line stands for all that needs it, and what kb knows stays.
+//
+// File names, paths and server messages are DATA: every one renders as a React text node through `displayName`, never
+// as HTML and never as an href. Nothing is read from terminal bytes. No xterm import.
 
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useId, useRef, useState, type DragEvent, type ReactElement } from "react";
 import { StateCard } from "@kb/ui/StateCard";
 import { invalidateNow } from "../../api/eventRefresh";
-import type { FileUploadAnswer } from "../../api/generated/FileUploadAnswer";
 import type { KbKeep } from "../../api/generated/KbKeep";
 import type { KeepAnswer } from "../../api/generated/KeepAnswer";
 import type { BrowseRootLabel } from "../../api/generated/BrowseRootLabel";
 import type { FsEntry } from "../../api/generated/FsEntry";
+import { knownIdentity } from "../../hooks/useArtifactHost";
+import { SESSION_CARD_KEY } from "../../hooks/useSessionCard";
 import { toast } from "../../lib/toast";
 import { DriveError } from "../phone/driveApi";
 import { attachFiles, writtenSentence } from "../attach/attach";
 import { takeDropped } from "../attach/useFileDrop";
+import { useDraft } from "../drafts";
 import { askFocus } from "../focusIntent";
+import { keepsPictures } from "../harnessCaps";
 import { useTermRail } from "../rail/context";
+import { knowledgeKey } from "../rail/knowledge/useKnowledge";
+import { SESSION_IMAGES_KEY } from "../sessionImages";
+import { isOpen } from "../termRow";
+import { useTerms } from "../useTerms";
 import { displayName } from "./displayName";
 import { AgentRecentSection } from "./AgentRecentSection";
+import { AttachedSection, useAttached } from "./AttachedSection";
 import { crumbsOf } from "./crumbs";
 import {
   absPath,
@@ -31,18 +41,21 @@ import {
   ERR_UNKNOWN_ROOT,
   FILE_CAP_MESSAGE,
   FILE_MAX_BYTES,
+  fileHref,
   isBrowseRoot,
   type FilesRoot,
 } from "./filesApi";
-import { keepAnswerProblem, keepFile, keepMessage, keepRefusal } from "./keepApi";
+import { FileName, useFileOpen, type OpenFile } from "./fileOpen";
+import { Fold } from "./Fold";
+import { keepFile, keepMessage, keepRefusal, notKept } from "./keepApi";
 import { KEPT_KEY, readKeepIndexPref, writeKeepIndexPref } from "./keptApi";
 import { AddTextSection } from "./AddTextSection";
-import { KeptSection } from "./KeptSection";
-import { DownloadKept, errText, fmtBytes, fmtTime, PasteButton } from "./railShared";
+import { KeptSection, type KeptSectionProps } from "./KeptSection";
+import { DownloadKept, errText, fmtBytes, PasteButton, RailClock, When } from "./railShared";
 import { PicturesSection } from "./PicturesSection";
-import { useRecent } from "./recentStore";
 import { RootSwitcher, rootLabel } from "./RootSwitcher";
-import { cancelUpload, clearUploads, useUploadQueue } from "./uploadRunner";
+import { ShownSection } from "./ShownSection";
+import { cancelUpload, clearUploads, removeUpload, useUploadQueue } from "./uploadRunner";
 import { useFilesListing } from "./useFilesListing";
 import { fullySent, type QueueItem } from "./uploadQueue";
 import "./filesRail.css";
@@ -53,7 +66,7 @@ import "./filesRail.css";
  * only), so there is NO open-in-kb link: the stub path as text, a Copy action
  * and, for a stored row, the original download.
  */
-function KeepStatus({ termId, name, kb }: { termId: string; name: string; kb: KbKeep }): ReactElement {
+function KeepStatus({ termId, name, kb }: { termId: string; name: string; kb: KbKeep }): ReactElement | null {
   const copy = (): void => {
     if (kb.stub_rel && navigator.clipboard) void navigator.clipboard.writeText(kb.stub_rel).catch(() => {});
   };
@@ -76,42 +89,40 @@ function KeepStatus({ termId, name, kb }: { termId: string; name: string; kb: Kb
       </div>
     );
   }
-  const why = kb.reason ? `: ${displayName(kb.reason)}` : "";
-  return (
+  const why = notKept(kb);
+  return why === null ? null : (
     <p className={`kb-filesrail__keep${kb.status === "failed" ? " kb-filesrail__keep--bad" : ""}`} data-keep={kb.status}>
-      {kb.status === "skipped" ? "Not kept in kb" : kb.status === "failed" ? "kb keep failed" : displayName(kb.status)}
       {why}
     </p>
   );
 }
 
-function ResultBlock({ termId, r, late = false }: { termId: string; r: FileUploadAnswer; late?: boolean }): ReactElement {
-  return (
-    <div className="kb-filesrail__result">
-      {late ? (
-        <p className="kb-filesrail__meta" data-testid="files-late">
-          Cancelled too late: the file was stored.
-        </p>
-      ) : null}
-      <code className="kb-filesrail__path" data-testid="files-runner-path">
-        {displayName(r.path)}
-      </code>
-      <PasteButton termId={termId} text={r.path} answer={r} />
-      <KeepStatus termId={termId} name={r.name} kb={r.kb} />
-    </div>
-  );
-}
-
-function QueueRow({ termId, item }: { termId: string; item: QueueItem }): ReactElement {
+function QueueRow({ termId, item, upload }: { termId: string; item: QueueItem; upload: (files: File[], index: boolean) => void }): ReactElement {
+  // Sent anew and written on the prompt like any other upload. Not one that may be stored already.
+  const again = item.status === "error" || (item.status === "cancelled" && !fullySent(item));
+  const alone = item.status === "done" && item.result !== null ? notKept(item.result.kb) : null;
   const pct = item.total > 0 ? Math.min(100, Math.round((item.loaded / item.total) * 100)) : 0;
   return (
     <li className="kb-filesrail__row" data-testid="files-upload-row" data-status={item.status}>
       <div className="kb-filesrail__rowhead">
         <span className="kb-filesrail__name">{displayName(item.file.name)}</span>
-        <span className="kb-filesrail__meta">{fmtBytes(item.file.size)}</span>
+        <span className="kb-filesrail__meta">{item.status === "done" ? "uploaded" : fmtBytes(item.file.size)}</span>
         {item.status === "queued" || item.status === "uploading" ? (
           <button type="button" className="kb-filesrail__btn kb-filesrail__btn--quiet" data-act="cancel" onClick={() => cancelUpload(termId, item.id)}>
             Cancel
+          </button>
+        ) : null}
+        {again ? (
+          <button
+            type="button"
+            className="kb-filesrail__btn"
+            data-act="again"
+            onClick={() => {
+              removeUpload(termId, item.id);
+              upload([item.file], item.index);
+            }}
+          >
+            Try again
           </button>
         ) : null}
       </div>
@@ -124,7 +135,7 @@ function QueueRow({ termId, item }: { termId: string; item: QueueItem }): ReactE
       {item.status === "cancelled" ? (
         <p className="kb-filesrail__meta" data-testid="files-cancelled">
           cancelled
-          {fullySent(item) ? <span data-testid="files-cancelled-maybe"> (it may still have been stored; check Uploads)</span> : null}
+          {fullySent(item) ? <span data-testid="files-cancelled-maybe"> (it may still have been stored; check the attached files)</span> : null}
         </p>
       ) : null}
       {item.status === "error" ? (
@@ -132,7 +143,16 @@ function QueueRow({ termId, item }: { termId: string; item: QueueItem }): ReactE
           {displayName(item.error ?? "Upload failed")}
         </p>
       ) : null}
-      {item.status === "done" && item.result ? <ResultBlock termId={termId} r={item.result} late={item.late} /> : null}
+      {item.status === "done" && item.late ? (
+        <p className="kb-filesrail__meta" data-testid="files-late">
+          Cancelled too late: the file was stored.
+        </p>
+      ) : null}
+      {alone !== null ? (
+        <p className="kb-filesrail__keep" data-keep={item.result?.kb.status}>
+          {alone}
+        </p>
+      ) : null}
     </li>
   );
 }
@@ -158,11 +178,13 @@ function UploadSection({ termId }: { termId: string }): ReactElement {
   const [index, setIndex] = useState(true);
   const input = useRef<HTMLInputElement | null>(null);
   const idxId = useId();
+  // Without a place for files in kb there is nothing to keep, and so nothing to make searchable.
+  const keeps = knownIdentity()?.terminal?.files !== null;
   const finished = q.items.some((i) => i.status === "done" || i.status === "error" || i.status === "cancelled");
   return (
     <section className="kb-filesrail__section" aria-labelledby={`${idxId}-h`}>
       <h3 className="kb-filesrail__h" id={`${idxId}-h`}>
-        Upload
+        Upload files
       </h3>
       <div className="kb-filesrail__tools">
         <button type="button" className="kb-filesrail__btn" data-testid="files-upload-btn" onClick={() => input.current?.click()}>
@@ -186,17 +208,17 @@ function UploadSection({ termId }: { termId: string }): ReactElement {
           </button>
         ) : null}
       </div>
-      <label className="kb-filesrail__check" htmlFor={idxId}>
-        <input id={idxId} type="checkbox" checked={index} data-testid="files-index" onChange={(e) => setIndex(e.target.checked)} />
-        Index content in kb
-      </label>
-      <p className="kb-filesrail__hint">Each file is also written on the terminal's prompt. Enter is never pressed.</p>
-      <p className="kb-filesrail__hint">Text-like uploads are indexed so they are searchable in kb, unless you untick this. Session files may contain unscrubbed content.</p>
-      <p className="kb-filesrail__hint">On a phone the chooser decides the sources (camera, gallery or files). On a desktop you can also drop files anywhere on this tab. Up to 32 MiB each.</p>
+      {keeps ? (
+        <label className="kb-filesrail__check" htmlFor={idxId}>
+          <input id={idxId} type="checkbox" checked={index} data-testid="files-index" onChange={(e) => setIndex(e.target.checked)} />
+          Make the text searchable in kb
+        </label>
+      ) : null}
+      <p className="kb-filesrail__hint">Goes on the prompt, never with Enter. Up to 32 MiB each.{keeps ? " A copy is kept in kb." : ""}</p>
       {q.items.length > 0 ? (
         <ul className="kb-filesrail__list" data-testid="files-upload-list">
           {q.items.map((i) => (
-            <QueueRow key={i.id} termId={termId} item={i} />
+            <QueueRow key={i.id} termId={termId} item={i} upload={upload} />
           ))}
         </ul>
       ) : null}
@@ -222,6 +244,9 @@ function useNarrow(): boolean {
   return narrow;
 }
 
+/** The folder that holds this one; "" is the top. */
+const upOf = (path: string): string => (path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "");
+
 function Crumbs({ rootName, path, onGo }: { rootName: string; path: string; onGo: (p: string) => void }): ReactElement {
   const narrow = useNarrow();
   const crumbs = crumbsOf(path, narrow);
@@ -244,6 +269,11 @@ function Crumbs({ rootName, path, onGo }: { rootName: string; path: string; onGo
           </button>
         </span>
       ))}
+      {path !== "" ? (
+        <button type="button" className="kb-filesrail__btn kb-filesrail__btn--quiet" data-act="up" onClick={() => onGo(upOf(path))}>
+          Up one level
+        </button>
+      ) : null}
     </nav>
   );
 }
@@ -255,6 +285,7 @@ function EntryRow({
   path,
   e,
   onOpen,
+  open,
   index,
 }: {
   termId: string;
@@ -263,6 +294,7 @@ function EntryRow({
   path: string;
   e: FsEntry;
   onOpen: (p: string) => void;
+  open: (file: OpenFile) => void;
   index: boolean;
 }): ReactElement {
   const [pct, setPct] = useState<number | null>(null);
@@ -303,10 +335,10 @@ function EntryRow({
     setKeeping(true);
     try {
       const a = await keepFile(termId, { root, path: rel, index });
-      const problem = keepAnswerProblem(a);
+      const problem = notKept(a.kb);
       setKept(a);
       if (a.kb.status === "stored") invalidateNow(qc, { queryKey: KEPT_KEY });
-      if (problem !== null) toast.err(`${displayName(e.name)}: ${displayName(problem)}`);
+      if (problem !== null) toast.err(`${displayName(e.name)}: ${problem}`);
     } catch (err) {
       fail(keepMessage(err));
     } finally {
@@ -322,11 +354,11 @@ function EntryRow({
             {displayName(e.name)}/
           </button>
         ) : (
-          <span className="kb-filesrail__name">{displayName(e.name)}</span>
+          <FileName file={{ name: e.name, bytes: e.bytes, href: fileHref(termId, root, rel), save: download }} open={open} />
         )}
         <span className="kb-filesrail__meta">
           {e.kind === "file" ? `${fmtBytes(e.bytes)} ` : ""}
-          {fmtTime(e.mtime_unix)}
+          <When unix={e.mtime_unix} />
         </span>
       </div>
       <div className="kb-filesrail__tools">
@@ -361,12 +393,20 @@ function EntryRow({
   );
 }
 
+/** A remembered root, or the project folder when it is none. */
+function knownRoot(held: string): FilesRoot {
+  return held === "up" || /^browse:\d+$/.test(held) ? (held as FilesRoot) : "cwd";
+}
+
 function BrowseSection({ termId }: { termId: string }): ReactElement {
-  const [root, setRoot] = useState<FilesRoot>("cwd");
-  const [path, setPath] = useState("");
+  // Where he was, for as long as the page is there: the tab and the phone's sheet leave it all the time.
+  const [heldRoot, setRoot] = useDraft(termId, "files-browse-root");
+  const [path, setPath] = useDraft(termId, "files-browse-path");
+  const root = knownRoot(heldRoot);
   const [hidden, setHidden] = useState(false);
   const [keepIndex, setKeepIndex] = useState(readKeepIndexPref);
   const q = useFilesListing(termId, root, path);
+  const opener = useFileOpen();
   const switchRoot = (r: FilesRoot): void => {
     setRoot(r);
     setPath("");
@@ -386,9 +426,9 @@ function BrowseSection({ termId }: { termId: string }): ReactElement {
   } else if (q.isError) {
     const err = q.error;
     const retry = [{ label: "Retry", key: "retry", onClick: () => void q.refetch() }];
-    const toCwd = { label: "Back to the working tree", key: "cwd", onClick: () => switchRoot("cwd") };
+    const toCwd = { label: "Back to the project folder", key: "cwd", onClick: () => switchRoot("cwd") };
     if (err instanceof DriveError && err.type === ERR_DENIED) {
-      body = <StateCard kind="refused" size="inline" title="Not shown: keys, .env files and git objects are never served" actions={[{ label: "Up one level", key: "up", onClick: () => setPath(path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "") }]} />;
+      body = <StateCard kind="refused" size="inline" title="Not shown: keys, .env files and git objects are never served" actions={[{ label: "Up one level", key: "up", onClick: () => setPath(upOf(path)) }]} />;
     } else if (err instanceof DriveError && err.type === ERR_UNKNOWN_ROOT) {
       body = <StateCard kind="refused" size="inline" title="That location is no longer configured" actions={[toCwd]} />;
     } else if (err instanceof DriveError && err.type === ERR_RUNNER_TOO_OLD) {
@@ -408,14 +448,13 @@ function BrowseSection({ termId }: { termId: string }): ReactElement {
     body = (
       <ul className="kb-filesrail__list">
         {entries.map((e) => (
-          <EntryRow key={`${root}:${path}:${e.name}`} termId={termId} root={root} dir={data?.dir ?? ""} path={path} e={e} onOpen={setPath} index={keepIndex} />
+          <EntryRow key={`${root}:${path}:${e.name}`} termId={termId} root={root} dir={data?.dir ?? ""} path={path} e={e} onOpen={setPath} open={opener.open} index={keepIndex} />
         ))}
       </ul>
     );
   }
   return (
-    <section className="kb-filesrail__section" aria-label="Browse">
-      <h3 className="kb-filesrail__h">Browse</h3>
+    <section className="kb-filesrail__section" aria-label="Browse folders">
       <RootSwitcher root={root} labels={labels} onSwitch={switchRoot}>
         <button type="button" className="kb-filesrail__btn kb-filesrail__btn--quiet" data-testid="files-refresh" disabled={q.isFetching} onClick={() => void q.refetch()}>
           Refresh
@@ -435,9 +474,8 @@ function BrowseSection({ termId }: { termId: string }): ReactElement {
             writeKeepIndexPref(e.target.checked);
           }}
         />
-        Index content when keeping in kb
+        Make the text searchable when keeping (secrets are taken out, check before you rely on it)
       </label>
-      <p className="kb-filesrail__hint">Keep in kb stores a copy and a stub page. With indexing on, secrets are scrubbed from the text but check it before you rely on that.</p>
       <Crumbs rootName={rootLabel(root, labels)} path={path} onGo={setPath} />
       {data?.truncated ? (
         <p className="kb-filesrail__hint" data-testid="files-truncated">
@@ -450,32 +488,63 @@ function BrowseSection({ termId }: { termId: string }): ReactElement {
         </p>
       ) : null}
       {body}
+      {opener.layer}
     </section>
   );
 }
 
-function RecentSection({ termId }: { termId: string }): ReactElement | null {
-  const recent = useRecent(termId);
-  if (recent.length === 0) return null;
+/** Browse folders and Add link or text: closed until wanted, the second one open where a text waits in it. */
+function Folds({ termId }: { termId: string }): ReactElement {
+  const [browsing, setBrowsing] = useDraft(termId, "files-browse-open");
+  const [text] = useDraft(termId, "file-text");
+  const [name] = useDraft(termId, "file-name");
+  const [adding, setAdding] = useState(text !== "" || name !== "");
   return (
-    <section className="kb-filesrail__section" aria-label="Recent uploads">
-      <h3 className="kb-filesrail__h">Recent</h3>
-      <p className="kb-filesrail__hint">Uploads from this browser session only.</p>
-      <ul className="kb-filesrail__list">
-        {recent.map((r, i) => (
-          <li key={`${i}:${r.sha256}:${r.path}`} className="kb-filesrail__row" data-testid="files-recent-row">
-            <span className="kb-filesrail__name">{displayName(r.name)}</span>
-            <ResultBlock termId={termId} r={r} />
-          </li>
-        ))}
-      </ul>
-    </section>
+    <>
+      <Fold title="Browse folders" testId="files-fold-browse" open={browsing !== ""} onOpen={(open) => setBrowsing(open ? "1" : "")}>
+        <BrowseSection termId={termId} />
+      </Fold>
+      <Fold title="Add link or text" testId="files-fold-addtext" open={adding} onOpen={setAdding}>
+        <AddTextSection termId={termId} />
+      </Fold>
+    </>
   );
 }
+
+/** The kept files beside the attached ones: no file is listed twice. */
+function KeptBeside(props: KeptSectionProps): ReactElement {
+  return <KeptSection {...props} attached={useAttached(props.termId)} />;
+}
+
+/** Asks again for every list on the tab. One that is not on the page is not asked. */
+function RefreshAll(): ReactElement {
+  const { termId, sid } = useTermRail();
+  const qc = useQueryClient();
+  const [busy, setBusy] = useState(false);
+  const refresh = async (): Promise<void> => {
+    setBusy(true);
+    const keys: Array<readonly unknown[]> = [["term", "files", termId], KEPT_KEY];
+    if (sid) keys.push(knowledgeKey("memories", sid), SESSION_CARD_KEY(sid), SESSION_IMAGES_KEY(sid));
+    await Promise.all(keys.map((queryKey) => qc.refetchQueries({ queryKey, type: "active" })));
+    setBusy(false);
+  };
+  return (
+    <button type="button" className="kb-filesrail__btn kb-filesrail__btn--quiet" data-testid="files-refresh-all" disabled={busy} onClick={() => void refresh()}>
+      Refresh
+    </button>
+  );
+}
+
+const NOT_RUNNING = "This terminal is not running. Its folder and uploads can be read again after it is resumed. Files kept in kb are below.";
 
 export function FilesRail(): ReactElement {
-  const { termId } = useTermRail();
+  const { termId, harness } = useTermRail();
   const upload = useRailUpload();
+  const { terms, isLoading, isError } = useTerms();
+  // One that is not in the list, or a list that is not there, says nothing: it is taken as running.
+  const row = terms.find((t) => t.id === termId);
+  const running = row === undefined || isOpen(row);
+  const known = isLoading || (isError && terms.length === 0) ? null : terms;
   const [over, setOver] = useState(false);
   const hasFiles = (e: DragEvent): boolean => Array.from(e.dataTransfer?.types ?? []).includes("Files");
   const onDragOver = useCallback((e: DragEvent) => {
@@ -487,6 +556,10 @@ export function FilesRail(): ReactElement {
     if (!hasFiles(e)) return;
     e.preventDefault();
     setOver(false);
+    if (!running) {
+      toast.err(NOT_RUNNING);
+      return;
+    }
     const files = takeDropped(e.dataTransfer);
     if (files.length > 0) upload(files, readIndex(e.currentTarget));
   };
@@ -499,18 +572,33 @@ export function FilesRail(): ReactElement {
       onDragLeave={() => setOver(false)}
       onDrop={onDrop}
     >
-      <UploadSection termId={termId} />
-      <AddTextSection termId={termId} />
-      <KeptSection termId={termId} />
-      <PicturesSection />
-      <BrowseSection termId={termId} />
-      <AgentRecentSection termId={termId} />
-      <RecentSection termId={termId} />
+      <RailClock>
+        <div className="kb-filesrail__top">
+          <RefreshAll />
+        </div>
+        {running ? (
+          <UploadSection termId={termId} />
+        ) : (
+          <p className="kb-filesrail__hint" role="status" data-testid="files-not-running">
+            {NOT_RUNNING}
+          </p>
+        )}
+        <ShownSection />
+        {running ? (
+          <>
+            <AgentRecentSection termId={termId} />
+            <AttachedSection termId={termId} />
+          </>
+        ) : null}
+        {keepsPictures(harness) ? <PicturesSection /> : null}
+        {running ? <KeptBeside termId={termId} terms={known} /> : <KeptSection termId={termId} terms={known} blocked={NOT_RUNNING} />}
+        {running ? <Folds termId={termId} /> : null}
+      </RailClock>
     </div>
   );
 }
 
-/** The "Index content in kb" tickbox is read from the DOM at drop time (one source of truth). */
+/** The tick "Make the text searchable in kb" is read from the DOM at drop time (one source of truth). */
 function readIndex(root: Element): boolean {
   return root.querySelector<HTMLInputElement>('[data-testid="files-index"]')?.checked ?? true;
 }

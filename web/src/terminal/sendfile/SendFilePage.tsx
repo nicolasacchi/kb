@@ -10,7 +10,8 @@ import { StateCard } from "@kb/ui/StateCard";
 import { useIdentity } from "../../hooks/useArtifactHost";
 import { toast } from "../../lib/toast";
 import type { TermRow } from "../../api/terms";
-import { termHarness, UNKNOWN_FACT } from "../hub/termHub";
+import { termHarness } from "../hub/termHub";
+import { isOpen, termLabel } from "../termRow";
 import { useTerms } from "../useTerms";
 import { displayName } from "../files/displayName";
 import { attachFiles, writtenSentence } from "../attach/attach";
@@ -22,13 +23,6 @@ import { SharedKept, SharedNotKept } from "./SharedResult";
 import { parseSharedParams, withoutSharedParams } from "./sharedParams";
 import { buildRows, formatBytes, keepCaption, summarize, type SendRow } from "./sendFileModel";
 import "./sendFile.css";
-
-const isOpen = (t: TermRow): boolean => !t.pane_dead && !t.stale && t.ended === undefined;
-
-function termLabel(t: TermRow): string {
-  const base = typeof t.cwd === "string" ? (t.cwd.split("/").filter(Boolean).pop() ?? t.cwd) : UNKNOWN_FACT;
-  return `${termHarness(t)} · ${displayName(base)} (${t.id})`;
-}
 
 function useOnline(): boolean {
   const [online, setOnline] = useState(() => (typeof navigator === "undefined" ? true : navigator.onLine !== false));

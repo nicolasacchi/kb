@@ -198,18 +198,24 @@ async function mockAll(page: Page, o: { blocked: boolean }): Promise<void> {
       }),
     });
   });
-  await json(page, `**/api/terms/${TERM_ID}/ls?*`, {
-    root: "cwd",
-    dir: "/work/synthetic",
-    entries: [{ name: "out.txt", kind: "file", bytes: 5, mtime_unix: T0 - 3600, hidden: false }],
-    truncated: false,
-    skipped: 0,
+  // The folder, what was changed in it, and what is attached to the terminal: one row each.
+  await page.route(`**/api/terms/${TERM_ID}/ls?*`, async (route) => {
+    const q = new URL(route.request().url()).searchParams;
+    const file = { kind: "file", bytes: 5, mtime_unix: T0 - 3600, hidden: false };
+    const cut = { truncated: false, skipped: 0 };
+    const body =
+      q.get("recent") === "1"
+        ? { since_unix: T0 - 900, entries: [{ path: "out.txt", name: "out.txt", bytes: 5, mtime_unix: T0 - 3600 }], ...cut }
+        : q.get("root") === "up"
+          ? { root: "up", dir: "/run/synthetic/up", entries: [{ ...file, name: "111111111111-report.txt" }], ...cut }
+          : { root: "cwd", dir: "/work/synthetic", entries: [{ ...file, name: "out.txt" }], ...cut };
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
   });
-  // Kept in kb (the Files tab's second section): two synthetic rows, fixed.
+  // Kept in kb: one that is attached here (and so is not listed again) and one of another terminal, fixed.
   await json(page, "**/api/terms/files/kept*", {
     items: [
       { id: "kept000000000001", name: "report.txt", size: 2048, kept_at: T0 - 7200, term_id: TERM_ID, mime: "text/plain", sha256: "1".repeat(64), stub_rel: "u/report.html", indexed: true },
-      { id: "kept000000000002", name: "diagram.png", size: 40960, kept_at: T0 - 86400, term_id: TERM_ID, mime: "image/png", sha256: "2".repeat(64), stub_rel: "u/diagram.html", indexed: false },
+      { id: "kept000000000002", name: "diagram.png", size: 40960, kept_at: T0 - 86400, term_id: "t-synthetic-other", mime: "image/png", sha256: "2".repeat(64), stub_rel: "u/diagram.html", indexed: false },
     ],
     next_cursor: null,
     kb: "files",

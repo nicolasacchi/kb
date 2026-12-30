@@ -25,6 +25,7 @@
 
 import { notifyManager, QueryClient, type Query } from "@tanstack/react-query";
 import { ApiError, fetchIdentity } from "./client";
+import { knownIdentity } from "../hooks/useArtifactHost";
 import { BURST_COOLDOWN_MS, invalidateFromEvent, makeBurstGate } from "./eventRefresh";
 import {
   addChurn,
@@ -291,6 +292,25 @@ export const queryClient = new QueryClient({
 //                                   another key: one read each, when the card
 //                                   comes near the screen. Finite staleTime
 //                                   (5 min), no poll, no event.
+//   ["term", "files", "kept"]      the files kept in kb, of every session
+//                                   (`GET /api/terms/files/kept`,
+//                                   `terminal/files/KeptSection.tsx`), read from
+//                                   the indexed pages about them: a file is on
+//                                   the list only once its page is indexed.
+//                                   Bridged on `artifact.indexed` and
+//                                   `artifact.removed` of the files kb, behind a
+//                                   burst gate; finite staleTime and the Files
+//                                   tab's Refresh besides.
+//   ["sessions", "knowledge", "memories", sid]  the documents and memories a
+//                                   session wrote (`GET /api/sessions/{sid}/
+//                                   memories`): the Knowledge tab and "Shown by
+//                                   this session" on the Files tab. A draft is
+//                                   there with its artifact, not with a capture,
+//                                   so `artifact.indexed` (not of a transcript)
+//                                   and `artifact.removed` refresh it behind a
+//                                   burst gate. The other `knowledge` lanes are
+//                                   only marked stale, by a capture
+//                                   (`CAPTURE_AT_REST`).
 //   ["term", "limits"]             how much of each plan signed in on the host
 //                                   is used (`GET /api/usage-limits`,
 //                                   `terminal/limits/useUsageLimits.ts`). No
@@ -742,7 +762,11 @@ export function startSseInvalidationBridge(): () => void {
     const transcript = landingTranscripts.delete(artifactKey(p));
     docsChurned(p, transcript);
     // Transcripts are never recalled, so one landing leaves the memories alone.
-    if (!transcript) memoriesGate("memories");
+    if (!transcript) {
+      memoriesGate("memories");
+      shownGate("");
+    }
+    keptChurned(p);
   });
   // v0.24 X4 — artifact.excluded/included join the churn gate: the exclusion
   // cascade's artifact.removed / re-include's artifact.indexed ride the ingest
@@ -964,6 +988,19 @@ export function startSseInvalidationBridge(): () => void {
   ]) {
     on(t, () => memoriesGate("memories"));
   }
+  // What a session wrote into kb. The event names no session, so every one of these reads is asked again, if it is
+  // on the page.
+  const shownGate = makeBurstGate(() => invalidate(["sessions", "knowledge", "memories"]));
+  // `KEPT_KEY` of terminal/files/keptApi.ts, written out: that module brings terminal code into the entry chunk.
+  const keptGate = makeBurstGate(() => invalidate(["term", "files", "kept"]));
+  const keptChurned = (p: Record<string, unknown>) => {
+    const files = knownIdentity()?.terminal?.files?.kb;
+    if (files !== undefined && kbOf(p) === files) keptGate("");
+  };
+  on("artifact.removed", (p) => {
+    shownGate("");
+    keptChurned(p);
+  });
   // What a capture does change under ["memories"], once the hooks that run
   // after session.captured have written it: how often each memory was injected,
   // and which commits cited one. A capture with no injection moves neither.

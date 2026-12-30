@@ -1,36 +1,44 @@
 // FXKEPT — "Kept in kb": the files this operator kept in the files corpus,
-// newest first, so they can be found again after a reload: Download (the
-// stored original), Open in kb (the stub's permalink) and Send to this
-// terminal (re-upload into the terminal's up/ directory, then write it on the
-// prompt). A query over the global kept list (key ["term","files","kept"],
-// finite staleTime, manual refresh, invalidated by a successful Keep); file
-// bytes are never held here (#23). Names and server words are DATA, rendered
-// as text nodes through `displayName`.
+// newest first, from every session: the name opens the original, Page in kb is
+// the page about it (the stub's permalink), and Send to this terminal uploads
+// it again into the terminal's up/ directory and writes it on the prompt. A
+// query over the global kept list (key ["term","files","kept"], finite
+// staleTime), asked again on the tab's Refresh, after a Keep, and when the page
+// about a file was indexed (`api/queryClient.ts`). While the files attached to
+// this terminal are listed above, they are left out here. File bytes are never
+// held here (#23). Names and server words are DATA, rendered as text nodes
+// through `displayName`.
 
 import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, useState, type ReactElement } from "react";
+import { useEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
 import { StateCard } from "@kb/ui/StateCard";
 import { invalidateNow } from "../../api/eventRefresh";
 import type { FileUploadAnswer } from "../../api/generated/FileUploadAnswer";
-import type { KeptFile } from "../../api/generated/KeptFile";
+import type { FsEntry } from "../../api/generated/FsEntry";
+import type { TermRow } from "../../api/terms";
 import { knownIdentity } from "../../hooks/useArtifactHost";
 import { artifactHref } from "../../lib/artifactHref";
 import { toast } from "../../lib/toast";
 import { writeRefs, writtenSentence } from "../attach/attach";
 import { useDraft } from "../drafts";
+import type { MediaCacheOptions } from "../gfx/media";
 import { DriveError } from "../phone/driveApi";
 import { useTermRail } from "../rail/context";
+import { sessionHref } from "../rail/knowledge/knowledgeRows";
+import { withoutAttached } from "./attachedModel";
 import { displayName } from "./displayName";
-import { FILE_CAP_MESSAGE, FILE_MAX_BYTES, uploadMessage } from "./filesApi";
+import { FileName, useFileOpen, type OpenFile } from "./fileOpen";
+import { downloadKept, FILE_CAP_MESSAGE, FILE_MAX_BYTES, keptHref, uploadMessage } from "./filesApi";
 import { fetchKeptPage, KEPT_KEY, KEPT_NOT_CONFIGURED, KEPT_ROWS_CAP, KEPT_STALE_MS } from "./keptApi";
+import { keptOrigin, type KeptOrigin, type KeptRow as Kept } from "./keptOrigin";
 import { sendKeptToTerminal } from "./keptSend";
 import { addRecent } from "./recentStore";
 import { currentUploadTransport } from "./uploadRunner";
-import { DownloadKept, fmtBytes, fmtTime, PasteButton } from "./railShared";
+import { DownloadKept, errText, fmtBytes, PasteButton, RowList, When } from "./railShared";
 
 const SEND_CANCELLED = "Send cancelled. The file may already be in up/.";
 
-function KeptRow({ termId, kb, f }: { termId: string; kb: string; f: KeptFile }): ReactElement {
+function KeptRow({ termId, kb, f, origin, blocked, open }: { termId: string; kb: string; f: Kept; origin: KeptOrigin; blocked?: string; open: (file: OpenFile) => void }): ReactElement {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [sent, setSent] = useState<FileUploadAnswer | null>(null);
@@ -47,6 +55,13 @@ function KeptRow({ termId, kb, f }: { termId: string; kb: string; f: KeptFile })
     };
   }, []);
   const tooBig = f.size > FILE_MAX_BYTES;
+  const file: OpenFile = {
+    fixed: true,
+    name: f.name,
+    bytes: f.size,
+    href: keptHref(termId, f.id),
+    save: () => downloadKept(termId, f.id, f.name).catch((e: unknown) => void toast.err(`${displayName(f.name)}: ${errText(e, "Could not download the original.")}`)),
+  };
   const send = async (): Promise<void> => {
     setSent(null);
     setErr(null);
@@ -88,26 +103,37 @@ function KeptRow({ termId, kb, f }: { termId: string; kb: string; f: KeptFile })
   return (
     <li className="kb-filesrail__row" data-testid="kept-row" data-id={f.id}>
       <div className="kb-filesrail__rowhead">
-        <span className="kb-filesrail__name">{displayName(f.name)}</span>
+        <FileName file={file} open={open} />
         <span className="kb-filesrail__meta">
-          {fmtBytes(f.size)} {fmtTime(f.kept_at)}
+          {fmtBytes(f.size)} <When unix={f.kept_at} />
           {f.indexed ? " · content indexed" : ""}
         </span>
       </div>
-      <div className="kb-filesrail__tools">
-        <DownloadKept termId={termId} id={f.id} name={f.name} label="Download" act="kept-download" />
-        {kb !== "" && f.stub_rel !== "" ? (
-          <a className="kb-filesrail__btn" data-act="kept-open" href={artifactHref(kb, f.stub_rel)} target="_blank" rel="noreferrer noopener">
-            Open in kb
-          </a>
+      <p className="kb-filesrail__meta" data-testid="kept-origin">
+        From: {origin.from}
+        {origin.session !== null ? (
+          <>
+            {" "}
+            <a className="kb-filesrail__link" data-act="kept-session" href={sessionHref(origin.session)} target="_blank" rel="noreferrer noopener">
+              Session
+            </a>
+          </>
         ) : null}
-        <button type="button" className="kb-filesrail__btn" data-act="kept-send" disabled={busy} onClick={() => void send()}>
+      </p>
+      <div className="kb-filesrail__tools">
+        <button type="button" className="kb-filesrail__btn" data-act="kept-send" disabled={busy || blocked !== undefined} title={blocked} onClick={() => void send()}>
           Send to this terminal
         </button>
         {busy ? (
           <button type="button" className="kb-filesrail__btn kb-filesrail__btn--quiet" data-act="kept-send-cancel" onClick={() => abort.current?.abort()}>
             Cancel
           </button>
+        ) : null}
+        <DownloadKept termId={termId} id={f.id} name={f.name} label="Download" act="kept-download" />
+        {kb !== "" && f.stub_rel !== "" ? (
+          <a className="kb-filesrail__btn" data-act="kept-open" href={artifactHref(kb, f.stub_rel)} target="_blank" rel="noreferrer noopener">
+            Page in kb
+          </a>
         ) : null}
       </div>
       {tooBig ? <p className="kb-filesrail__hint">{FILE_CAP_MESSAGE}</p> : null}
@@ -132,12 +158,45 @@ function KeptRow({ termId, kb, f }: { termId: string; kb: string; f: KeptFile })
   );
 }
 
-export function KeptSection({ termId }: { termId: string }): ReactElement {
+export interface KeptSectionProps {
+  termId: string;
+  /** Every terminal, for the names; null while they are not known. */
+  terms?: readonly TermRow[] | null;
+  /** What the list above shows as attached to this terminal; null when there is no such list. */
+  attached?: readonly FsEntry[] | "wait" | null;
+  /** Why nothing can be sent to this terminal. */
+  blocked?: string;
+  mediaOptions?: MediaCacheOptions;
+}
+
+const NO_PLACE = "This kb has no place for files yet";
+
+export function KeptSection(props: KeptSectionProps): ReactElement {
+  // The daemon has said that it has no files corpus: the list could only be refused.
+  if (knownIdentity()?.terminal?.files === null) {
+    return (
+      <Section heading="Kept in kb, all sessions">
+        <StateCard kind="empty" size="inline" title={NO_PLACE} />
+      </Section>
+    );
+  }
+  return <KeptList {...props} />;
+}
+
+function Section({ heading, children }: { heading: string; children: ReactNode }): ReactElement {
+  return (
+    <section className="kb-filesrail__section" aria-label={heading} data-testid="kept-section">
+      <h3 className="kb-filesrail__h">{heading}</h3>
+      {children}
+    </section>
+  );
+}
+
+function KeptList({ termId, terms = null, attached = null, blocked, mediaOptions }: KeptSectionProps): ReactElement {
+  const { sid, presumed } = useTermRail();
   const [filter, setFilter] = useDraft(termId, "kept-filter");
-  // The daemon has said that it has no files corpus: the list could only be refused. Refresh asks all the same.
-  const none = knownIdentity()?.terminal?.files === null;
+  const opener = useFileOpen(mediaOptions);
   const q = useInfiniteQuery({
-    enabled: !none,
     queryKey: KEPT_KEY,
     queryFn: ({ pageParam, signal }) => fetchKeptPage(pageParam, signal),
     initialPageParam: null as string | null,
@@ -149,66 +208,75 @@ export function KeptSection({ termId }: { termId: string }): ReactElement {
   const pages = q.data?.pages ?? [];
   const kb = pages[0]?.kb ?? "";
   const truncated = pages[0]?.truncated === true;
-  const rows = pages.flatMap((p) => p.items);
+  const loaded: Kept[] = pages.flatMap((p) => p.items);
+  const rows: Kept[] = attached === null ? loaded : withoutAttached(loaded, termId, attached);
+  // A file of this terminal that is not attached to it (kept from its folder) stays, and the heading does not deny it.
+  const heading = attached !== null && !rows.some((f) => f.term_id === termId) ? "Kept in kb, other sessions" : "Kept in kb, all sessions";
   const needle = filter.trim().toLowerCase();
   const shown = needle === "" ? rows : rows.filter((r) => r.name.toLowerCase().includes(needle));
+  const more = q.hasNextPage ? (
+    <div className="kb-filesrail__tools">
+      <button type="button" className="kb-filesrail__btn" data-testid="kept-more" disabled={q.isFetchingNextPage} onClick={() => void q.fetchNextPage()}>
+        Load more
+      </button>
+    </div>
+  ) : null;
   let body: ReactElement;
-  if (none && q.isPending && !q.isFetching) {
-    body = <StateCard kind="degraded" size="inline" title="Keeping files in kb is not configured" />;
-  } else if (q.isPending) {
+  if (q.isPending) {
     body = <StateCard kind="loading" size="inline" title="Loading kept files" />;
   } else if (q.isError) {
     const err = q.error;
     body =
       err instanceof DriveError && err.type === KEPT_NOT_CONFIGURED ? (
-        <StateCard kind="degraded" size="inline" title="Keeping files in kb is not configured" reason={displayName(err.detail)} />
+        <StateCard kind="empty" size="inline" title={NO_PLACE} />
       ) : (
         <StateCard kind="degraded" size="inline" title="Could not list the kept files" reason={err instanceof DriveError && err.status > 0 ? `The server answered ${err.status}. Use Refresh to try again.` : "Request failed. Use Refresh to try again."} />
       );
-  } else if (rows.length === 0) {
-    body = <StateCard kind="empty" size="inline" title="Nothing kept in kb yet" reason="Use Keep in kb on a file below, or upload one." />;
   } else if (shown.length === 0) {
-    body = <StateCard kind="empty" size="inline" title="No kept file matches that name" />;
+    const empty =
+      loaded.length === 0 ? (
+        <StateCard kind="empty" size="inline" title="Nothing kept in kb yet" reason="A file you upload is kept, and so is one you keep from Browse folders." />
+      ) : rows.length === 0 ? (
+        <StateCard kind="empty" size="inline" title={q.hasNextPage ? "The newest kept files are all from this terminal" : "No files from other sessions yet"} />
+      ) : (
+        <StateCard kind="empty" size="inline" title="No kept file matches that name" />
+      );
+    body = (
+      <>
+        {empty}
+        {more}
+      </>
+    );
   } else {
     body = (
-      <ul className="kb-filesrail__list" data-testid="kept-list">
-        {shown.map((f) => (
-          <KeptRow key={f.id} termId={termId} kb={kb} f={f} />
-        ))}
-      </ul>
+      <RowList
+        items={shown}
+        what="kept files"
+        testId="kept-list"
+        after={more}
+        row={(f) => <KeptRow key={f.id} termId={termId} kb={kb} f={f} origin={keptOrigin(f, { termId, sid, presumed, terms })} blocked={blocked} open={opener.open} />}
+      />
     );
   }
   return (
-    <section className="kb-filesrail__section" aria-label="Kept in kb" data-testid="kept-section">
-      <h3 className="kb-filesrail__h">Kept in kb</h3>
-      <div className="kb-filesrail__tools">
-        <input
-          type="search"
-          className="kb-filesrail__input"
-          data-testid="kept-filter"
-          aria-label="Filter kept files by name"
-          placeholder="Filter by name"
-          value={filter}
-          onChange={(e) => setFilter(e.target.value)}
-        />
-        <button type="button" className="kb-filesrail__btn kb-filesrail__btn--quiet" data-testid="kept-refresh" disabled={q.isFetching} onClick={() => void q.refetch()}>
-          Refresh
-        </button>
-      </div>
+    <Section heading={heading}>
+      <input
+        type="search"
+        className="kb-filesrail__input"
+        data-testid="kept-filter"
+        aria-label="Filter kept files by name"
+        placeholder="Filter by name"
+        value={filter}
+        onChange={(e) => setFilter(e.target.value)}
+      />
       {body}
-      {q.hasNextPage ? (
-        <div className="kb-filesrail__tools">
-          <button type="button" className="kb-filesrail__btn" data-testid="kept-more" disabled={q.isFetchingNextPage} onClick={() => void q.fetchNextPage()}>
-            Load more
-          </button>
-        </div>
-      ) : null}
       {truncated ? (
         <p className="kb-filesrail__hint" data-testid="kept-truncated">
           Showing the newest {KEPT_ROWS_CAP} kept files
         </p>
       ) : null}
       {needle !== "" && q.hasNextPage ? <p className="kb-filesrail__hint">The filter looks only at the files loaded so far.</p> : null}
-    </section>
+      {opener.layer}
+    </Section>
   );
 }

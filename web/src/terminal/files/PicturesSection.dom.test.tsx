@@ -78,7 +78,7 @@ afterEach(() => {
 describe("PicturesSection states", () => {
   it("no session: designed empty state and no request", async () => {
     mount({});
-    expect(screen.getByRole("region", { name: "Pictures" })).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Pictures in the conversation" })).toBeTruthy();
     expect(screen.getByText("No session linked yet")).toBeTruthy();
     await act(async () => {});
     expect(requests).toEqual([]);

@@ -8,6 +8,7 @@ import { FilesRail } from "./FilesRail";
 import { filesKey } from "./useFilesListing";
 import { resetRecent } from "./recentStore";
 import { resetUploads } from "./uploadRunner";
+import { clearDrafts } from "../drafts";
 
 const TID = "t1";
 const LABELS = [
@@ -38,6 +39,9 @@ function mount() {
       </TermRailContext.Provider>
     </QueryClientProvider>,
   );
+  // Open already where the test mounts a second time.
+  const fold = screen.getByTestId("files-fold-browse");
+  if (!fold.hasAttribute("open")) fireEvent.click(fold.querySelector("summary")!);
   return { ...r, qc };
 }
 
@@ -48,12 +52,15 @@ beforeEach(() => {
   fetchMock = vi.fn(async (u: string) => {
     if (!u.includes("/ls?")) return json(200, {});
     const q = new URL(u, "http://x").searchParams;
+    // Nothing is attached: the listing on trial is the one of Browse folders.
+    if (q.get("root") === "up") return problem(404, "urn:kb:errors:terminal-not-found", "no such file or directory");
     return routes(q.get("root") ?? "cwd", q.get("path") ?? "");
   });
   vi.stubGlobal("fetch", fetchMock);
 });
 afterEach(() => {
   cleanup();
+  clearDrafts();
   globalThis.localStorage.clear();
   resetUploads();
   resetRecent();
@@ -62,17 +69,16 @@ afterEach(() => {
 });
 
 describe("Location switcher", () => {
-  it("is absent with no extra roots and the root group is the markup the tab always had", async () => {
+  it("with no extra roots it is the project folder and what is attached", async () => {
     mount();
     await waitFor(() => screen.getByText("a.txt"));
     await waitFor(() => expect((screen.getByTestId("files-refresh") as HTMLButtonElement).disabled).toBe(false));
-    expect(screen.queryByRole("group", { name: "Location" })).toBeNull();
-    const group = screen.getByRole("group", { name: "Root" });
+    const group = screen.getByRole("group", { name: "Location" });
     expect(group.className).toBe("kb-filesrail__tools");
     expect(group.getAttribute("data-testid")).toBeNull();
     expect(group.innerHTML).toBe(
-      '<button type="button" class="kb-filesrail__btn" data-testid="files-root-cwd" aria-pressed="true">Working tree</button>' +
-        '<button type="button" class="kb-filesrail__btn" data-testid="files-root-up" aria-pressed="false">Uploads</button>' +
+      '<button type="button" class="kb-filesrail__btn" data-testid="files-root-cwd" aria-pressed="true">Project folder</button>' +
+        '<button type="button" class="kb-filesrail__btn" data-testid="files-root-up" aria-pressed="false">Attached here</button>' +
         '<button type="button" class="kb-filesrail__btn kb-filesrail__btn--quiet" data-testid="files-refresh">Refresh</button>',
     );
   });
@@ -81,7 +87,8 @@ describe("Location switcher", () => {
     routes = (root) => json(200, listing(root, [ent("a.txt")], LABELS));
     mount();
     const group = await screen.findByRole("group", { name: "Location" });
-    expect(within(group).getAllByRole("button").map((b) => b.textContent)).toEqual(["Working tree", "Uploads", "reports", "Data Files", "Refresh"]);
+    await waitFor(() => screen.getByTestId("files-root-browse-0"));
+    expect(within(group).getAllByRole("button").map((b) => b.textContent)).toEqual(["Project folder", "Attached here", "reports", "Data Files", "Refresh"]);
     expect(screen.getByTestId("files-root-cwd").getAttribute("aria-pressed")).toBe("true");
     expect(screen.getByTestId("files-root-browse-0").getAttribute("aria-pressed")).toBe("false");
   });
@@ -90,7 +97,7 @@ describe("Location switcher", () => {
     routes = (root) =>
       json(200, listing(root, root === "browse:1" ? [ent("sheet.csv")] : [ent("a.txt")], LABELS));
     const { qc } = mount();
-    await screen.findByRole("group", { name: "Location" });
+    await screen.findByTestId("files-root-browse-0");
     fireEvent.click(screen.getByTestId("files-root-browse-1"));
     await waitFor(() => screen.getByText("sheet.csv"));
     expect(lsUrls()).toContain("/api/terms/t1/ls?root=browse:1&path=");
@@ -101,13 +108,13 @@ describe("Location switcher", () => {
     expect(screen.getByRole("group", { name: "Location" })).toBeTruthy();
     fireEvent.click(screen.getByTestId("files-root-cwd"));
     await waitFor(() => screen.getByText("a.txt"));
-    expect(within(screen.getByTestId("files-crumbs")).getByText("Working tree")).toBeTruthy();
+    expect(within(screen.getByTestId("files-crumbs")).getByText("Project folder")).toBeTruthy();
   });
 
   it("an extra root is download-only and the DOM never shows an absolute path of a root", async () => {
     routes = (root) => json(200, listing(root, [ent("a.txt")], LABELS));
     const { container } = mount();
-    await screen.findByRole("group", { name: "Location" });
+    await screen.findByTestId("files-root-browse-0");
     fireEvent.click(screen.getByTestId("files-root-browse-0"));
     await waitFor(() => expect(lsUrls()).toContain("/api/terms/t1/ls?root=browse:0&path="));
     await waitFor(() => screen.getByText("a.txt"));
@@ -125,7 +132,7 @@ describe("Location switcher", () => {
 
 describe("extra-root states", () => {
   const openBrowse = async (): Promise<void> => {
-    await screen.findByRole("group", { name: "Location" });
+    await screen.findByTestId("files-root-browse-0");
     fireEvent.click(screen.getByTestId("files-root-browse-0"));
   };
   const cwdOk = (root: string) => json(200, listing(root, [ent("a.txt")], LABELS));
@@ -172,6 +179,8 @@ describe("extra-root states", () => {
     await openBrowse();
     await waitFor(() => screen.getByText("Outside the allowed folder"));
     cleanup();
+    // Else it would stand where it was left.
+    clearDrafts();
     routes = (root) => (root === "browse:0" ? problem(404, "urn:kb:errors:terminal-not-found", "no such file or directory") : cwdOk(root));
     mount();
     await openBrowse();

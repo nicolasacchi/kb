@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DriveError } from "../phone/driveApi";
 import { FILE_CAP_MESSAGE, FILE_MAX_BYTES } from "./filesApi";
-import { keepAnswerProblem, keepFile, keepMessage, keepRefusal } from "./keepApi";
+import { keepFile, keepMessage, keepRefusal, notKept } from "./keepApi";
 
 const ANSWER = { name: "a.txt", bytes: 3, sha256: "s", kb: { status: "stored", reason: null, id: "i1", stub_rel: "files/a.html", created: true, inlined: false } };
 let f: ReturnType<typeof vi.fn>;
@@ -45,7 +45,7 @@ describe("keepMessage", () => {
   it("maps every typed refusal", () => {
     expect(keepMessage(err(409, "urn:kb:errors:terminal-files-not-configured"))).toBe("Keeping files in kb is not configured on this server.");
     expect(keepMessage(err(409, "urn:kb:errors:terminal-file-changed"))).toBe("The file changed while it was being read. Try again.");
-    expect(keepMessage(err(413, "urn:kb:errors:terminal-upload-quota"))).toMatch(/quota/);
+    expect(keepMessage(err(413, "urn:kb:errors:terminal-upload-quota"))).toBe("Only in this terminal: kb has no room for more files");
     expect(keepMessage(err(413, "urn:kb:errors:payload-too-large"))).toBe(FILE_CAP_MESSAGE);
     expect(keepMessage(err(503, null))).toMatch(/runner is not reachable/);
   });
@@ -55,15 +55,17 @@ describe("keepMessage", () => {
   });
 });
 
-describe("keepRefusal / keepAnswerProblem", () => {
+describe("keepRefusal / notKept", () => {
   it("refuses over 32 MiB before any request", () => {
     expect(keepRefusal({ bytes: FILE_MAX_BYTES })).toBeNull();
     expect(keepRefusal({ bytes: FILE_MAX_BYTES + 1 })).toBe(FILE_CAP_MESSAGE);
   });
-  it("names skipped and failed answers, and is silent for stored", () => {
-    const a = (status: string, reason: string | null) => ({ ...ANSWER, kb: { ...ANSWER.kb, status, reason } });
-    expect(keepAnswerProblem(a("stored", null))).toBeNull();
-    expect(keepAnswerProblem(a("skipped", "quota"))).toBe("Not kept in kb: quota");
-    expect(keepAnswerProblem(a("failed", "disk"))).toBe("kb keep failed: disk");
+  it("says in words why kb has not the file, and nothing when it has or was not asked", () => {
+    expect(notKept({ status: "stored", reason: null })).toBeNull();
+    expect(notKept({ status: "skipped", reason: "not-asked" })).toBeNull();
+    expect(notKept({ status: "skipped", reason: "quota" })).toBe("Only in this terminal: kb has no room for more files");
+    expect(notKept({ status: "skipped", reason: "not-configured" })).toBe("Only in this terminal: this kb has no place for files yet");
+    expect(notKept({ status: "failed", reason: "io" })).toBe("Only in this terminal: kb could not keep it");
+    expect(notKept({ status: "failed", reason: null })).toBe("Only in this terminal: kb could not keep it");
   });
 });

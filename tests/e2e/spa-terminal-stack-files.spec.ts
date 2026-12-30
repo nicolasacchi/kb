@@ -48,6 +48,13 @@ async function openFiles(page: Page, id: string): Promise<void> {
   await expect(page.locator('[data-testid="files-rail"]')).toBeVisible({ timeout: 30_000 });
 }
 
+/** The tab with Browse folders open. */
+async function openBrowse(page: Page, id: string): Promise<void> {
+  await openFiles(page, id);
+  await page.getByText("Browse folders", { exact: true }).click();
+}
+
+const attached = (page: Page, name: string) => page.locator('[data-testid="attached-row"]', { hasText: name });
 const entry = (page: Page, name: string) => page.locator('[data-testid="files-entry"]', { hasText: name });
 
 test.describe.serial("FILESE2E files on the real runner", () => {
@@ -83,7 +90,7 @@ test.describe.serial("FILESE2E files on the real runner", () => {
   });
 
   test("browse: the cwd is listed, a subfolder opens, denied names and the escaping link are not offered", async ({ page }) => {
-    await openFiles(page, term.id);
+    await openBrowse(page, term.id);
     await expect(entry(page, "top.txt")).toBeVisible({ timeout: 30_000 });
     await expect(entry(page, "sub")).toBeVisible();
     await page.locator('[data-testid="files-hidden"]').check();
@@ -134,7 +141,7 @@ test.describe.serial("FILESE2E files on the real runner", () => {
     expect(hd["content-disposition"]).toMatch(/^attachment/);
     expect(hd["cache-control"]).toBe("no-store");
 
-    await openFiles(page, term.id);
+    await openBrowse(page, term.id);
     const row = entry(page, "top.txt");
     await expect(row).toBeVisible({ timeout: 30_000 });
     const [dl] = await Promise.all([page.waitForEvent("download"), row.locator('[data-act="download"]').click()]);
@@ -142,56 +149,65 @@ test.describe.serial("FILESE2E files on the real runner", () => {
     expect(sha256(readFileSync(path))).toBe(sha256(TOP));
   });
 
-  test("upload: a file chosen in the UI lands in up/, is listed and reads back byte-identical", async ({ page }) => {
+  test("upload: a file chosen in the UI lands in up/, reads back byte-identical and is still attached after a reload", async ({ page }) => {
     const name = `up-${newSid()}.txt`;
     const bytes = Buffer.from("synthetic upload bytes\n");
     await openFiles(page, term.id);
     await page.locator('[data-testid="files-input"]').setInputFiles({ name, mimeType: "text/plain", buffer: bytes });
     const row = page.locator('[data-testid="files-upload-row"]', { hasText: name });
     await expect(row).toHaveAttribute("data-status", "done", { timeout: 30_000 });
-    const runnerPath = row.locator('[data-testid="files-runner-path"]');
-    await expect(runnerPath).toContainText("/up/");
-    // The runner prefixes the stored name with a content id; the path says which.
-    const stored = ((await runnerPath.innerText()).trim().split("/").pop() ?? "").replace(/^'|'$/g, "");
-    expect(stored).toContain(name);
-
     const ls = await api.json<{ entries: { name: string }[] }>("GET", `/api/terms/${term.id}/ls?root=up`);
     expect(ls.status).toBe(200);
+    // The runner puts the first digits of the hash before the name.
+    const stored = `${sha256(bytes).slice(0, 12)}-${name}`;
     expect(ls.body.entries.map((e) => e.name)).toContain(stored);
     const got = await api.call("GET", `/api/terms/${term.id}/file?root=up&path=${q(stored)}`);
     expect(got.status()).toBe(200);
     expect(sha256(await got.body())).toBe(sha256(bytes));
 
+    await expect(attached(page, name)).toBeVisible({ timeout: 15_000 });
+    await page.reload();
+    await page.locator('[data-testid="term-tab-files"]').click({ timeout: 30_000 });
+    await expect(page.locator('[data-testid="files-upload-row"]')).toHaveCount(0);
+    await expect(attached(page, name)).toBeVisible({ timeout: 30_000 });
+    // The name opens it here, read from the terminal.
+    await attached(page, name).locator('[data-act="name"]').click();
+    await expect(page.locator('[data-testid="see-body"]')).toHaveText(bytes.toString().trim());
+    await page.keyboard.press("Escape");
+    await expect(page.locator('[data-testid="see-layer"]')).toHaveCount(0);
+
+    await page.getByText("Browse folders", { exact: true }).click();
     await page.locator('[data-testid="files-root-up"]').click();
     await expect(entry(page, stored)).toBeVisible({ timeout: 15_000 });
   });
 
-  test("keep: a file is kept into the files corpus, listed under Kept, sent back to the terminal and pasted", async ({ page }) => {
-    await openFiles(page, term.id);
-    const row = entry(page, "top.txt");
+  test("keep: a file is kept into the files corpus, listed under Kept with its origin, and sent back to the terminal, where it is attached", async ({ page }) => {
+    // A name of its own: once it was sent it is attached, and a retry would not find it among the kept.
+    const mine = `back-${newSid()}.txt`;
+    const bytes = Buffer.from(`synthetic kept and sent back ${mine}\n`);
+    wr(join(cwd, mine), bytes);
+    await openBrowse(page, term.id);
+    const row = entry(page, mine);
     await expect(row).toBeVisible({ timeout: 30_000 });
     await row.locator('[data-act="keep"]').click();
     const result = row.locator('[data-testid="files-keep-result"]');
     await expect(result).toBeVisible({ timeout: 30_000 });
     await expect(result.locator('[data-keep="stored"]')).toBeVisible();
 
-    const kept = page.locator('[data-testid="kept-section"] [data-testid="kept-row"]', { hasText: "top.txt" }).first();
+    const kept = page.locator('[data-testid="kept-section"] [data-testid="kept-row"]', { hasText: mine }).first();
     // The kept list reads indexed rows: the stub lands a moment after the keep
-    // answer, and the list refreshes on demand, so refresh until it shows.
-    await expect(async () => {
-      await page.locator('[data-testid="kept-refresh"]').click();
-      await expect(kept).toBeVisible({ timeout: 2_000 });
-    }).toPass({ timeout: 45_000, intervals: [500, 1000, 2000] });
+    // answer, and the page of a file that is indexed refreshes the list by itself.
+    await expect(kept).toBeVisible({ timeout: 45_000 });
+    await expect(kept.locator('[data-testid="kept-origin"]')).toHaveText("From: This terminal");
     await kept.locator('[data-act="kept-send"]').click();
-    const sent = kept.locator('[data-testid="kept-sent"]');
-    await expect(sent).toBeVisible({ timeout: 30_000 });
-    const runnerPath = (await sent.locator('[data-testid="kept-runner-path"]').innerText()).trim();
-    expect(runnerPath).toContain("/up/");
-    await sent.locator('[data-act="paste"]').click();
+    // Sent, it is one of the attached files, and is listed there alone.
+    const stored = `${sha256(bytes).slice(0, 12)}-${mine}`;
+    await expect(attached(page, mine)).toBeVisible({ timeout: 30_000 });
+    await expect(kept).toHaveCount(0);
     // The path text reached the pane's stdin (no Enter implied).
     await expect
       .poll(() => (existsSync(h.log) ? readFileSync(h.log, "latin1") : ""), { timeout: 15_000 })
-      .toContain(runnerPath);
+      .toContain(`/up/${stored}`);
   });
 
   test("keep: the stored original is an octet-stream attachment and a denied name is refused", async () => {
@@ -259,7 +275,7 @@ test.describe.serial("FILESE2E files on the real runner", () => {
     expect(bad.status()).toBe(400);
 
     await openFiles(page, term.id);
-    await page.locator('[data-testid="agent-recent-refresh"]').click();
+    await page.locator('[data-testid="files-refresh-all"]').click();
     await expect(page.locator('[data-testid="agent-recent-row"]', { hasText: fresh })).toBeVisible({ timeout: 20_000 });
   });
 });

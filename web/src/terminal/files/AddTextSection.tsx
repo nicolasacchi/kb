@@ -1,12 +1,12 @@
-// FILELINK — "Add link or text" in the Files tab: paste a URL or a block of
+// FILELINK — "Add link or text", a fold of the Files tab: paste a URL or a block of
 // text, name it, and save it as a small text file through the EXISTING upload
 // queue (`enqueueFiles` -> POST /api/terms/{id}/files). A URL is stored as
 // TEXT: it is never fetched, resolved, previewed or turned into an anchor. The
-// queue rows under Upload show the result (and its kb keep status).
+// form says "Saved" once the file is stored, and keeps the text when it is not.
 
 import { useQueryClient } from "@tanstack/react-query";
-import { useId, useState, type ReactElement } from "react";
-import { useDraft } from "../drafts";
+import { useEffect, useId, useRef, useState, type ReactElement } from "react";
+import { useDraft, useSending } from "../drafts";
 import { FILE_CAP_MESSAGE, FILE_MAX_BYTES } from "./filesApi";
 import { byteLength, defaultName, normaliseName, payloadOf } from "./linkModel";
 import { enqueueFiles } from "./uploadRunner";
@@ -19,7 +19,16 @@ export function AddTextSection({ termId }: { termId: string }): ReactElement {
   const [typed, setTyped] = useDraft(termId, "file-name");
   const [emptied, setEmptied] = useState(false);
   const [index, setIndex] = useState(true);
-  const [saved, setSaved] = useState(false);
+  // It outlives the form: one that comes back before the answer cannot be saved twice.
+  const [saving, setSaving] = useSending(termId, "file-text");
+  const [said, setSaid] = useState<"Saved" | "Not saved" | null>(null);
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
   const id = useId();
   const suggested = defaultName(content);
   const name = typed !== "" || emptied ? typed : suggested;
@@ -28,19 +37,26 @@ export function AddTextSection({ termId }: { termId: string }): ReactElement {
   const blank = content.trim() === "";
   const over = size > FILE_MAX_BYTES;
   const save = (): void => {
-    if (blank || over) return;
+    if (blank || over || saving) return;
     const file = new File([payload], normaliseName(name, suggested), { type: "text/plain" });
-    void enqueueFiles(termId, [file], index, qc);
-    setContent("");
-    setTyped("");
-    setEmptied(false);
-    setSaved(true);
+    setSaving(true);
+    setSaid(null);
+    void enqueueFiles(termId, [file], index, qc).then(({ done }) => {
+      setSaving(false);
+      const stored = done.length === 1;
+      if (stored) {
+        // What was typed meanwhile is another text, and its name goes with it.
+        let kept = "";
+        setContent((now) => (kept = now === content ? "" : now));
+        if (kept === "") setTyped((now) => (now === typed ? "" : now));
+      }
+      if (!alive.current) return;
+      if (stored) setEmptied(false);
+      setSaid(stored ? "Saved" : "Not saved");
+    });
   };
   return (
-    <section className="kb-filesrail__section" aria-labelledby={`${id}-h`} data-testid="files-addtext">
-      <h3 className="kb-filesrail__h" id={`${id}-h`}>
-        Add link or text
-      </h3>
+    <section className="kb-filesrail__section" aria-label="Add link or text" data-testid="files-addtext">
       <p className="kb-filesrail__hint" id={`${id}-tl`}>
         Link or text
       </p>
@@ -53,11 +69,11 @@ export function AddTextSection({ termId }: { termId: string }): ReactElement {
         aria-describedby={`${id}-d`}
         onChange={(e) => {
           setContent(e.target.value);
-          setSaved(false);
+          setSaid(null);
         }}
       />
       <p className="kb-filesrail__hint" id={`${id}-d`}>
-        Stored as a text file, never opened or fetched. A copy also lands in the session's uploads.{" "}
+        Saved as a text file attached to this terminal; a link is never opened.{" "}
         <span data-testid="addtext-bytes">{fmtBytes(size)}</span>
       </p>
       {over ? (
@@ -81,21 +97,20 @@ export function AddTextSection({ termId }: { termId: string }): ReactElement {
         onChange={(e) => {
           setTyped(e.target.value);
           setEmptied(e.target.value === "");
-          setSaved(false);
+          setSaid(null);
         }}
       />
       <label className="kb-filesrail__check" htmlFor={`${id}-i`}>
         <input id={`${id}-i`} type="checkbox" checked={index} data-testid="addtext-index" onChange={(e) => setIndex(e.target.checked)} />
-        Index content in kb
+        Make the text searchable in kb
       </label>
-      <p className="kb-filesrail__hint">Indexed text is searchable in kb unless you untick this. See Kept in kb below once saved. If kb is not configured the Upload row says "Not kept in kb: not-configured".</p>
       <div className="kb-filesrail__tools">
-        <button type="button" className="kb-filesrail__btn" data-testid="addtext-save" disabled={blank || over} onClick={save}>
+        <button type="button" className="kb-filesrail__btn" data-testid="addtext-save" disabled={blank || over || saving} onClick={save}>
           Save to kb
         </button>
-        {saved ? (
+        {saving || said !== null ? (
           <span className="kb-filesrail__meta" role="status" data-testid="addtext-status">
-            Saved
+            {saving ? "Saving" : said}
           </span>
         ) : null}
       </div>

@@ -181,6 +181,11 @@ export function cancelUploads(termId: string): void {
   for (const i of [...open].reverse()) cancelUpload(termId, i.id);
 }
 
+/** Take the row of a file that was not uploaded off the list. */
+export function removeUpload(termId: string, id: number): void {
+  set(termId, Q.remove(entry(termId).state, id));
+}
+
 export function clearUploads(termId: string): void {
   set(termId, Q.clearFinished(entry(termId).state));
 }

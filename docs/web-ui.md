@@ -710,9 +710,10 @@ already polls, so they start when the SPA was loaded in this tab and are lost
 on a reload; the time split, the tokens and the turn times come from the last
 capture.
 
-Files supports upload,
-browse (with extra operator-allow-listed locations), download, a **Kept in kb**
-list and **Keep in kb**; Changes expands an edited file to its diff; Conversation
+Files uploads, and lists what the session showed in kb, what changed in the folder,
+what is attached to the terminal and what is **kept in kb**; a name opens the file in
+place, and browsing (with extra operator-allow-listed locations) and **Keep in kb** are in a fold
+([more](kb-term.md#files-and-keep-in-kb)); Changes expands an edited file to its diff; Conversation
 pages, searches and bookmarks turns (bookmarks stay in the browser) and copies a turn's
 full answer (the title bar's Conversation icon opens a reader of the same turns over the terminal, full screen or in the pane, whichever was used last, with the prompt kept visible under it; the terminal's own scroll stays raw; see [kb-term.md](kb-term.md#the-conversation-view)), and a line marks what is [new since you looked](kb-term.md#new-since-you-looked); Knowledge can
 Remember a memory and Flag one; the Now tab holds the per-project prompt queue (its Cost row shows a Claude `cost-state` total labelled "as reported at" the preceding record's time, and is omitted when none was reported);

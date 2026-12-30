@@ -64,22 +64,25 @@ test.describe("FXPHONE Files tab on a phone", () => {
       pastes.push(route.request().postDataJSON());
       await route.fulfill({ status: 200, contentType: "application/json", body: "{}" });
     });
-    await page.route(`**/api/terms/${TERM_ID}/ls?*`, (route) =>
-      route.fulfill({
+    await page.route(`**/api/terms/${TERM_ID}/ls?*`, (route) => {
+      const up = new URL(route.request().url()).searchParams.get("root") === "up";
+      const file = (name: string) => ({ name, kind: "file", bytes: 5, mtime_unix: 1_700_000_000, hidden: false });
+      return route.fulfill({
         status: 200,
         contentType: "application/json",
         body: JSON.stringify({
-          root: "cwd",
-          dir: "/work/synthetic",
-          entries: [{ name: NAME, kind: "file", bytes: 5, mtime_unix: 1_700_000_000, hidden: false }],
+          root: up ? "up" : "cwd",
+          dir: up ? "/run/synthetic/up" : "/work/synthetic",
+          entries: up ? uploads.map((n, i) => file(`00000000000${i}-${n}`)) : [file(NAME)],
           truncated: false,
           skipped: 0,
         }),
-      }),
-    );
+      });
+    });
 
     await openFiles(page);
     const rail = page.locator('[data-testid="files-rail"]');
+    await rail.getByText("Browse folders", { exact: true }).tap();
     await expect(rail.locator('[data-testid="files-entry"]')).toHaveCount(1);
 
     // No horizontal scroll at 360 px.
@@ -95,7 +98,8 @@ test.describe("FXPHONE Files tab on a phone", () => {
     await expect(page.locator('[data-testid="term-sheet"]')).toHaveAttribute("data-open", "0");
     await page.locator('[data-testid="term-sheet-handle"]').click();
     await expect(rail.locator('[data-testid="files-upload-row"]')).toHaveCount(2);
-    await expect(rail.locator('[data-testid="files-upload-list"] [data-testid="files-runner-path"]')).toHaveCount(2);
+    await expect(rail.locator('[data-testid="files-upload-row"][data-status="done"]')).toHaveCount(2);
+    await expect(rail.locator('[data-testid="attached-row"] [data-act="name"]')).toHaveText(["one.txt", "two.txt"]);
     expect(uploads).toEqual(["one.txt", "two.txt"]);
 
     // Keep a file: index is off.
@@ -104,7 +108,7 @@ test.describe("FXPHONE Files tab on a phone", () => {
     expect(keeps).toEqual([{ path: NAME, root: "cwd", index: false }]);
 
     // Paste: the single-quoted path, no Enter.
-    await rail.locator('[data-testid="files-entry"]').getByText("Paste path into terminal").click();
+    await rail.locator('[data-testid="files-entry"]').getByText("Put on the prompt").click();
     await expect.poll(() => pastes.length).toBe(2);
     expect(pastes[1]).toEqual({ text: `'/work/synthetic/a b'\\''c.txt' ` });
     expect(JSON.stringify(pastes)).not.toMatch(/enter/i);
@@ -115,7 +119,7 @@ test.describe("FXPHONE Files tab on a phone", () => {
     await expect(rail).toBeVisible();
 
     // Every control is a >= 44 px target and nothing leaves the viewport.
-    const controls = rail.locator("button, label");
+    const controls = rail.locator("button, label, a, summary");
     const n = await controls.count();
     expect(n).toBeGreaterThan(5);
     for (let i = 0; i < n; i += 1) {

@@ -707,7 +707,11 @@ test.describe("Two terminals side by side", () => {
     const exit = bar.getByRole("button", { name: "Exit full screen", exact: true });
     await expect(exit).toBeVisible();
     await expect(exit.getByText("Exit", { exact: true })).toBeVisible();
-    await expect(bar.getByTestId("kb-term-harness"), "the harness is in the tooltip").toHaveCount(0);
+    // This terminal has no name yet: its harness heads the bar, and what the slim bar leaves out is in its tooltip.
+    const head = bar.getByRole("heading", { level: 1 });
+    await expect(head).toHaveAttribute("data-testid", "kb-term-harness");
+    await expect(head).toHaveAttribute("title", /folder /);
+    await expect(bar.getByTestId("kb-term-project")).toHaveCount(0);
     await expect(bar.getByTestId("kb-term-close")).toHaveCount(0);
 
     await bar.getByTestId("kb-term-more").click();

@@ -81,4 +81,13 @@ describe("uploadQueue", () => {
     s = Q.clearFinished(s);
     expect(s.items.map((i) => i.file.name)).toEqual(["c"]);
   });
+
+  it("removes one row that is through, never one that waits or runs", () => {
+    let s = Q.enqueue(Q.emptyQueue, [f("a"), f("b"), f("c")], false);
+    s = Q.fail(Q.start(s, 1), 1, "no");
+    s = Q.start(s, 2);
+    s = Q.remove(Q.remove(Q.remove(s, 1), 2), 3);
+    expect(s.items.map((i) => i.id)).toEqual([2, 3]);
+    expect(s.nextId).toBe(4);
+  });
 });

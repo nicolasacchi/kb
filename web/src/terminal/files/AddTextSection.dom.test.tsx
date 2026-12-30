@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AddTextSection } from "./AddTextSection";
 import { FILE_MAX_BYTES, type TransportRequest, type TransportResponse } from "./filesApi";
@@ -57,10 +57,10 @@ afterEach(() => {
 describe("AddTextSection", () => {
   it("has named controls and Save is disabled while blank", () => {
     mount();
-    expect(screen.getByRole("heading", { name: "Add link or text" })).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Add link or text" })).toBeTruthy();
     expect(screen.getByRole("textbox", { name: "Link or text" })).toBeTruthy();
     expect(screen.getByRole("textbox", { name: "File name" })).toBeTruthy();
-    expect((screen.getByRole("checkbox", { name: "Index content in kb" }) as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByRole("checkbox", { name: "Make the text searchable in kb" }) as HTMLInputElement).checked).toBe(true);
     const save = screen.getByRole("button", { name: "Save to kb" }) as HTMLButtonElement;
     expect(save.disabled).toBe(true);
     type(screen.getByTestId("addtext-content"), "   \n ");
@@ -133,21 +133,93 @@ describe("AddTextSection", () => {
   });
 });
 
+describe("while it is saved", () => {
+  const content = () => screen.getByTestId("addtext-content") as HTMLTextAreaElement;
+  const status = () => screen.queryByTestId("addtext-status")?.textContent ?? null;
+  const press = () => act(async () => fireEvent.click(screen.getByTestId("addtext-save")));
+  /** Holds the answer back; the returned function gives it. */
+  const held = (answer: TransportResponse) => {
+    let go!: () => void;
+    setUploadTransport((req) => (reqs.push(req), new Promise((res) => (go = () => res(answer)))));
+    return async () => {
+      await act(async () => go());
+      await flush();
+    };
+  };
+
+  it("says Saving, and Saved only once the answer is there; it cannot be sent twice meanwhile", async () => {
+    const release = held(ok("x.txt"));
+    mount();
+    type(content(), "some words");
+    await press();
+    expect(status()).toBe("Saving");
+    expect(content().value).toBe("some words");
+    // The same form, come back to the page before the answer.
+    cleanup();
+    mount();
+    expect((screen.getByTestId("addtext-save") as HTMLButtonElement).disabled).toBe(true);
+    expect(reqs).toHaveLength(1);
+    await release();
+    expect(content().value).toBe("");
+    type(content(), "more words");
+    expect((screen.getByTestId("addtext-save") as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("says Saved after the answer", async () => {
+    const release = held(ok("x.txt"));
+    mount();
+    type(content(), "some words");
+    await press();
+    await release();
+    await waitFor(() => expect(status()).toBe("Saved"));
+    expect(screen.getByTestId("addtext-status").getAttribute("role")).toBe("status");
+  });
+
+  it("a failure keeps the text and its name, and says so", async () => {
+    const release = held({ status: 503, statusText: "x", text: "{}" });
+    mount();
+    type(content(), "some words");
+    type(screen.getByTestId("addtext-name"), "mine.txt");
+    await press();
+    await release();
+    expect(status()).toBe("Not saved");
+    expect(content().value).toBe("some words");
+    expect((screen.getByTestId("addtext-name") as HTMLInputElement).value).toBe("mine.txt");
+    expect((screen.getByTestId("addtext-save") as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("what is typed meanwhile is not erased", async () => {
+    const release = held(ok("x.txt"));
+    mount();
+    type(content(), "some words");
+    await press();
+    type(content(), "some words and more");
+    await release();
+    expect(content().value).toBe("some words and more");
+  });
+});
+
 describe("in the Files rail", () => {
-  it("renders after Upload and the saved file shows its Kept in kb row", async () => {
+  it("is a fold that opens on a press, and by itself where a text waits; the saved file has its upload row", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ root: "cwd", dir: "/w", entries: [], truncated: false, skipped: 0 }), { status: 200, headers: { "Content-Type": "application/json" } })));
-    render(
-      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-        <TermRailContext.Provider value={{ termId: TID, harness: "claude" }}>
-          <FilesRail />
-        </TermRailContext.Provider>
-      </QueryClientProvider>,
-    );
-    expect(screen.getByTestId("files-addtext")).toBeTruthy();
+    const rail = () =>
+      render(
+        <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+          <TermRailContext.Provider value={{ termId: TID, harness: "claude" }}>
+            <FilesRail />
+          </TermRailContext.Provider>
+        </QueryClientProvider>,
+      );
+    rail();
+    expect(screen.queryByTestId("files-addtext")).toBeNull();
+    fireEvent.click(screen.getByText("Add link or text"));
     type(screen.getByTestId("addtext-content"), "https://example.com");
+    cleanup();
+    rail();
+    expect((screen.getByTestId("addtext-content") as HTMLTextAreaElement).value).toBe("https://example.com");
     await act(async () => fireEvent.click(screen.getByTestId("addtext-save")));
     await flush();
-    expect(screen.getByTestId("files-upload-list").textContent).toContain("Kept in kb");
+    expect(screen.getByTestId("files-upload-list").textContent).toBe("link-example.com.url.txtuploaded");
   });
 });
 

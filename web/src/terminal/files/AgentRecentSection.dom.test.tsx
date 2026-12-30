@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
-// FILERECENT — the "Recent from the agent" section of the Files tab.
+// FILERECENT — the "Changed in this folder" section of the Files tab.
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { TermRailContext, type TermRailContextValue } from "../rail/context";
 import { AgentRecentSection, FRESH_TICK_MS } from "./AgentRecentSection";
+import { stubDialog } from "./filesTab.testkit";
 
 const ENTRIES = [
   { path: "a/b/out.txt", name: "out.txt", bytes: 12, mtime_unix: 1_700_000_200 },
@@ -15,11 +17,13 @@ const json = (status: number, body: unknown) => new Response(JSON.stringify(body
 let fetchMock: ReturnType<typeof vi.fn>;
 let routes: (u: string, init?: RequestInit) => Response | Promise<Response>;
 
-function mount() {
+function mount(ctx: Partial<TermRailContextValue> = {}) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={qc}>
-      <AgentRecentSection termId="t1" />
+      <TermRailContext.Provider value={{ termId: "t1", harness: "claude", ...ctx }}>
+        <AgentRecentSection termId="t1" />
+      </TermRailContext.Provider>
     </QueryClientProvider>,
   );
 }
@@ -46,7 +50,7 @@ describe("AgentRecentSection", () => {
     expect(within(rows[0]).getByText("a/b/")).toBeTruthy();
     expect(within(rows[0]).getByText(/12 B/)).toBeTruthy();
     expect(within(rows[1]).getByText(/2\.0 KiB/)).toBeTruthy();
-    expect(screen.getByRole("heading", { name: "Recent from the agent" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Changed in this folder" })).toBeTruthy();
     expect(lsCalls()).toBe(1);
   });
 
@@ -73,7 +77,7 @@ describe("AgentRecentSection", () => {
   it("shows the empty state", async () => {
     routes = () => json(200, { ...ANSWER, entries: [] });
     mount();
-    await waitFor(() => expect(screen.getByText("Nothing written since this terminal started")).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("No changed files in the first three folder levels")).toBeTruthy());
     expect(screen.queryAllByTestId("agent-recent-row")).toHaveLength(0);
   });
 
@@ -116,16 +120,44 @@ describe("AgentRecentSection", () => {
     expect(lsCalls()).toBe(1);
   });
 
-  it("Refresh refetches once and nothing polls", async () => {
+  it("Put on the prompt writes the absolute path; without the terminal's folder there is no button for it", async () => {
+    mount({ cwd: "/w" });
+    await waitFor(() => screen.getAllByTestId("agent-recent-row"));
+    fireEvent.click(within(screen.getAllByTestId("agent-recent-row")[0]).getByText("Put on the prompt"));
+    await waitFor(() => expect(fetchMock.mock.calls.some((c) => String(c[0]).endsWith("/paste"))).toBe(true));
+    const call = fetchMock.mock.calls.find((c) => String(c[0]).endsWith("/paste"))!;
+    expect(JSON.parse((call[1] as RequestInit).body as string)).toEqual({ text: "/w/a/b/out.txt " });
+    cleanup();
     mount();
     await waitFor(() => screen.getAllByTestId("agent-recent-row"));
-    expect(lsCalls()).toBe(1);
-    await act(async () => fireEvent.click(screen.getByTestId("agent-recent-refresh")));
-    await waitFor(() => expect(lsCalls()).toBe(2));
-    await act(async () => {
-      for (let i = 0; i < 20; i += 1) await Promise.resolve();
-    });
-    expect(lsCalls()).toBe(2);
+    expect(screen.queryByText("Put on the prompt")).toBeNull();
+  });
+
+  it("the name opens the file here", async () => {
+    stubDialog();
+    routes = (u) => (u.includes("/file?") ? new Response("the words", { status: 200 }) : json(200, ANSWER));
+    await import("./FileLayer");
+    mount();
+    fireEvent.click(await screen.findByRole("button", { name: "Open out.txt" }));
+    await waitFor(() => expect(screen.getByTestId("see-body").textContent).toBe("the words"));
+  }, 60_000);
+
+  it("a button goes to the Changes tab; where there is no tab to go to there is none", async () => {
+    const selectTab = vi.fn();
+    mount({ selectTab });
+    fireEvent.click(screen.getByRole("button", { name: "Edited files are also in Changes" }));
+    expect(selectTab).toHaveBeenCalledWith("changes");
+    cleanup();
+    mount();
+    expect(screen.queryByText(/also in Changes/)).toBeNull();
+  });
+
+  it("five rows, then the rest on a button", async () => {
+    routes = () => json(200, { ...ANSWER, entries: Array.from({ length: 11 }, (_, i) => ({ path: `f${i}.txt`, name: `f${i}.txt`, bytes: 1, mtime_unix: 1_700_000_000 - i })) });
+    mount();
+    await waitFor(() => expect(screen.getAllByTestId("agent-recent-row")).toHaveLength(5));
+    fireEvent.click(screen.getByText("Show 6 more"));
+    expect(screen.getAllByTestId("agent-recent-row")).toHaveLength(11);
   });
 
   it("the caption says how old the listing is and the tick never fetches", async () => {

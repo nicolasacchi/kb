@@ -6,7 +6,7 @@
 //
 // It must not import the engine or `@xterm/*` (`no-static-xterm.test.ts`).
 
-import { useCallback, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactElement } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import { Link } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { Icon } from "@kb/ui/icons";
@@ -16,17 +16,12 @@ import { useIsMobile } from "../../hooks/useIsMobile";
 import { LIVE_SESSIONS_KEY, useLiveSessions } from "../../hooks/useLiveSessions";
 import { useNowTick } from "../../hooks/useNowTick";
 import { dismissToast, toast } from "../../lib/toast";
-import { useConvTheme } from "../convview/convTheme";
-import { useConvViewPrefs } from "../convview/convViewPrefs";
-import { readerFont } from "../convview/readerFont";
-import { TERM_FONT_FAMILY } from "../fonts";
+import { useReaderLook } from "../convview/useReaderLook";
 import { RunBadge } from "../hub/RunBadge";
 import { buildHubUrl, FROM_HUB_STATE, type HubRow } from "../hub/termHub";
 import { useSwitchRows } from "../hub/useSwitchRows";
 import { readMark, restoreMark, useLookedMarks, writeMark } from "../looked";
-import { readFont } from "../phone/fontSteps";
 import { WhenDoneNotSent } from "../prompts/WhenDoneBar";
-import { useTermFont } from "../termFont";
 import { useTerms } from "../useTerms";
 import { useKeepPlace } from "./keepPlace";
 import { ReviewCard } from "./ReviewCard";
@@ -147,15 +142,7 @@ export function ReviewPage(): ReactElement {
     started.current = load;
   }, [load]);
 
-  const stored = useConvViewPrefs();
-  const desktopFont = useTermFont();
-  const [phoneFont] = useState(readFont);
-  const theme = useConvTheme(page);
-  const { px } = readerFont(stored.font, phone ? phoneFont : desktopFont);
-  const look = useMemo<CSSProperties>(
-    () => ({ ...theme, fontFamily: TERM_FONT_FAMILY, ...(px !== null ? ({ "--kbcv-font-size": `${px}px` } as CSSProperties) : {}) }),
-    [theme, px],
-  );
+  const look = useReaderLook(page, phone);
 
   // One Undo at a time: the last thing that was marked.
   const undoToast = useRef<number | null>(null);

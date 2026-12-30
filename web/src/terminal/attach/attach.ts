@@ -25,6 +25,9 @@ export interface AttachOptions {
   qc?: QueryClient;
 }
 
+/** What is written of a file and said about it. The answer of an upload is one. */
+export type WrittenFile = Pick<FileUploadAnswer, "path" | "name"> & { kind?: string; kb?: FileUploadAnswer["kb"] };
+
 export interface AttachResult {
   /** Uploaded, and on the prompt. */
   written: FileUploadAnswer[];
@@ -55,7 +58,7 @@ export function filesLabel(files: readonly Pick<FileUploadAnswer, "name">[]): st
 }
 
 /** What is said once files are on the prompt. */
-export function writtenSentence(harness: string, files: readonly FileUploadAnswer[]): string {
+export function writtenSentence(harness: string, files: readonly WrittenFile[]): string {
   const one = files.length === 1;
   const what = filesLabel(files);
   const said = harnessCaps(harness).readsRefs
@@ -72,15 +75,15 @@ const why = (e: unknown): string => (e instanceof DriveError ? e.detail : "Could
  * Write the references of `files` on the prompt of `termId`, never Enter. Returns the files that were written.
  * Whatever is not, says so; a write that failed offers to try the rest again.
  */
-export async function writeRefs(
+export async function writeRefs<T extends WrittenFile>(
   termId: string,
-  files: readonly FileUploadAnswer[],
+  files: readonly T[],
   opts: Pick<AttachOptions, "harness" | "viewer">,
-): Promise<FileUploadAnswer[]> {
+): Promise<T[]> {
   for (const f of files) {
     if (!canPaste(f)) toast.err(`${displayName(f.name)}: That path has a ${singleLine(f.path) ? "control character" : "line break"} and cannot be pasted.`);
   }
-  const written: FileUploadAnswer[] = [];
+  const written: T[] = [];
   const pastes = planPastes(opts.harness, files, touchesNow(termId));
   if (pastes.length === 0) return written;
   const refused = composerOf(termId)?.refuses() ?? null;

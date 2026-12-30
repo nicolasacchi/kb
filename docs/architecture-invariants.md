@@ -3597,17 +3597,23 @@ screen-reader and notification preferences are browser-local and never enter the
 cache, and the hub, switcher, badge and notifications are client-side joins of
 queries that already exist (no new fetch). Another terminal asking or finishing
 raises one toast from the existing `live-status` query joined to the terminals
-list. Later additions follow the same rules: `["term","files","kept"]` (the kept
-list) and `["term","diff",termId,path]` (on demand, 10 s `staleTime`, enabled
-only while a row is open) are no-SSE-tie exceptions with a finite `staleTime`, no
-polling and no persistence; `max_terms`/`live_count` ride a tiny module store
+list. Later additions follow the same rules: `["term","diff",termId,path]` (on
+demand, 10 s `staleTime`, enabled only while a row is open) is a no-SSE-tie
+exception with a finite `staleTime`, no polling and no persistence;
+`["term","files","kept"]` (the kept list) has the same finite `staleTime`, and since
+FILESTAB (2026-12) the bridge refreshes it too, on `artifact.indexed` and
+`artifact.removed` of the files kb, because a kept file is listed only once its page is
+indexed; the documents of a session, `["sessions","knowledge","memories",sid]` (the
+Knowledge tab and "Shown by this session" on the Files tab), are refreshed by the same
+two events of any kb, but not by the `artifact.indexed` of a transcript that lands. Both
+are behind the burst gate; `max_terms`/`live_count` ride a tiny module store
 written by the terminals-list read (no new query, stream or invalidation); older
 Conversation pages are rail state validated against each new newest window, not
 cache entries; Conversation bookmarks, the phone direct-typing preference and the
 keep-index choice are browser-local (localStorage), never sent to the daemon. The Conversation view's own keys, `["sessions","conversation",sid,"turns"]` and `["sessions","files",sid]` / `["sessions","commits",sid]`, are read only while the view is mounted and open (the turns key also to decide whether a terminal opens as its conversation), with `staleTime: Infinity`, no new SSE kind and no polling. The turns key rides the existing bridge as a child of the conversation key that `session.captured` invalidates (a conversation read is built from captures only, so `session.state` leaves it alone), and files and commits are invalidated by `session.captured` alone (their tables change only when a capture lands), refetching only while the view is mounted.
 
 *KBT2 addendum (2026-12-04): more terminal queries.* `["term","files",termId,
-"recent"]` (the Files tab's "Recent from the agent" list) is one more no-SSE-tie
+"recent"]` (the Files tab's "Changed in this folder" list) is one more no-SSE-tie
 exception with the same finite `staleTime` (30 s, `FILES_STALE_MS`) and a manual
 Refresh, no polling. `["term","files","shared",<ids joined by ",">]` (the
 `/send-file` page after a share-sheet receive) is NOT finite-stale: it reads the

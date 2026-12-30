@@ -1,12 +1,14 @@
 // FXUI / FXKEPT — the small pieces the Files tab's sections share: byte and
-// time formatting, the typed-error line, the paste button (path only, no
-// Enter) and the kept-original download button. Names and server words are
-// DATA: every one renders as a React text node through `displayName`.
+// time formatting, the list that shows its first rows, the typed-error line, the
+// paste button (path only, no Enter) and the kept-original download button.
+// Names and server words are DATA: every one renders as a React text node
+// through `displayName`.
 
-import { useState, type ReactElement } from "react";
-import type { FileUploadAnswer } from "../../api/generated/FileUploadAnswer";
+import { createContext, useContext, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
+import { useNowTick } from "../../hooks/useNowTick";
+import { timeAgo } from "../../lib/time";
 import { toast } from "../../lib/toast";
-import { writeRefs, writtenSentence } from "../attach/attach";
+import { writeRefs, writtenSentence, type WrittenFile } from "../attach/attach";
 import { useTermRail } from "../rail/context";
 import { DriveError } from "../phone/driveApi";
 import { displayName } from "./displayName";
@@ -18,17 +20,62 @@ export function fmtBytes(n: number): string {
   return `${(n / (1024 * 1024)).toFixed(1)} MiB`;
 }
 
-export function fmtTime(unix: number): string {
-  return unix > 0 ? new Date(unix * 1000).toISOString().slice(0, 16).replace("T", " ") : "";
+const Clock = createContext<number | null>(null);
+
+/** One clock for every age on the tab: it draws them again, it fetches nothing. */
+export function RailClock({ children }: { children: ReactNode }): ReactElement {
+  return <Clock.Provider value={useNowTick()}>{children}</Clock.Provider>;
+}
+
+/** How long ago; the date and time of this computer's zone in the title. Nothing for a time that is not known. */
+export function When({ unix }: { unix: number }): ReactElement | null {
+  const now = useContext(Clock);
+  const at = new Date(unix * 1000);
+  if (!(unix > 0) || Number.isNaN(at.getTime())) return null;
+  return (
+    <time dateTime={at.toISOString()} title={at.toLocaleString(undefined, { dateStyle: "full", timeStyle: "short" })}>
+      {timeAgo(unix, now ?? Date.now())}
+    </time>
+  );
+}
+
+/** So many rows of a list are shown at first. */
+export const ROWS_SHOWN = 5;
+
+/** A list of which the first rows are shown, the rest on a button. `after` stands below it once all are shown. */
+export function RowList<T>({ items, row, what, testId, after = null }: { items: readonly T[]; row: (item: T, at: number) => ReactElement; what: string; testId?: string; after?: ReactNode }): ReactElement {
+  const list = useRef<HTMLUListElement>(null);
+  const [all, setAll] = useState(false);
+  // The button that was pressed is gone: the keyboard goes to the first of what it brought.
+  useLayoutEffect(() => {
+    if (all) list.current?.children[ROWS_SHOWN]?.querySelector<HTMLElement>("a, button:not(:disabled)")?.focus();
+  }, [all]);
+  const rest = all ? 0 : items.length - ROWS_SHOWN;
+  return (
+    <>
+      <ul className="kb-filesrail__list" ref={list} data-testid={testId}>
+        {(rest > 0 ? items.slice(0, ROWS_SHOWN) : items).map(row)}
+      </ul>
+      {rest > 0 ? (
+        <div className="kb-filesrail__tools">
+          <button type="button" className="kb-filesrail__btn kb-filesrail__btn--quiet" data-act="more" aria-label={`Show ${rest} more ${what}`} onClick={() => setAll(true)}>
+            Show {rest} more
+          </button>
+        </div>
+      ) : (
+        after
+      )}
+    </>
+  );
 }
 
 export const errText = (e: unknown, fallback: string): string => (e instanceof DriveError ? e.detail : fallback);
 
 /**
  * Paste a path into the terminal prompt, no Enter. A refusal is a toast with the server's words. With `answer` (a
- * file that was uploaded) it is written as every uploaded file is, in the form the agent reads.
+ * file that is in the terminal's uploads) it is written as every uploaded file is, in the form the agent reads.
  */
-export function PasteButton({ termId, text, answer }: { termId: string; text: string; answer?: FileUploadAnswer }): ReactElement {
+export function PasteButton({ termId, text, answer }: { termId: string; text: string; answer?: WrittenFile }): ReactElement {
   const [busy, setBusy] = useState(false);
   const { harness, onPasted } = useTermRail();
   const go = async (): Promise<void> => {
@@ -52,7 +99,7 @@ export function PasteButton({ termId, text, answer }: { termId: string; text: st
   };
   return (
     <button type="button" className="kb-filesrail__btn" data-act="paste" disabled={busy} onClick={() => void go()}>
-      Paste path into terminal
+      Put on the prompt
     </button>
   );
 }

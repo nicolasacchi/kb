@@ -11,7 +11,9 @@ import { toast } from "../../lib/toast";
 import { until } from "../attach/attach.testkit";
 import { FILE_CAP_MESSAGE, FILE_MAX_BYTES, type TransportRequest, type TransportResponse } from "./filesApi";
 import { KEPT_KEY } from "./keptApi";
-import { KeptSection } from "./KeptSection";
+import { KeptSection, type KeptSectionProps } from "./KeptSection";
+import { TermRailContext, type TermRailContextValue } from "../rail/context";
+import { termRow } from "./filesTab.testkit";
 import { resetRecent } from "./recentStore";
 import { resetUploads, setUploadTransport } from "./uploadRunner";
 import { clearDrafts } from "../drafts";
@@ -50,6 +52,20 @@ let routes: (url: string, init?: RequestInit) => Response | Promise<Response>;
 function mount(qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
   return { qc, ...render(<QueryClientProvider client={qc}><KeptSection termId={TID} /></QueryClientProvider>) };
 }
+/** With what the tab knows around it. */
+function mountWith(props: Partial<KeptSectionProps> = {}, ctx: Partial<TermRailContextValue> = {}) {
+  const tree = (p: Partial<KeptSectionProps>) => (
+    <TermRailContext.Provider value={{ termId: TID, harness: "claude", ...ctx }}>
+      <KeptSection termId={TID} {...p} />
+    </TermRailContext.Provider>
+  );
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const wrap = (p: Partial<KeptSectionProps>) => <QueryClientProvider client={qc}>{tree(p)}</QueryClientProvider>;
+  const r = render(wrap(props));
+  return { ...r, again: (p: Partial<KeptSectionProps>) => r.rerender(wrap(p)) };
+}
+/** What the tab's Refresh does for this list. */
+const refresh = (qc: QueryClient) => act(async () => qc.refetchQueries({ queryKey: KEPT_KEY, type: "active" }));
 const listCalls = (): string[] => fetchMock.mock.calls.map((c) => String(c[0])).filter((u) => u.includes("/api/terms/files/kept"));
 
 beforeEach(() => {
@@ -80,19 +96,17 @@ describe("states", () => {
   it("the typed not-configured refusal reads as not configured, with no retry", async () => {
     routes = () => json(409, { type: "urn:kb:errors:terminal-files-not-configured", detail: "no files corpus is configured ([terminal.files] kb)" });
     mount();
-    await waitFor(() => screen.getByText("Keeping files in kb is not configured"));
+    await waitFor(() => screen.getByText("This kb has no place for files yet"));
     expect(screen.queryByText(/Use Refresh/)).toBeNull();
   });
 
-  it("a daemon that said it has no files corpus is not asked, until Refresh", async () => {
+  it("a daemon that said it has no files corpus is not asked, and there is nothing to filter", async () => {
     daemon.identity = { terminal: { files: null } };
     mount();
-    expect(screen.getByText("Keeping files in kb is not configured")).toBeTruthy();
+    expect(screen.getByText("This kb has no place for files yet")).toBeTruthy();
+    expect(screen.queryByTestId("kept-filter")).toBeNull();
     await flush();
     expect(listCalls()).toEqual([]);
-    routes = () => json(200, page([item(1)]));
-    await act(async () => fireEvent.click(screen.getByTestId("kept-refresh")));
-    await waitFor(() => screen.getByText("file1.txt"));
   });
 
   it("one that has a files corpus is asked", async () => {
@@ -105,11 +119,11 @@ describe("states", () => {
   it("any other failure is an honest error, and Refresh recovers", async () => {
     let fail = true;
     routes = () => (fail ? json(500, { detail: "boom" }) : json(200, page([item(1)])));
-    mount();
+    const m = mount();
     await waitFor(() => screen.getByText("Could not list the kept files"));
     expect(screen.getByText("The server answered 500. Use Refresh to try again.")).toBeTruthy();
     fail = false;
-    await act(async () => fireEvent.click(screen.getByTestId("kept-refresh")));
+    await refresh(m.qc);
     await waitFor(() => screen.getByText("file1.txt"));
   });
 });
@@ -152,10 +166,10 @@ describe("rows", () => {
 
   it("Refresh refetches once and nothing polls", async () => {
     routes = () => json(200, page([item(1)]));
-    mount();
+    const m = mount();
     await waitFor(() => screen.getByText("file1.txt"));
     expect(listCalls()).toHaveLength(1);
-    await act(async () => fireEvent.click(screen.getByTestId("kept-refresh")));
+    await refresh(m.qc);
     await waitFor(() => expect(listCalls()).toHaveLength(2));
     await flush();
     expect(listCalls()).toHaveLength(2);
@@ -178,6 +192,88 @@ describe("rows", () => {
     await waitFor(() => screen.getByTestId("kept-row"));
     expect(container.querySelector("img")).toBeNull();
     expect(screen.getByTestId("kept-row").textContent).toContain("<img src=x onerror=alert(1)>\\u{202e}.txt");
+  });
+});
+
+describe("where a file came from", () => {
+  const origins = (): Array<string | null> => screen.getAllByTestId("kept-origin").map((n) => n.textContent);
+
+  it("says it on each row, and another session can be opened", async () => {
+    routes = () =>
+      json(200, page([item(1, { term_id: "t2", session_id: "s2" }), item(2, { term_id: TID, session_id: "s1" }), item(3, { term_id: "share" }), item(4)]));
+    mountWith({ terms: [termRow(TID), termRow("t2", { harness: "omp", cwd: "/w/beta" })] }, { sid: "s1" });
+    await waitFor(() => expect(origins()).toEqual(["From: omp · beta (t2) Session", "From: This session", "From: Shared from the phone", "From: An ended terminal"]));
+    const link = screen.getByRole("link", { name: "Session" });
+    expect(link.getAttribute("href")).toBe("/sessions/s2");
+    expect((link as HTMLAnchorElement).target).toBe("_blank");
+  });
+
+  it("a session that is only guessed is not said to be this one", async () => {
+    routes = () => json(200, page([item(1, { term_id: TID, session_id: "s1" })]));
+    mountWith({ terms: [termRow(TID)] }, { sid: "s1", presumed: true });
+    await waitFor(() => expect(origins()).toEqual(["From: This terminal Session"]));
+  });
+});
+
+describe("beside the attached files", () => {
+  const entry = (sha: string, name: string) => ({ name: `${sha.slice(0, 12)}-${name}`, kind: "file" as const, bytes: 1, mtime_unix: 1, hidden: false });
+  const own = item(1, { term_id: TID, sha256: "1".repeat(64) });
+  const other = item(2, { term_id: "t2", sha256: "1".repeat(64) });
+  const heading = (): string | null => screen.getByRole("heading").textContent;
+  const ids = (): Array<string | undefined> => screen.queryAllByTestId("kept-row").map((r) => r.dataset.id);
+
+  it("a file that is attached here is not listed twice, and the heading says whose files these are", async () => {
+    routes = () => json(200, page([own, other]));
+    const m = mountWith({ attached: "wait" });
+    await waitFor(() => expect(ids()).toEqual(["id2"]));
+    m.again({ attached: [entry("1".repeat(64), "file1.txt")] });
+    expect(ids()).toEqual(["id2"]);
+    expect(heading()).toBe("Kept in kb, other sessions");
+    // The attached files cannot be read: nothing may be missing.
+    m.again({ attached: null });
+    expect(ids()).toEqual(["id1", "id2"]);
+    expect(heading()).toBe("Kept in kb, all sessions");
+  });
+
+  it("one that was kept from this terminal's folder is not among the attached: it stays, under the general heading", async () => {
+    routes = () => json(200, page([own, other]));
+    mountWith({ attached: [entry("2".repeat(64), "else.txt")] });
+    await waitFor(() => expect(ids()).toEqual(["id1", "id2"]));
+    expect(heading()).toBe("Kept in kb, all sessions");
+  });
+
+  it("when all there is stands above, it says that there is nothing from other sessions", async () => {
+    routes = () => json(200, page([own]));
+    mountWith({ attached: [entry("1".repeat(64), "file1.txt")] });
+    await screen.findByText("No files from other sessions yet");
+  });
+
+  it("while there are older ones to load it does not say that there are none", async () => {
+    routes = (u) => json(200, u.includes("cursor=") ? page([other]) : page([own], "c1"));
+    mountWith({ attached: [entry("1".repeat(64), "file1.txt")] });
+    await screen.findByText("The newest kept files are all from this terminal");
+    expect(screen.queryByText("No files from other sessions yet")).toBeNull();
+    fireEvent.click(screen.getByTestId("kept-more"));
+    await waitFor(() => expect(ids()).toEqual(["id2"]));
+  });
+
+  it("five rows, then the rest; Load more comes after them", async () => {
+    routes = () => json(200, page(Array.from({ length: 8 }, (_, i) => item(i)), "c1"));
+    mountWith();
+    await waitFor(() => expect(ids()).toHaveLength(5));
+    expect(screen.queryByTestId("kept-more")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show 3 more kept files" }));
+    expect(ids()).toHaveLength(8);
+    expect(screen.getByTestId("kept-more")).toBeTruthy();
+  });
+
+  it("where nothing can be sent the button is off and says why; the download stays", async () => {
+    routes = () => json(200, page([other]));
+    mountWith({ blocked: "Not running." });
+    const row = await screen.findByTestId("kept-row");
+    const send = within(row).getByText("Send to this terminal") as HTMLButtonElement;
+    expect([send.disabled, send.title]).toEqual([true, "Not running."]);
+    expect((within(row).getByText("Download") as HTMLButtonElement).disabled).toBe(false);
   });
 });
 
@@ -207,11 +303,11 @@ describe("truncated list", () => {
 });
 
 describe("actions", () => {
-  it("Open in kb is the artifact permalink in a new tab with noreferrer", async () => {
+  it("Page in kb is the artifact permalink in a new tab with noreferrer", async () => {
     routes = () => json(200, page([item(1, { stub_rel: "u/my file.html" })]));
     mount();
     await waitFor(() => screen.getByTestId("kept-row"));
-    const a = within(screen.getByTestId("kept-row")).getByText("Open in kb") as HTMLAnchorElement;
+    const a = within(screen.getByTestId("kept-row")).getByText("Page in kb") as HTMLAnchorElement;
     expect(a.getAttribute("href")).toBe("/a/files/u/my%20file.html");
     expect(a.target).toBe("_blank");
     expect(a.rel).toContain("noreferrer");
@@ -280,7 +376,7 @@ describe("send to this terminal", () => {
     const pastes = (): unknown[] => fetchMock.mock.calls.filter((c) => String(c[0]).endsWith("/paste")).map((c) => JSON.parse((c[1] as RequestInit).body as string));
     await until(() => expect(pastes()).toEqual([{ text: "'/run/up/my file.txt' " }]));
     await until(() => expect((sendBtn() as HTMLButtonElement).disabled).toBe(false));
-    await click(within(screen.getByTestId("kept-sent")).getByText("Paste path into terminal"));
+    await click(within(screen.getByTestId("kept-sent")).getByText("Put on the prompt"));
     await until(() => expect(pastes()).toHaveLength(2));
   });
 

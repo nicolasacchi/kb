@@ -7,11 +7,12 @@ import { installFakeTerminal, TERM_ID } from "./fixtures/fake-tap.mjs";
 // mocked with synthetic names and bytes. Keep a working-tree file, see it
 // listed, reload, see it listed again with the index choice remembered, and
 // send it back into the terminal: the upload body is the kept bytes and the
-// pasted text is the shell-quoted runner path (no Enter). CHROMIUM only.
+// pasted text is the runner path (no Enter); from then on it is listed as attached. CHROMIUM only.
 
 const NAME = "my out.txt";
-// The runner stores a file under a name without spaces.
-const RUNNER_PATH = "/run/synthetic/up/my-out.txt";
+// The runner stores a file under a name without spaces, the first digits of its hash before it.
+const STORED = "000000000000-my-out.txt";
+const RUNNER_PATH = `/run/synthetic/up/${STORED}`;
 const LIST_URL = /\/api\/terms\/files\/kept(\?|$)/;
 
 async function admit(page: Page): Promise<void> {
@@ -37,19 +38,23 @@ async function stub(page: Page, kept: Record<string, unknown>[] = []): Promise<W
   await page.route(LIST_URL, (route) =>
     route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ items: wire.kept, next_cursor: null, kb: "files" }) }),
   );
-  await page.route(`**/api/terms/${TERM_ID}/ls?*`, (route) =>
-    route.fulfill({
+  await page.route(`**/api/terms/${TERM_ID}/ls?*`, (route) => {
+    const up = new URL(route.request().url()).searchParams.get("root") === "up";
+    if (up && wire.uploads.length === 0) {
+      return route.fulfill({ status: 404, contentType: "application/problem+json", body: JSON.stringify({ type: "urn:kb:errors:terminal-not-found", title: "Not Found", status: 404, detail: "no such file or directory" }) });
+    }
+    return route.fulfill({
       status: 200,
       contentType: "application/json",
       body: JSON.stringify({
-        root: "cwd",
-        dir: "/work/synthetic",
-        entries: [{ name: NAME, kind: "file", bytes: 5, mtime_unix: 1_700_000_000, hidden: false }],
+        root: up ? "up" : "cwd",
+        dir: up ? "/run/synthetic/up" : "/work/synthetic",
+        entries: [{ name: up ? STORED : NAME, kind: "file", bytes: 5, mtime_unix: 1_700_000_000, hidden: false }],
         truncated: false,
         skipped: 0,
       }),
-    }),
-  );
+    });
+  });
   await page.route(`**/api/terms/${TERM_ID}/files/keep`, async (route) => {
     wire.keeps.push(route.request().postDataJSON());
     wire.kept.unshift(item("kid1"));
@@ -72,7 +77,7 @@ async function stub(page: Page, kept: Record<string, unknown>[] = []): Promise<W
         path: RUNNER_PATH,
         name: NAME,
         bytes: 5,
-        kind: "other",
+        kind: "text",
         sha256: "0".repeat(64),
         mime: null,
         kb: { status: "stored", reason: null, id: "kid1", stub_rel: "u/kid1.html", created: false, inlined: null },
@@ -99,6 +104,7 @@ test.describe("FXKEPT Kept in kb (desktop)", () => {
     await page.goto(`${BASE}/term/${TERM_ID}`);
     await page.locator('[data-testid="term-tab-files"]').click({ timeout: 20_000 });
     await expect(page.getByText("Nothing kept in kb yet")).toBeVisible();
+    await page.getByText("Browse folders", { exact: true }).click();
 
     // Keep with the index box ticked; the new row appears without a reload.
     await page.locator('[data-testid="files-keep-index"]').check();
@@ -113,10 +119,14 @@ test.describe("FXKEPT Kept in kb (desktop)", () => {
     const row = page.locator('[data-testid="kept-row"]');
     await expect(row).toHaveCount(1);
     await expect(row).toContainText(NAME);
+    await expect(row.locator('[data-testid="kept-origin"]')).toHaveText("From: This terminal");
+    // A reload closes the fold.
+    await expect(page.locator('[data-testid="files-keep-index"]')).toHaveCount(0);
+    await page.getByText("Browse folders", { exact: true }).click();
     await expect(page.locator('[data-testid="files-keep-index"]')).toBeChecked();
 
-    // Open in kb is the stub permalink.
-    await expect(row.getByText("Open in kb")).toHaveAttribute("href", "/a/files/u/kid1.html");
+    // Page in kb is the stub permalink.
+    await expect(row.getByText("Page in kb")).toHaveAttribute("href", "/a/files/u/kid1.html");
 
     // The name filter works over the loaded rows.
     await page.locator('[data-testid="kept-filter"]').fill("zzz");
@@ -131,13 +141,14 @@ test.describe("FXKEPT Kept in kb (desktop)", () => {
     expect(wire.uploads[0].url).toContain("name=my%20out.txt");
     expect(wire.uploads[0].url).not.toContain("index=1");
     expect(wire.uploads[0].intent).toBe("terminal");
-    await expect(page.locator('[data-testid="kept-runner-path"]')).toHaveText(RUNNER_PATH);
     expect(wire.keeps).toHaveLength(1);
 
-    // Written on the prompt by itself, one line, no Enter; the button writes it again.
-    await expect.poll(() => wire.pastes).toEqual([{ text: `${RUNNER_PATH} ` }]);
-    await expect(row.getByText("Send to this terminal")).toBeEnabled();
-    await page.locator('[data-testid="kept-sent"]').getByText("Paste path into terminal").click();
+    // Written on the prompt by itself, one line, no Enter. It is attached to this terminal now, and listed once.
+    await expect.poll(() => wire.pastes).toEqual([{ text: `@${RUNNER_PATH} ` }]);
+    await expect(row).toHaveCount(0);
+    const attached = page.locator('[data-testid="attached-row"]');
+    await expect(attached.locator('[data-act="name"]')).toHaveText("my-out.txt");
+    await attached.getByText("Put on the prompt").click();
     await expect.poll(() => wire.pastes.length).toBe(2);
     expect(wire.pastes[1]).toEqual(wire.pastes[0]);
   });
@@ -148,6 +159,7 @@ test.describe("FXKEPT Kept in kb (desktop)", () => {
     const wire = await stub(page);
     await page.goto(`${BASE}/term/${TERM_ID}`);
     await page.locator('[data-testid="term-tab-files"]').click({ timeout: 20_000 });
+    await page.getByText("Browse folders", { exact: true }).click();
     await expect(page.locator('[data-testid="files-keep-index"]')).not.toBeChecked();
     await page.locator('[data-testid="files-entry"]').getByText("Keep in kb").click();
     await expect.poll(() => wire.keeps.length).toBe(1);
@@ -169,7 +181,7 @@ test.describe("FXKEPT Kept in kb (phone)", () => {
     await expect(row).toHaveCount(1);
     for (const target of [
       page.locator('[data-testid="kept-filter"]'),
-      page.locator('[data-testid="kept-refresh"]'),
+      page.locator('[data-testid="files-refresh-all"]'),
       row.locator('[data-act="kept-download"]'),
       row.locator('[data-act="kept-open"]'),
       row.locator('[data-act="kept-send"]'),

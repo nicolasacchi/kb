@@ -24,7 +24,7 @@ export interface SeeAnswer {
 }
 
 /** The route also lists what the session told kb to remember; that is no document. */
-const isDocument = (d: Partial<SessionMemoryHit> | null): d is SessionMemoryHit =>
+export const isDocument = (d: Partial<SessionMemoryHit> | null): d is SessionMemoryHit =>
   typeof d?.kb === "string" && typeof d.id === "string" && typeof d.title === "string" && typeof d.source_relative === "string" && d.kb_salience == null;
 
 /** Both lists, each empty when it could not be read: the row is an extra and says nothing of a failure. */
@@ -41,14 +41,15 @@ export async function readToSee(termId: string, sid: string, signal?: AbortSigna
   return { recent, docs };
 }
 
-const fileHref = (termId: string, path: string): string => `${url(termId, "file")}?root=cwd&path=${encodeURIComponent(path)}`;
+/** Where a file of the terminal's folder is read. */
+export const folderHref = (termId: string, path: string): string => `${url(termId, "file")}?root=cwd&path=${encodeURIComponent(path)}`;
 
 export const pictureHref = (termId: string, e: SeePicture | SeeShown | SeeLooked): string =>
-  e.kind === "picture" ? fileHref(termId, e.path) : `${currentDaemonBase()}/api/terms/media/${e.sha}`;
+  e.kind === "picture" ? folderHref(termId, e.path) : `${currentDaemonBase()}/api/terms/media/${e.sha}`;
 
-/** A file of the terminal's folder as text; null when it is too long to be drawn. */
-export async function readText(termId: string, path: string, signal: AbortSignal): Promise<string | null> {
-  const res = await fetch(fileHref(termId, path), { headers: { [TERMINAL_INTENT_HEADER]: TERMINAL_INTENT_VALUE }, signal });
+/** The file at `href` (a terminal's file door) as text; null when it is too long to be drawn. */
+export async function readText(href: string, signal: AbortSignal): Promise<string | null> {
+  const res = await fetch(href, { headers: { [TERMINAL_INTENT_HEADER]: TERMINAL_INTENT_VALUE }, signal });
   if (!res.ok) throw await driveError(res);
   if (Number(res.headers.get("Content-Length")) > TEXT_MAX) {
     res.body?.cancel().catch(() => undefined);

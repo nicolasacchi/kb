@@ -5,9 +5,9 @@ import { installFakeTerminal, TERM_ID } from "./fixtures/fake-tap.mjs";
 // FILELINK — "Add link or text" in the Files tab. /files (upload), the kept
 // list and /ls are mocked with synthetic values. A pasted URL is saved as a
 // small text file through the existing upload route: the request carries
-// name=link-<host>.url.txt, index=1 and the URL as the body; the row says
-// "Kept in kb" and the Kept section offers "Send to this terminal". The URL is
-// never requested. Run at a desktop and a phone width. CHROMIUM only.
+// name=link-<host>.url.txt, index=1 and the URL as the body; the form says
+// "Saved" and the file is listed as attached to this terminal, and so not once
+// more among the kept ones. The URL is never requested. Run at a desktop and a phone width. CHROMIUM only.
 
 const URL_TEXT = "https://example.com/a?b=1";
 const NAME = "link-example.com.url.txt";
@@ -37,13 +37,15 @@ async function stub(page: Page): Promise<Wire> {
   await page.route(LIST_URL, (route) =>
     route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ items: kept, next_cursor: null, kb: "files" }) }),
   );
-  await page.route(`**/api/terms/${TERM_ID}/ls?*`, (route) =>
-    route.fulfill({
+  await page.route(`**/api/terms/${TERM_ID}/ls?*`, (route) => {
+    const up = new URL(route.request().url()).searchParams.get("root") === "up";
+    const entries = up && kept.length > 0 ? [{ name: `000000000000-${NAME}`, kind: "file", bytes: 26, mtime_unix: 1_700_000_000, hidden: false }] : [];
+    return route.fulfill({
       status: 200,
       contentType: "application/json",
-      body: JSON.stringify({ root: "cwd", dir: "/work/synthetic", entries: [], truncated: false, skipped: 0 }),
-    }),
-  );
+      body: JSON.stringify({ root: up ? "up" : "cwd", dir: up ? "/run/synthetic/up" : "/work/synthetic", entries, truncated: false, skipped: 0 }),
+    });
+  });
   await page.route(`**/api/terms/${TERM_ID}/files?*`, async (route) => {
     const r = route.request();
     wire.uploads.push({ url: r.url(), body: (r.postDataBuffer() ?? Buffer.alloc(0)).toString("utf8") });
@@ -78,6 +80,7 @@ for (const [label, width, height] of [["desktop", 1280, 720], ["phone", 390, 844
       if (width < 600) await page.locator('[data-testid="term-sheet-handle"]').click({ timeout: 20_000 });
       await page.locator('[data-testid="term-tab-files"]').click({ timeout: 20_000 });
 
+      await page.getByText("Add link or text", { exact: true }).click();
       await page.locator('[data-testid="addtext-content"]').fill(URL_TEXT);
       await expect(page.locator('[data-testid="addtext-name"]')).toHaveValue(NAME);
       await page.locator('[data-testid="addtext-save"]').click();
@@ -87,8 +90,9 @@ for (const [label, width, height] of [["desktop", 1280, 720], ["phone", 390, 844
       expect(wire.uploads[0].url).toContain("index=1");
       expect(wire.uploads[0].body).toBe(`${URL_TEXT}\n`);
       await expect(page.locator('[data-testid="addtext-status"]')).toHaveText("Saved");
-      await expect(page.locator('[data-testid="files-upload-list"]')).toContainText("Kept in kb");
-      await expect(page.locator('[data-testid="kept-row"]').getByText("Send to this terminal")).toBeVisible();
+      await expect(page.locator('[data-testid="files-upload-list"]')).toContainText("uploaded");
+      await expect(page.locator('[data-testid="attached-row"]').getByText("Put on the prompt")).toBeVisible();
+      await expect(page.locator('[data-testid="kept-row"]')).toHaveCount(0);
       expect(wire.outbound).toEqual([]);
       if (width < 600) {
         for (const sel of ['[data-testid="addtext-save"]', '[data-testid="addtext-index"]', '[data-testid="addtext-content"]']) {

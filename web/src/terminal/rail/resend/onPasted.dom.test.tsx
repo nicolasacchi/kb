@@ -136,7 +136,7 @@ describe("Files PasteButton calls onPasted", () => {
   it("once after the path pasted", async () => {
     const onPasted = vi.fn();
     render(withPasted(<PasteButton termId="t1" text="/work/out.txt" />, onPasted));
-    fireEvent.click(screen.getByText("Paste path into terminal"));
+    fireEvent.click(screen.getByText("Put on the prompt"));
     await waitFor(() => expect(onPasted).toHaveBeenCalledTimes(1));
     expect(h.pastePath).toHaveBeenCalledWith("t1", "/work/out.txt");
   });
@@ -144,7 +144,7 @@ describe("Files PasteButton calls onPasted", () => {
   it("an uploaded file is written in the agent's form, and then the shell hears of it", async () => {
     const onPasted = vi.fn();
     render(withPasted(<PasteButton termId="t1" text="/up/n.txt" answer={answered("n.txt")} />, onPasted));
-    fireEvent.click(screen.getByText("Paste path into terminal"));
+    fireEvent.click(screen.getByText("Put on the prompt"));
     await waitFor(() => expect(onPasted).toHaveBeenCalledTimes(1));
     expect(h.pastePath).not.toHaveBeenCalled();
     expect(h.sendText.mock.calls[0].slice(1)).toEqual(["@/up/n.txt ", { enter: false, toPrompt: true }]);
@@ -155,7 +155,7 @@ describe("Files PasteButton calls onPasted", () => {
     h.sendText.mockRejectedValue(new DriveError(409, null, "session is waiting"));
     const onPasted = vi.fn();
     render(withPasted(<PasteButton termId="t1" text="/up/n.txt" answer={answered("n.txt")} />, onPasted));
-    fireEvent.click(screen.getByText("Paste path into terminal"));
+    fireEvent.click(screen.getByText("Put on the prompt"));
     await waitFor(() => expect(h.toastErr).toHaveBeenCalledWith(expect.stringMatching(/session is waiting/), expect.objectContaining({ label: "Try again" })));
     expect(onPasted).not.toHaveBeenCalled();
   });
@@ -164,7 +164,7 @@ describe("Files PasteButton calls onPasted", () => {
     h.pastePath.mockRejectedValue(new DriveError(409, null, "session is waiting"));
     const onPasted = vi.fn();
     render(withPasted(<PasteButton termId="t1" text="/work/out.txt" />, onPasted));
-    fireEvent.click(screen.getByText("Paste path into terminal"));
+    fireEvent.click(screen.getByText("Put on the prompt"));
     await waitFor(() => expect(h.toastErr).toHaveBeenCalledWith("session is waiting"));
     expect(onPasted).not.toHaveBeenCalled();
   });

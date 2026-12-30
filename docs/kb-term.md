@@ -2205,7 +2205,7 @@ slates, files and prompts is always rendered as text, never as HTML.
 | Now | the **pulse** charts for a verified session (below), then needs-you and the pending question, current activity (last tool, which claude and omp both send, background tasks, subagents expandable into read-only rows from the session card's children, never folded into the parent's counts; while agents run, the **Agents** line in place of their number), status, the latest final answer (the answer line comes from claude and omp; for omp it is the text blocks of the turn's final message only, never thinking or tool calls, and `KB_BEAT_CONTENT=0` turns it off), slate asks addressed to you, the other live terminals on this project (an ended one, dead or stale, is not listed), compact session stats (tokens in/out, cache hit, turns, tool calls, active vs wall time, operator wait, context tokens, harness-reported cost), and the **prompt queue** | live-status plus the card; each section says how old it is |
 | Conversation | one row per human turn: prompt, final-answer excerpt, asks, commits; per-row **Resend**; paging, whole-session search and browser-local bookmarks and notes (below) | as of the last capture only (the capture SSE refreshes it); never live-read |
 | Changes | files touched grouped by directory, commits, checks and the verdict; an edited file expands to its working-tree diff against HEAD (below); **Review all** shows every changed file of the folder; doors to kb-code only when the kb has a `code_url` | the file list as of the last capture; a diff is fetched on demand |
-| Files | Upload, Pictures, Browse (with a Location switcher when `browse_roots` is set), Download, Recent from the agent, Recent, Kept in kb (below) | listing: 30 s stale-time plus a manual refresh |
+| Files | Upload; lists of what the session showed, what changed in the folder, what is attached, the pictures of the conversation (omp) and what is kept in kb; Browse folders and Add link or text as closed folds ([below](#files-and-keep-in-kb)) | the terminal's folders: 30 s stale-time plus Refresh; what is in kb: also when a page is indexed |
 | Knowledge | memories injected into and written by the session, a project memory search, a Remember composer, similar past sessions, docs opened or cited; paste a memory into the terminal; Flag on a memory row | per lane, each captioned |
 | Board | the project's slate: open asks first (answerable in place, posted as you through the existing slate append), takes, warnings, the NOW line, this session's own posts | live through `slate.updated` |
 | Commands | the command palette list (below) | the catalogue query, refreshed by `term.commands` |
@@ -3644,26 +3644,57 @@ Set on one device, they count on all of them.
 
 ### Files and Keep in kb
 
-The Files tab (desktop rail and phone sheet) has six parts: **Upload** (one file
-at a time in the order added, with progress and Cancel; "Index content in kb" is
-ticked by default so a text-like upload is searchable, untick it per upload; Keep
-in kb stays opt-in and off; each file is also
-[written on the prompt](#files-on-the-prompt)), **Pictures** (the images the bound or presumed
-session's transcript refers to, the same strip as the session page: a tile opens
-a lightbox and a loaded one has a Download link; kb keeps references, not pixels,
-so a picture whose bytes the runner cannot serve shows "image not stored by kb";
-captioned "as of last capture", never live, and "Not captured yet" before the
-first capture), **Browse** (the working tree, rooted at the directory the session was
-launched in, and the session's uploads, over `GET /ls`), **Download** (a plain
-fetch saved through an object-URL anchor, always an attachment), **Add link or
-text** (below) and **Recent** (this browser session's uploads).
+The Files tab (desktop rail and phone sheet, the same single column) is one list of
+lists. Each shows its first five rows and a **Show N more** button, and **Refresh** at
+the top asks for all of them again. It is the same for Claude Code, omp and a shell,
+but for the one part that is named. In this order:
+
+1. **Upload files**: a button, or drop files on the tab. A file is
+   [written on the prompt](#files-on-the-prompt), never with Enter, and a copy is kept
+   in kb. "Make the text searchable in kb" is ticked by default; untick it for a file
+   you do not want found by its text. Files go one at a time with progress and
+   **Cancel**; one that failed or was cancelled in time has **Try again**, which sends
+   it anew and writes it on the prompt. A finished row says "uploaded", and only when kb
+   has no copy also why.
+2. **Shown by this session**: the documents the agent wrote into kb, a `kb desk` draft
+   above all ("draft"). The name opens the page in kb, in a new tab. Memories and the
+   pages about kept files are not listed. It is the list of the Knowledge tab, without
+   its memories.
+3. **Changed in this folder**: see below.
+4. **Attached to this terminal**: every file that was uploaded, pasted, dropped or sent
+   into this terminal, newest first, read from the terminal's own upload folder. A
+   reload or another browser shows the same list. **Put on the prompt** writes the file
+   there once more, in the form the program reads. There is no Keep button: each is kept
+   in kb already, or there is no place to keep it.
+5. **Pictures in the conversation**, only where the program keeps the pictures of a
+   conversation (omp): the same strip as on the session page. A tile opens a lightbox
+   and a loaded one has a Download link; a picture whose bytes the runner cannot serve
+   shows "image not stored by kb". It is captioned "as of last capture", never live, and
+   "Not captured yet" before the first one.
+6. **Kept in kb**: see below.
+7. **Browse folders**, closed until you open it: the project folder (the directory the
+   session was launched in), the attached files, and any extra root, over `GET /ls`. It
+   comes back to the folder you left for as long as the page is open.
+8. **Add link or text**, closed too, and open by itself when a text waits in it.
+
+**What a name opens.** A picture opens in the picture viewer. Markdown and SVG are drawn
+in a layer over the page; source code and other plain text is shown as it is; an HTML
+file is shown as text and never run. A text over 512 KiB is not read and offers the
+download. Everything else, a PDF too, downloads. Escape or Back closes the open file
+first, and only then the panels. Reads go through the same gated routes as a download.
+
+**A terminal that is not running** has no runner to ask. One line stands for Upload,
+Changed, Attached, Browse and Add link or text: "This terminal is not running. Its
+folder and uploads can be read again after it is resumed. Files kept in kb are below."
+What the session showed and the kept files stay.
 
 - **Add link or text.** Paste a URL or a block of text, name it (the default is
   `link-<host>.url.txt` for a single http(s) URL, else `note-<date>.txt`) and
   save it as a small text file. It goes through the ordinary upload route and
-  queue (same 32 MiB cap, index content ticked by default), so it also lands in
-  the session's uploads and shows in **Kept in kb** with **Send to this
-  terminal**. A link is stored as text only: it is never opened, fetched or
+  queue (same 32 MiB cap, searchable by default), so it is attached to the terminal and
+  kept in kb. It is not written on the prompt. The form says "Saving", then "Saved" once
+  the file is stored; when it is not, the text stays, and so does what you typed
+  meanwhile. A link is stored as text only: it is never opened, fetched or
   turned into a link.
 - An upload goes to the session's own upload area (any file type, 32 MiB per file
   in chunks of at most 8 MiB, 256 files / 128 MiB per terminal, 64 files with
@@ -3676,18 +3707,27 @@ text** (below) and **Recent** (this browser session's uploads).
   attached in the terminal itself is uploaded and kept the same way, pictures too, so
   that another session can use it. The uploads of a paused terminal stay for
   its resume.
-- **Paste path** writes the file on the prompt once more, a space after it and
-  without Enter: an upload as its reference, a file of the working tree as its
+- **Put on the prompt** writes the file on the prompt, a space after it and
+  without Enter: an attached file as its reference, a file of the project folder as its
   absolute path, shell-quoted where it needs it. A path with a control character is
   refused. A Cancel that loses
   the race to a finished upload shows the file as stored.
 - **Kept in kb.** A section of the Files tab lists what Keep and uploads stored
-  in the files corpus (`GET /api/terms/files/kept`, newest first, paged): filter by
-  name, **Download** (the verbatim original, always an attachment), **Open in
-  kb** and **Send to this terminal** (re-sent through the upload route; the
-  server dedupes byte-identical content) and written on the prompt. The Keep dialog's "index content" choice
-  is remembered per browser (`kb.term.files.keepIndex`, default off). The list
-  carries the stub's terminal id only, no session or project, and reads no blob
+  in the files corpus, from every session (`GET /api/terms/files/kept`, newest first,
+  paged): filter by name, the name opens the original, **Send to this terminal** (re-sent
+  through the upload route, which dedupes byte-identical content, and written on the
+  prompt), **Download** (the verbatim original, always an attachment) and **Page in kb**.
+  A line says where each came from: this session, this terminal, the phone's share sheet,
+  another terminal by its name, or one that has ended; when the answer names another
+  session, that one can be opened. The answer has only the terminal's id today, so "This
+  session" and the link to a session wait for a server that says it. While the attached
+  files of this terminal are listed above, those are left out here (matched by terminal
+  and content hash) and the heading says **Kept in kb, other sessions**; when that list
+  cannot be read, or a file was kept from this terminal's folder and is not attached to
+  it, the heading is **Kept in kb, all sessions**. The list follows the index: a file shows up once
+  its page is indexed, without a press. The choice "Make the text searchable when keeping"
+  in Browse folders is remembered per browser (`kb.term.files.keepIndex`, default off).
+  The list reads no blob
   bytes. It walks only the newest 1000 kept rows (the answer carries
   `truncated: true` and the section says "Showing the newest 1000 kept files"),
   and a kept row whose original blob is gone or ambiguous is skipped rather than
@@ -3699,21 +3739,21 @@ text** (below) and **Recent** (this browser session's uploads).
   search and the context pack unless `[terminal.files] federated = true` or the
   request names the kb (`kb=`); `scope=one` on that kb is unchanged. Stored files
   are therefore found by picking the kb, not by a fleet-wide query.
-- **Recent from the agent.** A section of the Files tab lists the regular files
-  the agent wrote in the terminal's launch directory since the terminal started,
+- **Changed in this folder.** A section of the Files tab lists the regular files
+  written in the terminal's launch directory since the terminal was last started,
   newest first (`GET /api/terms/{id}/ls?recent=1`, answered by the runner: three
   levels deep, `.git`, `node_modules` and `target` skipped, the same containment
-  and hard denies as Browse, 500 files at most with a "cut off" hint). **Download**
-  uses the ordinary download path; **Refresh** is manual and a caption says how old
-  the listing is (the listing is stale after 30 s and never polls). A file written
+  and hard denies as Browse, 500 files at most with a "cut off" hint). It goes by the
+  time of a file alone: a `git pull` or another program is in it too, and what the agent
+  edited is also in Changes, one press away. A caption says how old the listing is (it is
+  stale after 30 s and never polls). A file written
   in the same second the terminal started may appear. A runner that predates the
   op answers 501 `runner-too-old`, which the section shows as "Update the host
-  runner to see recent files", not as an error. It is separate from **Recent**
-  (uploads from this browser session).
+  runner to see recent files", not as an error.
 - **Extra browse roots.** With `[terminal.files] browse_roots` set, the Files tab
-  shows a **Location** switcher (the launch directory, then each extra root by
-  basename; the browser never sees a host path). An extra root is download-only
-  (no Keep, no Paste). The runner refuses `.env` files, key material and
+  has a button for each in Browse folders, beside the project folder and the attached
+  files (by basename; the browser never sees a host path). An extra root is download-only
+  (no Keep, no Put on the prompt). The runner refuses `.env` files, key material and
   `objects` below a `.git` directory on every root except the upload area with a
   typed `denied` answer; the exact list is in
   [configuration.md](configuration.md#terminalfiles), which also says why a
@@ -3733,9 +3773,9 @@ text** (below) and **Recent** (this browser session's uploads).
   real browser). A non-text file shared from the OS share sheet takes a
   different door, described under "Share target files" below; this picker stays
   the in-app way.
-- **Keep in kb** (on working-tree and upload rows) copies a file the agent wrote
-  into the files corpus only on your click. It is metadata-only unless "index
-  content" is ticked; then the text is HTML-escaped and secrets-scrubbed first.
+- **Keep in kb** (in Browse folders, on files of the project folder and attached ones) copies a file the agent wrote
+  into the files corpus only on your click. It is metadata-only unless "Make the
+  text searchable when keeping" is ticked; then the text is HTML-escaped and secrets-scrubbed first.
   Typed refusals (not configured, too large, changed mid-read, quota) are shown on
   the row. A kept original is read back only through the terminal's own read gate,
   always as an attachment.
@@ -4471,9 +4511,8 @@ leave the terminal open too. The sizing and fit rules below describe the pane.
     the notice writes it.
   - **Limits.** 32 MiB per file; 256 files and 128 MiB per terminal, 64 files with an
     older runner. What is over, empty or refused is named, and the others go on.
-  - **What kb keeps.** With `[terminal.files] kb` set, a copy of every file but a
-    picture that came by paste, drop, More or the paperclip (the notice then says "A
-    copy is kept in kb"). The Files tab and the phone's send page keep pictures too.
+  - **What kb keeps.** With `[terminal.files] kb` set, a copy of every file, pictures
+    too, however it came (the notice then says "A copy is kept in kb").
 - **Links.** `http://` and `https://` text is a link: wrapped rows are joined,
   trailing punctuation and an unbalanced closing bracket are trimmed, and
   a click opens it in a new tab with `noopener,noreferrer`. A double-width

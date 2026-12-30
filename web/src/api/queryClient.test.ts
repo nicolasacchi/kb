@@ -30,6 +30,12 @@ vi.mock("./client", async (orig) => ({
   fetchIdentity: async () => ({ started_at: identityStartedAt }),
 }));
 
+const daemon = vi.hoisted(() => ({ identity: { terminal: { files: { kb: "files" } } } as unknown }));
+vi.mock("../hooks/useArtifactHost", async (orig) => ({
+  ...(await orig<typeof import("../hooks/useArtifactHost")>()),
+  knownIdentity: () => daemon.identity,
+}));
+
 vi.mock("./sse", () => ({
   sse: {
     subscribeEvent: (type: string, fn: EventCb) => {
@@ -115,7 +121,7 @@ describe("SSE → TanStack invalidation bridge (invariant #23)", () => {
   // the only authoritative signal that ["memories"] must refetch.
   it("artifact.indexed burst-invalidates the whole docs-churn key set for its kb, AND the memories gate", () => {
     emit("artifact.indexed", { kb: "demo" });
-    expect(keys()).toEqual([...CHURN, ["memories"]]);
+    expect(keys()).toEqual([...CHURN, ["memories"], ["sessions", "knowledge", "memories"]]);
   });
 
   // invariant:23 — v0.24 X3/X4: exclusion intent kinds ride the SAME docs
@@ -212,9 +218,10 @@ describe("SSE → TanStack invalidation bridge (invariant #23)", () => {
   // artifact.removed is dual-purpose: a docs-churn signal (row leaves the
   // gallery) AND a memories-churn signal (a forgotten memory is a removed
   // artifact) — both listeners are registered on the one event kind.
+  // A removed document leaves the list of what its session wrote, too.
   it("artifact.removed fires BOTH the docs churn and the memories gate", () => {
     emit("artifact.removed", { kb: "demo" });
-    expect(keys()).toEqual([...CHURN, ["memories"]]);
+    expect(keys()).toEqual([...CHURN, ["memories"], ["sessions", "knowledge", "memories"]]);
   });
 
   it("history.recorded refreshes reading progress, resurface, lists, the calendar and the timeline", () => {
@@ -885,6 +892,63 @@ describe("what one indexed file reaches", () => {
   });
 });
 
+describe("the lists of a terminal's Files tab", () => {
+  realBridge();
+  afterEach(() => {
+    daemon.identity = { terminal: { files: { kb: "files" } } };
+  });
+
+  const kept = ["term", "files", "kept"];
+  const shown = ["sessions", "knowledge", "memories", "s"];
+  const indexed = (kb: string, id: string) => emit("artifact.indexed", { kb, artifact_id: id, path: `/data/${id}.html` });
+
+  it("an indexed page of the files kb refetches the kept list, one of another kb does not", async () => {
+    const list = mounted(kept);
+    const folder = mounted(["term", "files", "t1", "up", ""]);
+    indexed("notes", "n");
+    await settle();
+    expect(list).not.toHaveBeenCalled();
+    indexed("files", "f");
+    await settle();
+    expect(list).toHaveBeenCalledTimes(1);
+    // The folder of a terminal is not in kb: no event says anything about it.
+    expect(folder).not.toHaveBeenCalled();
+  });
+
+  it("without a files kb, or before the daemon has said so, no event reaches the kept list", () => {
+    seed(at(...kept));
+    for (const identity of [{ terminal: { files: null } }, null]) {
+      daemon.identity = identity;
+      indexed("files", "f");
+      emit("artifact.removed", { kb: "files", artifact_id: "f", path: "/data/f.html" });
+    }
+    expect(stale()).toEqual([]);
+  });
+
+  it("a document refetches what the session showed; a transcript that lands does not, nor the other lanes", async () => {
+    const list = mounted(shown);
+    const recalls = mounted(["sessions", "knowledge", "recalls", "s"]);
+    emit("session.captured", { kb: "transcripts", artifact_id: "x", session_id: "other" });
+    indexed("transcripts", "x");
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(list).not.toHaveBeenCalled();
+    indexed("notes", "n");
+    await settle();
+    expect(list).toHaveBeenCalledTimes(1);
+    expect(recalls).not.toHaveBeenCalled();
+  });
+
+  it("a burst gives one refetch at once and one after it, for each list", async () => {
+    const list = mounted(kept);
+    const docs = mounted(shown);
+    for (let i = 0; i < 20; i++) indexed("files", `f${i}`);
+    await settle();
+    expect([list, docs].map((f) => f.mock.calls.length)).toEqual([1, 1]);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect([list, docs].map((f) => f.mock.calls.length)).toEqual([2, 2]);
+  });
+});
+
 describe("a hidden tab", () => {
   realBridge();
 
@@ -1004,6 +1068,10 @@ describe("every bridged family still follows an event", () => {
     ["artifact.indexed", file, ["codeRefs", "demo", "a"]],
     ["artifact.indexed", file, ["search", JSON.stringify({ q: "x", scope: "all" })]],
     ["artifact.indexed", file, ["memories", "related", "demo", ""]],
+    ["artifact.indexed", file, ["sessions", "knowledge", "memories", "s"]],
+    ["artifact.removed", file, ["sessions", "knowledge", "memories", "s"]],
+    ["artifact.indexed", { ...file, kb: "files" }, ["term", "files", "kept"]],
+    ["artifact.removed", { ...file, kb: "files" }, ["term", "files", "kept"]],
     ["memory.ingested", {}, ["memories", "rail", "all", ""]],
     ["session.memory_recalls", { count: 1 }, ["memories", { scope: "all" }]],
     ["session.state", { session_id: "s" }, ["sessions", "live"]],

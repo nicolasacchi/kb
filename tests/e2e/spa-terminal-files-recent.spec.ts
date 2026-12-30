@@ -2,9 +2,9 @@ import { test, expect, type Page } from "./test";
 import { BASE } from "./helpers";
 import { installFakeTerminal, TERM_ID } from "./fixtures/fake-tap.mjs";
 
-// FILERECENT — "Recent from the agent" in the Files tab. `ls` (both the
+// FILERECENT — "Changed in this folder" in the Files tab. `ls` (both the
 // Browse listing and `?recent=1`) and `file` are mocked with synthetic names
-// and bytes. The section lists the agent-written files newest first, Download
+// and bytes. The section lists the changed files newest first, Download
 // is a real download carrying the intent header, an old runner's 501 is a
 // plain caption (no error card), and at phone width nothing overflows.
 // CHROMIUM only.
@@ -54,7 +54,7 @@ async function stub(page: Page, recent: () => { status: number; body: unknown })
   return wire;
 }
 
-test.describe("FILERECENT Files tab: Recent from the agent", () => {
+test.describe("FILERECENT Files tab: Changed in this folder", () => {
   test("lists the agent's files newest first and Download is a real download with the intent header", async ({ page }) => {
     await installFakeTerminal(page, { total: 300, seedLines: 100 });
     await admit(page);
@@ -78,7 +78,7 @@ test.describe("FILERECENT Files tab: Recent from the agent", () => {
     expect(wire.downloads[0].url).toContain("path=a%2Fb%2Fout.txt");
     expect(wire.downloads[0].intent).toBe("terminal");
 
-    await section.locator('[data-testid="agent-recent-refresh"]').click();
+    await page.locator('[data-testid="files-refresh-all"]').click();
     await expect.poll(() => wire.recentCalls.length).toBe(2);
   });
 

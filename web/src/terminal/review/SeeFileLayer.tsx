@@ -9,7 +9,7 @@ import { EMPTY_CTX } from "../convview/convLinks";
 import { ConvMarkdown } from "../convview/ConvMarkdown";
 import { displayName } from "../files/displayName";
 import { DriveError } from "../phone/driveApi";
-import { readText, TEXT_MAX } from "./seeApi";
+import { folderHref, readText, TEXT_MAX } from "./seeApi";
 import type { SeePaper } from "./toSeeModel";
 
 type Got = { state: "loading" } | { state: "text"; text: string } | { state: "large" } | { state: "failed"; why: string };
@@ -19,18 +19,23 @@ export interface SeeFileLayerProps {
   file: SeePaper;
   /** The Conversation view's colours, face and size. */
   look: CSSProperties;
+  /** Where the text is read. Absent: the terminal's folder. */
+  href?: string;
+  /** Draw the text as it is: no Markdown, no drawing, no word on web pages. */
+  plain?: boolean;
   phone: boolean;
   saving: boolean;
   onSave: (file: SeePaper) => void;
   onClose: () => void;
 }
 
-export function SeeFileLayer({ termId, file, look, phone, saving, onSave, onClose }: SeeFileLayerProps): ReactElement {
+export function SeeFileLayer({ termId, file, look, href, plain = false, phone, saving, onSave, onClose }: SeeFileLayerProps): ReactElement {
   const headId = useId();
   const layer = useRef<HTMLDialogElement>(null);
   const body = useRef<HTMLDivElement>(null);
   const [got, setGot] = useState<Got>({ state: "loading" });
   const [attempt, setAttempt] = useState(0);
+  const from = href ?? folderHref(termId, file.path);
 
   useLayoutEffect(() => {
     const el = layer.current;
@@ -51,7 +56,7 @@ export function SeeFileLayer({ termId, file, look, phone, saving, onSave, onClos
     }
     const ctl = new AbortController();
     setGot({ state: "loading" });
-    readText(termId, file.path, ctl.signal).then(
+    readText(from, ctl.signal).then(
       (text) => {
         if (!ctl.signal.aborted) setGot(text === null ? { state: "large" } : { state: "text", text });
       },
@@ -60,14 +65,14 @@ export function SeeFileLayer({ termId, file, look, phone, saving, onSave, onClos
       },
     );
     return () => ctl.abort();
-  }, [termId, file, attempt]);
+  }, [from, file, attempt]);
 
   let content: ReactElement;
   if (got.state === "loading") content = <StateCard kind="loading" size="inline" title="Loading the file" />;
   else if (got.state === "large") content = <StateCard kind="empty" size="inline" title="This file is too long to show here" reason="Download it to read it." />;
   else if (got.state === "failed") {
     content = <StateCard kind="degraded" size="inline" title="Could not read the file" reason={got.why} actions={[{ label: "Try again", key: "retry", onClick: () => setAttempt((n) => n + 1) }]} />;
-  } else if (file.kind === "page") content = <pre className="kb-seelayer__source">{got.text}</pre>;
+  } else if (plain || file.kind === "page") content = <pre className="kb-seelayer__source">{got.text}</pre>;
   else {
     content = (
       <div className="kb-convview kb-review__text" data-phone={phone ? "" : undefined} style={look}>
@@ -121,7 +126,7 @@ export function SeeFileLayer({ termId, file, look, phone, saving, onSave, onClos
           Close
         </button>
       </header>
-      {file.kind === "page" ? (
+      {file.kind === "page" && !plain ? (
         <p className="kb-review__note kb-seelayer__note" data-testid="see-note">
           This page is shown as text. kb does not run a page from a terminal's folder.
         </p>

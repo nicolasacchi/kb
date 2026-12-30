@@ -219,6 +219,12 @@ async function downloadFrom(href: string, name: string, opts: DownloadOptions): 
   setTimeout(() => URL.revokeObjectURL(objectUrl), opts.revokeAfterMs ?? REVOKE_DELAY_MS);
 }
 
+/** The door of a file of the terminal: its folder, its uploads or an extra root. It wants the intent header. */
+export const fileHref = (termId: string, root: FilesRoot, path: string): string => `${url(termId, "file")}?${lsQuery(root, path)}`;
+
+/** The door of the original of a file kept in kb. It does not need a running terminal. */
+export const keptHref = (termId: string, artifactId: string): string => url(termId, `kept/${encodeURIComponent(artifactId)}`);
+
 /** `GET …/file` (a working-tree or uploads file). */
 export function downloadFile(
   termId: string,
@@ -227,12 +233,12 @@ export function downloadFile(
   name: string,
   opts: DownloadOptions = {},
 ): Promise<void> {
-  return downloadFrom(`${url(termId, "file")}?${lsQuery(root, path)}`, name, opts);
+  return downloadFrom(fileHref(termId, root, path), name, opts);
 }
 
 /** `GET …/kept/{artifact_id}`: the original of a file kept in kb (same blob + anchor path). */
 export function downloadKept(termId: string, artifactId: string, name: string, opts: DownloadOptions = {}): Promise<void> {
-  return downloadFrom(url(termId, `kept/${encodeURIComponent(artifactId)}`), name, opts);
+  return downloadFrom(keptHref(termId, artifactId), name, opts);
 }
 
 /** The absolute path of `name` inside the listed directory (`TermLsAnswer.dir`). */

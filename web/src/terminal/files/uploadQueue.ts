@@ -85,6 +85,12 @@ export const cancel = (s: QueueState, id: number): QueueState =>
     i.status === "queued" || i.status === "uploading" ? { ...i, status: "cancelled", error: null } : i,
   );
 
+/** Drop one row that is through: its file is sent anew as another one ("Try again"). */
+export const remove = (s: QueueState, id: number): QueueState => ({
+  ...s,
+  items: s.items.filter((i) => i.id !== id || i.status === "queued" || i.status === "uploading"),
+});
+
 /** Drop every finished row (done, error, cancelled); queued and in-flight stay. */
 export const clearFinished = (s: QueueState): QueueState => ({
   ...s,
