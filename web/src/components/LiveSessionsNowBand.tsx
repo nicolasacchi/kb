@@ -38,6 +38,8 @@ import { useIsMobile } from "../hooks/useIsMobile";
 import { IconLink } from "./sessions/IconLink";
 import LiveSessionRow from "./LiveSessionRow";
 import SnoozeControl from "./SnoozeControl";
+import SessionTakeLine from "./SessionTakeLine";
+import type { SessionTake } from "../lib/slateLanes";
 import { getNowView, setNowView, type NowView } from "../lib/nowViewPref";
 import { Info } from "./sessions/Info";
 import { plainMarkdown } from "../lib/plainMarkdown";
@@ -148,6 +150,7 @@ export default function LiveSessionsNowBand({
   now,
   terminalAdmitted = false,
   fetchError = false,
+  takes,
 }: {
   rows: LiveStatusRow[];
   now: number;
@@ -156,6 +159,8 @@ export default function LiveSessionsNowBand({
   terminalAdmitted?: boolean;
   /// GLANCE3: the live-status read is failing; the rows shown are the last ones held.
   fetchError?: boolean;
+  /// Live slate takes by exact session id, from the caller's slates query.
+  takes?: ReadonlyMap<string, SessionTake>;
 }) {
   const phone = useIsMobile();
   const [openLanes, setOpenLanes] = useState<Partial<Record<LaneKind, boolean>>>({ blocked: true });
@@ -179,6 +184,7 @@ export default function LiveSessionsNowBand({
         view={view}
         onView={chooseView}
         errorNotice={errorNotice}
+        takes={takes}
       />
     );
   }
@@ -254,6 +260,7 @@ export default function LiveSessionsNowBand({
                     kind="blocked"
                     terminalAdmitted={terminalAdmitted}
                     phone={phone}
+                    takes={takes}
                   />
                 ))}
               </ol>
@@ -275,6 +282,7 @@ export default function LiveSessionsNowBand({
                   kind="progress"
                   terminalAdmitted={terminalAdmitted}
                   phone={phone}
+                  takes={takes}
                 />
               ))}
             </ol>,
@@ -301,6 +309,7 @@ export default function LiveSessionsNowBand({
                     kind="waiting"
                     terminalAdmitted={terminalAdmitted}
                     phone={phone}
+                    takes={takes}
                   />
                 ))}
               </ol>
@@ -328,6 +337,7 @@ export default function LiveSessionsNowBand({
                     kind="resuming"
                     terminalAdmitted={terminalAdmitted}
                     phone={phone}
+                    takes={takes}
                   />
                 ))}
               </ol>
@@ -351,6 +361,7 @@ export default function LiveSessionsNowBand({
                     kind="finished"
                     terminalAdmitted={terminalAdmitted}
                     phone={phone}
+                    takes={takes}
                   />
                 ))}
               </ol>
@@ -404,6 +415,7 @@ function FolderBand({
   view,
   onView,
   errorNotice,
+  takes,
 }: {
   rows: LiveStatusRow[];
   now: number;
@@ -412,6 +424,7 @@ function FolderBand({
   view: NowView;
   onView: (v: NowView) => void;
   errorNotice: ReactNode;
+  takes?: ReadonlyMap<string, SessionTake>;
 }) {
   const { groups, mergedByName } = groupLiveByFolder(rows);
   // A quiet fleet costs zero visual noise, as in By state: no toggle, no summary and no empty card. The design
@@ -480,6 +493,7 @@ function FolderBand({
             terminalAdmitted={terminalAdmitted}
             phone={phone}
             anchors={anchors}
+            takes={takes}
           />
         ))}
       </div>
@@ -493,12 +507,14 @@ function FolderGroupSection({
   terminalAdmitted,
   phone,
   anchors,
+  takes,
 }: {
   group: FolderGroup;
   now: number;
   terminalAdmitted: boolean;
   phone: boolean;
   anchors: Map<string, string>;
+  takes?: ReadonlyMap<string, SessionTake>;
 }) {
   const [all, setAll] = useState(false);
   // Phone: the group head is a 44 px toggle; a folder with a blocked row starts open, the rest closed (the body
@@ -563,6 +579,7 @@ function FolderGroupSection({
               terminalAdmitted={terminalAdmitted}
               phone={phone}
               anchorId={anchors.get(r.session_id)}
+              takes={takes}
             />
           );
         })}
@@ -589,12 +606,14 @@ function LiveRow({
   kind,
   terminalAdmitted,
   phone,
+  takes,
 }: {
   row: LiveStatusRow;
   now: number;
   kind: LaneKind;
   terminalAdmitted: boolean;
   phone: boolean;
+  takes?: ReadonlyMap<string, SessionTake>;
 }) {
   const location = useLocation();
   const pageTo = `/sessions/${encodeURIComponent(row.session_id)}`;
@@ -704,6 +723,7 @@ function LiveRow({
           )}
           <SnoozeControl row={row} />
         </span>
+        <SessionTakeLine take={takes?.get(row.session_id)} now={now} />
         {kind === "blocked" && (
           <span
             className="kb-now__row-blocked"

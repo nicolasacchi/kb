@@ -31,7 +31,7 @@ import type {
   SlateProv,
   SlateSummary,
 } from "../api/slateTypes";
-import { totalAttention } from "../lib/slateLanes";
+import { questionsForYou } from "../lib/slateLanes";
 
 const SLATES_KEY = ["slates"] as const;
 export const slateKey = (slug: string) => ["slate", slug] as const;
@@ -49,8 +49,10 @@ export const SPA_PROV: SlateProv = { harness: "spa", origin: "human" };
 
 export type UseSlatesResult = {
   slates: SlateSummary[];
-  /// hand_unack + ask_open + take_contested + take_stale, fleet-wide.
+  /// Questions addressed to the operator, across every open slate.
   attention: number;
+  /// When the list was last read (ms); the wire's ages count back from it.
+  updatedAt: number;
   loading: boolean;
   error: string | null;
   /// Read again now (the error state offers it).
@@ -67,7 +69,8 @@ export function useSlates(): UseSlatesResult {
   const slates = q.data ?? EMPTY_SLATES;
   return {
     slates,
-    attention: useMemo(() => totalAttention(slates), [slates]),
+    attention: useMemo(() => questionsForYou(slates), [slates]),
+    updatedAt: q.dataUpdatedAt,
     loading: q.isPending,
     error: q.error ? String(q.error) : null,
     retry: () => void q.refetch(),

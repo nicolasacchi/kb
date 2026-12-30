@@ -1,5 +1,5 @@
 // The board's PURE layout engine: grouping, ordering, tiering and the
-// attention count. No React, no DOM, no fetch — every function here is a
+// attention counts. No React, no DOM, no fetch — every function here is a
 // total function of the projection the daemon already computed.
 //
 // THE RULE (design §10 "Layout and rendering"): "Pinned cards sit first in
@@ -170,12 +170,11 @@ export function warnRows(
 
 // ── the attention count ──────────────────────────────────────────────────
 
-/// The board chip: "unacknowledged hands + open asks + contested takes +
-/// stale takes", summed CLIENT-side off `GET /api/slates`'s per-section
-/// counts (§9: "the board chip = hand_unack + ask_open + take_contested +
-/// take_stale, summed client-side"). The daemon reports counts; it never
-/// reports an attention SCORE, and this must stay the only place the four
-/// terms are added — a second copy is a second definition.
+/// The `/slates` row's "waiting" number: "unacknowledged hands + open asks +
+/// contested takes + stale takes", summed CLIENT-side off `GET /api/slates`'s
+/// per-section counts (§9). The daemon reports counts; it never reports an
+/// attention SCORE, and this must stay the only place the four terms are
+/// added — a second copy is a second definition.
 export function attentionCount(counts: SlateCounts | undefined): number {
   if (!counts) return 0;
   return (
@@ -186,28 +185,100 @@ export function attentionCount(counts: SlateCounts | undefined): number {
   );
 }
 
-/// Fleet-wide attention across every slate — what the nav badge shows.
-/// Hidden at zero by the caller; this returns the honest 0 rather than
-/// null, so the "never flashes 0" rule lives in ONE place (the render
-/// guard), not in two disagreeing ones.
-export function totalAttention(slates: readonly SlateSummary[] | undefined): number {
-  if (!slates) return 0;
-  return slates.reduce((n, s) => n + attentionCount(s.counts), 0);
+/// The questions addressed to the operator on one slate. A closed slate takes
+/// no answer, and a daemon that does not send `ask_for_you` counts 0.
+export function questionsForYouOn(slate: SlateSummary): number {
+  return slate.closed ? 0 : (slate.ask_for_you ?? 0);
 }
 
-/// Rank for the `/slates` list: most attention first, then most recently
-/// updated, then slug. Closed slates sink below every open one — a closed
-/// slate is a record, not a surface that can change your next action.
+/// The nav badge: the operator's questions across every slate. Hidden at zero
+/// by the caller; this returns the honest 0 while the list is loading.
+export function questionsForYou(slates: readonly SlateSummary[] | undefined): number {
+  return (slates ?? []).reduce((n, s) => n + questionsForYouOn(s), 0);
+}
+
+/// Order of the `/slates` list: closed slates last; among the open ones those
+/// with a question for the operator first; then newest post first, then slug.
 export function orderSlates(
   slates: readonly SlateSummary[] | undefined,
 ): SlateSummary[] {
   return [...(slates ?? [])].sort((a, b) => {
     if (a.closed !== b.closed) return a.closed ? 1 : -1;
-    const d = attentionCount(b.counts) - attentionCount(a.counts);
-    if (d !== 0) return d;
+    const q = Number(questionsForYouOn(b) > 0) - Number(questionsForYouOn(a) > 0);
+    if (q !== 0) return q;
     if (a.updated_unix !== b.updated_unix) return b.updated_unix - a.updated_unix;
     return a.slug.localeCompare(b.slug);
   });
+}
+
+/// A slate without a post for this long is quiet.
+export const QUIET_AFTER_SECS = 14 * 86_400;
+/// What the list still shows when every slate is quiet.
+export const QUIET_FALLBACK_SHOWN = 5;
+
+/// Split an ORDERED list into the rows shown at once and the quiet ones behind
+/// the button. A slate with a question for the operator is never quiet. When
+/// all are quiet, the newest few are shown.
+export function splitQuiet(
+  ordered: readonly SlateSummary[],
+  nowMs: number,
+): { shown: SlateSummary[]; quiet: SlateSummary[] } {
+  const cutoff = nowMs / 1000 - QUIET_AFTER_SECS;
+  const isQuiet = (s: SlateSummary) => questionsForYouOn(s) === 0 && s.updated_unix <= cutoff;
+  const shown = ordered.filter((s) => !isQuiet(s));
+  const quiet = ordered.filter(isQuiet);
+  if (shown.length > 0) return { shown, quiet };
+  const newest = [...quiet]
+    .sort((a, b) => b.updated_unix - a.updated_unix || a.slug.localeCompare(b.slug))
+    .slice(0, QUIET_FALLBACK_SHOWN);
+  return {
+    shown: quiet.filter((s) => newest.includes(s)),
+    quiet: quiet.filter((s) => !newest.includes(s)),
+  };
+}
+
+/// What one live session holds, across every slate.
+export type SessionTake = {
+  /// The newest take's subject, or its line when it names none.
+  subject: string;
+  slug: string;
+  /// When the newest one was posted.
+  atUnix: number;
+  /// How many OTHER takes the session holds.
+  more: number;
+};
+
+/// Index the live takes of `GET /api/slates` by their exact session id. Never
+/// joined by project or name. `fetchedAtMs` is when the list was read: the
+/// ages on the wire count back from it.
+export function takesBySession(
+  slates: readonly SlateSummary[] | undefined,
+  fetchedAtMs: number,
+): Map<string, SessionTake> {
+  const byId = new Map<string, { age: number; seq: number; slug: string; subject: string; n: number }>();
+  for (const s of slates ?? []) {
+    for (const t of s.live_takes ?? []) {
+      const held = byId.get(t.session_id);
+      const n = (held?.n ?? 0) + 1;
+      const newer = !held || t.age_secs < held.age || (t.age_secs === held.age && t.seq > held.seq);
+      byId.set(
+        t.session_id,
+        held && !newer
+          ? { ...held, n }
+          : { age: t.age_secs, seq: t.seq, slug: s.slug, subject: t.subject || t.line, n },
+      );
+    }
+  }
+  const out = new Map<string, SessionTake>();
+  for (const [id, h] of byId) {
+    out.set(id, {
+      subject: h.subject,
+      slug: h.slug,
+      atUnix: Math.floor(fetchedAtMs / 1000) - h.age,
+      more: h.n - 1,
+    });
+  }
+  return out;
 }
 
 // ── reading order (the j/k cursor) ───────────────────────────────────────

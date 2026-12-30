@@ -904,3 +904,26 @@ describe("LiveSessionsNowBand - density (GLANCE4)", () => {
     expect(screen.queryByTestId("sessions-now-band")).toBeNull();
   });
 });
+
+describe("LiveSessionsNowBand: what each session holds", () => {
+  const takes = new Map([["held", { subject: "loader/unit", slug: "orchard", atUnix: NOW_SECS - 60, more: 0 }]]);
+  const rows = () => [
+    row({ session_id: "held", harness: "omp", project: "orchard" }),
+    row({ session_id: "other", project: "orchard" }),
+  ];
+
+  it.each(["state", "folder"])("draws the take on its own row only, by %s", (view) => {
+    localStorage.setItem(NOW_VIEW_KEY, view);
+    rtlRender(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <MemoryRouter>
+          <LiveSessionsNowBand rows={rows()} now={NOW_MS} takes={takes} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    const lines = screen.getAllByTestId("now-row-take");
+    expect(lines).toHaveLength(1);
+    expect(lines[0].textContent).toBe("Took: loader/unit, 1m ago");
+    expect(lines[0].closest("li")?.querySelector('a[href="/sessions/held"]')).not.toBeNull();
+  });
+});

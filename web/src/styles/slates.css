@@ -66,15 +66,9 @@
   color: var(--ink-strong);
 }
 .slates-row__attention {
-  align-self: center;
-  min-width: 20px;
-  padding: 1px 6px;
-  border-radius: var(--radius-pill);
-  background: var(--accent-fill);
-  color: var(--accent-fill-fg);
+  color: var(--ink-mute);
   font-size: var(--fs-xs);
   font-variant-numeric: tabular-nums;
-  text-align: center;
 }
 .slates-row__closed {
   padding: 1px 6px;
@@ -93,12 +87,24 @@
 .slates-row__seq {
   margin-left: 0;
 }
-.slates-row__counts,
-.slates-row__topics {
+.slates-row__counts {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
   margin-top: 8px;
+}
+.slates-view__quiet {
+  display: block;
+  min-height: var(--ctl-h);
+  margin: 10px 0;
+  padding: 0 12px;
+  border: 1px solid var(--rule-hi);
+  border-radius: 6px;
+  background: var(--bg-card);
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--fs-sm);
+  cursor: pointer;
 }
 .slates-row__chip {
   display: inline-flex;
@@ -745,6 +751,7 @@
 .slate-composer__cancel:focus-visible,
 .slate-composer__over:focus-visible,
 .slate-board__retry:focus-visible,
+.slates-view__quiet:focus-visible,
 .slate-now__all:focus-visible,
 .slates-row__foryoulink:focus-visible,
 .slates-row__link:focus-visible {

@@ -75,13 +75,11 @@ export default function NavList({
   const onSettings = loc.pathname === "/settings";
   const { totalOpen } = useInbox();
   const { count: anchorCount } = useAnchors();
-  // SL4 — unacknowledged hands + open asks + contested takes + stale takes
-  // across every slate (lib/slateLanes.attentionCount, summed client-side
-  // off GET /api/slates' per-section counts — the daemon reports counts,
-  // never a score). Hidden at zero by the render guard below, which is what
-  // stops the chip flashing a `0` between mount and the first response: the
-  // hook returns 0 while loading and 0 when there is nothing to attend to,
-  // and `> 0` treats both the same.
+  // The questions addressed to the operator on every open slate
+  // (lib/slateLanes.questionsForYou, off `ask_for_you` on GET /api/slates).
+  // Hidden at zero by the render guard below, which is what stops the chip
+  // flashing a `0` between mount and the first response: the hook returns 0
+  // while loading and 0 when nothing waits, and `> 0` treats both the same.
   const slateAttention = useSlatesAttention();
   const identity = useIdentity();
   const { attentionRows } = useSnoozedRows(useLiveSessions().rows);
@@ -158,9 +156,16 @@ export default function NavList({
             </span>
             <span className="kb-navlist__label">{item.label}</span>
             {item.id === "worklog" && slateAttention > 0 ? (
-              <span className="kb-navlist__badge kb-navlist__badge--slate">
-                {slateAttention}
-              </span>
+              <>
+                <span className="kb-navlist__sr">{`, ${slateAttention} question${slateAttention === 1 ? "" : "s"} for you`}</span>
+                <span
+                  className="kb-navlist__badge kb-navlist__badge--slate"
+                  data-testid="navlist-badge-slates"
+                  aria-hidden="true"
+                >
+                  {slateAttention}
+                </span>
+              </>
             ) : (
               item.badge > 0 && (
                 <>

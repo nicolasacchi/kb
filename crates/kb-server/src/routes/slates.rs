@@ -95,6 +95,54 @@ pub struct SlateCounts {
     pub tried: usize,
 }
 
+/// One live take on a slate, for a reader that joins it to a live session by
+/// the exact `session_id`.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, Serialize)]
+pub struct SlateLiveTake {
+    pub seq: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub subject: Option<String>,
+    pub line: String,
+    pub session_id: String,
+    pub age_secs: i64,
+}
+
+/// How many takes one row of `GET /api/slates` lists, newest first.
+const LIVE_TAKES_CAP: usize = 20;
+
+/// The live takes of an already computed digest, by the one `is_live` rule: a
+/// session silent for 45 minutes (waiting for the operator, or in a long build)
+/// still holds its take. A take with no session id is left out (nothing can be
+/// joined to it). A take that accepted a hand (`take #n`) without naming a
+/// subject shows the hand's.
+fn live_takes(d: &SlateDigest, posts: &[Post]) -> Vec<SlateLiveTake> {
+    let mut out: Vec<SlateLiveTake> = d
+        .sections
+        .take
+        .iter()
+        .filter(|t| t.liveness.is_some_and(slate::Liveness::is_live))
+        .filter_map(|t| {
+            let session_id = t.who.session_id.clone()?;
+            let subject = t.subject.clone().or_else(|| {
+                let re = t.re?;
+                posts.iter().find(|p| p.seq == re)?.subject.clone()
+            });
+            Some(SlateLiveTake {
+                seq: t.seq,
+                subject,
+                line: t.line.clone(),
+                session_id,
+                age_secs: t.age_secs,
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| a.age_secs.cmp(&b.age_secs).then(b.seq.cmp(&a.seq)));
+    out.truncate(LIVE_TAKES_CAP);
+    out
+}
+
 /// One row of `GET /api/slates`.
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, Serialize)]
@@ -122,6 +170,10 @@ pub struct SlateSummary {
     /// Unlike `head_seq` this DROPS to 0 on `rotate`, so a "rotate is due"
     /// reader can key on it.
     pub generation_posts: usize,
+    /// Up to 20 live takes, newest first; absent when there are none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts-export", ts(as = "Option<Vec<SlateLiveTake>>", optional))]
+    pub live_takes: Vec<SlateLiveTake>,
 }
 
 /// `GET /api/slates/{slug}` — the projection plus the ONE fact
@@ -780,6 +832,7 @@ fn summarize(
         ask_for_you,
         sessions_served: loaded.meta.cursors.len(),
         generation_posts: loaded.posts.len(),
+        live_takes: live_takes(&d, &loaded.posts),
     }
 }
 

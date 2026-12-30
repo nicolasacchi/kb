@@ -876,6 +876,16 @@
     min-height: var(--touch-min);
     padding: 0 var(--pad-2);
   }
+  /* The "Took:" line under a live row's title is one 44 px link. It comes before "Open session" in the DOM, so
+     it needs a z-index to stay above that link's stretch over the whole card. */
+  :root:root .kb-take-line {
+    position: relative;
+    z-index: 1;
+    align-self: flex-start;
+    max-width: 100%;
+    align-items: center;
+    min-height: var(--touch-min);
+  }
   :root:root .kb-nowf__showmore {
     display: flex;
     align-items: center;

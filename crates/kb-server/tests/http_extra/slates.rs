@@ -2395,3 +2395,86 @@ async fn the_delta_carries_answers_to_the_sessions_own_asks() {
     .await;
     assert_eq!(past["text"], "", "{past}");
 }
+
+/// `live_takes` on a `GET /api/slates` row: takes still held (a session silent
+/// for an hour holds its own, one silent for over 8 hours does not), each with
+/// its session id, at most 20, newest first, and no key at all when there are
+/// none.
+#[tokio::test]
+async fn the_slate_list_carries_the_live_takes_with_their_session() {
+    let (_tmp, addr, paths) = boot().await;
+    let client = reqwest::Client::new();
+    let take = |subject: String, session: &str| {
+        let mut b = body("take", &format!("on {subject}"), Some(session));
+        b["subject"] = json!(subject);
+        b
+    };
+    let row = |c: reqwest::Client, slug: &'static str| async move {
+        let rows: Vec<Value> =
+            serde_json::from_value(get_json(&c, addr, "/api/slates").await).unwrap();
+        rows.into_iter().find(|r| r["slug"] == slug).unwrap()
+    };
+
+    let quiet = body("now", "nothing taken", Some("sess-quiet"));
+    assert_eq!(post(&client, addr, "quiet", quiet).await.0, 201);
+    let r = row(client.clone(), "quiet").await;
+    assert!(r.get("live_takes").is_none(), "{r}");
+
+    // A session silent for an hour still holds its take; after 8 hours it does
+    // not, and a finished take is not held either.
+    assert_eq!(
+        post(&client, addr, "orchard", take("old".into(), "sess-idle"))
+            .await
+            .0,
+        201
+    );
+    age_ledger(&paths, "orchard", 60 * 60);
+    let r = row(client.clone(), "orchard").await;
+    assert_eq!(r["counts"]["take_stale"], 1, "{r}");
+    assert_eq!(r["live_takes"].as_array().unwrap().len(), 1, "{r}");
+    assert_eq!(r["live_takes"][0]["session_id"], "sess-idle", "{r}");
+    assert_eq!(r["live_takes"][0]["subject"], "old", "{r}");
+    age_ledger(&paths, "orchard", 8 * 60 * 60);
+    let (status, v) = post(&client, addr, "orchard", take("closed".into(), "sess-done")).await;
+    assert_eq!(status, 201, "{v}");
+    let mut done = body("done", "finished", Some("sess-done"));
+    done["re"] = v["post"]["seq"].clone();
+    assert_eq!(post(&client, addr, "orchard", done).await.0, 201);
+    let r = row(client.clone(), "orchard").await;
+    assert!(r.get("live_takes").is_none(), "{r}");
+
+    // A take that accepts a hand shows the hand's subject.
+    let mut hand = body("hand", "yours", Some("sess-giver"));
+    hand["subject"] = json!("handed/unit");
+    let (status, v) = post(&client, addr, "orchard", hand).await;
+    assert_eq!(status, 201, "{v}");
+    let mut accept = body("take", "accepted", Some("sess-taker"));
+    accept["re"] = v["post"]["seq"].clone();
+    let (status, v) = post(&client, addr, "orchard", accept).await;
+    assert_eq!(status, 201, "{v}");
+    let r = row(client.clone(), "orchard").await;
+    let takes = r["live_takes"].as_array().unwrap();
+    assert_eq!(takes.len(), 1, "{r}");
+    assert_eq!(takes[0]["session_id"], "sess-taker", "{r}");
+    assert_eq!(takes[0]["subject"], "handed/unit", "{r}");
+    assert_eq!(takes[0]["line"], "accepted", "{r}");
+    assert_eq!(takes[0]["seq"], v["post"]["seq"], "{r}");
+    assert!(takes[0]["age_secs"].as_i64().is_some(), "{r}");
+
+    // Seven sessions with three takes each: 21 live, 20 listed.
+    for s in 0..7 {
+        for t in 0..3 {
+            let (status, v) = post(
+                &client,
+                addr,
+                "full",
+                take(format!("unit-{s}-{t}"), &format!("sess-{s}")),
+            )
+            .await;
+            assert_eq!(status, 201, "{v}");
+        }
+    }
+    let r = row(client.clone(), "full").await;
+    assert_eq!(r["counts"]["take_live"], 21, "{r}");
+    assert_eq!(r["live_takes"].as_array().unwrap().len(), 20, "{r}");
+}

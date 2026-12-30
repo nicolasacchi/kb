@@ -110,6 +110,31 @@
 .kb-now__lane--blocked .kb-now__lane-head {
   color: var(--danger);
 }
+/* What a live session holds: one line under its title, linking to the slate. */
+.kb-take-line {
+  display: flex;
+  align-items: baseline;
+  min-width: 0;
+  color: var(--ink-mute);
+  font-size: var(--fs-xs);
+  text-decoration: none;
+  white-space: nowrap;
+}
+.kb-take-line:hover {
+  text-decoration: underline;
+}
+.kb-take-line__text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.kb-take-line__tail,
+.kb-take-line__more {
+  flex: none;
+}
+.kb-take-line__more {
+  margin-left: 6px;
+}
 .kb-now__row-blocked {
   color: var(--danger);
   font-family: var(--font-mono);

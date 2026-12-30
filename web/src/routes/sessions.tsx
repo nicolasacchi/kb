@@ -17,6 +17,8 @@ import { useFirstDraw } from "../hooks/useFirstDraw";
 import { useLiveSessions } from "../hooks/useLiveSessions";
 import { StateCard } from "@kb/ui/StateCard";
 import LiveSessionsNowBand from "../components/LiveSessionsNowBand";
+import { useSlates } from "../hooks/useSlates";
+import { takesBySession } from "../lib/slateLanes";
 import type { PresenceLiveSet, SessionPresence } from "../lib/sessionPresence";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
 import { useIsMobile } from "../hooks/useIsMobile";
@@ -300,6 +302,10 @@ function Sessions() {
   // it, and it's the SAME cached query the Header's WaitingChip reads (one
   // shared poll, not two).
   const { rows: liveRows, loading: liveLoading, error: liveError } = useLiveSessions();
+  // Who has taken what, for the Now band: the shared `["slates"]` cache entry
+  // (the bridge refreshes it on `slate.updated`); no polling of its own.
+  const { slates, updatedAt: slatesReadAt } = useSlates();
+  const takes = useMemo(() => takesBySession(slates, slatesReadAt), [slates, slatesReadAt]);
   const holding = useFirstDraw(loading, liveLoading);
   // The Header's "N waiting" chip deep-links to
   // `/sessions#kb-now-waiting`. A hash on its own only auto-scrolls on a
@@ -982,6 +988,7 @@ function Sessions() {
                 now={now}
                 terminalAdmitted={identity?.terminal_admitted === true}
                 fetchError={liveError}
+                takes={takes}
               />
             )}
             {(loading || holding) && <LoadingRows rows={8} rowHeight={isMobile ? "56px" : "80px"} label="Loading sessions" />}

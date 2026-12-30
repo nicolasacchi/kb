@@ -14,7 +14,10 @@ import {
   seenChipFor,
   seenLabel,
   seenTitle,
-  totalAttention,
+  questionsForYou,
+  splitQuiet,
+  takesBySession,
+  QUIET_AFTER_SECS,
   warnRows,
   SEEN_KINDS,
 } from "./slateLanes";
@@ -244,68 +247,129 @@ describe("attentionCount — the four terms, and only the four", () => {
     expect(attentionCount({} as SlateCounts)).toBe(0);
   });
 
-  it("sums fleet-wide across slates, and is 0 while the list is loading", () => {
+});
+
+const slate = (slug: string, over: Partial<SlateSummary> = {}): SlateSummary =>
+  ({
+    slug,
+    head_seq: 1,
+    generation: 1,
+    updated_unix: 0,
+    closed: false,
+    topics: [],
+    counts: counts(),
+    ...over,
+  }) as SlateSummary;
+
+describe("questionsForYou — the nav badge counts only the operator's questions", () => {
+  it("is 0 for 16 open asks that are not addressed to the operator", () => {
     const slates = [
-      { counts: counts({ hand_unack: 1 }) },
-      { counts: counts({ ask_open: 2, take_stale: 1 }) },
-    ] as SlateSummary[];
-    expect(totalAttention(slates)).toBe(4);
-    expect(totalAttention(undefined)).toBe(0);
-    expect(totalAttention([])).toBe(0);
+      slate("a", { ask_for_you: 0, counts: counts({ ask_open: 10, hand_unack: 3 }) }),
+      slate("b", { ask_for_you: 0, counts: counts({ ask_open: 6, take_stale: 2, take_contested: 1 }) }),
+    ];
+    expect(questionsForYou(slates)).toBe(0);
+  });
+
+  it("counts two addressed ones", () => {
+    expect(questionsForYou([slate("a", { ask_for_you: 1 }), slate("b", { ask_for_you: 1 })])).toBe(2);
+  });
+
+  it("counts a closed slate and a missing ask_for_you as 0, and is 0 while loading", () => {
+    expect(
+      questionsForYou([
+        slate("shut", { closed: true, ask_for_you: 4 }),
+        slate("old-daemon", { counts: counts({ ask_open: 5 }) }),
+      ]),
+    ).toBe(0);
+    expect(questionsForYou(undefined)).toBe(0);
+    expect(questionsForYou([])).toBe(0);
   });
 });
 
-// The "chip never flashes 0" rule, as a fact about the DATA rather than
-// about a render: the count is 0 both while the list is loading and when
-// there is nothing to attend to, so a `> 0` guard at the render site cannot
-// show a zero in either state — there is no third value it could show.
-describe("the attention chip never flashes a 0", () => {
-  const hidden = (n: number) => !(n > 0);
-  it("hides while loading, hides at zero, shows only a real count", () => {
-    expect(hidden(totalAttention(undefined))).toBe(true);
-    expect(hidden(totalAttention([]))).toBe(true);
-    expect(
-      hidden(totalAttention([{ counts: counts() }] as SlateSummary[])),
-    ).toBe(true);
-    expect(
-      hidden(totalAttention([{ counts: counts({ ask_open: 1 }) }] as SlateSummary[])),
-    ).toBe(false);
-  });
-});
-
-describe("orderSlates — attention first, closed last", () => {
-  const s = (slug: string, over: Partial<SlateSummary> = {}): SlateSummary =>
-    ({
-      slug,
-      head_seq: 1,
-      generation: 1,
-      updated_unix: 0,
-      closed: false,
-      topics: [],
-      counts: counts(),
-      ...over,
-    }) as SlateSummary;
-
-  it("ranks by attention, then recency, then slug", () => {
+describe("orderSlates — questions first, then newest, closed last", () => {
+  it("ranks by question, then recency, then slug", () => {
     const rows = orderSlates([
-      s("c", { updated_unix: 10 }),
-      s("a", { counts: counts({ ask_open: 2 }) }),
-      s("b", { updated_unix: 20 }),
-      s("d", { counts: counts({ hand_unack: 5 }) }),
+      slate("c", { updated_unix: 10 }),
+      slate("a", { updated_unix: 1, ask_for_you: 1 }),
+      slate("b", { updated_unix: 20, counts: counts({ hand_unack: 9 }) }),
+      slate("d", { updated_unix: 5, ask_for_you: 7 }),
+      slate("e", { updated_unix: 10 }),
     ]);
-    expect(rows.map((r) => r.slug)).toEqual(["d", "a", "b", "c"]);
+    expect(rows.map((r) => r.slug)).toEqual(["d", "a", "b", "c", "e"]);
   });
 
-  it("sinks a closed slate below every open one, however busy", () => {
+  it("sinks a closed slate below every open one, however new", () => {
     const rows = orderSlates([
-      s("closed", { closed: true, counts: counts({ ask_open: 99 }) }),
-      s("open"),
+      slate("closed", { closed: true, updated_unix: 99, ask_for_you: 9 }),
+      slate("open"),
     ]);
     expect(rows.map((r) => r.slug)).toEqual(["open", "closed"]);
   });
 
   it("is total on undefined", () => {
     expect(orderSlates(undefined)).toEqual([]);
+  });
+});
+
+describe("splitQuiet — 14 days without a post", () => {
+  const nowSecs = 1_800_000_000;
+  const at = (slug: string, age: number, over: Partial<SlateSummary> = {}) =>
+    slate(slug, { updated_unix: nowSecs - age, ...over });
+
+  it("splits at 14 days", () => {
+    const { shown, quiet } = splitQuiet(
+      [at("fresh", QUIET_AFTER_SECS - 1), at("old", QUIET_AFTER_SECS)],
+      nowSecs * 1000,
+    );
+    expect(QUIET_AFTER_SECS).toBe(14 * 86_400);
+    expect(shown.map((s) => s.slug)).toEqual(["fresh"]);
+    expect(quiet.map((s) => s.slug)).toEqual(["old"]);
+  });
+
+  it("never hides a quiet slate with a question for the operator", () => {
+    const { shown, quiet } = splitQuiet(
+      [at("asks", 90 * 86_400, { ask_for_you: 1 }), at("old", 90 * 86_400)],
+      nowSecs * 1000,
+    );
+    expect(shown.map((s) => s.slug)).toEqual(["asks"]);
+    expect(quiet.map((s) => s.slug)).toEqual(["old"]);
+  });
+
+  it("shows the newest 5 when all are quiet", () => {
+    const rows = orderSlates(
+      [1, 2, 3, 4, 5, 6, 7].map((n) => at(`s${n}`, (20 + n) * 86_400)),
+    );
+    const { shown, quiet } = splitQuiet(rows, nowSecs * 1000);
+    expect(shown.map((s) => s.slug)).toEqual(["s1", "s2", "s3", "s4", "s5"]);
+    expect(quiet.map((s) => s.slug)).toEqual(["s6", "s7"]);
+  });
+});
+
+describe("takesBySession — exact session id only", () => {
+  const take = (seq: number, session_id: string, age_secs: number, subject?: string) => ({
+    seq,
+    session_id,
+    age_secs,
+    line: `line ${seq}`,
+    ...(subject ? { subject } : {}),
+  });
+
+  it("keeps the newest take across slates and counts the others", () => {
+    const map = takesBySession(
+      [
+        slate("one", { live_takes: [take(1, "sid-a", 500, "old"), take(2, "sid-b", 30)] }),
+        slate("two", { live_takes: [take(3, "sid-a", 60, "new"), take(4, "sid-a", 900, "older")] }),
+      ],
+      10_000_000,
+    );
+    expect(map.get("sid-a")).toEqual({ subject: "new", slug: "two", atUnix: 9940, more: 2 });
+    expect(map.get("sid-b")).toEqual({ subject: "line 2", slug: "one", atUnix: 9970, more: 0 });
+    expect(map.get("sid-")).toBeUndefined();
+  });
+
+  it("is empty while loading and on an older daemon", () => {
+    expect(takesBySession(undefined, 0).size).toBe(0);
+    expect(takesBySession([slate("x")], 0).size).toBe(0);
   });
 });
 
@@ -422,7 +486,7 @@ describe("sessions_served is not a rank term", () => {
       sessions_served: served,
     }) as SlateSummary;
 
-  it("orderSlates ignores it entirely (attention/recency/slug only)", () => {
+  it("orderSlates ignores it entirely (question/recency/slug only)", () => {
     expect(orderSlates([row("a", 0), row("b", 99)]).map((r) => r.slug)).toEqual([
       "a",
       "b",

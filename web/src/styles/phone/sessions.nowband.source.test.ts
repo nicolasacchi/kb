@@ -35,4 +35,12 @@ describe("phone Now band (GLANCE5)", () => {
     expect(need).toMatch(/color: var\(--danger\)/);
     expect(need).toMatch(/font-size: var\(--fs-xs\)/);
   });
+
+  it("the take line is a 44 px link above the card's stretched session link", () => {
+    expect(rule(".kb-nowf__link--session::after")).toMatch(/inset: 0/);
+    const take = rule(".kb-take-line");
+    expect(take).toMatch(/position: relative/);
+    expect(take).toMatch(/z-index: 1/);
+    expect(take).toMatch(/min-height: var\(--touch-min\)/);
+  });
 });

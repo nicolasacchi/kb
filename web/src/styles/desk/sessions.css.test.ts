@@ -118,6 +118,14 @@ describe("desk/sessions.css", () => {
     expect(rule(".kb-nowf__group-head")).toContain("font-size: var(--fs-sm)");
   });
 
+  it("puts what a session took on its own line under the title, before a request", () => {
+    expect(rule(".kb-nowf__row.has-take")).toContain("flex-wrap: wrap");
+    const take = rule(".kb-nowf__row > .kb-take-line");
+    expect(take).toContain("flex: 0 0 100%");
+    expect(take).toContain("order: 2");
+    expect(rule(".kb-nowf__row > .kb-nowf__request")).toContain("order: 3");
+  });
+
   it("gives the list the width of an empty details column in a narrow window", () => {
     const narrow = blocks(css.slice(css.indexOf("@media (min-width: 861px) {") + 10), /max-width:\s*1199px/).join("\n");
     expect(narrow).toMatch(/\.kb-ses\[data-rail="empty"\] \{\s*grid-template-columns: minmax\(0, 1fr\);/);

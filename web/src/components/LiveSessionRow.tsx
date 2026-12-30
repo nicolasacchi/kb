@@ -39,6 +39,8 @@ import {
 } from "../terminal/needs/needsYou";
 import type { ConversationResult, LiveStatusRow } from "../api/sessions";
 import SnoozeControl from "./SnoozeControl";
+import SessionTakeLine from "./SessionTakeLine";
+import type { SessionTake } from "../lib/slateLanes";
 import "../styles/dispatch.css";
 
 export type RequestSource = "hook" | "transcript" | "reason" | "none";
@@ -146,6 +148,7 @@ export default function LiveSessionRow({
   terminalAdmitted,
   phone,
   anchorId,
+  takes,
 }: {
   row: LiveStatusRow;
   now: number;
@@ -153,6 +156,8 @@ export default function LiveSessionRow({
   phone: boolean;
   /** The element id the Header chip's deep links resolve to (`kb-now-blocked`, …), on the first matching row. */
   anchorId?: string;
+  /** Live slate takes by exact session id. */
+  takes?: ReadonlyMap<string, SessionTake>;
 }) {
   const location = useLocation();
   const [open, setOpen] = useState(false);
@@ -182,11 +187,12 @@ export default function LiveSessionRow({
   const waiting = waitingFor(row, req);
   const long = req !== null && (req.text.length > LONG_TEXT || req.text.includes("\n"));
   const showTerm = Boolean(row.term) && terminalAdmitted;
+  const take = takes?.get(row.session_id);
 
   return (
     <li
       id={anchorId}
-      className={`kb-nowf__row${presumed ? " is-presumed" : ""}${blocked ? " is-blocked" : ""}${phone ? " is-phone" : ""}`}
+      className={`kb-nowf__row${presumed ? " is-presumed" : ""}${blocked ? " is-blocked" : ""}${phone ? " is-phone" : ""}${take ? " has-take" : ""}`}
       data-testid="nowf-row"
       data-live-state={row.state}
       data-blocked={blocked ? "" : undefined}
@@ -252,6 +258,8 @@ export default function LiveSessionRow({
           </Link>
         )}
       </div>
+
+      <SessionTakeLine take={take} now={now} />
 
       {req && (
         <div className="kb-nowf__request" data-testid="nowf-request" data-request-source={req.source}>

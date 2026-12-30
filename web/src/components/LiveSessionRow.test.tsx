@@ -359,3 +359,42 @@ describe("LiveSessionRow - the controlled chip", () => {
     expect(screen.queryByTestId("nowf-controlled")).toBeNull();
   });
 });
+
+describe("LiveSessionRow: what the session holds", () => {
+  const take = (subject: string, more = 0) => ({ subject, slug: "orchard", atUnix: NOW_SECS - 3 * 3600, more });
+  const mountTakes = (r: LiveStatusRow, takes: ReadonlyMap<string, ReturnType<typeof take>>) => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    return render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <ol>
+            <LiveSessionRow row={r} now={NOW_MS} terminalAdmitted={false} phone={false} takes={takes} />
+          </ol>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+  };
+
+  it.each(["claude", "omp"])("shows the take of its exact session id in a %s row", (harness) => {
+    mountTakes(row({ session_id: "sid-1", harness }), new Map([["sid-1", take("loader/unit")]]));
+    const line = screen.getByTestId("now-row-take");
+    expect(line.textContent).toBe("Took: loader/unit, 3h ago");
+    expect(line.getAttribute("href")).toBe("/slates/orchard");
+    // The desktop stylesheet gives such a row a second line.
+    expect(screen.getByTestId("nowf-row").classList.contains("has-take")).toBe(true);
+  });
+
+  it("draws no line for another session's take", () => {
+    mountTakes(
+      row({ session_id: "sid-1", project: "orchard" }),
+      new Map([["sid-10", take("loader/unit")]]),
+    );
+    expect(screen.queryByTestId("now-row-take")).toBeNull();
+    expect(screen.getByTestId("nowf-row").classList.contains("has-take")).toBe(false);
+  });
+
+  it("shows the newest and +2 when the session holds three", () => {
+    mountTakes(row({ session_id: "sid-1" }), new Map([["sid-1", take("newest/unit", 2)]]));
+    expect(screen.getByTestId("now-row-take").textContent).toBe("Took: newest/unit, 3h ago+2");
+  });
+});

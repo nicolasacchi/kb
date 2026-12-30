@@ -24,13 +24,14 @@ vi.mock("../../hooks/useNavState", () => ({
 
 vi.mock("../../hooks/useInbox", () => ({ useInbox: () => ({ totalOpen: 0 }) }));
 vi.mock("../../hooks/useAnchors", () => ({ useAnchors: () => ({ count: 0 }) }));
-vi.mock("../../hooks/useSlates", () => ({ useSlatesAttention: () => 0 }));
+vi.mock("../../hooks/useSlates", () => ({ useSlatesAttention: () => ph.questions }));
 
 // PH2SHELLA - the phone sheet's new rows read these caches; each is mocked here.
 const ph = vi.hoisted(() => ({
   rows: [] as Array<Record<string, unknown>>,
   user: "alice" as string | null,
   desk: 0,
+  questions: 0,
   phase: "idle",
   cycle: vi.fn(() => "light"),
 }));
@@ -61,6 +62,7 @@ vi.mock("../../api/prefs", () => ({
 afterEach(() => {
   cleanup();
   ph.rows = [];
+  ph.questions = 0;
   vi.clearAllMocks();
 });
 
@@ -88,6 +90,28 @@ describe("NavList (mobile sheet)", () => {
     ]);
     expect(screen.getByRole("link", { name: "Worklog" }).getAttribute("aria-current")).toBe("page");
     expect(screen.getByRole("link", { name: "Library" }).getAttribute("aria-current")).toBeNull();
+  });
+
+  it("says the slates badge in words, and hides it at 0", () => {
+    ph.questions = 2;
+    const mountNav = () =>
+      render(
+        <MemoryRouter>
+          <NavList onNavigate={() => {}} />
+        </MemoryRouter>,
+      );
+    mountNav();
+    expect(screen.getByRole("link", { name: "Worklog, 2 questions for you" })).toBeTruthy();
+    expect(screen.getByTestId("navlist-badge-slates").getAttribute("aria-hidden")).toBe("true");
+    cleanup();
+    ph.questions = 1;
+    mountNav();
+    expect(screen.getByRole("link", { name: "Worklog, 1 question for you" })).toBeTruthy();
+    cleanup();
+    ph.questions = 0;
+    mountNav();
+    expect(screen.queryByTestId("navlist-badge-slates")).toBeNull();
+    expect(screen.getByRole("link", { name: "Worklog" })).toBeTruthy();
   });
 
   it("has no Navigate label and Settings is a header icon, not a row", () => {

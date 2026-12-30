@@ -75,7 +75,7 @@
     font-size: var(--fs-xs);
   }
 
-  /* Topic chips in the slim sheet (and on the list page): 44 px targets. */
+  /* Topic chips in the slim sheet: 44 px targets. */
   :root:root .slate-topic {
     display: inline-flex;
     align-items: center;
@@ -236,5 +236,9 @@
   :root:root .slates-row__foryoulink {
     min-height: var(--touch-min);
     margin-top: 0;
+  }
+  :root:root .slates-view__quiet {
+    width: 100%;
+    min-height: var(--touch-min);
   }
 }

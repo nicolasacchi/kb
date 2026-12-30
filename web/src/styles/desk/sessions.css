@@ -578,6 +578,14 @@
   :root:root .kb-nowf__row.is-blocked {
     flex-wrap: wrap;
   }
+  /* A row whose session holds a take: "Took: ..." is a line of its own under the title, above a request. */
+  :root:root .kb-nowf__row.has-take {
+    flex-wrap: wrap;
+  }
+  :root:root .kb-nowf__row > .kb-take-line {
+    order: 2;
+    flex: 0 0 100%;
+  }
   :root:root .kb-nowf__row:last-child {
     border-bottom: 0;
   }

@@ -16,6 +16,8 @@
 // such below so the reconciliation pass knows which half came from where.
 
 import type { HandMention } from "./generated/HandMention";
+import type { SlateLiveTake } from "./generated/SlateLiveTake";
+export type { SlateLiveTake };
 
 // ── enums (kb-core, `rename_all = "snake_case"`) ─────────────────────────
 
@@ -303,6 +305,9 @@ export type SlateSummary = {
   /// answered ask waits on its asker, not the operator). Optional: a
   /// pre-AW3 daemon omits it and the UI shows nothing.
   ask_for_you?: number;
+  /// Up to 20 live takes, newest first, each with its session's id. Absent
+  /// when there are none, and from an older daemon.
+  live_takes?: SlateLiveTake[];
 };
 
 export type SlateCounts = {
