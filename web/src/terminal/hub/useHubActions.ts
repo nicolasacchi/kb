@@ -47,7 +47,7 @@ function launchFailure(verb: string, e: unknown): void {
     toast.err(`Terminal limit reached: ${problemDetail(e.message)}`);
     return;
   }
-  toast.err(`could not ${verb}: ${e instanceof Error ? e.message : String(e)}`);
+  toast.err(`Could not ${verb}: ${e instanceof Error ? e.message : String(e)}`);
 }
 
 /** Why a label or a pin was not saved, in words. */
@@ -215,7 +215,7 @@ export function useHubRowActions(row: HubRow, onPrefs: () => void, opts?: HubRow
       await navigator.clipboard.writeText(text);
       toast.ok("Copied. Run it on the host machine.");
     } catch (e) {
-      toast.err(`could not copy: ${e instanceof Error ? e.message : String(e)}`);
+      toast.err(`Could not copy: ${e instanceof Error ? e.message : String(e)}`);
     }
   }, [row]);
 

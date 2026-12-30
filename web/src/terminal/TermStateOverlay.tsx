@@ -5,7 +5,11 @@
 // by CSS; it never sizes the pane, so tmux geometry is never renegotiated.
 
 import type { MouseEvent, ReactNode } from "react";
+import { exitText } from "./pause/pauseModel";
+import { NOT_FOUND } from "./phaseWord";
 import { useTermRestart } from "./TermRestartContext";
+
+export { exitText };
 
 export type OverlayKind = "connecting" | "reconnecting" | "expired" | "ended" | "blocked";
 
@@ -22,6 +26,8 @@ export interface TermStateOverlayProps {
   onBack?: (e: MouseEvent) => void;
   /** The phone type step. */
   compact: boolean;
+  /** Load the page again (signed out). Absent: the browser's reload. */
+  onReload?: () => void;
 }
 
 /** Which overlay a phase shows; null = none (live and sleeping never cover the grid). */
@@ -39,10 +45,11 @@ export function overlayKind(phase: string, firstConnect: boolean): OverlayKind |
   }
 }
 
-/** `exited (code N)` / `exited` / `ended`: the human words for how the session finished. */
-export function exitText(exitCode: number | null): string {
-  if (exitCode === null || exitCode === undefined) return "exited";
-  return `exited (code ${exitCode})`;
+const SIGNED_OUT = "You are signed out";
+
+/** The title of a terminal the stream refused: one that is not there was not refused. */
+function blockedTitle(reason: string | null): string {
+  return reason === NOT_FOUND ? "Terminal not found" : "Cannot open this terminal";
 }
 
 /** The sentence the polite status region says for a phase ("" = nothing to say). */
@@ -53,11 +60,11 @@ export function announceText(phase: string, firstConnect: boolean, exitCode: num
     case "reconnecting":
       return "Reconnecting";
     case "expired":
-      return "Session expired";
+      return SIGNED_OUT;
     case "ended":
       return `Session ended, ${exitText(exitCode)}`;
     case "blocked":
-      return `Blocked${blockedReason ? `, ${blockedReason}` : ""}`;
+      return `${blockedTitle(blockedReason)}${blockedReason && blockedReason !== NOT_FOUND ? `, ${blockedReason}` : ""}`;
     default:
       return "";
   }
@@ -70,6 +77,8 @@ export function TermStateOverlay(props: TermStateOverlayProps): ReactNode {
   let title: string;
   let detail: string | null = null;
   let action: { label: string; run?: (e: MouseEvent) => void } | null = null;
+  /** Signed out only: a login made in another tab needs no reload. */
+  let second: (() => void) | undefined;
   switch (kind) {
     case "connecting":
       title = "Connecting";
@@ -80,8 +89,10 @@ export function TermStateOverlay(props: TermStateOverlayProps): ReactNode {
       if (props.phase === "reconnecting") action = { label: "Reconnect now", run: props.onReconnect };
       break;
     case "expired":
-      title = "Session expired";
-      action = { label: "Reconnect now", run: props.onReconnect };
+      title = SIGNED_OUT;
+      detail = "The terminal keeps running. Reload the page to sign in again.";
+      action = { label: "Reload", run: props.onReload ?? (() => window.location.reload()) };
+      second = props.onReconnect;
       break;
     case "ended":
       title = "Session ended";
@@ -89,8 +100,8 @@ export function TermStateOverlay(props: TermStateOverlayProps): ReactNode {
       action = { label: "Back to terminals", run: props.onBack };
       break;
     default:
-      title = "Blocked";
-      detail = props.blockedReason ?? "blocked";
+      title = blockedTitle(props.blockedReason);
+      detail = props.blockedReason === NOT_FOUND ? null : props.blockedReason;
       action = { label: "Back to terminals", run: props.onBack };
   }
   const offerRestart = kind === "ended" && restart !== null;
@@ -138,6 +149,18 @@ export function TermStateOverlay(props: TermStateOverlayProps): ReactNode {
                 Restart
               </button>
               {backButton}
+            </div>
+          ) : second !== undefined ? (
+            <div className="kb-term-state-overlay__actions">
+              {backButton}
+              <button
+                type="button"
+                className="kb-term__btn kb-term-state-overlay__action"
+                data-testid="kb-term-overlay-reconnect"
+                onClick={second}
+              >
+                Reconnect
+              </button>
             </div>
           ) : (
             backButton

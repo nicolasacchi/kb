@@ -321,7 +321,7 @@ export function HubRowActions({
                     void doKeep();
                   }}
                 >
-                  <Icon.Pin aria-hidden="true" />
+                  <Icon.Lock aria-hidden="true" />
                   <span>{kept ? pauseCopy.stopKeeping : pauseCopy.keepRunning}</span>
                 </button>
               ) : null}

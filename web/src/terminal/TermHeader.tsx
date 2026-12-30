@@ -48,11 +48,12 @@ import { noteTermTitle } from "./termEdits";
 import { useTermTitle, type TermTitle } from "./useTermTitle";
 import { BAR_GROUPS, BAR_VERBS, barGroup, barTestId, barVerb, type BarVerb, type BarVerbId, type MoreVerbId } from "./moreVerbs";
 import { foldTakes, layBar, type BarLay, type BarRoom, type FoldItem, type TextPiece } from "./barFold";
+import { NOT_FOUND, phaseWord } from "./phaseWord";
 import "./termState.css";
 
 export type HeaderPhase = string;
 
-export { StatusChips };
+export { StatusChips, NOT_FOUND, phaseWord };
 
 /** One verb of the icon toolbar as the panel offers it now. Its name, icon, group and test id are `moreVerbs.ts`'s. */
 export interface BarAct {
@@ -357,26 +358,14 @@ export function stateWord(phase: HeaderPhase, mark: StateMarkState): string | nu
   return RUN_LABEL[mark];
 }
 
-/** The reason `session.ts` gives when the terminal does not exist. */
-const NOT_FOUND = "terminal not found";
-
-/**
- * The word of a connection state: the phase itself, except where that would mislead. A terminal that
- * is not there was not refused, and what expired is this browser's login, not the terminal, which
- * may still be running.
- */
-export function phaseWord(phase: HeaderPhase, blockedReason?: string | null): string {
-  if (phase === "expired") return "signed out";
-  return phase === "blocked" && blockedReason === NOT_FOUND ? "not found" : phase;
-}
-
 /**
  * What a caption adds to the pill beside it: "in 3s" after "reconnecting", "not permitted" after
  * "blocked". Empty when the pill has said it all.
  */
 function captionRest(caption: string, phase: HeaderPhase, word: string): string {
   if (caption === phase || caption === word) return "";
-  const said = [`${phase}: `, `${phase} `].find((p) => caption.startsWith(p));
+  // "signed out, reload" beside the "signed out" pill adds "reload".
+  const said = [`${phase}: `, `${phase} `, `${word}, `].find((p) => caption.startsWith(p));
   const rest = said === undefined ? caption : caption.slice(said.length);
   return word === "not found" && rest === NOT_FOUND ? "" : rest;
 }

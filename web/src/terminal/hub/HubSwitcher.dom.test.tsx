@@ -100,7 +100,7 @@ describe("HubSwitcher", () => {
     expect(rowIds(every)).toEqual(["e", "c"]);
     const ended = screen.getByTestId("switch-ended") as HTMLDetailsElement;
     expect(ended.open).toBe(false);
-    expect(within(ended).getByText("Completed (1)")).toBeTruthy();
+    expect(within(ended).getByText("Ended (1)")).toBeTruthy();
     expect(rowIds(ended)).toEqual(["d"]);
     expect(screen.getByTestId("switch-needs-count").textContent).toBe("2 need you");
   });

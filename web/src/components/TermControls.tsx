@@ -101,7 +101,7 @@ export function useEndTerm(onEnded?: () => void): {
             onEnded?.();
             return;
           }
-          toast.err(`could not end the terminal: ${e instanceof Error ? e.message : String(e)}`);
+          toast.err(`Could not end the terminal: ${e instanceof Error ? e.message : String(e)}`);
         }
       } finally {
         busy.current = false;

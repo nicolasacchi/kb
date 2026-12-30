@@ -40,14 +40,33 @@ describe("TermStateOverlay", () => {
     expect(out.match(/<button/g)).toHaveLength(1);
   });
 
-  it("expired offers Reconnect now", () => {
-    expect(html({ phase: "expired" })).toContain("Reconnect now");
+  it("expired says you are signed out, with Reload first and Reconnect second", () => {
+    const out = html({ phase: "expired" });
+    expect(out).toContain("You are signed out");
+    expect(out).toContain("The terminal keeps running. Reload the page to sign in again.");
+    expect(out.match(/<button/g)).toHaveLength(2);
+    expect(out.indexOf(">Reload<")).toBeGreaterThan(-1);
+    expect(out.indexOf(">Reload<")).toBeLessThan(out.indexOf(">Reconnect<"));
+    expect(out).not.toContain("Session expired");
+    expect(announceText("expired", false, null, null)).toBe("You are signed out");
+  });
+
+  it("a terminal that is not there is not found; any other refusal cannot be opened, with its reason under it", () => {
+    const gone = html({ phase: "blocked", blockedReason: "terminal not found" });
+    expect(gone).toContain("Terminal not found");
+    expect(gone).not.toContain("kb-term-overlay-detail");
+    expect(announceText("blocked", false, null, "terminal not found")).toBe("Terminal not found");
+    const refused = html({ phase: "blocked", blockedReason: "not permitted" });
+    expect(refused).toContain("Cannot open this terminal");
+    expect(refused).toContain(">not permitted<");
+    expect(refused).not.toContain(">Blocked<");
+    expect(announceText("blocked", false, null, null)).toBe("Cannot open this terminal");
   });
 
   it("ended says how it ended and offers only Back to terminals", () => {
     const code = html({ phase: "ended", exitCode: 3 });
     expect(code).toContain("Session ended");
-    expect(code).toContain("exited (code 3)");
+    expect(code).toContain("exited with code 3");
     expect(code).toContain("Back to terminals");
     expect(code).not.toContain("Reconnect now");
     expect(html({ phase: "ended", exitCode: null })).toContain(">exited<");
@@ -79,8 +98,8 @@ describe("TermStateOverlay", () => {
     expect(overlayKind("live", false)).toBeNull();
     expect(announceText("live", false, null, null)).toBe("");
     expect(announceText("reconnecting", false, null, null)).toBe("Reconnecting");
-    expect(announceText("ended", false, 1, null)).toBe("Session ended, exited (code 1)");
-    expect(announceText("blocked", false, null, "nope")).toBe("Blocked, nope");
+    expect(announceText("ended", false, 1, null)).toBe("Session ended, exited with code 1");
+    expect(announceText("blocked", false, null, "nope")).toBe("Cannot open this terminal, nope");
   });
 });
 

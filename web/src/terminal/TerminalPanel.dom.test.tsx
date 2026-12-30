@@ -2352,7 +2352,7 @@ describe("BSTATE: the state overlay", () => {
     set({ phase: "ended", caption: "exited (code 4)", exitCode: 4 });
     expect(overlay()?.dataset.overlay).toBe("ended");
     expect(overlay()!.textContent).toContain("Session ended");
-    expect(text("kb-term-overlay-detail")).toBe("exited (code 4)");
+    expect(text("kb-term-overlay-detail")).toBe("exited with code 4");
     expect(q("kb-term-overlay-action")!.textContent).toBe("Back to terminals");
     act(() => q("kb-term-overlay-action")!.click());
     expect(onClose).toHaveBeenCalledTimes(1);
@@ -2381,7 +2381,7 @@ describe("BSTATE: the state overlay", () => {
     set({});
     expect(announce()).toBe("Reconnected");
     set({ phase: "ended", caption: "exited (code 1)", exitCode: 1 });
-    expect(announce()).toBe("Session ended, exited (code 1)");
+    expect(announce()).toBe("Session ended, exited with code 1");
     // The overlay itself carries no live region.
     expect(overlay()!.querySelector("[aria-live]")).toBeNull();
   });

@@ -63,11 +63,11 @@ export function groupHub(rows: readonly HubRow[]): HubGroup[] {
   return keyed.map((k) => k.group);
 }
 
-/** "2 working · 1 idle · 3 completed": the non-zero counts in attention order. */
+/** "2 working · 1 idle · 3 ended": the non-zero counts in attention order. */
 export function groupSummary(counts: Readonly<Record<RunState, number>>): string {
   const parts: string[] = [];
   for (const s of RUN_STATES) {
-    if (counts[s] > 0) parts.push(`${counts[s]} ${s === "ended" ? "completed" : RUN_LABEL[s]}`);
+    if (counts[s] > 0) parts.push(`${counts[s]} ${RUN_LABEL[s]}`);
   }
   return parts.join(" \u00b7 ");
 }

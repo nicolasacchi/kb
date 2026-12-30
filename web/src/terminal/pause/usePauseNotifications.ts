@@ -114,7 +114,7 @@ function usePauseNotifications(admitted: boolean, settled: boolean, terms: reado
           void pauseTerm(n.id, {})
             .then(() => qc.invalidateQueries({ queryKey: ["terms"] }))
             .then(() => qc.invalidateQueries({ queryKey: TERM_MEMORY_KEY }))
-            .catch((e: unknown) => toast.err(`could not pause: ${e instanceof Error ? e.message : String(e)}`));
+            .catch((e: unknown) => toast.err(`Could not pause: ${e instanceof Error ? e.message : String(e)}`));
         },
       });
     }

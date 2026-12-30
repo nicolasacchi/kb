@@ -1675,7 +1675,7 @@ describe("VIS2: caption only when it says more than the phase", () => {
       ["reconnecting", "reconnecting in 3s (slow link)", "in 3s (slow link)"],
       ["reconnecting", "cannot reach terminal, retrying (reconnecting in 8s)", "cannot reach terminal, retrying (reconnecting in 8s)"],
       ["ended", "exited (code 3)", "exited (code 3)"],
-      ["expired", "session expired, reload", "session expired, reload"],
+      ["expired", "signed out, reload", "reload"],
     ];
     for (const [phase, caption, want] of cases) {
       const { container, unmount } = render(<TermHeader compact={false} harness="omp" phase={phase} caption={caption} chips={[]} />);

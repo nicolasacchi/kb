@@ -116,6 +116,7 @@ describe("section 9.2 the ended card", () => {
     expect(pauseCopy.resumeAnyway).toBe("Resume anyway");
     expect(pauseCopy.tightCaption).toBe("Memory is tight. Another idle session may pause to make room.");
     expect(pauseCopy.resumeLater).toBe("Resume later");
+    expect(pauseCopy.backToTerminals).toBe("Back to terminals");
     expect(pauseCopy.readConversation).toBe("Read the conversation");
     expect(pauseCopy.conversationBanner).toBe("This session is paused. Resume to continue.");
     expect(pauseCopy.removeTitle).toBe("Remove paused session");

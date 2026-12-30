@@ -374,7 +374,7 @@ test.describe("HUBSWITCH switcher column", () => {
     await expect(page.locator('[data-testid="switch-everywhere"] [data-switch-row]')).toHaveCount(1);
     await expect(page.locator('[data-testid="switch-everywhere"] [data-testid="switch-group-summary"]')).toHaveText("1 working");
     await expect(page.locator('[data-testid="switch-tally"]')).toBeVisible();
-    await expect(page.locator('[data-testid="switch-ended"] summary')).toHaveText("Completed (1)");
+    await expect(page.locator('[data-testid="switch-ended"] summary')).toHaveText("Ended (1)");
     await expect(page.locator('[data-testid="hub-switch-toggle"]')).toHaveAttribute("aria-label", "Collapse terminals");
     await expect(page.locator("[data-kb-term]")).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
     // Focus leaves the pane (the toggle is a plain button), then ] goes next: A, B | C.
@@ -504,7 +504,7 @@ test.describe("HUBSWITCH switcher column", () => {
     await page.goto(`${BASE}/terminals/${TERM_ID}`);
     const col = page.locator('[data-testid="hub-switcher"]');
     const ended = col.locator('[data-testid="switch-ended"]');
-    await expect(ended.locator("summary")).toHaveText("Completed (1)", { timeout: 20_000 });
+    await expect(ended.locator("summary")).toHaveText("Ended (1)", { timeout: 20_000 });
     await expect(ended).not.toHaveAttribute("open", /.*/);
     await expect(ended.locator(`[data-term="${TERM_ID}"]`)).toHaveAttribute("aria-current", "page");
     await expect(page.locator("[data-kb-term]")).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
@@ -641,7 +641,7 @@ test.describe("HUBACT hub row actions", () => {
     // Both terminals share one project: its Completed group is folded while something still runs there.
     const ended = page.locator('[data-testid="hub-group-ended"]');
     await expect(ended).toBeVisible({ timeout: 20_000 });
-    await expect(ended.locator("summary")).toHaveText("Completed (1)");
+    await expect(ended.locator("summary")).toHaveText("Ended (1)");
     expect(await ended.evaluate((d) => (d as HTMLDetailsElement).open)).toBe(false);
     await ended.locator("summary").click();
     const item = ended.locator(`[data-testid="hub-item"][data-term="${DEAD}"]`);
@@ -770,11 +770,11 @@ test.describe("TERMUI hub page grouped by project", () => {
     const group = (project: string) => page.locator(`[data-testid="hub-group"][data-project="${project}"]`);
     await expect(page.getByRole("region", { name: "alpha" })).toHaveCount(1);
     await expect(group("alpha").locator('[data-testid="hub-group-run"]')).toHaveText("needs you");
-    await expect(group("alpha").locator('[data-testid="hub-group-summary"]')).toHaveText("1 needs you · 1 working · 1 completed");
+    await expect(group("alpha").locator('[data-testid="hub-group-summary"]')).toHaveText("1 needs you · 1 working · 1 ended");
     await expect(group("beta").locator('[data-testid="hub-group-run"]')).toHaveText("idle");
     await expect(group("beta").locator('[data-testid="hub-group-summary"]')).toHaveText("1 idle");
     await expect(group("gamma").locator('[data-testid="hub-group-run"]')).toHaveText("ended");
-    await expect(group("gamma").locator('[data-testid="hub-group-summary"]')).toHaveText("2 completed");
+    await expect(group("gamma").locator('[data-testid="hub-group-summary"]')).toHaveText("2 ended");
 
     // Running terminals first (needs you leads), completed ones in a <details> under them.
     const liveIds = (project: string) =>
@@ -784,12 +784,12 @@ test.describe("TERMUI hub page grouped by project", () => {
     await expect(group("beta").locator('[data-testid="hub-group-ended"]')).toHaveCount(0);
     await expect(group("gamma").locator('[data-testid="hub-group-live"]')).toHaveCount(0);
     const alphaDone = group("alpha").locator('details[data-testid="hub-group-ended"]');
-    await expect(alphaDone.locator("summary")).toHaveText("Completed (1)");
+    await expect(alphaDone.locator("summary")).toHaveText("Ended (1)");
     await expect(alphaDone).toHaveJSProperty("open", false);
     await expect(item(page, G_DEAD)).toBeHidden();
     // A project with nothing running shows its completed terminals at once.
     const gammaDone = group("gamma").locator('details[data-testid="hub-group-ended"]');
-    await expect(gammaDone.locator("summary")).toHaveText("Completed (2)");
+    await expect(gammaDone.locator("summary")).toHaveText("Ended (2)");
     await expect(gammaDone).toHaveJSProperty("open", true);
     await expect(item(page, G_OK)).toBeVisible();
 
@@ -806,12 +806,12 @@ test.describe("TERMUI hub page grouped by project", () => {
     await expect(page.locator('[data-testid="hub-group"]')).toHaveCount(1, { timeout: 20_000 });
     await expect(page.locator('[data-testid="hub-tally"] .kb-chart__entry')).toHaveCount(4);
 
-    // Under the groups: End all live and Clear completed, in words, never inside a group.
+    // Under the groups: End all live and Clear ended, in words, never inside a group.
     await page.goto(`${BASE}/terminals`);
     const tools = page.locator('[data-testid="hub-tools"]');
     await expect(tools.locator('[data-testid="hub-end-all"]')).toBeVisible({ timeout: 20_000 });
     const clear = tools.locator('[data-testid="hub-clear-ended"]');
-    await expect(clear).toHaveAccessibleName("Clear completed");
+    await expect(clear).toHaveAccessibleName("Clear ended");
     await expect(clear.locator("svg")).toHaveCount(1);
     await expect(page.locator('[data-testid="hub-group"] [data-testid="hub-clear-ended"]')).toHaveCount(0);
     // Both edges in one read: a project above the button can still change its height.
@@ -821,7 +821,7 @@ test.describe("TERMUI hub page grouped by project", () => {
         const button = document.querySelector('[data-testid="hub-tools"] [data-testid="hub-clear-ended"]')!;
         return button.getBoundingClientRect().top - all[all.length - 1].getBoundingClientRect().bottom;
       });
-    await expect.poll(gap, { message: "Clear completed sits under the last project" }).toBeGreaterThanOrEqual(-0.5);
+    await expect.poll(gap, { message: "Clear ended sits under the last project" }).toBeGreaterThanOrEqual(-0.5);
     await clear.click();
     await expect(page.getByRole("dialog")).toContainText("Remove 3 ended terminals");
   });

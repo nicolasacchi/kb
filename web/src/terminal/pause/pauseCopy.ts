@@ -197,6 +197,7 @@ export const pauseCopy = {
   resumeAnyway: "Resume anyway",
   tightCaption: "Memory is tight. Another idle session may pause to make room.",
   resumeLater: "Resume later",
+  backToTerminals: "Back to terminals",
   readConversation: "Read the conversation",
   conversationBanner: "This session is paused. Resume to continue.",
   removeTitle: "Remove paused session",

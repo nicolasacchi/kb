@@ -32,6 +32,7 @@ vi.mock("../../hooks/useIsMobile", async (orig) => ({
 }));
 
 import { LiveTerminal } from "../focusTestKit";
+import { endedOf } from "../pause/pauseTestKit";
 import { mkLive, mkTerm } from "../hub/switchTestKit";
 import { SETTLE_MS } from "../pressGuards";
 import { PeekHost, usePeekTrigger } from "./index";
@@ -354,6 +355,16 @@ describe("PeekHost", () => {
     expect(within(el).getByTestId("term-peek-foot").textContent).toBe("Its screen cannot be read");
     expect(screen.queryByTestId("term-peek-screen")).toBeNull();
     expect(screen.queryByTestId("term-peek-note")).toBeNull();
+    await wait(3 * PEEK_REFRESH_MS);
+    expect(m.read).not.toHaveBeenCalled();
+  });
+
+  it("a paused terminal is stale on the wire: its screen is not read, and the foot says it is not kept", async () => {
+    m.rows = [mkRow("p1", { term: { stale: true, ended: endedOf({ reason: "paused_manual" }) }, run: "ended" })];
+    render(<PeekHost />);
+    await show("p1");
+    const el = screen.getByTestId("term-peek");
+    expect(within(el).getByTestId("term-peek-foot").textContent).toBe("Its screen is not kept");
     await wait(3 * PEEK_REFRESH_MS);
     expect(m.read).not.toHaveBeenCalled();
   });

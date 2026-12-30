@@ -424,7 +424,7 @@ describe("Duplicate and Restart", () => {
     openMenu();
     fireEvent.click(screen.getByTestId("hub-act-duplicate"));
     await waitFor(() => expect(err).toHaveBeenCalledTimes(1));
-    expect(String(err.mock.calls[0][0])).toBe("could not duplicate: Bad Gateway: runner down");
+    expect(String(err.mock.calls[0][0])).toBe("Could not duplicate: Bad Gateway: runner down");
     expect(screen.getByTestId("where").textContent).toBe("/terminals");
     expect(kills()).toEqual([]);
   });
@@ -582,7 +582,7 @@ describe("Copy attach command", () => {
     openMenu();
     fireEvent.click(screen.getByTestId("hub-act-copy"));
     await waitFor(() => expect(err).toHaveBeenCalledTimes(1));
-    expect(String(err.mock.calls[0][0])).toContain("denied");
+    expect(String(err.mock.calls[0][0])).toBe("Could not copy: denied");
   });
 });
 
@@ -918,6 +918,13 @@ describe("phone width: one More button and a bottom sheet", () => {
     expect(loadPrefs().pins.has("a1")).toBe(true);
     expect(onPrefs).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(document.querySelector("[data-kb-sheet]")).toBeNull());
+  });
+
+  it("Keep running and Pin to the top have their own icons in the one sheet", () => {
+    mount(rowOf(term("a1")));
+    openMenu();
+    const icon = (id: string) => screen.getByTestId(id).querySelector("svg")!.innerHTML;
+    expect(icon("hub-act-keep")).not.toBe(icon("hub-pin"));
   });
 
   it("a pinned row's verb says Unpin", () => {

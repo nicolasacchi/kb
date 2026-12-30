@@ -121,9 +121,9 @@ describe("groupHub", () => {
 });
 
 describe("groupSummary", () => {
-  it("lists the non-zero counts in attention order and calls ended terminals completed", () => {
+  it("lists the non-zero counts in attention order and calls ended terminals ended", () => {
     expect(groupSummary({ needs: 0, working: 2, stalled: 0, idle: 1, starting: 0, ended: 3 })).toBe(
-      "2 working \u00b7 1 idle \u00b7 3 completed",
+      "2 working \u00b7 1 idle \u00b7 3 ended",
     );
     expect(groupSummary({ needs: 1, working: 0, stalled: 1, idle: 0, starting: 1, ended: 0 })).toBe(
       "1 needs you \u00b7 1 stalled \u00b7 1 starting",

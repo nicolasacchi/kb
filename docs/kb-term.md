@@ -542,7 +542,7 @@ seed was taken at.
   refused upgrade is only a bare 1006 in a browser, so three consecutive closes
   before any frame show "cannot reach terminal, retrying". A ticket mint that hits
   an edge-auth lapse (a redirect, 401, or a 403 that is not the terminal gate's own)
-  settles as "session expired, reload" with no timers until a kick, and the state
+  settles as "signed out, reload" with no timers until a kick, and the state
   reads "signed out", not "ended": the terminal may still be running; an offline
   fetch is captioned "offline" and retried; a mint 404 `terminal-not-found` after the
   session was live shows "ended" and keeps the transcript.
@@ -979,7 +979,7 @@ stale row only means a holder did not answer the list's short probe, which a
 slow live holder under memory pressure can also do, so the runner removes the
 leftovers only when no holder answers and otherwise refuses (409
 `terminal-not-stale`), and the page says "This terminal answered, so it is
-alive. Nothing was removed." **Clear completed** does the same per row: pane-dead
+alive. Nothing was removed." **Clear ended** does the same per row: pane-dead
 rows are killed as before, stale rows are reaped only, and a row that answered is
 named and left running. An old runner (without the `reap` op) makes a stale
 Remove fail with 409 `terminal-reap-unsupported` instead of killing; update the
@@ -1023,7 +1023,7 @@ derived session state and the blocked flag, through `live-status` and the
 terminal row) plus the pane's own facts from the runner (the pane is dead; its
 holder does not answer; a session is or is not bound). A stale terminal is
 ended on every surface and in every reading of its row, whatever its last
-report said: it files under Completed on the hub and in the terminals column,
+report said: it files under Ended on the hub and in the terminals column,
 the header switcher (which lists no ended terminal) leaves it out, the `[` /
 `]` keys skip it, it does not count on the door badge, it is not a live
 sibling in the Now tab, and nothing is pasted into it. The runner calls a
@@ -1059,8 +1059,10 @@ moves it up the order and puts a pin beside its name.
   working `Last tool started: <tool>` or "Working"; for stalled `Quiet since
   <tool>`; for idle the last line of the turn, else "Waiting for your next
   prompt" or "Idle"; for starting "Waiting for the session to report in"; for
-  ended "Exited cleanly", "Exited with code n" or "Ended", and "Not answering"
-  for a stale terminal (its pane may still be alive, so there is no exit to
+  ended "Exited cleanly", "Exited with code n" or "Ended"; for one paused,
+  stopped or lost in a restart the line that says when (with the day when it
+  was not today); and "Not answering"
+  for a stale terminal that did not end (its pane may still be alive, so there is no exit to
   report). A stale terminal whose folder is unknown already sits under the
   "Not answering" heading, so its line reads "Nothing else is known about this
   terminal". A fact that is empty renders nothing: no empty harness chip and
@@ -1154,18 +1156,18 @@ moves it up the order and puts a pin beside its name.
   `live-status` rows of the sessions bound to them (a left join: while live-status
   loads or fails the list still renders from the terminal rows). The page leads
   with a **state tally**: one segmented bar and a legend that count every
-  terminal per run state (all of them, whatever the filter; a completed terminal
+  terminal per run state (all of them, whatever the filter; an ended terminal
   counts as ended). Below it the terminals are always **grouped by project**:
   the repository of the working directory when a saved conversation from there
   says it, so all its worktrees are one group and each row in another folder
   names that folder; else the folder's name. A group's header names the project, its
   most urgent state (mark and word) and a count per state ("2 working · 1 idle ·
-  3 completed"). Its running terminals follow, and its completed terminals are
-  folded inside the group under **Completed (n)**, open by default only when the
+  3 ended"). Its running terminals follow, and its ended terminals are
+  folded inside the group under **Ended (n)**, open by default only when the
   project has nothing running. Groups are ordered by their most urgent state
-  (needs you first, a project with only completed terminals last), then by the
+  (needs you first, a project with only ended terminals last), then by the
   newest terminal, then by name; inside a group the running rows are ordered
-  needs you (oldest block first), pinned, working, idle, and the completed ones
+  needs you (oldest block first), pinned, working, idle, and the ended ones
   (dead and stale alike, one tier) newest start first. Filters (project, harness,
   needs-you) live in the URL. A row
   opens `/terminals/:id`.
@@ -1191,8 +1193,8 @@ moves it up the order and puts a pin beside its name.
   attention marks (asks for you; finished a turn you have not seen) and the
   activity headline. The third, on desktop only, is a line of facts, each
   present only when it was reported: model, branch, cost, context use (a
-  percentage and a meter), when the terminal started, and `full screen`. A
-  completed row keeps only when it started. A row whose turn ended since you last
+  percentage and a meter), when the terminal started, and `full screen`. An
+  ended row keeps only when it started. A row whose turn ended since you last
   looked says so, on the phone too (see [New since you
   looked](#new-since-you-looked)). Resting the pointer on a row shows
   [the hover preview](#the-hover-preview).
@@ -1248,7 +1250,7 @@ moves it up the order and puts a pin beside its name.
   header (on a phone the row in its More sheet) puts a box on every running row of
   an agent and one for the whole project on each group's header, and opens a line at
   the bottom with the text. A shell has no box (a sentence would run as a command),
-  nor has a completed row. Enter sends and Shift+Enter adds a new line; on a phone
+  nor has an ended row. Enter sends and Shift+Enter adds a new line; on a phone
   Enter adds the line, as in its composer. Escape in the field, or Cancel, leaves the
   choice and keeps the text until the page is loaded again. A filter does not take a
   choice back: the line says how many of the chosen are not in view.
@@ -1305,10 +1307,10 @@ moves it up the order and puts a pin beside its name.
   settling read that fails is tried once more after another 3 s, and if that
   fails too the held rows read stale. The list still never polls. A dead pane
   is never held back.
-- **Completed is not history.** A completed terminal is one the runner still
+- **Ended is not history.** An ended terminal is one the runner still
   holds an entry for: its pane is dead (the row says how it exited) or its
   holder does not answer (a **stale** row, which reads "Not answering"). Once it is removed
-  (Remove, Clear completed) it is gone from the page. Neither the daemon nor the
+  (Remove, Clear ended) it is gone from the page. Neither the daemon nor the
   browser keeps a record of past terminals, so the page is not a history of what
   ran. One thing stays, and it belongs to the session: its capture says in which
   terminal it ran ("Finding a session by its terminal" above).
@@ -1361,7 +1363,7 @@ moves it up the order and puts a pin beside its name.
   (`Pin <name>`, `End <name>` or `Remove <name>`, `Actions for <name>`; the
   phone sheet is titled `<name> actions`), so a list of them is never a row of
   identical buttons.
-  **Clear completed** (a button with a trash icon under the groups, beside End
+  **Clear ended** (a button with a trash icon under the groups, beside End
   all live on desktop) removes every ended row in view (a dead pane) after one confirm. A
   terminal that is only not answering stays, and the confirm says so: its holder may be
   alive and the kill would end it, so it is ended with its own End. The button is not
@@ -1850,11 +1852,16 @@ session page's Terminal section is only a door to it.
   "blocked" (the terminal refused this browser; it is no question, so never
   "needs you"), "not found", and "signed out" (this browser's login lapsed; the
   terminal may still be running). The caption adds only what the word does not
-  say: "in 3s", "not permitted", "exited (code 3)". The browser tab is titled
+  say: "in 3s", "not permitted", "reload", "exited (code 3)". A phone's title
+  bar says the same word at the start of its second line, in the model's place,
+  and draws the mark without a name while there is no connection. The browser tab is titled
   `<name> · <harness> — terminal` when the
   terminal has an automatic name and `<harness> · <folder> — terminal` otherwise.
 - **State overlays.** A calm card over the pane for first connect, reconnecting,
-  ended, expired and blocked. It is presentational: it never resizes the pane, so
+  ended, expired and blocked. Expired reads "You are signed out", with **Reload**
+  first and **Reconnect** (for a login made in another tab) second. Blocked reads
+  "Terminal not found", or "Cannot open this terminal" with the reason under it.
+  It is presentational: it never resizes the pane, so
   tmux geometry is never renegotiated, and there is one polite announce region.
 - **Needs-you banner.** When the bound session is blocked, a banner above the pane
   names the tool and the pending request from `live-status` (its summary or
@@ -1902,14 +1909,14 @@ session page's Terminal section is only a door to it.
     a reload nothing is held and the group is gone.
   - **Mini rail** (the default, 44 px): one state mark per terminal in the
     list's order (the open ones, a separator, this project, a separator,
-    everywhere, then after a thin divider the completed ones, dead or stale), with
+    everywhere, then after a thin divider the ended ones, dead or stale), with
     the number of terminals that need you at the
     top and a dot on a mark whose terminal asks for you or finished a turn you
     have not seen. A mark is a link: a click switches to that terminal (a history
     entry, so Back undoes the switch) without opening the list, and the open
     terminal's mark is marked as the current page. A mark's accessible name is
     `<name>, <state>, <project>` plus "asks for you" or "finished"; for the eye
-    the name comes from [the hover preview](#the-hover-preview). A completed
+    the name comes from [the hover preview](#the-hover-preview). An ended
     terminal draws the small (12 px) mark in the same 32 px button, in the same
     ink as an idle mark: it is told apart by shape, size and position, never by
     a fainter colour or opacity. Two links at the
@@ -1925,12 +1932,12 @@ session page's Terminal section is only a door to it.
     terminals by state; the **Open** group; the groups **This project** and
     **Everywhere** (each
     heading with its count per state, needs-you rows first) and a collapsed
-    **Completed (n)** group (dead and stale terminals, newest start first). A
+    **Ended (n)** group (dead and stale terminals, newest start first). A
     row is the name (and a pin), then the run badge,
     the attention marks and `project · harness`, then the activity headline,
     then a context meter when the harness reports context use.
   - **Keyboard.** In both modes the terminals are one tab stop (the focused
-    one, else the open one, else the first that is not folded away; a Completed
+    one, else the open one, else the first that is not folded away; an Ended
     line is a stop of its own); Up, Down, Home and End move
     focus between marks or rows without wrapping, and Enter opens the focused
     one. The focus stays in the column then, on the terminal that opened, so you
@@ -5358,7 +5365,7 @@ and a real handoff.
   trends, the tool trail) are empty right after a reload and cover only what
   this tab observed. The hover preview shows plain text without colours or
   styles, refreshed no more often than every 2 s, and does not exist on a phone
-  or a device without hover. Completed terminals are only
+  or a device without hover. Ended terminals are only
   those the runner still holds, the paused ones and those a restart of the machine
   took: a removed terminal is gone. All that is left is its id in the captures of
   the sessions that ran in it.
@@ -5377,7 +5384,7 @@ ratchet upward); a dash means the lane has no kb-term-specific floor.
 | tmux integration | `term-int` | the pinned tmux 3.7c builds and passes a smoke test; real-tmux reseed equality and the end of a program (`term_int_reseed.rs`), the local mirror against a fake runner and tap (`term_int_attach.rs`) and the runner against real tmux with a fake harness, the search over all terminals included (the kb-term `integration` test); packaging and a real install of the archive with the real installer | `term-int` |
 | Real-stack end to end | `term-e2e` | real tmux, the compiled tap, `kb-termd`, three kb-server processes and the real SPA driven by synthetic harnesses (`spa-terminal-stack.spec.ts`), at device pixel ratios 1 and 2 | `term-e2e` |
 | Terminal specs (fake transport) | `e2e-shard` | the desktop panel (`spa-terminal.spec.ts`), phone Drive, the choice bar and its named Enter included (`spa-terminal-drive.spec.ts`), pictures drawn over placeholders at DPR 1, 2 and 3, and scrolling through a scroll-back with pictures (the contrast option does not change, the decorations stay bounded by the window, a wheel over a picture scrolls) (`spa-terminal-gfx.spec.ts`), the phone view on Pixel 7, iPhone 15 and WebKit emulation (`spa-terminal-phone.spec.ts`, Back without `CloseWatcher` one layer at a time in `spa-terminal-phone-back.spec.ts`) | `e2e` |
-| Web terminal specs (fake transport) | `e2e-shard` | the hub: door, launcher, first prompt and row actions; the project groups in attention order with their state words, counts and Completed folds; a row's name, run badge, headline, facts and accessible name; the terminals column (the mini rail with no stored choice at each desktop width, a mark switching with a history push and no stored choice, one tab stop with arrows, Home, End and the foot links); the hover preview on the rail (name, state, headline, screen tail; Escape; none for the open terminal) (`spa-terminals-hub.spec.ts`); the saved launches: one click and one request, save, edit and delete, the menu beside New session, a change that shows on a second page (`spa-terminals-presets.spec.ts`); Clear completed under the groups and its tab order (`spa-terminals-hub-ended.spec.ts`); an answer given from the row of a terminal that asks and from its hover card, one per prompt, refused for a prompt that changed, no key without a prompt on the screen, and at a phone's width (`spa-terminals-answer.spec.ts`); one message to several terminals: the boxes, a refusal and its second try, the text kept after Escape, and at a phone's width (`spa-terminals-many.spec.ts`); the To review page: from its door, a long answer folded and opened, a reply refused and then taken, the next card's field, Seen and Undo, and on a phone the targets and the reading place when a card above leaves (`spa-terminals-review.spec.ts`); the page that compares answers: from the result of a message to its answers, equal columns that scroll on their own and together, a wide table inside its column, the strip of names in a narrow window, and one column at a time on a phone (`spa-terminals-compare.spec.ts`); the search over all terminals, its words, a hit that opens its terminal with Find on the text, and the phone's field (`spa-terminals-search.spec.ts`); a terminal opened as its conversation: no ticket and no socket on desktop and phone, an answer and a message without them, Show terminal and the way back (`spa-terminal-convfirst.spec.ts`); a page load at a terminal's address: its code and the list asked for side by side, one list read before the connection, one ticket, none for a conversation (`spa-terminal-link.spec.ts`); an answer saved to kb as a note, on desktop and phone: the filled-in sheet, one request, the second time (`spa-terminal-save-answer.spec.ts`); the side panels giving the terminal its room in a narrow window: both shrunk and back with one take each, a panel opened by a click, the edge dragged over the limit, full screen, unfinished text (`spa-terminal-room.spec.ts`); two terminals side by side: one take per terminal for opening, closing, swapping and the divider, the pane that stays, Shift+F6, a window too narrow for two, links that name no second terminal, whose terminal the right panel and End mean (`spa-terminal-split.spec.ts`); who gets the keyboard after a click, a switch with the keys, Back and a held Enter (`spa-terminal-focus.spec.ts`); what is new since the operator looked: the line, its number, the way to it, the row of the Terminals page, on the desktop and the phone (`spa-terminal-since.spec.ts`); the agents of a session: the line, its list, one agent's turns, rows that stay where they are, and on a phone the sheet, the page and Back (`spa-terminal-agents.spec.ts`, `spa-terminal-agents-phone.spec.ts`); an agent larger over the pane: the terminal not resized and not connected again, its scroll place, Back, a reload, a new tab, the reading keys, an agent that is gone (`spa-terminal-agent-large.spec.ts`); the phone hub (`spa-terminals-hub-phone.spec.ts`); the terminal page: the rail's open, mini and hidden modes and their stored keys, the title bar's state word for an idle terminal, the name from the harness's session title and from the program's own title, the tab title, the header switcher (`spa-term-shell.spec.ts`); the Now tab's pulse block and the mini strip's badge and needs-you jump (`spa-terminal-now.spec.ts`); layout probes and screenshots of the same surfaces (`spa-desktop-layout-probe.spec.ts`, `spa-terminal-phone-layout-probe.spec.ts`, `spa-terminal-visual.spec.ts`, `spa-terminal-vis2.spec.ts`, `spa-terminals-visual.spec.ts`) | `e2e` |
+| Web terminal specs (fake transport) | `e2e-shard` | the hub: door, launcher, first prompt and row actions; the project groups in attention order with their state words, counts and Ended folds; a row's name, run badge, headline, facts and accessible name; the terminals column (the mini rail with no stored choice at each desktop width, a mark switching with a history push and no stored choice, one tab stop with arrows, Home, End and the foot links); the hover preview on the rail (name, state, headline, screen tail; Escape; none for the open terminal) (`spa-terminals-hub.spec.ts`); the saved launches: one click and one request, save, edit and delete, the menu beside New session, a change that shows on a second page (`spa-terminals-presets.spec.ts`); Clear completed under the groups and its tab order (`spa-terminals-hub-ended.spec.ts`); an answer given from the row of a terminal that asks and from its hover card, one per prompt, refused for a prompt that changed, no key without a prompt on the screen, and at a phone's width (`spa-terminals-answer.spec.ts`); one message to several terminals: the boxes, a refusal and its second try, the text kept after Escape, and at a phone's width (`spa-terminals-many.spec.ts`); the To review page: from its door, a long answer folded and opened, a reply refused and then taken, the next card's field, Seen and Undo, and on a phone the targets and the reading place when a card above leaves (`spa-terminals-review.spec.ts`); the page that compares answers: from the result of a message to its answers, equal columns that scroll on their own and together, a wide table inside its column, the strip of names in a narrow window, and one column at a time on a phone (`spa-terminals-compare.spec.ts`); the search over all terminals, its words, a hit that opens its terminal with Find on the text, and the phone's field (`spa-terminals-search.spec.ts`); a terminal opened as its conversation: no ticket and no socket on desktop and phone, an answer and a message without them, Show terminal and the way back (`spa-terminal-convfirst.spec.ts`); a page load at a terminal's address: its code and the list asked for side by side, one list read before the connection, one ticket, none for a conversation (`spa-terminal-link.spec.ts`); an answer saved to kb as a note, on desktop and phone: the filled-in sheet, one request, the second time (`spa-terminal-save-answer.spec.ts`); the side panels giving the terminal its room in a narrow window: both shrunk and back with one take each, a panel opened by a click, the edge dragged over the limit, full screen, unfinished text (`spa-terminal-room.spec.ts`); two terminals side by side: one take per terminal for opening, closing, swapping and the divider, the pane that stays, Shift+F6, a window too narrow for two, links that name no second terminal, whose terminal the right panel and End mean (`spa-terminal-split.spec.ts`); who gets the keyboard after a click, a switch with the keys, Back and a held Enter (`spa-terminal-focus.spec.ts`); what is new since the operator looked: the line, its number, the way to it, the row of the Terminals page, on the desktop and the phone (`spa-terminal-since.spec.ts`); the agents of a session: the line, its list, one agent's turns, rows that stay where they are, and on a phone the sheet, the page and Back (`spa-terminal-agents.spec.ts`, `spa-terminal-agents-phone.spec.ts`); an agent larger over the pane: the terminal not resized and not connected again, its scroll place, Back, a reload, a new tab, the reading keys, an agent that is gone (`spa-terminal-agent-large.spec.ts`); the phone hub (`spa-terminals-hub-phone.spec.ts`); the terminal page: the rail's open, mini and hidden modes and their stored keys, the title bar's state word for an idle terminal, the name from the harness's session title and from the program's own title, the tab title, the header switcher (`spa-term-shell.spec.ts`); the Now tab's pulse block and the mini strip's badge and needs-you jump (`spa-terminal-now.spec.ts`); layout probes and screenshots of the same surfaces (`spa-desktop-layout-probe.spec.ts`, `spa-terminal-phone-layout-probe.spec.ts`, `spa-terminal-visual.spec.ts`, `spa-terminal-vis2.spec.ts`, `spa-terminals-visual.spec.ts`) | `e2e` |
 | Rust workspace | `workspace-test` | the gate matrix (`terms_gate.rs`), the WebSocket relay and ticket rules (`terms_ws.rs`), media (`terms_media.rs`), upload (`terminal_upload.rs`), the search in the past conversations (`terms_search_past.rs`), the runner wire goldens (`wire_golden.rs`), profiles, doctor decisions and the docs tests; tmux-dependent kb-term tests return early here and only run with `KB_REQUIRE_TMUX=1`, which `term-int` sets; after the sweep the same job builds the pinned tmux and the tap and runs the kb-server WebSocket round trip through the compiled tap (`terms_ws_int.rs`, `KB_REQUIRE_TERM_INT=1`) | `nextest` |
 | Generated bindings | `workspace-test` | the TypeScript wire bindings equal what the Rust types generate (its last step, `just types-check`) | - |
 | SPA unit | `web-unit` | the terminal panel, session machine, phone scroller, composer, key bar, choice bar (its keys per harness, the Enter that says the marked option, the prompt each key names, what the daemon refuses: `choiceKeys.test.ts`, `ChoiceBar.test.tsx`, `ChoiceBar.omp.test.tsx`), gfx renderer and media cache, Images strip (vitest, including `renderToString` and jsdom cases) | `web-vitest` |

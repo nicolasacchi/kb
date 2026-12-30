@@ -329,7 +329,7 @@ export class TermSession {
     if (this.phase === "blocked") caption = `blocked: ${this.blockedReason ?? "unknown"}`;
     else if (this.phase === "ended") {
       caption = this.endedGone ? "ended" : this.exitCode === null ? "exited" : `exited (code ${this.exitCode})`;
-    } else if (this.phase === "expired") caption = "session expired, reload";
+    } else if (this.phase === "expired") caption = "signed out, reload";
     else if (this.phase === "reconnecting") {
       const nextMs = Math.min(MAX_BACKOFF_MS, BASE_BACKOFF_MS * 2 ** this.attempt);
       caption = `reconnecting in ${Math.max(1, Math.ceil(nextMs / 1000))}s`;

@@ -23,7 +23,7 @@ import { resumeRefusal } from "../hub/launchResume";
 import { buildHubUrl } from "../hub/termHub";
 import { withLook } from "../liveLook";
 import { formatBytes, formatIdle, formatWhen, pauseCopy } from "./pauseCopy";
-import { canResume, canStartFresh, endedKind, type EndedKind } from "./pauseModel";
+import { canResume, canStartFresh, endedKind, exitText, type EndedKind } from "./pauseModel";
 import { useTerms } from "../useTerms";
 import { resumeFailureText, runResume, useTermMemory } from "./usePause";
 import "./pause.css";
@@ -54,7 +54,7 @@ export function reasonText(term: Pick<TermRow, "ended">): string {
     case "failed":
       return pauseCopy.reasonExited("failed");
     default:
-      return pauseCopy.reasonExited(e.exit_status === null ? "exited" : `exited (code ${e.exit_status})`);
+      return pauseCopy.reasonExited(exitText(e.exit_status));
   }
 }
 
@@ -64,7 +64,7 @@ export interface EndedCardProps {
   name: string;
   /** The terminal's verified session id, when it has one (the Conversation link and the session card). */
   sessionId: string | null;
-  /** Leave for the hub (the "Resume later" door). */
+  /** Leave for the hub ("Resume later", or "Back to terminals" when no Resume is offered). */
   hubHref?: string;
   /** After a Remove: where to go. */
   onRemoved: () => void;
@@ -133,7 +133,7 @@ export function EndedCard({ term, name, sessionId, hubHref = buildHubUrl({}), on
       void qc.invalidateQueries({ queryKey: ["terms"] });
       onRemoved();
     } catch (err) {
-      toast.err(`could not remove: ${err instanceof Error ? err.message : String(err)}`);
+      toast.err(`Could not remove: ${err instanceof Error ? err.message : String(err)}`);
     }
   };
 
@@ -145,7 +145,7 @@ export function EndedCard({ term, name, sessionId, hubHref = buildHubUrl({}), on
       void qc.invalidateQueries({ queryKey: ["terms"] });
       navigate(buildHubUrl({ id: r.id }), { state: { launched: { id: r.id, harness } } });
     } catch (err) {
-      if (alive.current) toast.err(`could not start: ${err instanceof Error ? err.message : String(err)}`);
+      if (alive.current) toast.err(`Could not start: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       if (alive.current) setBusy(false);
     }
@@ -163,7 +163,7 @@ export function EndedCard({ term, name, sessionId, hubHref = buildHubUrl({}), on
             : pauseCopy.announce[kind]}
       </div>
       <div className="kb-pausecard__icon" aria-hidden="true">
-        {kind === "paused" ? <Icon.Pause /> : kind === "restarted" ? <Icon.Refresh /> : <Icon.Warn />}
+        {kind === "paused" ? <Icon.Pause /> : kind === "restarted" ? <Icon.Refresh /> : e.reason === "exited" ? <Icon.Stop /> : <Icon.Warn />}
       </div>
       <h2 className="kb-pausecard__title" id={titleId}>
         {pauseCopy.cardTitle[kind]}
@@ -226,7 +226,7 @@ export function EndedCard({ term, name, sessionId, hubHref = buildHubUrl({}), on
           </button>
         ) : null}
         <Link className="kb-pausecard__btn" data-testid="pause-card-later" to={hubHref}>
-          {pauseCopy.resumeLater}
+          {offerResume ? pauseCopy.resumeLater : pauseCopy.backToTerminals}
         </Link>
         {confirm !== null && term.unresponsive !== true ? (
           <button type="button" className="kb-pausecard__btn" data-testid="pause-card-remove" disabled={busy} onClick={() => void remove()}>

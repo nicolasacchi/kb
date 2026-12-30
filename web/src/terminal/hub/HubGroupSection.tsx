@@ -60,7 +60,7 @@ export function HubGroupSection({
         <details className="kb-hub__ended" data-testid="hub-group-ended" open={live.length === 0}>
           <summary>
             {phone ? <Icon.Chevron className="kb-hub__chev" aria-hidden="true" width={14} height={14} /> : null}
-            Completed ({ended.length})
+            Ended ({ended.length})
           </summary>
           <ul className="kb-hub__list">
             {ended.map((r) => (

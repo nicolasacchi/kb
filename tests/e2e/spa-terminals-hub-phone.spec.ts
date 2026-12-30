@@ -170,7 +170,7 @@ test.describe("HUBPHONE hub list on a phone", () => {
     // Completed group is open and the card is drawn (a 44 px More like the others).
     await expect(page.locator('[data-slot="hub-row-actions"]')).toHaveCount(5);
     const done = page.locator('[data-testid="hub-group"][data-project="another-long-project-name"] [data-testid="hub-group-ended"]');
-    await expect(done.locator("summary")).toContainText("Completed (1)");
+    await expect(done.locator("summary")).toContainText("Ended (1)");
     await expect(done).toHaveJSProperty("open", true);
     const endedMore = (await done.locator('[data-testid="hub-actions-menu"]').boundingBox())!;
     expect(endedMore.height, "ended row More height").toBeGreaterThanOrEqual(43.5);
@@ -241,17 +241,17 @@ test.describe("HUBPHONE hub list on a phone", () => {
     expect(kills).toBe(1);
   });
 
-  // TERMUI: "Clear completed" is one worded button (a Trash and its words) under the projects, at the right
+  // TERMUI: "Clear ended" is one worded button (a Trash and its words) under the projects, at the right
   // end of its row. It used to be a trash icon on the Ended summary's row (PHUIHUB), named by aria-label only.
-  test("360x640: Clear completed is a worded 44 px button under the projects, right-aligned and clear of New session", async ({ page }) => {
+  test("360x640: Clear ended is a worded 44 px button under the projects, right-aligned and clear of New session", async ({ page }) => {
     await page.setViewportSize({ width: 360, height: 640 });
     await installFakeTerminal(page, { total: 300, seedLines: 100 });
     await threeTerms(page);
     await page.goto(`${BASE}/terminals`);
     const clear = page.locator('[data-testid="hub-clear-ended"]');
     await expect(clear).toHaveCount(1, { timeout: 20_000 });
-    await expect(clear).toHaveText("Clear completed");
-    await expect(clear).toHaveAccessibleName("Clear completed");
+    await expect(clear).toHaveText("Clear ended");
+    await expect(clear).toHaveAccessibleName("Clear ended");
     await expect(clear.locator("svg")).toHaveCount(1);
     // Never inside a project's Completed group (a button inside a <summary> toggles the group).
     await expect(page.locator('[data-testid="hub-group"] [data-testid="hub-clear-ended"]')).toHaveCount(0);

@@ -14,6 +14,7 @@ import {
   canStartFresh,
   endedKind,
   endedLine,
+  exitText,
   groupHub,
   pauseNeedsConfirm,
   pausedGroupOpen,
@@ -119,6 +120,16 @@ describe("rows", () => {
     expect(endedLine(restarted, now + 86_400_000)).toBe("Ended when the machine restarted, Dec 23, 14:20");
     expect(endedLine(term("a"), now)).toBeNull();
     expect(endedLine(term("a", { ended: ended({ reason: "exited" }) }), now)).toBeNull();
+  });
+  it("a pause or a kill from an earlier day says the day, one from today only the time", () => {
+    const at = Math.floor(new Date(2026, 11, 23, 14, 20).getTime() / 1000);
+    const paused = term("a", { ended: ended({ at_unix: at, idle_secs: null, freed_bytes_est: null }) });
+    const killed = term("a", { ended: ended({ reason: "oom_kill", at_unix: at, memory: null }) });
+    expect(endedLine(paused, at * 1000)).toBe("Paused 14:20");
+    expect(endedLine(paused, at * 1000 + 3 * 86_400_000)).toBe("Paused Dec 23, 14:20");
+    expect(endedLine(killed, at * 1000 + 3 * 86_400_000)).toBe("Stopped by the out-of-memory killer Dec 23, 14:20");
+    expect(exitText(3)).toBe("exited with code 3");
+    expect(exitText(null)).toBe("exited");
   });
   it("an ended row is in the Ended tier whatever the pane says, newest ended first", () => {
     const rows = hub([

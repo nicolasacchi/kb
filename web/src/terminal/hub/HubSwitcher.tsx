@@ -362,7 +362,7 @@ export function HubSwitcher({ currentId }: { currentId: string | null }): ReactE
               open={endedOpen}
               onToggle={(e) => setEndedOpen(e.currentTarget.open)}
             >
-              <summary>Completed ({groups.ended.length})</summary>
+              <summary>Ended ({groups.ended.length})</summary>
               <ul className="kb-hubsw__list">{groups.ended.map(row)}</ul>
             </details>
           )}

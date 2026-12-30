@@ -6,7 +6,8 @@ import { Icon } from "@kb/ui/icons";
 // presentation; the store (lib/toast) owns state + TTL.
 export default function Toasts() {
   const toasts = useToasts();
-  if (toasts.length === 0) return null;
+  // Always mounted: a live region made together with its first message is often not announced.
+  // Empty, it has no box (no padding, no border) and takes no pointer events.
   return (
     <div className="kb-toasts" role="status" aria-live="polite">
       {toasts.map((t) => (
@@ -38,7 +39,7 @@ export default function Toasts() {
           <button
             type="button"
             className="kb-toast__x"
-            aria-label="dismiss"
+            aria-label="Dismiss"
             onClick={() => dismissToast(t.id)}
           >
             <Icon.X />

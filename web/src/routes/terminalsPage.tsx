@@ -562,7 +562,7 @@ function HubList(): ReactElement {
                   onClick={() => void clearEnded(clearPlan)}
                 >
                   <Icon.Trash aria-hidden="true" />
-                  <span>Clear completed</span>
+                  <span>Clear ended</span>
                 </button>
               )}
             </div>

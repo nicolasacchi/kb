@@ -1217,13 +1217,13 @@ describe("FUTERMLIVE refusal captions", () => {
     expect(h.session.getState().caption).toBe("reconnecting in 1s");
   });
 
-  it("an auth-expired mint becomes 'session expired, reload' with no timers until kicked", async () => {
+  it("an auth-expired mint becomes 'signed out, reload' with no timers until kicked", async () => {
     const h = setup();
     h.setMintError(new TermsApiError(401, "urn:kb:errors:auth-expired", "expired"));
     h.session.start();
     await flush();
     expect(h.session.getState().phase).toBe("expired");
-    expect(h.session.getState().caption).toBe("session expired, reload");
+    expect(h.session.getState().caption).toBe("signed out, reload");
     expect(h.timers.filter((t) => !t.cleared && !t.fired)).toEqual([]);
     h.setMintError(null);
     h.session.kick();

@@ -25,6 +25,19 @@ afterEach(() => {
 });
 
 describe("Toasts", () => {
+  it("has its status region before the first message, and fills that same one", () => {
+    const { container } = render(<Toasts />);
+    const region = container.querySelector(".kb-toasts")!;
+    expect(region.getAttribute("role")).toBe("status");
+    expect(region.getAttribute("aria-live")).toBe("polite");
+    expect(region.childElementCount).toBe(0);
+    act(() => {
+      toast.ok("saved");
+    });
+    expect(container.querySelector(".kb-toasts")).toBe(region);
+    expect(region.childElementCount).toBe(1);
+  });
+
   it("leads each toast with an aria-hidden icon on a phone", () => {
     stubMedia(true);
     const { container } = render(<Toasts />);
@@ -39,7 +52,7 @@ describe("Toasts", () => {
       expect(icon.tagName.toLowerCase()).toBe("svg");
       expect(icon.getAttribute("aria-hidden")).toBe("true");
       expect(icon.classList.contains("kb-toast__icon")).toBe(true);
-      expect(t.querySelector(".kb-toast__x")?.getAttribute("aria-label")).toBe("dismiss");
+      expect(t.querySelector(".kb-toast__x")?.getAttribute("aria-label")).toBe("Dismiss");
     }
     expect(toasts[0].getAttribute("data-kb-toast")).toBe("ok");
     expect(toasts[1].getAttribute("data-kb-toast")).toBe("err");
@@ -73,7 +86,7 @@ describe("Toasts", () => {
       expect(icon.tagName.toLowerCase()).toBe("svg");
       expect(icon.getAttribute("aria-hidden")).toBe("true");
       expect(icon.classList.contains("kb-toast__icon")).toBe(true);
-      expect(t.querySelector(".kb-toast__x")?.getAttribute("aria-label")).toBe("dismiss");
+      expect(t.querySelector(".kb-toast__x")?.getAttribute("aria-label")).toBe("Dismiss");
     }
   });
 });

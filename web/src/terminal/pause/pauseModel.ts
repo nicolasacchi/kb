@@ -9,7 +9,13 @@ import type { TermPauseCandidate } from "../../api/generated/TermPauseCandidate"
 import type { TermPauseVeto } from "../../api/generated/TermPauseVeto";
 import type { TermRow } from "../../api/terms";
 import type { HubRow } from "../hub/termHub";
-import { formatBytes, formatClock, formatIdle, formatWhen, pauseCopy } from "./pauseCopy";
+import { formatBytes, formatIdle, formatWhen, pauseCopy } from "./pauseCopy";
+
+/** `exited with code N`, or `exited` when the code is not known: the overlay, the card and the lists say it the same way. */
+export function exitText(exitCode: number | null | undefined): string {
+  if (exitCode === null || exitCode === undefined) return "exited";
+  return `exited with code ${exitCode}`;
+}
 
 /** What an ended row can be: paused (calm), killed (a warning), restarted (the machine went, and it can come back), ended (neutral). */
 export type EndedKind = "paused" | "killed" | "restarted" | "ended";
@@ -54,8 +60,8 @@ export function endedLine(term: Pick<TermRow, "ended">, nowMs: number): string |
   const e = term.ended;
   const k = endedKind(term);
   if (e === undefined || k === null) return null;
-  if (k === "paused") return pauseCopy.pausedLine(formatClock(e.at_unix), formatIdle(e.idle_secs), formatBytes(e.freed_bytes_est));
-  if (k === "killed") return pauseCopy.killedLine(formatClock(e.at_unix), formatBytes(e.memory?.peak_bytes ?? e.memory?.anon_bytes));
+  if (k === "paused") return pauseCopy.pausedLine(formatWhen(e.at_unix, nowMs), formatIdle(e.idle_secs), formatBytes(e.freed_bytes_est));
+  if (k === "killed") return pauseCopy.killedLine(formatWhen(e.at_unix, nowMs), formatBytes(e.memory?.peak_bytes ?? e.memory?.anon_bytes));
   if (k === "restarted") return pauseCopy.restartedLine(formatWhen(e.at_unix, nowMs));
   return null;
 }

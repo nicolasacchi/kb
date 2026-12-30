@@ -165,6 +165,6 @@ describe("KeepsColours", () => {
     await pass(STOP_POLL_MS * 5);
     expect(sent.map((s) => s.what)).toEqual(["pause"]);
     expect(peekToasts()).toHaveLength(1);
-    expect(peekToasts()[0].msg).toContain("could not pause");
+    expect(peekToasts()[0].msg).toContain("Could not pause");
   });
 });

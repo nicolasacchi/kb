@@ -3,6 +3,9 @@
 // BPH-S3 — the ended card: what it says per reason, the typed Resume failure, Resume on the SAME id, Remove.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import type { ReactElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { Icon } from "@kb/ui/icons";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import type { TermEnded } from "../../api/generated/TermEnded";
@@ -133,6 +136,30 @@ describe("what the card says", () => {
     expect(screen.queryByTestId("pause-card-resume")).toBeNull();
     expect(screen.getByTestId("pause-card-hint").textContent).toBe("Could not resume: kb does not know which session ran in it");
     expect(screen.getByTestId("pause-card-fresh")).toBeTruthy();
+  });
+});
+
+describe("the card's icon and way out", () => {
+  const icon = () => screen.getByTestId("pause-card").querySelector(".kb-pausecard__icon")!.innerHTML;
+  /** The glyph as the DOM writes it (static markup closes its shapes differently). */
+  const glyph = (node: ReactElement): string => {
+    const box = document.createElement("div");
+    box.innerHTML = renderToStaticMarkup(node);
+    return box.innerHTML;
+  };
+  const later = () => screen.getByTestId("pause-card-later").textContent;
+
+  it("a plain exit is neutral and, with no Resume, goes back to the terminals", () => {
+    mount(term(ended({ reason: "exited", exit_status: 3 })));
+    expect(icon()).toBe(glyph(<Icon.Stop />));
+    expect(later()).toBe("Back to terminals");
+    expect(screen.getByTestId("pause-card-reason").textContent).toBe("It exited with code 3.");
+  });
+
+  it("a signal keeps the warning, and Resume later where Resume is offered", () => {
+    mount(term(ended({ reason: "signal", by: "unknown" })));
+    expect(icon()).toBe(glyph(<Icon.Warn />));
+    expect(later()).toBe("Resume later");
   });
 });
 

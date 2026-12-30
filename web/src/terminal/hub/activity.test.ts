@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { TermRow } from "../../api/terms";
 import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
-import { describeActivity, finishedSince } from "./activity";
+import { endedOf } from "../pause/pauseTestKit";
+import { describeActivity, finishedSince, isUnplaced } from "./activity";
 
 function term(o: Partial<TermRow> = {}): TermRow {
   return {
@@ -103,6 +104,36 @@ describe("describeActivity: not answering", () => {
     const a = describeActivity(term({ stale: true, pane_dead: true, exit_code: 2 }), null, "ended", null);
     expect(said(a)).toEqual(["Exited with code 2", "exit"]);
     expect(a.exitCode).toBe(2);
+  });
+});
+
+describe("describeActivity: a row with an `ended` fact is over, not out of reach", () => {
+  // The daemon marks every such row stale.
+  const at = Math.floor(new Date(2026, 11, 23, 14, 20).getTime() / 1000);
+  const of = (o: Parameters<typeof endedOf>[0], t: Partial<TermRow> = {}) =>
+    describeActivity(term({ stale: true, ended: endedOf({ at_unix: at, ...o }), ...t }), null, "ended", null, at * 1000);
+
+  it("paused", () => {
+    expect(of({ reason: "paused_manual", idle_secs: null, freed_bytes_est: null }).headline).toBe("Paused 14:20");
+  });
+
+  it("killed", () => {
+    expect(of({ reason: "oom_kill", memory: null }).headline).toBe("Stopped by the out-of-memory killer 14:20");
+  });
+
+  it("restarted", () => {
+    expect(of({ reason: "host_restart" }).headline).toBe("Ended when the machine restarted, 14:20");
+  });
+
+  it("ended: the exit line, by the row's code or the fact's", () => {
+    expect(said(of({ reason: "exited", exit_status: 0 }))).toEqual(["Exited cleanly", "exit"]);
+    expect(said(of({ reason: "failed", exit_status: 2 }))).toEqual(["Exited with code 2", "exit"]);
+    expect(said(of({ reason: "signal", exit_status: null }))).toEqual(["Ended", "exit"]);
+  });
+
+  it("is never filed as not answering, even with no folder", () => {
+    expect(isUnplaced(term({ stale: true, cwd: null, ended: endedOf({}) }))).toBe(false);
+    expect(isUnplaced(term({ stale: true, cwd: null }))).toBe(true);
   });
 });
 

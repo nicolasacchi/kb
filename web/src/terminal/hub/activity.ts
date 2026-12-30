@@ -1,6 +1,6 @@
 // TERMUI — what a terminal is doing now, as one plain-text line plus a few
-// typed facts. Pure: no React, no DOM; the one clock is a parameter of
-// `finishedSince`. Every word comes from the
+// typed facts. Pure: no React, no DOM; the clock is a parameter (of
+// `finishedSince` and `describeActivity`). Every word comes from the
 // daemon's rows (the pending request, the tool the harness started, the last
 // line of the turn, the pane's exit); nothing is read off screen text. Every
 // string leaves here as a single trimmed line, for a React text node.
@@ -9,6 +9,7 @@ import type { TermRow } from "../../api/terms";
 import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
 import { awaitsAgents, isResuming } from "../../lib/liveSessionLanes";
 import { askedByLine, requestLine } from "../needs/needsYou";
+import { endedLine, exitText } from "../pause/pauseModel";
 import type { RunState, TermActivity } from "./runState";
 
 // eslint-disable-next-line no-control-regex
@@ -35,7 +36,7 @@ function count(v: number | undefined): number {
  * `UNPLACED_PROJECT`), so its own line must not say the same thing again.
  */
 export function isUnplaced(term: TermRow): boolean {
-  return term.stale && (term.cwd === null || term.cwd === "");
+  return term.stale && term.ended === undefined && (term.cwd === null || term.cwd === "");
 }
 
 /** The line of a terminal that does not answer but is otherwise known (project, harness, name). */
@@ -47,16 +48,28 @@ export const BACKGROUND_WORK_LINE = "Background work running";
 
 type Headline = Pick<TermActivity, "headline" | "source">;
 
-function headlineOf(term: TermRow, live: LiveStatusRow | null, run: RunState, tool: string | null): Headline {
+/** How a program ended, as a line of its own. */
+function exitLine(code: number | null): string {
+  if (code === null) return "Ended";
+  if (code === 0) return "Exited cleanly";
+  const said = exitText(code);
+  return said.charAt(0).toUpperCase() + said.slice(1);
+}
+
+function headlineOf(term: TermRow, live: LiveStatusRow | null, run: RunState, tool: string | null, nowMs: number): Headline {
   switch (run) {
     case "ended": {
+      // The daemon marks every row with `ended` stale: the fact says what happened, `stale` says nothing more.
+      if (term.ended !== undefined) {
+        const said = endedLine(term, nowMs);
+        if (said !== null) return { headline: said, source: "state" };
+        return { headline: exitLine(finite(term.exit_code) ?? finite(term.ended.exit_status)), source: "exit" };
+      }
       // Shown as ended because its holder does not answer: the pane may still be alive, so no exit to report.
       if (!term.pane_dead && term.stale) {
         return { headline: isUnplaced(term) ? NOTHING_KNOWN_LINE : NOT_ANSWERING_LINE, source: "state" };
       }
-      const code = finite(term.exit_code);
-      const headline = code === null ? "Ended" : code === 0 ? "Exited cleanly" : `Exited with code ${code}`;
-      return { headline, source: "exit" };
+      return { headline: exitLine(finite(term.exit_code)), source: "exit" };
     }
     case "needs": {
       const blockedTool = line(live?.blocked_tool);
@@ -133,13 +146,14 @@ export function describeActivity(
   live: LiveStatusRow | null,
   run: RunState,
   needsSince: number | null,
+  nowMs: number = Date.now(),
 ): TermActivity {
   const tool = line(live?.last_tool);
   const pct = finite(live?.status?.context_pct);
   const bg = live?.background;
   return {
     run,
-    ...headlineOf(term, live, run, tool),
+    ...headlineOf(term, live, run, tool, nowMs),
     since: sinceOf(term, live, run, needsSince),
     tool,
     model: line(live?.status?.model) ?? line(live?.model),

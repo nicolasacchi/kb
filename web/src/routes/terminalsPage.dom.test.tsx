@@ -433,7 +433,7 @@ describe("/terminals", () => {
       const folded = within(busy).getByTestId("hub-group-ended") as HTMLDetailsElement;
       expect(folded.tagName).toBe("DETAILS");
       expect(folded.open).toBe(false);
-      expect(folded.querySelector("summary")?.textContent).toBe("Completed (1)");
+      expect(folded.querySelector("summary")?.textContent).toBe("Ended (1)");
       expect(rowIds(folded)).toEqual(["wd"]);
       // No completed terminals, no details.
       expect(within(groupOf("asks")).queryByTestId("hub-group-ended")).toBeNull();
@@ -449,11 +449,11 @@ describe("/terminals", () => {
       const head = (p: string) => within(groupOf(p));
       expect(head("busy").getByTestId("hub-group-run").textContent).toBe("working");
       expect(head("busy").getByTestId("hub-group-run").querySelector(".kb-statemark")?.getAttribute("data-state")).toBe("working");
-      expect(head("busy").getByTestId("hub-group-summary").textContent).toBe("1 working \u00b7 1 idle \u00b7 1 completed");
+      expect(head("busy").getByTestId("hub-group-summary").textContent).toBe("1 working \u00b7 1 idle \u00b7 1 ended");
       expect(head("asks").getByTestId("hub-group-run").textContent).toBe("needs you");
       expect(head("asks").getByTestId("hub-group-summary").textContent).toBe("1 needs you");
       expect(head("only-done").getByTestId("hub-group-run").textContent).toBe("ended");
-      expect(head("only-done").getByTestId("hub-group-summary").textContent).toBe("1 completed");
+      expect(head("only-done").getByTestId("hub-group-summary").textContent).toBe("1 ended");
     });
 
     it("one moving mark per terminal: a group header's mark is still, each row's mark is not", () => {
@@ -503,7 +503,7 @@ describe("/terminals", () => {
       mount("/terminals?harness=omp");
       expect(projects()).toEqual(["alpha"]);
       expect(ids()).toEqual(["a2", "ad"]);
-      expect(within(groupOf("alpha")).getByTestId("hub-group-summary").textContent).toBe("1 starting \u00b7 1 completed");
+      expect(within(groupOf("alpha")).getByTestId("hub-group-summary").textContent).toBe("1 starting \u00b7 1 ended");
       cleanup();
       mount("/terminals?project=beta");
       expect(projects()).toEqual(["beta"]);
@@ -945,7 +945,7 @@ describe("/terminals", () => {
       terms: [term("live1"), term("dead1", { pane_dead: true })],
     });
 
-    it("Clear completed stays disabled while its confirm is open", async () => {
+    it("Clear ended stays disabled while its confirm is open", async () => {
       m.terms = withEnded();
       let answer: (v: boolean) => void = () => {};
       confirmMock.mockImplementationOnce(() => new Promise<boolean>((r) => (answer = r)));
@@ -965,11 +965,11 @@ describe("/terminals", () => {
       expect(labels).toEqual(["End", "Remove"]);
     });
 
-    it("Clear completed is one page-level button, a Trash and its words, same id", () => {
+    it("Clear ended is one page-level button, a Trash and its words, same id", () => {
       m.terms = withEnded();
       mount();
       expect(screen.getAllByTestId("hub-clear-ended")).toHaveLength(1);
-      const clear = screen.getByRole("button", { name: "Clear completed" });
+      const clear = screen.getByRole("button", { name: "Clear ended" });
       expect(clear.getAttribute("data-testid")).toBe("hub-clear-ended");
       expect(clear.querySelector("svg")).not.toBeNull();
       expect(clear.closest('[data-testid="hub-group"]')).toBeNull();
@@ -1293,10 +1293,10 @@ describe("/terminals row actions (HUBACT)", () => {
       "gone1",
     ]);
     expect(within(screen.getByTestId("hub-group-live")).getAllByTestId("hub-row")).toHaveLength(1);
-    expect(ended.querySelector("summary")?.textContent).toBe("Completed (3)");
+    expect(ended.querySelector("summary")?.textContent).toBe("Ended (3)");
   });
 
-  it("Clear completed is outside every group and its summary, and does not toggle a group", async () => {
+  it("Clear ended is outside every group and its summary, and does not toggle a group", async () => {
     m.terms = endedFixture();
     confirmMock.mockResolvedValue(false);
     mount();
@@ -1307,7 +1307,7 @@ describe("/terminals row actions (HUBACT)", () => {
     expect(clear.closest("summary")).toBeNull();
     expect(ended.contains(clear)).toBe(false);
     expect(clear.closest('[data-testid="hub-group"]')).toBeNull();
-    expect(summary.textContent).not.toContain("Clear completed");
+    expect(summary.textContent).not.toContain("Clear ended");
     fireEvent.click(clear);
     await waitFor(() => expect(confirmMock).toHaveBeenCalledTimes(1));
     expect(ended.open).toBe(false);
@@ -1370,7 +1370,7 @@ describe("/terminals row actions (HUBACT)", () => {
     expect(ended().open).toBe(false);
   });
 
-  it("Clear completed asks ONCE, then removes the dead panes and reaps the stale row only: never the live one", async () => {
+  it("Clear ended asks ONCE, then removes the dead panes and reaps the stale row only: never the live one", async () => {
     m.terms = endedFixture();
     confirmMock.mockResolvedValue(true);
     const ok = vi.spyOn(toast, "ok");
@@ -1392,7 +1392,7 @@ describe("/terminals row actions (HUBACT)", () => {
     expect((screen.getByTestId("hub-group-ended") as HTMLDetailsElement).open).toBe(false);
   });
 
-  it("Clear completed reaches the completed terminals of every project in view (a stale one reap-only)", async () => {
+  it("Clear ended reaches the completed terminals of every project in view (a stale one reap-only)", async () => {
     m.terms = {
       isLoading: false,
       isError: false,
@@ -1417,7 +1417,7 @@ describe("/terminals row actions (HUBACT)", () => {
     ]);
   });
 
-  it("Clear completed is offered when the only completed terminals are not answering (reap-only)", () => {
+  it("Clear ended is offered when the only completed terminals are not answering (reap-only)", () => {
     m.terms = {
       isLoading: false,
       isError: false,
@@ -1425,11 +1425,11 @@ describe("/terminals row actions (HUBACT)", () => {
     };
     mount();
     // They are filed under Completed and removed reap-only: a holder that answers is never ended.
-    expect(screen.getByTestId("hub-group-ended").querySelector("summary")?.textContent).toBe("Completed (2)");
+    expect(screen.getByTestId("hub-group-ended").querySelector("summary")?.textContent).toBe("Ended (2)");
     expect(screen.getByTestId("hub-clear-ended")).toBeTruthy();
   });
 
-  it("Clear completed continues past a failure and names it", async () => {
+  it("Clear ended continues past a failure and names it", async () => {
     m.terms = endedFixture();
     confirmMock.mockResolvedValue(true);
     killFail.add("/api/terms/dead1/kill");
@@ -1442,7 +1442,7 @@ describe("/terminals row actions (HUBACT)", () => {
     expect(String(err.mock.calls[0][0])).toBe("Removed 2 of 3; could not remove dead1");
   });
 
-  it("Clear completed names a stale row that answered as alive and leaves it running (BPH-A4)", async () => {
+  it("Clear ended names a stale row that answered as alive and leaves it running (BPH-A4)", async () => {
     m.terms = endedFixture();
     confirmMock.mockResolvedValue(true);
     killNotStale.add("/api/terms/gone1/kill?only=stale");
@@ -1454,7 +1454,7 @@ describe("/terminals row actions (HUBACT)", () => {
     expect(String(err.mock.calls[0][0])).toBe("Removed 2 of 3; gone1 answered and is still running (left alone)");
   });
 
-  it("Clear completed declined sends nothing; it is absent when nothing has ended", async () => {
+  it("Clear ended declined sends nothing; it is absent when nothing has ended", async () => {
     m.terms = endedFixture();
     mount();
     fireEvent.click(screen.getByTestId("hub-clear-ended"));
@@ -1467,7 +1467,7 @@ describe("/terminals row actions (HUBACT)", () => {
     expect(screen.queryByTestId("hub-clear-ended")).toBeNull();
   });
 
-  it("Clear completed counts only the rows of the current filter", async () => {
+  it("Clear ended counts only the rows of the current filter", async () => {
     m.terms = {
       isLoading: false,
       isError: false,

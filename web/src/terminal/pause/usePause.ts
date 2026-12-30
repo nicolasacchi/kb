@@ -205,7 +205,7 @@ export function usePauseActions(opts: { gapMs?: number } = {}): PauseActions {
         void qc.invalidateQueries({ queryKey: ["terms"] });
         void qc.invalidateQueries({ queryKey: TERM_MEMORY_KEY });
       } catch (e) {
-        toast.err(isRunnerTooOld(e) ? pauseCopy.runnerTooOld : `could not pause: ${detail(e)}`);
+        toast.err(isRunnerTooOld(e) ? pauseCopy.runnerTooOld : `Could not pause: ${detail(e)}`);
       } finally {
         mark(term.id, false);
       }
@@ -222,7 +222,7 @@ export function usePauseActions(opts: { gapMs?: number } = {}): PauseActions {
         void qc.invalidateQueries({ queryKey: ["terms"] });
         void qc.invalidateQueries({ queryKey: TERM_MEMORY_KEY });
       } catch (e) {
-        toast.err(`could not change keep running: ${detail(e)}`);
+        toast.err(`Could not change keep running: ${detail(e)}`);
       } finally {
         mark(id, false);
       }

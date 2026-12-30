@@ -636,7 +636,7 @@ test.describe("BSTATE terminal state overlays", () => {
     await page.goto(`${BASE}/term/${TERM_ID}`);
     const card = page.locator('[data-testid="kb-term-overlay"][data-overlay="ended"]');
     await expect(card).toBeVisible({ timeout: 30_000 });
-    await expect(card).toContainText("exited (code 3)");
+    await expect(card).toContainText("exited with code 3");
     await page.locator('[data-testid="kb-term-overlay-action"]').click();
     await expect(page).not.toHaveURL(new RegExp(`/term/${TERM_ID}$`));
   });

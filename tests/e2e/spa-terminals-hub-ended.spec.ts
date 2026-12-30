@@ -50,7 +50,7 @@ async function oneLiveTwoEnded(page: Page): Promise<void> {
   });
 }
 
-test.describe("HUBFIX Clear completed under the groups (not inside a Completed <summary>)", () => {
+test.describe("HUBFIX Clear ended under the groups (not inside a Completed <summary>)", () => {
   for (const start of ["closed", "open"] as const) {
     test(`a mouse click activates it and does not toggle the group (starting ${start})`, async ({ page }) => {
       await installFakeTerminal(page, { total: 300, seedLines: 100 });
@@ -59,10 +59,10 @@ test.describe("HUBFIX Clear completed under the groups (not inside a Completed <
       // One project with a running terminal: its Completed group starts folded.
       const group = page.locator(`details${id("hub-group-ended")}`);
       await expect(group).toHaveCount(1, { timeout: 20_000 });
-      await expect(group.locator("summary")).toHaveText("Completed (2)");
+      await expect(group.locator("summary")).toHaveText("Ended (2)");
       await expect(page.locator(`summary ${id("hub-clear-ended")}`)).toHaveCount(0);
       await expect(page.locator(`details ${id("hub-clear-ended")}`)).toHaveCount(0);
-      await expect(page.locator(`${id("hub-tools")} > ${id("hub-clear-ended")}`)).toHaveText("Clear completed");
+      await expect(page.locator(`${id("hub-tools")} > ${id("hub-clear-ended")}`)).toHaveText("Clear ended");
       if (start === "open") await group.locator("summary").click({ position: { x: 10, y: 10 } });
       await expect(group).toHaveJSProperty("open", start === "open");
       const btn = page.locator(id("hub-clear-ended"));
@@ -78,9 +78,9 @@ test.describe("HUBFIX Clear completed under the groups (not inside a Completed <
     });
   }
 
-  // BPH-A4: a stale row is over as far as the page knows, so it says Remove and Clear completed
+  // BPH-A4: a stale row is over as far as the page knows, so it says Remove and Clear ended
   // counts it. Both remove it reap-only, so a holder that answers after all is left running.
-  test("a row that is only stale is a completed one: its action says Remove, and Clear completed counts it", async ({ page }) => {
+  test("a row that is only stale is a completed one: its action says Remove, and Clear ended counts it", async ({ page }) => {
     const STALE = "t-e2e-stale";
     await installFakeTerminal(page, { total: 300, seedLines: 100 });
     await page.route("**/api/terms", (route) => {
@@ -105,7 +105,7 @@ test.describe("HUBFIX Clear completed under the groups (not inside a Completed <
     await expect(page.getByRole("dialog")).not.toContainText("not answering");
   });
 
-  test("clicking the summary toggles the group (no dialog) and Tab goes summary, End all live, then Clear completed while closed", async ({ page }) => {
+  test("clicking the summary toggles the group (no dialog) and Tab goes summary, End all live, then Clear ended while closed", async ({ page }) => {
     await installFakeTerminal(page, { total: 300, seedLines: 100 });
     await oneLiveTwoEnded(page);
     await page.goto(`${BASE}/terminals`);

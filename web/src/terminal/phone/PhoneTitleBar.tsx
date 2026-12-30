@@ -26,6 +26,7 @@ import { StatusChips } from "../StatusChips";
 import type { StatusChip } from "../statusChips";
 import type { RunState } from "../hub/runState";
 import { focusTerminal, isLeaveKey } from "../barFocus";
+import { NOT_FOUND, phaseWord } from "../phaseWord";
 import { IconBtn } from "./IconBtn";
 
 /** How long the tap-for-status line stays. */
@@ -137,7 +138,11 @@ export function PhoneTitleBar(props: PhoneTitleBarProps) {
   // place: the chips are a tap away.
   const unsaved = chips.find((c) => c.id === "save")?.label;
   const limit = chips.find((c) => c.id === "limit")?.label;
-  const line = [own ? harness : null, unsaved ?? limit ?? model ?? null].filter((x): x is string => !!x).join(" · ");
+  // Not connected: the bar says what the connection does, in the model's place, and the mark is only
+  // a drawing (it would read "idle", which nothing knows then).
+  const connected = phase === "live" || phase === LISTED || phase === "ended";
+  const word = connected ? null : phaseWord(phase, caption?.endsWith(NOT_FOUND) ? NOT_FOUND : null);
+  const line = [word, own ? harness : null, unsaved ?? limit ?? (connected ? model : null) ?? null].filter((x): x is string => !!x).join(" · ");
   const ctx = ctxBar(contextPct);
   const mark = markFor(phase, needsYou, working, run);
   return (
@@ -150,7 +155,7 @@ export function PhoneTitleBar(props: PhoneTitleBarProps) {
       }}
     >
       <span className="kb-term-phone__mark" data-testid="kb-term-state" data-phase={phase}>
-        {stateUnknown(phase, needsYou, working, run) ? null : <StateMark state={mark} />}
+        {stateUnknown(phase, needsYou, working, run) ? null : <StateMark state={mark} decorative={!connected} />}
       </span>
       {/* The terminal's name is the page's heading. It stands around the button, never in it: a button's content
           has no roles of its own. `contents`: the name block stays the bar's own flex item. */}

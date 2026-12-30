@@ -119,7 +119,10 @@ export function TermPeekCard({ row, rect, side, onOpen }: TermPeekCardProps): Re
   const screen = useMemo(() => (entry !== null && entry.lines.length > 0 ? entry.lines.join("\n") : null), [entry]);
   let note: string | null = null;
   let foot: string | null = null;
-  if (stale) {
+  if (stale && row.term.ended !== undefined) {
+    // A terminal that ended is stale on the wire too: it is over, not out of reach.
+    foot = "Its screen is not kept";
+  } else if (stale) {
     // The card's own lines already say it is not answering (the activity line, or the project it
     // is filed under): the foot says what that means for this card.
     foot = "Its screen cannot be read";

@@ -81,6 +81,31 @@ describe("PhoneTitleBar state mark", () => {
   });
 });
 
+describe("PhoneTitleBar without a connection", () => {
+  const chips = statusChips({ model: "opus" });
+  const line = (c: HTMLElement): string => text(c, "kb-term-phone-line");
+
+  it("says the connection's word in the model's place, and names no idle state", () => {
+    for (const [phase, caption, word] of [
+      ["reconnecting", "reconnecting in 3s", "reconnecting"],
+      ["expired", "signed out, reload", "signed out"],
+      ["blocked", "blocked: terminal not found", "not found"],
+    ] as const) {
+      const { container, unmount } = render(<PhoneTitleBar {...base} phase={phase} caption={caption} harness="claude" project="demo" chips={chips} />);
+      expect(line(container), phase).toBe(`${word} \u00b7 claude`);
+      expect(within(container).queryByRole("img", { name: "idle" }), phase).toBeNull();
+      expect(container.querySelector('[data-testid="kb-term-state"] [data-state]')!.getAttribute("aria-hidden")).toBe("true");
+      unmount();
+    }
+  });
+
+  it("a live terminal keeps its named mark and its model", () => {
+    const { container } = render(<PhoneTitleBar {...base} harness="claude" project="demo" chips={chips} />);
+    expect(line(container)).toBe("claude \u00b7 opus");
+    expect(within(container).getByRole("img", { name: "idle" })).toBeTruthy();
+  });
+});
+
 describe("PhoneTitleBar and the terminal's row", () => {
   it("shows the row's state like every other surface: a program that ended before the page opened reads ended", () => {
     for (const run of ["ended", "stalled", "starting", "working"] as const) {

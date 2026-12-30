@@ -400,7 +400,7 @@ describe("agents open as conversations", () => {
     wire.term = { ...wire.term, stale: false, pane_dead: true, exit_code: 3 };
     await open();
     expect(screen.getByTestId("kb-term-state").textContent).toBe("ended");
-    expect(screen.getByTestId("convpanel-over").textContent).toContain("exited (code 3)");
+    expect(screen.getByTestId("convpanel-over").textContent).toContain("exited with code 3");
     expect(screen.queryByTestId("kb-drive-input")).toBeNull();
     nothingConnected();
   });

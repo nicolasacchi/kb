@@ -200,8 +200,8 @@ describe("hub header (phone)", () => {
     const end = screen.getByTestId("hub-end-all");
     expect(end.textContent).toBe("End all live (2)");
     expect(end.querySelector("svg")).not.toBeNull();
-    // Clear completed is not in this menu.
-    expect(within(screen.getByTestId("hub-menu-sheet")).queryByText(/Clear (ended|completed)/)).toBeNull();
+    // Clear ended is not in this menu.
+    expect(within(screen.getByTestId("hub-menu-sheet")).queryByText(/Clear ended/)).toBeNull();
   });
 
   it("below the cap the heading is quiet", () => {
@@ -372,15 +372,15 @@ describe("rows (phone)", () => {
 });
 
 describe("Completed group (phone)", () => {
-  it("a rotating chevron icon in the project's summary; Clear completed is one labelled trash button under the groups", () => {
+  it("a rotating chevron icon in the project's summary; Clear ended is one labelled trash button under the groups", () => {
     mount();
     const ended = screen.getByTestId("hub-group-ended") as HTMLDetailsElement;
     expect(ended.closest('[data-testid="hub-group"]')!.getAttribute("data-project")).toBe("gamma");
     expect(ended.querySelector("summary .kb-hub__chev")).not.toBeNull();
-    expect(ended.querySelector("summary")!.textContent).toBe("Completed (1)");
+    expect(ended.querySelector("summary")!.textContent).toBe("Ended (1)");
     // gamma has nothing running: its completed terminal shows at once.
     expect(ended.open).toBe(true);
-    const clear = screen.getByRole("button", { name: "Clear completed" });
+    const clear = screen.getByRole("button", { name: "Clear ended" });
     expect(clear.getAttribute("data-testid")).toBe("hub-clear-ended");
     expect(clear.querySelector("svg")).not.toBeNull();
     // Outside every group and its <summary> (a button inside a summary is invalid nesting).
@@ -388,7 +388,7 @@ describe("Completed group (phone)", () => {
     expect(screen.getAllByTestId("hub-clear-ended")).toHaveLength(1);
   });
 
-  it("Clear completed still confirms and removes the ended terminals", async () => {
+  it("Clear ended still confirms and removes the ended terminals", async () => {
     confirmMock.mockResolvedValue(true);
     mount();
     fireEvent.click(screen.getByTestId("hub-clear-ended"));
@@ -527,7 +527,7 @@ describe("desktop keeps its own layout", () => {
     expect(screen.getByTestId("hub-prefs-note")).toBeTruthy();
     expect(document.querySelector(".kb-hub__head")!.querySelector('[data-testid="hub-new"]')).not.toBeNull();
     expect(screen.getByTestId("hub-new").className).toBe("kb-hub__new");
-    expect(screen.getByTestId("hub-clear-ended").textContent).toBe("Clear completed");
+    expect(screen.getByTestId("hub-clear-ended").textContent).toBe("Clear ended");
     expect(document.querySelector(".kb-hub__item--phone")).toBeNull();
     expect(screen.getAllByTestId("hub-pin").length).toBe(3);
   });
