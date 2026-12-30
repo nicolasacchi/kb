@@ -84,6 +84,12 @@ export interface PhoneScrollerArgs {
   onAltInput?: (bytes: string) => void;
   /** ALTSCREEN1 - read at event time: which screen is up and what mouse the program asked for. */
   altState?: () => AltState;
+  /**
+   * The alternate screen is the agent's own (a full-screen omp), which does nothing with a click on an address:
+   * a tap there looks for a link first, and is the program's click only where there is none. Absent or false: the
+   * program on it gets every tap.
+   */
+  agentOnAlt?: boolean;
 }
 
 /** A still tap arms the click for this long. */
@@ -220,6 +226,8 @@ export function usePhoneScroller(args: PhoneScrollerArgs): void {
   altInputRef.current = args.onAltInput;
   const altStateRef = useRef(args.altState);
   altStateRef.current = args.altState;
+  const agentOnAltRef = useRef(args.agentOnAlt);
+  agentOnAltRef.current = args.agentOnAlt;
   const tapFocusOn = args.onTapFocus !== undefined;
   const focusOn = args.focusOn ?? "click";
   longPressRef.current = args.onLongPress;
@@ -437,9 +445,11 @@ export function usePhoneScroller(args: PhoneScrollerArgs): void {
           // as it does from a mouse.
           openedPicture = openPictureAt(term.element, e.clientX, e.clientY);
           // ALTSCREEN1: with the mouse on, a tap on the alternate screen is the program's click,
-          // never a link open (the long-press timer did not fire, so this is not a Read press).
+          // not a link open (the long-press timer did not fire, so this is not a Read press), unless the
+          // program is the agent.
           const alt = altNow();
           if (alt && alt.mouse !== "none" && alt.sgr) {
+            if (agentOnAltRef.current === true && !openedPicture && tapAt(e.clientX, e.clientY)) return;
             const { col, row } = screenCell(e.clientX, e.clientY);
             altInputRef.current?.(sgrClick(col, row, term.cols ?? 80, term.rows));
             if (tapFocusOn && !openedPicture) {

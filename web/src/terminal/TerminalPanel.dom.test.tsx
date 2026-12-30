@@ -2676,12 +2676,12 @@ describe("DK-TERM-A: the desktop title bar", () => {
         Array.from(g.querySelectorAll("button")).map((b) => b.getAttribute("aria-label")),
       ]),
     );
-    // omp has no Expand output, the grid is not the web's (no Release), and no shell means no Panels.
+    // The grid is not the web's (no Release), and no shell means no Panels.
     expect(groups).toEqual({
       view: ["Conversation"],
       grid: ["Fit to window"],
       text: ["Smaller text", "Larger text"],
-      tools: ["Commands", "Find"],
+      tools: ["Commands", "Find", "Expand output"],
       window: ["Full screen"],
       end: ["End"],
       tail: ["More", "Close"],
@@ -3089,6 +3089,9 @@ describe("DK-TERM-A: the desktop title bar", () => {
       "kb-term-more-commands",
       "kb-term-more-find",
       "kb-term-more-attach",
+      "kb-term-more-expand",
+      "kb-term-more-key-tool-activity",
+      "kb-term-more-key-queued-message",
       "kb-term-more-fullscreen",
       "kb-term-colours",
       "kb-term-screen-reader",
@@ -3142,7 +3145,7 @@ describe("DK-TERM-A: the desktop title bar", () => {
     renderPanel();
     const classic = q("kb-term-conversation") as HTMLButtonElement;
     expect(classic.disabled).toBe(false);
-    expect(host!.querySelector(".kb-menu__reason")).toBeNull();
+    expect(classic.getAttribute("aria-describedby")).toBeNull();
   });
 
   describe("TERMEXPAND", () => {
@@ -3289,14 +3292,87 @@ describe("DK-TERM-A: the desktop title bar", () => {
       expect(sendInputMock).not.toHaveBeenCalled();
     });
 
-    it("omp (and any harness that is not claude) has no row at all", async () => {
+    it("omp has the row, also while it asks for an approval, but not in a question; a harness that is neither has none", async () => {
+      liveRows = [{ session_id: "s1", term: "abcd1234", blocked: true, request: { kind: "permission" } }];
       await mountWith({ harness: "omp" });
       act(() => lastSession!.callbacks.onState(LIVE_ST));
       openMore();
-      expect(expandRow()).toBeNull();
+      expect(expandRow()!.disabled).toBe(false);
+      sendInputMock.mockClear();
+      act(() => expandRow()!.click());
+      expect(sendInputMock.mock.calls).toEqual([["\u000f"]]);
+      liveRows = [{ session_id: "s1", term: "abcd1234", blocked: true, request: { kind: "question" } }];
+      renderPanel();
+      openMore();
+      expect(expandRow()!.disabled).toBe(true);
+      expect(reasonOf()).toBe("Waiting on your answer");
       renderPanel({ harness: "codex" });
       openMore();
       expect(expandRow()).toBeNull();
+    });
+  });
+
+  describe("the rows of the agent's own keys", () => {
+    const TOOLS = "kb-term-more-key-tool-activity";
+    const QUEUED = "kb-term-more-key-queued-message";
+    const btn = (id: string): HTMLButtonElement | null => q(id) as HTMLButtonElement | null;
+
+    it("omp: each sends its key once, through the terminal's own input", async () => {
+      await mountWith({ harness: "omp" });
+      act(() => lastSession!.callbacks.onState(LIVE_ST));
+      sendInputMock.mockClear();
+      openMore();
+      expect(text(TOOLS)).toBe("Show or hide tool activity");
+      act(() => btn(TOOLS)!.click());
+      openMore();
+      expect(text(QUEUED)).toBe("Edit the queued message");
+      act(() => btn(QUEUED)!.click());
+      expect(sendInputMock.mock.calls).toEqual([["\u001b[111;6u"], ["\u001b[1;2A"]]);
+    });
+
+    it("off with the reason while the terminal is not live, also when that came after the last render", async () => {
+      await mountWith({ harness: "omp" });
+      act(() => lastSession!.callbacks.onState(LIVE_ST));
+      openMore();
+      sendInputMock.mockClear();
+      act(() => {
+        lastSession!.callbacks.onState({ ...LIVE_ST, phase: "reconnecting" });
+        btn(TOOLS)!.click();
+      });
+      expect(sendInputMock).not.toHaveBeenCalled();
+      openMore();
+      for (const id of [TOOLS, QUEUED]) {
+        expect(btn(id)!.disabled, id).toBe(true);
+        expect(btn(id)!.textContent, id).toContain("Not attached");
+      }
+    });
+
+    it("not to a program that lies over omp, and that is said; a full-screen omp gets it", async () => {
+      const { toast } = await import("../lib/toast");
+      vi.mocked(toast.info).mockClear();
+      const term = await mountWith({ harness: "omp" });
+      act(() => lastSession!.callbacks.onState(LIVE_ST));
+      const { buffer } = term as unknown as { buffer: { active: object; normal: object } };
+      Object.defineProperty(term, "buffer", { value: { ...buffer, active: { ...buffer.active, type: "alternate" } } });
+      sendInputMock.mockClear();
+      openMore();
+      act(() => btn(TOOLS)!.click());
+      expect(sendInputMock).not.toHaveBeenCalled();
+      expect(vi.mocked(toast.info).mock.calls).toEqual([["Not sent: another program is on the screen."]]);
+      rows = [{ id: "abcd1234", state: "working", cols: 201, rows: 48, grid_owner: null, renderer: "fullscreen" }];
+      renderPanel();
+      openMore();
+      act(() => btn(TOOLS)!.click());
+      expect(sendInputMock.mock.calls).toEqual([["\u001b[111;6u"]]);
+    });
+
+    it("claude and a shell have none", async () => {
+      await mountWith({ harness: "claude" });
+      openMore();
+      expect(btn(TOOLS)).toBeNull();
+      renderPanel({ harness: "shell" });
+      openMore();
+      expect(btn(QUEUED)).toBeNull();
     });
   });
 

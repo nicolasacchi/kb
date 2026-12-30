@@ -25,7 +25,7 @@ let host: HTMLElement;
 let gfx: GfxHandle;
 let opened: OpenPicture[];
 
-type Extra = Pick<PhoneScrollerArgs, "onTapFocus" | "onAltInput" | "altState">;
+type Extra = Pick<PhoneScrollerArgs, "onTapFocus" | "onAltInput" | "altState" | "agentOnAlt">;
 
 function Harness(p: { term: ScrollTerm; onLongPress: () => void; extra: Extra }) {
   const [wrap, setWrap] = useState<HTMLDivElement | null>(null);
@@ -170,9 +170,9 @@ describe("touch on a terminal picture", () => {
     expect(opened).toEqual([]);
   });
 
-  it("a program with the mouse still gets its click, and the picture opens as from a mouse", async () => {
+  it.each([false, true])("a program with the mouse still gets its click, and the picture opens as from a mouse (the agent's own screen: %s)", async (agentOnAlt) => {
     const sent: string[] = [];
-    await setup({ onAltInput: (b) => void sent.push(b), altState: () => ({ alt: true, mouse: "drag", sgr: true }) });
+    await setup({ onAltInput: (b) => void sent.push(b), altState: () => ({ alt: true, mouse: "drag", sgr: true }), agentOnAlt });
     tap(ON);
     wait(50);
     expect(sent).toEqual(["\x1b[<0;5;3M\x1b[<0;5;3m"]);

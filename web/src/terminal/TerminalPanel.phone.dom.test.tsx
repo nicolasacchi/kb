@@ -290,7 +290,7 @@ describe("phone sheet", () => {
   });
 
   // TERMEXPAND: the panel computes the Expand state and hands the phone sheet a state plus a send.
-  it("hands the phone view an Expand row for claude only, and its send is exactly Ctrl-O", () => {
+  it("hands the phone view an Expand row for claude and omp, and its send is exactly Ctrl-O", () => {
     const mountWithHarness = (harness: string): Record<string, unknown> => {
       seam.phoneProps.length = 0;
       host = document.createElement("div");
@@ -327,7 +327,46 @@ describe("phone sheet", () => {
     host!.remove();
     host = root = null;
     live.rows = [];
-    expect(mountWithHarness("omp").expand).toBeUndefined();
+    expect((mountWithHarness("omp").expand as { state: unknown }).state).toMatchObject({ offered: true });
+    act(() => root!.unmount());
+    host!.remove();
+    host = root = null;
+    expect(mountWithHarness("codex").expand).toBeUndefined();
+  });
+
+  it("hands the phone view the rows of omp's own keys: off in Read, and each sends its bytes in Watch", () => {
+    const show = (harness: string): void => {
+      seam.phoneProps.length = 0;
+      host = document.createElement("div");
+      document.body.appendChild(host);
+      root = createRoot(host);
+      act(() =>
+        root!.render(
+          <QueryClientProvider client={new QueryClient()}>
+            <TerminalPanel termId="abcd1234" sid="s1" harness={harness} />
+          </QueryClientProvider>,
+        ),
+      );
+    };
+    type Rows = { keys: Array<{ id: string }>; state: unknown; send: (k: unknown) => boolean };
+    const last = (): Record<string, unknown> => seam.phoneProps[seam.phoneProps.length - 1]!;
+    const own = (): Rows => last().extraKeys as Rows;
+    live.sent.length = 0;
+    show("omp");
+    expect(own().keys.map((k) => k.id)).toEqual(["tool-activity", "queued-message"]);
+    expect(own().state).toEqual({ enabled: false, reason: "Not attached" });
+    act(() => seam.onState!({ epoch: null, applied: 0, resets: 0, gaps: 0, attempt: 0, caption: "x", exitCode: null, blockedReason: null, phase: "live" }));
+    act(() => (last().onMode as (m: string) => void)("read"));
+    expect(own().state).toEqual({ enabled: false, reason: "Switch to Watch to use this" });
+    expect(own().send(own().keys[0])).toBe(false);
+    act(() => (last().onMode as (m: string) => void)("watch"));
+    for (const k of own().keys) expect(own().send(k)).toBe(true);
+    expect(live.sent).toEqual(["\u001b[111;6u", "\u001b[1;2A"]);
+    act(() => root!.unmount());
+    host!.remove();
+    host = root = null;
+    show("claude");
+    expect(last().extraKeys).toBeUndefined();
   });
 
   // TERMEXPAND: Read mode disables the row through the panel's own wiring (phoneMode), and Watch re-enables it.

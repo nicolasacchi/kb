@@ -8,6 +8,7 @@
 // bounded debug ring the component keeps); the sole persisted value is the
 // variant choice.
 
+import { NO_AGENT_KEYS, agentKeyBytes, type AgentKeys } from "../agentKeys";
 import { clipboardAction } from "../input";
 import type { ConfirmFn } from "./driveApi";
 import { initialInputText } from "../initialInput";
@@ -284,6 +285,8 @@ export interface ProxyCoreOptions {
   confirm?: ConfirmFn | null;
   /** PHINPREF: a one-line notice for the operator (a multi-line paste was flattened); absent = silent. */
   onNotice?: (msg: string) => void;
+  /** The chords the agent on the screen reads in a form of their own (a hardware keyboard), asked at each key; absent = none. */
+  agentKeys?: () => AgentKeys;
   /** The program takes a paste as one piece now (bracketed paste). For text of several lines that comes without a paste event; absent = no. */
   bracketed?: () => boolean;
 }
@@ -470,6 +473,14 @@ export function createProxyCore(opts: ProxyCoreOptions): ProxyCore {
       if (e.keyCode === 229 || e.isComposing || composing) {
         log("keydown", "", e.key, e.keyCode, true, "");
         return false;
+      }
+      const own = agentKeyBytes({ ...e, shiftKey: e.shiftKey === true }, opts.agentKeys?.() ?? NO_AGENT_KEYS);
+      if (own !== null) {
+        const enter = e.key === "Enter";
+        if (enter) enterAt = now();
+        // With Enter the typed line went out, whatever the key's bytes are.
+        emit(own, "keydown", "", e.key, e.keyCode, false, enter ? "\r" : own);
+        return true;
       }
       if ((e.ctrlKey || e.metaKey) && !e.altKey) {
         // PHIN1: the desktop's clipboard chords. Copy sends nothing; paste is left to the

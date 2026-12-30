@@ -24,6 +24,7 @@ import { LEAVE_HINT, isLeaveKey, leaveTerminal } from "./barFocus";
 import { osc52ClipboardText, tryWriteClipboardText } from "./clipboard";
 import { convCopyAction } from "./convview/convCopy";
 import { readerMove, type ReaderMove } from "./convview/readerKeys";
+import { NO_AGENT_KEYS, agentKeyBytes, type AgentKeys } from "./agentKeys";
 import { cleanCopy } from "./copyText";
 import { noteAsleep, type EngineKind, type PooledEngine } from "./enginePool";
 import { FIT_MIN_INLINE } from "./fit";
@@ -143,6 +144,8 @@ export interface EngineView {
   bell(): void;
   /** Which id tokens are links now. */
   idLinks(): IdLinkCtx;
+  /** The chords the agent on the screen reads in a form xterm does not send. `alt`: the alternate screen is up. */
+  agentKeys(alt: boolean): AgentKeys;
   /** The Conversation view covers the terminal's upper part. */
   covered(): boolean;
   /** A scroll chord while it does. */
@@ -460,6 +463,11 @@ export class TermEngine implements PooledEngine {
     // The phone asks `sendInput` first, which has just said that the key was dropped.
     else this.patch({ held, transient: null });
     return true;
+  }
+
+  /** A key pressed in the terminal: sent, or kept while the connection is away. */
+  private type(data: string): void {
+    if (this.stream.phase === "live" || !this.hold(data)) this.sendInput(data);
   }
 
   /** The reader's "Send": into the prompt, without Enter. The text that went, or null when it could not go. */
@@ -838,9 +846,7 @@ export class TermEngine implements PooledEngine {
       const termFocused = document.hasFocus() && !!(active && term.element?.contains(active));
       if (bellNeedsAttention({ hidden: document.hidden, termFocused })) this.view.bell();
     });
-    term.onData((data) => {
-      if (this.stream.phase === "live" || !this.hold(data)) this.sendInput(data);
-    });
+    term.onData((data) => this.type(data));
     term.onBinary((bytes) => void this.sendInput(bytes));
     this.terminal = term;
     this.grid = { cols: profile.cols, rows: profile.rows };
@@ -900,6 +906,15 @@ export class TermEngine implements PooledEngine {
         if (ev.type === "keydown") {
           ev.preventDefault();
           this.sendInput("\u001b[13;2u");
+        }
+        return false;
+      }
+      // The agent's own chords (Ctrl+Enter, Ctrl+Shift+O and so on), once and on the keydown for the same reason.
+      const own = agentKeyBytes(ev, this.view?.agentKeys(altStateOf(term).alt) ?? NO_AGENT_KEYS);
+      if (own !== null) {
+        if (ev.type === "keydown") {
+          ev.preventDefault();
+          this.type(own);
         }
         return false;
       }
@@ -1061,7 +1076,11 @@ export class TermEngine implements PooledEngine {
             activate: (e: MouseEvent, text: string) => activateWith(e, () => openExternal(text, window)),
             // Say how a link opens (native tooltip; the phone opens a link by tap in its
             // own scroller instead). A plain click opens unless the application has the mouse.
-            hover: () => setTitle(linkHint(isMacLike(navigator), altStateOf(term).mouse === "none")),
+            // An address the program broke over rows is shown whole: how it was joined is a guess.
+            hover: () => {
+              const hint = linkHint(isMacLike(navigator), altStateOf(term).mouse === "none");
+              setTitle(l.broken ? `${l.url}\n${hint}` : hint);
+            },
             leave: () => setTitle(""),
           })),
           ...ids.map((l) => ({

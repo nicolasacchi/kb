@@ -41,7 +41,7 @@ import { createStickyMods } from "./stickyMods";
 import { usePhoneDirectPref } from "./phoneDirectPref";
 import { useCursorFollow } from "./useCursorFollow";
 import { TermHeader } from "../TermHeader";
-import { MoreSheet, restoreFocusAfterMore } from "./MoreSheet";
+import { MoreSheet, restoreFocusAfterMore, type ExtraKeyRows } from "./MoreSheet";
 import type { ExpandState } from "../expandKey";
 import { MoreActionsContext, createMoreActions } from "./moreActions";
 import type { MoreItem } from "./moreItem";
@@ -59,7 +59,7 @@ import { tellQuotePlace } from "../quote/quotePlace";
 import { quoteRefusal } from "../quote/quoteText";
 import { TermQuote, type ProgramCopy } from "../quote/TermQuote";
 import { altStateOf } from "../altState";
-import { findScreenNote, readScreenNote } from "../harnessCaps";
+import { agentKeysNow, findScreenNote, readScreenNote } from "../harnessCaps";
 import "./phone.css";
 
 const NO_CHIPS: StatusChip[] = [];
@@ -157,6 +157,10 @@ export interface PhoneTerminalProps {
   onConversation?: () => void;
   /** TERMEXPAND: the More sheet's Expand output row (absent when the harness does not offer it). */
   expand?: { state: ExpandState; send: () => boolean };
+  /** The More sheet's rows of the agent's own keys (absent when it has none). */
+  extraKeys?: ExtraKeyRows;
+  /** The alternate screen of this terminal is the agent's own: a tap on an address there opens it. */
+  agentOnAlt?: boolean;
   /** PHUI-TERM: the bound session is blocked on the operator (the panel reads the live-status beat). */
   needsYou?: boolean;
   /** PHUI-TERM: the live row says the agent is working. */
@@ -546,7 +550,7 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
     viewport,
     onLongPress: () => requestMode("read"),
     idLinks: () => ({ dispatchEnabled: dispatchOn, boundSid: rail.presumed ? undefined : rail.sid || undefined }),
-    ...(sendInput ? { onAltInput: sendAlt, altState: readAltState } : {}),
+    ...(sendInput ? { onAltInput: sendAlt, altState: readAltState, agentOnAlt: props.agentOnAlt } : {}),
     onActivity: refreshSoon,
     onFont: setFont,
     onManual: () => {
@@ -661,6 +665,7 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
                 line={line}
                 harness={harness || ""}
                 confirm={confirm}
+                agentKeys={() => agentKeysNow(harness || "", props.renderer, altStateOf(termRef.current).alt)}
                 onFiles={props.onFiles}
                 handleRef={proxyHandle}
                 onFocusChange={setProxyFocused}
@@ -765,6 +770,7 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
           viewItems={props.viewItems}
           menuItems={menuItems}
           expand={expand}
+          extraKeys={props.extraKeys}
         />
       ) : null}
     </div>

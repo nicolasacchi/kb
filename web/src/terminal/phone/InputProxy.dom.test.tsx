@@ -4,6 +4,7 @@
 import { act, createElement, type MutableRefObject } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { AgentKeys } from "../agentKeys";
 import { fakeDt } from "../upload.testkit";
 import { DEBUG_RING, InputDebugStrip, InputProxy, createDebugLog, type ProxyHandle, type ProxyTerm } from "./InputProxy";
 import { resetPhoneSuggestForTest, setPhoneSuggestOff } from "./phoneDirectPref";
@@ -504,5 +505,32 @@ describe("KBDSUGG: the keyboard suggestions pref", () => {
     vi.stubGlobal("navigator", ANDROID);
     const { el } = mount(DEFAULT_VARIANT);
     expect(el.tagName).toBe("TEXTAREA");
+  });
+});
+
+describe("the agent's own chords", () => {
+  it("the element asks for them at each key, and keeps the browser from acting on one it took", () => {
+    const viewport = document.createElement("div");
+    host = document.createElement("div");
+    host.appendChild(viewport);
+    document.body.appendChild(host);
+    root = createRoot(viewport);
+    const send = vi.fn(() => true);
+    const handleRef: MutableRefObject<ProxyHandle | null> = { current: null };
+    const show = (agentKeys?: () => AgentKeys): void =>
+      act(() => root!.render(createElement(InputProxy, { term: fakeTerm(), viewport, variant: DEFAULT_VARIANT, send, handleRef, agentKeys })));
+    const press = (): boolean => {
+      const ev = new KeyboardEvent("keydown", { key: "O", ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true });
+      act(() => void viewport.querySelector("[data-kb-term-input]")!.dispatchEvent(ev));
+      return ev.defaultPrevented;
+    };
+    show(() => ({ "ctrl+shift+o": "\x1b[111;6u" }));
+    expect(press()).toBe(true);
+    expect(send.mock.calls).toEqual([["\x1b[111;6u"]]);
+    // Another program is on the screen now: the key is what it always was there.
+    show();
+    send.mockClear();
+    press();
+    expect(send.mock.calls).toEqual([["\x0f"]]);
   });
 });

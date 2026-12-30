@@ -588,3 +588,72 @@ describe("TERMLINKS tap on an id token", () => {
     expect(open).not.toHaveBeenCalled();
   });
 });
+
+// A full-screen omp does nothing with a click on an address, so there a tap opens it.
+describe("a tap on the alternate screen", () => {
+  let sent: string[] = [];
+
+  function AltHarness(p: { term: ScrollTerm; agentOnAlt?: boolean; onTapFocus: () => void }) {
+    const [wrap, setWrap] = useState<HTMLDivElement | null>(null);
+    const [vp, setVp] = useState<HTMLDivElement | null>(null);
+    usePhoneScroller({
+      term: p.term,
+      wrap,
+      viewport: vp,
+      onLongPress: () => {},
+      onAltInput: (b) => void sent.push(b),
+      altState: () => ({ alt: true, mouse: "any", sgr: true }),
+      onTapFocus: p.onTapFocus,
+      ...(p.agentOnAlt === undefined ? {} : { agentOnAlt: p.agentOnAlt }),
+    });
+    return createElement(
+      "div",
+      { className: "watch" },
+      createElement("div", { ref: setWrap }, createElement("div", { "data-kb-term-viewport": "", ref: setVp })),
+    );
+  }
+
+  function mountAlt(agentOnAlt?: boolean) {
+    sent = [];
+    const onTapFocus = vi.fn();
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    act(() => root!.render(createElement(AltHarness, { term: fakeTerm({ alt: true }).term, onTapFocus, ...(agentOnAlt === undefined ? {} : { agentOnAlt }) })));
+    return onTapFocus;
+  }
+  const click = () => act(() => void q("[data-kb-term-viewport]")!.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+
+  it("the agent's own: a tap on an address opens it, sends no click and asks for no keyboard", () => {
+    const focus = mountAlt(true);
+    tap(7, 0);
+    click();
+    expect(open.mock.calls).toEqual([["https://a.dev/x", "_blank", "noopener,noreferrer"]]);
+    expect(sent).toEqual([]);
+    expect(focus).not.toHaveBeenCalled();
+  });
+
+  it("the agent's own: an address over two rows is shown whole first, and still sends no click", () => {
+    mountAlt(true);
+    tap(4, 3);
+    expect(q('[data-testid="kb-term-link-confirm"]')!.textContent).toContain("https://example.com/q");
+    expect(open).not.toHaveBeenCalled();
+    expect(sent).toEqual([]);
+  });
+
+  it("the agent's own: a tap beside the address is its click, as before", () => {
+    const focus = mountAlt(true);
+    tap(2, 0);
+    click();
+    expect(open).not.toHaveBeenCalled();
+    expect(sent).toEqual(["\x1b[<0;2;1M\x1b[<0;2;1m"]);
+    expect(focus).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([undefined, false])("another program (agentOnAlt %s) gets every tap, on an address too", (own) => {
+    mountAlt(own);
+    tap(7, 0);
+    expect(open).not.toHaveBeenCalled();
+    expect(sent).toEqual(["\x1b[<0;7;1M\x1b[<0;7;1m"]);
+  });
+});

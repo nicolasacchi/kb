@@ -2,7 +2,7 @@
 // OMP-CONV - the one capability table, and the strings that moved onto it.
 
 import { describe, expect, it } from "vitest";
-import { agentName, agentOnAltScreen, findScreenNote, harnessCaps, isPlainCommand, keepsPictures, pictureMaxBytes, readScreenNote, takesWhileWorking, unblocksLate } from "./harnessCaps";
+import { CAPABILITIES, OMP_GAPS, agentName, agentOnAltScreen, expandInApproval, findScreenNote, harnessCaps, isPlainCommand, keepsPictures, pictureMaxBytes, readScreenNote, takesWhileWorking, unblocksLate } from "./harnessCaps";
 import { BLOCKED_FOOTER, blockedFooter } from "./convview/convState";
 
 describe("harnessCaps", () => {
@@ -10,7 +10,7 @@ describe("harnessCaps", () => {
     expect(harnessCaps("claude")).toEqual({ conversation: true, backgroundGuard: true, expandKey: true, bangShell: true, readsRefs: true });
   });
   it("omp: a conversation, no background guard", () => {
-    expect(harnessCaps("omp")).toEqual({ conversation: true, backgroundGuard: false, expandKey: false, bangShell: true, readsRefs: true });
+    expect(harnessCaps("omp")).toEqual({ conversation: true, backgroundGuard: false, expandKey: true, bangShell: true, readsRefs: true });
   });
   it.each(["codex", "grok", "opencode", "unknown", "", "constructor", "toString"])("%j has no capability", (h) => {
     expect(harnessCaps(h)).toEqual({ conversation: false, backgroundGuard: false, expandKey: false, bangShell: false, readsRefs: false });
@@ -76,12 +76,33 @@ describe("harnessCaps bangShell (RUN)", () => {
 });
 
 describe("harnessCaps expandKey (TERMEXPAND)", () => {
-  it("claude offers Expand in either renderer; omp and every other harness do not", () => {
+  it("claude and omp offer Expand in either renderer; no other harness does", () => {
     expect(harnessCaps("claude").expandKey).toBe(true);
     expect(harnessCaps("claude", "fullscreen").expandKey).toBe(true);
-    expect(harnessCaps("omp").expandKey).toBe(false);
-    expect(harnessCaps("omp", "fullscreen").expandKey).toBe(false);
+    expect(harnessCaps("omp").expandKey).toBe(true);
+    expect(harnessCaps("omp", "fullscreen").expandKey).toBe(true);
     for (const h of ["codex", "", "constructor"]) expect(harnessCaps(h).expandKey, h).toBe(false);
+  });
+});
+
+it("only omp unfolds with Ctrl-O what it asks to run", () => {
+  expect(["omp", "claude", "codex", "", "constructor"].filter(expandInApproval)).toEqual(["omp"]);
+});
+
+// The table's guard: work done for Claude is not left out for omp without a word.
+describe("OMP_GAPS", () => {
+  /** What a cell says when it says there is something. */
+  const has = (v: unknown): boolean =>
+    v !== null && v !== undefined && v !== false && v !== "" && !(typeof v === "object" && Object.keys(v).length === 0);
+
+  it("each capability that Claude has and omp has not has its reason there, and nothing else has", () => {
+    const { claude, omp } = CAPABILITIES;
+    const gaps = (Object.keys(claude) as Array<keyof typeof claude>).filter((k) => has(claude[k]) && !has(omp[k]));
+    expect(Object.keys(OMP_GAPS).sort()).toEqual([...gaps].sort());
+  });
+
+  it("each reason is a sentence", () => {
+    for (const [k, why] of Object.entries(OMP_GAPS)) expect(why, k).toMatch(/^\S.{20,}\.$/);
   });
 });
 

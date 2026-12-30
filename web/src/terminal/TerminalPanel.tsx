@@ -68,6 +68,7 @@ import { readTermFont, useTermFont } from "./termFont";
 import { scrollPanelIntoView } from "./viewport";
 import { measureCellRatio } from "./cellProbe";
 import { useGridActions } from "./GridControls";
+import { toast } from "../lib/toast";
 import { useConfirmOptional } from "../components/ConfirmProvider";
 import { Icon } from "@kb/ui/icons";
 import { IconBtn } from "@kb/ui/IconBtn";
@@ -104,8 +105,9 @@ import { cwdBase } from "../components/TermControls";
 import { statusChips, withRendererChip } from "./statusChips";
 import { withLimitChip } from "./limits/limitsModel";
 import { useLimitChip } from "./limits/useUsageLimits";
-import { agentOnAltScreen, CONV_FULLSCREEN_REASON, CONV_NONE_REASON, hasNoConversation, findScreenNote } from "./harnessCaps";
-import { EXPAND_BYTES, EXPAND_TITLE, expandState } from "./expandKey";
+import { NO_AGENT_KEYS } from "./agentKeys";
+import { agentKeysNow, agentOnAltScreen, CONV_FULLSCREEN_REASON, CONV_NONE_REASON, extraKeys, hasNoConversation, findScreenNote, type ExtraKey } from "./harnessCaps";
+import { EXPAND_BYTES, EXPAND_TITLE, expandState, extraKeyState } from "./expandKey";
 import { TermHeader, type BarAct } from "./TermHeader";
 import { FindNote } from "./FindNote";
 import { LEAVE_HINT, focusBack, focusTerminal, inTerminal, isLeaveKey, leaveAgentLarge, phonePanelFocus } from "./barFocus";
@@ -188,6 +190,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
     openPicture: setPicture,
     bell: () => onBellRef.current?.(),
     idLinks: () => idCtxRef.current,
+    agentKeys: (alt) => agentKeysRef.current(alt),
     covered: () => convOpenRef.current,
     moveReader: (move) => convHandleRef.current?.move(move),
     coveredTo: readerBottom,
@@ -332,6 +335,9 @@ export function TerminalPanel(props: TerminalPanelProps) {
   const dispatchOn = useIdLinkDispatch();
   const idCtxRef = useRef<IdLinkCtx>({ dispatchEnabled: false, boundSid: undefined });
   idCtxRef.current = { dispatchEnabled: dispatchOn, boundSid: termLive?.session_id || undefined };
+  // The agent's own chords (`agentKeys.ts`): the engine asks at each key.
+  const agentKeysRef = useRef<EngineView["agentKeys"]>(() => NO_AGENT_KEYS);
+  agentKeysRef.current = (alt) => agentKeysNow(props.harness, renderer, alt);
   // TERMEXPAND: the Expand control's state comes from the typed beat fields and the stream phase, never from
   // the screen's text. An activation must not trust the last RENDER (a beat can land between the render and the
   // click), so it re-reads the live row from the shared query cache and the phase from the engine, which is
@@ -356,6 +362,18 @@ export function TerminalPanel(props: TerminalPanelProps) {
     });
     if (!now.offered || !now.enabled) return false;
     return engineRef.current?.sendInput(EXPAND_BYTES) ?? false;
+  };
+  // The agent's other keys with a row in More go the same way. A program that lies over the agent would take them.
+  const ownKeys = extraKeys(props.harness);
+  const ownKeyState = extraKeyState(expandIn);
+  const sendOwnKey = (key: ExtraKey): boolean => {
+    const phase = engineRef.current?.phase ?? expandInRef.current.phase;
+    if (!extraKeyState({ ...expandInRef.current, phase }).enabled) return false;
+    if (altStateOf(termRef.current).alt && !agentOnAlt) {
+      toast.info("Not sent: another program is on the screen.");
+      return false;
+    }
+    return engineRef.current?.sendInput(key.bytes) ?? false;
   };
   const ctxRaw = liveStatus?.context_pct;
   const contextPct = typeof ctxRaw === "number" && Number.isFinite(ctxRaw) && ctxRaw >= 0 && ctxRaw <= 100 ? ctxRaw : null;
@@ -977,6 +995,17 @@ export function TerminalPanel(props: TerminalPanelProps) {
           }),
         ]
       : []),
+    ...ownKeys.map((k): MenuItem => {
+      const G = Icon[k.icon];
+      return {
+        id: `key-${k.id}`,
+        label: k.label,
+        icon: <G aria-hidden="true" />,
+        onSelect: () => void sendOwnKey(k),
+        ...(ownKeyState.enabled ? {} : { disabled: true, reason: ownKeyState.reason }),
+        attrs: { "data-testid": `kb-term-more-key-${k.id}` },
+      };
+    }),
     row(byId(VERBS_GROUP, "fullscreen"), {
       label: fs.on ? "Exit full screen" : "Full screen",
       onSelect: fs.toggle,
@@ -1127,6 +1156,8 @@ export function TerminalPanel(props: TerminalPanelProps) {
           viewItems={[...(props.viewItems ?? []), coloursItem(props.termId, look.kind)]}
           onConversation={alone?.first === true ? alone.show : undefined}
           expand={expand.offered ? { state: expand, send: sendExpand } : undefined}
+          extraKeys={ownKeys.length > 0 ? { keys: ownKeys, state: ownKeyState, send: sendOwnKey } : undefined}
+          agentOnAlt={agentOnAlt}
           needsYou={termLive?.blocked === true}
           working={termLive?.state === "working"}
           contextPct={contextPct}

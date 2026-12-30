@@ -1848,7 +1848,8 @@ session page's Terminal section is only a door to it.
     panel](#desktop-panel).
   - **More** stays the complete labelled list whatever the bar shows (the same
     order as the phone More sheet; **Default text size** joins the two text rows
-    only while the size is not the default), then **Open beside** and, with two
+    only while the size is not the default; for omp the two rows of [its own
+    keys](#keys-an-agent-binds) stand under Expand output), then **Open beside** and, with two
     terminals on the page, **Swap sides** (not in full screen), **Change model** (Claude and omp), plus the View rows: Open agents as a
     conversation (see [Conversation first](#conversation-first)), Screen reader mode (a
     browser-local switch), Readouts, in full screen also **Hide bar** and **Close**, and the **Icon guide**, which lists every
@@ -3540,6 +3541,7 @@ or switched off.
   | keys | where | action |
   |---|---|---|
   | Alt+K (default) | desktop terminal page | open the command palette (window capture listener, Alt alone; the pane never sees it, so a harness that uses Meta-k loses it). The chord is a browser-local preference in Settings > Terminal: Alt+K, Alt+J, Alt+P, Alt+/, Alt+; or Off (no listener at all); the header button's tooltip names the current one |
+  | Ctrl+Enter, Ctrl+Backspace, Ctrl+Shift+O, Ctrl+Shift+P | the terminal of an omp session; on a phone or tablet with a hardware keyboard too, while direct typing is on | the keys of omp itself: send for after the turn (in an approval: approve), delete a word, show or hide the tool activity, the previous model. See [Keys an agent binds](#keys-an-agent-binds) |
   | Alt+Down / Alt+Up | terminal header (while mounted) | next / previous terminal |
   | Alt+Shift+Down / Alt+Shift+Up | terminal header (while mounted) | next / previous OPEN terminal (the ones this tab keeps open), in the order they were opened, wrapping; with no other open terminal the key goes to the program |
   | Alt+N | terminal header (while mounted); like the other Alt chords here, not while a dialog is open | next terminal that needs you |
@@ -3573,6 +3575,38 @@ or switched off.
   program sees them, and the keyboard goes on into the terminal that opens.
   Alt+Down, Alt+Up, `[` and `]` walk every live terminal, open
   or not (this project, then everywhere). The `?` sheet lists all of them.
+
+### Keys an agent binds
+
+A browser terminal sends nothing for Ctrl+Shift and a letter, a plain Enter for
+Ctrl+Enter and a plain erase for Ctrl+Backspace, so an agent cannot tell them apart. For omp kb
+sends the form that omp reads, once, when the key goes down:
+
+| key | bytes | omp does |
+|---|---|---|
+| Ctrl+Enter | `ESC [ 13 ; 5 u` | sends the message for after the turn; approves, in an approval |
+| Ctrl+Backspace | `ESC [ 127 ; 5 u` | deletes the word before the cursor |
+| Ctrl+Shift+O | `ESC [ 111 ; 6 u` | shows or hides the tool activity |
+| Ctrl+Shift+P | `ESC [ 112 ; 6 u` | takes the previous model |
+
+- Claude, every other agent and a shell get what they always got, and Shift+Enter is
+  `ESC [ 13 ; 2 u` for all of them.
+- While another program lies over omp (an editor, a pager on the alternate screen), its keys
+  are as in any terminal. A full-screen omp on that screen is omp itself.
+- Alt+Up stays kb's (the previous terminal). omp's other key for the queued message is
+  Shift+Up, and it has a row in More: **Edit the queued message**. **Show or hide tool
+  activity** has one too, for a phone and for everybody who does not know the key. Both rows
+  stand under Expand output, for omp only, and are off while the terminal is not attached and
+  in a phone's Read mode.
+- **Expand output** (Ctrl-O) is offered for Claude and omp. It is off while the agent waits
+  for an answer, with one exception: in an approval of omp it unfolds the command that omp
+  asks to run.
+- A key that the browser keeps for itself never reaches kb (Firefox may open a private window on
+  Ctrl+Shift+P).
+
+The keys and rows of an agent are cells of the table in `web/src/terminal/harnessCaps.ts`
+(`agentKeys`, `extraKeys`). `OMP_GAPS` beside it holds the reason for each thing that is there for Claude
+and not for omp; a test fails when a cell is filled for Claude alone and no reason is given.
 
 ### Finished, with background agents
 
@@ -4036,7 +4070,8 @@ The Drive dock (key bar, Commands sheet, choice bar, composer) is the same as in
   without sending: `ESC [ 13 ; 2 u`, the sequence the desktop panel writes for
   Shift+Enter) and Home, End, PgUp, PgDn and Delete (Home and End follow the
   pane's cursor-keys mode). These are raw WebSocket bytes, not REST key names:
-  the relay's key list stays closed.
+  the relay's key list stays closed. A hardware keyboard also has [the keys that omp
+  binds](#keys-an-agent-binds).
 - **Paste rule (direct typing on).** A paste is sent as a bracketed paste when the pane
   enabled bracketed paste; otherwise it is flattened to one line (trailing newline
   dropped, interior breaks to a space) with a notice, because a bare line break
@@ -4603,7 +4638,19 @@ leave the terminal open too. The sizing and fit rules below describe the pane.
     too, however it came (the notice then says "A copy is kept in kb").
 - **Links.** `http://` and `https://` text is a link: wrapped rows are joined,
   trailing punctuation and an unbalanced closing bracket are trimmed, and
-  a click opens it in a new tab with `noopener,noreferrer`. A double-width
+  a click opens it in a new tab with `noopener,noreferrer`.
+  An address that the program itself broke over rows is joined too, for every program (omp
+  breaks a long address at the width of its text instead of letting the terminal wrap it).
+  The rule: the address starts its row or its table cell (blanks, borders, a quote's bar,
+  one list mark and one bracket may stand before it), it fills that row or cell to at most
+  two free cells, and the next row goes on at the same column. It is followed over at most 20
+  rows. Each row of it is the same whole address, only its own cells are the link, and the
+  tooltip shows the whole address. A list mark or a shell's prompt that stands alone below
+  is never joined. The limit: an address that just fills its row looks the
+  same when the text below begins at its column, and then takes the first word of that text
+  with it. Read the tooltip, or the row that a phone shows, before you open such a one. A
+  cell to the right of another cell that wraps too, or a wide character before the address,
+  is not joined. A double-width
   character before a link on the same row shifts its highlighted range. Hovering
   a link shows "Click to open (Ctrl+click also works)" as a tooltip ("Cmd" on
   Apple platforms). A plain click opens it only when there is no selection, no
@@ -4614,13 +4661,16 @@ leave the terminal open too. The sizing and fit rules below describe the pane.
   the tap path above owns it.
   On a phone a still tap (under 10 px and under 550 ms, not a pan, a pinch or a
   long press, and not the touch that stops a coasting fling) on a URL in Watch
-  opens it and is never sent to the terminal. A URL wrapped across rows is shown
-  whole in an inline Open / Cancel row first. A browser-cancelled touch is never a
+  opens it and is never sent to the terminal. A URL that goes over rows, wrapped or broken by the
+  program, is shown whole in an inline Open / Cancel row first. On the alternate screen
+  a tap is the program's click, on a link too; only a full-screen omp, which does nothing with
+  such a click, gets the click just beside a link. A browser-cancelled touch is never a
   tap. OSC 8 labelled links are not tappable on the phone (the scroller owns the
   gesture); use the Read view for those.
 - **Dispatch and session ids.** A dispatch act id (`d-<digits>`) and a full session UUID
   in the live terminal are links too, over the same wrapped-row join and the same
-  click rules as URLs (a URL always wins over a token inside it). `d-12` opens the
+  click rules as URLs (a URL always wins over a token inside it, also on the second row of
+  one that the program broke). `d-12` opens the
   dispatch board filtered by the terminal's verified session, and only when dispatch
   is enabled and the terminal has a verified binding (a presumed one does not count);
   a UUID opens `/sessions/<uuid>` (never the terminal's own session). They open in a
@@ -4708,7 +4758,9 @@ composer stay and Fit to phone floats over the pane.
     the terminal's own page: it closes More and opens the panels sheet, over the
     Conversation view too, and leaves the soft keyboard as it is; the panels
     sheet ends above the keyboard, on an iPhone too),
-    Edit quick replies, Commands, Full screen, an Icon guide, and **End terminal**
+    Edit quick replies, **Expand output** (Claude and omp), **Show or hide tool activity** and
+    **Edit the queued message** (omp, see [Keys an agent binds](#keys-an-agent-binds)),
+    Commands, Full screen, an Icon guide, and **End terminal**
     (the host's own confirm; for a terminal that has ended the row says **Remove**,
     and it is off while that request is on its way). With direct typing on (and not on an iPhone or iPad)
     there is also a **Suggestions** switch, the same preference as Settings > Terminal
@@ -5454,6 +5506,8 @@ follow the finger on a phone), `tui.copyOnSelect` and `tui.scrollbar`.
 - **Scrolling** is a round trip to the host for every step: the wheel, a drag,
   PageUp and PageDown, Ctrl+Home and Ctrl+End. Shift+drag still selects in the
   browser (Option+drag on a Mac).
+- **A tap on a phone** is omp's click, but on an address it opens the address: omp does
+  nothing with a click there.
 - **State, needs-you, the choice bar and answers from the list** work as before.
   The state comes from omp's own reports. An answer is read from what the
   terminal shows now, on either screen, and a question that is not whole on the

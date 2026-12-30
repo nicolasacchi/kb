@@ -21,6 +21,7 @@ import {
   type DebugEvent,
   type ProxyVariant,
 } from "./inputProxy";
+import { agentKeysNow } from "../harnessCaps";
 import { createStickyMods } from "./stickyMods";
 import { createDirectLine } from "./directLine";
 import type { ConfirmFn } from "./driveApi";
@@ -916,5 +917,61 @@ describe("text of several lines from the keyboard's clipboard strip", () => {
     live = true;
     r.insert("x");
     expect(r.sent).toEqual(["\x1b[200~one\rtwox\x1b[201~"]);
+  });
+});
+
+describe("the agent's own chords from a hardware keyboard", () => {
+  function chordRig(harness: string, alt = false) {
+    const sent: string[] = [];
+    let clock = 1000;
+    const line = createDirectLine();
+    const core = createProxyCore({
+      send: (d) => {
+        sent.push(d);
+        return true;
+      },
+      variant: DEFAULT_VARIANT,
+      line,
+      now: () => clock,
+      agentKeys: () => agentKeysNow(harness, undefined, alt),
+    });
+    const key = (k: string, mods: { ctrlKey?: boolean; shiftKey?: boolean; altKey?: boolean } = { ctrlKey: true }) =>
+      core.onKeyDown({ key: k, keyCode: 0, ctrlKey: false, altKey: false, metaKey: false, isComposing: false, ...mods });
+    return { core, sent, line, key, tick: (ms: number) => (clock += ms) };
+  }
+
+  it("omp gets the bytes the desktop sends", () => {
+    const r = chordRig("omp");
+    expect(r.key("Enter")).toBe(true);
+    expect(r.key("Backspace")).toBe(true);
+    expect(r.key("O", { ctrlKey: true, shiftKey: true })).toBe(true);
+    expect(r.key("P", { ctrlKey: true, shiftKey: true })).toBe(true);
+    expect(r.sent).toEqual(["\x1b[13;5u", "\x1b[127;5u", "\x1b[111;6u", "\x1b[112;6u"]);
+  });
+
+  it("Ctrl+Enter is a plain Enter for every other program, and for one that lies over omp", () => {
+    for (const r of [chordRig("claude"), chordRig("shell"), chordRig("omp", true)]) {
+      r.key("Enter");
+      r.key("Backspace");
+      expect(r.sent).toEqual(["\r", "\x7f"]);
+    }
+  });
+
+  it("a plain Enter and a plain Ctrl letter stay what they were for omp", () => {
+    const r = chordRig("omp");
+    r.key("Enter", {});
+    r.key("o");
+    expect(r.sent).toEqual(["\r", "\x0f"]);
+  });
+
+  it("Ctrl+Enter sends the typed line, so the mirror of it is empty, and the line break the keyboard adds is the same press", () => {
+    const r = chordRig("omp");
+    r.core.onInput({ value: "hi", inputType: "insertText", data: "hi", isComposing: false });
+    expect(r.line.text()).toBe("hi");
+    r.key("Enter");
+    expect(r.line.text()).toBe("");
+    r.tick(20);
+    expect(r.core.onBeforeInput({ inputType: "insertLineBreak", data: null, isComposing: false })).toBe(true);
+    expect(r.sent).toEqual(["hi", "\x1b[13;5u"]);
   });
 });

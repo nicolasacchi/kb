@@ -1,9 +1,10 @@
 // TERMLINKS — dispatch act ids (`d-<digits>`) and full session UUIDs in the live terminal buffer.
 // Pure (no React, no xterm). The grammar and the targets come from the Conversation view's
-// resolvers; nothing here restates them. A URL always wins over a token inside it.
+// resolvers; nothing here restates them. A URL always wins over a token inside it, also on the later rows of an
+// address that the program broke.
 
 import { DISPATCH_TOKEN, EMPTY_CTX, UUID_TOKEN, resolveDispatch, resolveSessionId, type LinkCtx } from "./convview/convLinks";
-import { findUrls, inRange, logicalLine, type RowSource } from "./links";
+import { brokenLinks, findUrls, inRange, logicalLine, overlaps, type RowSource } from "./links";
 
 export interface IdLinkCtx {
   dispatchEnabled: boolean;
@@ -48,6 +49,7 @@ export function idLinksAtRow(src: RowSource, y0: number, cols: number, ctx: IdLi
   const ll = logicalLine(src, y0, cols);
   if (!ll) return [];
   const urls = findUrls(ll.joined);
+  const broken = brokenLinks(src, y0, cols);
   const out: IdRange[] = [];
   const line = y0 + 1;
   for (const re of [DISPATCH_TOKEN, UUID_TOKEN]) {
@@ -59,7 +61,7 @@ export function idLinksAtRow(src: RowSource, y0: number, cols: number, ctx: IdLi
       if (!target) continue;
       const s = ll.at(start);
       const e = ll.at(end - 1);
-      if (line < s.y || line > e.y) continue;
+      if (line < s.y || line > e.y || broken.some((b) => overlaps(b, { start: s, end: e }))) continue;
       out.push({ target, start: s, end: e });
     }
   }

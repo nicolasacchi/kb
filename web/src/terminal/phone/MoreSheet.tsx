@@ -26,7 +26,8 @@ import { kbdPlatform } from "./inputProxy";
 import { useMoreActionsState, type MoreActionsStore } from "./moreActions";
 import { usePhoneDirectPref, usePhoneSuggestOff } from "./phoneDirectPref";
 import type { MoreItem } from "./moreItem";
-import { EXPAND_LABEL, EXPAND_TITLE, type ExpandState } from "../expandKey";
+import { EXPAND_LABEL, EXPAND_TITLE, type ExpandState, type KeyState } from "../expandKey";
+import type { ExtraKey } from "../harnessCaps";
 import { endLabel } from "../moreVerbs";
 import { useTermLayer } from "./useSheetHistory";
 
@@ -58,6 +59,14 @@ export interface MoreSheetProps {
   menuItems?: readonly MoreItem[] | undefined;
   /** TERMEXPAND: Ctrl-O to the agent. `send` returns whether the byte went out; the sheet closes only then. */
   expand?: { state: ExpandState; send: () => boolean } | undefined;
+  /** The agent's keys that a phone cannot press. As `expand`: the sheet closes when the bytes went out. */
+  extraKeys?: ExtraKeyRows | undefined;
+}
+
+export interface ExtraKeyRows {
+  keys: readonly ExtraKey[];
+  state: KeyState;
+  send: (key: ExtraKey) => boolean;
 }
 
 /** The pointer rules every row shares: never take focus from the proxy or the composer. */
@@ -118,7 +127,7 @@ function Row({ testId, icon, label, sub, tone, pressed, checked, disabled, title
 }
 
 export function MoreSheet(props: MoreSheetProps) {
-  const { onClose, store, grid, cropped, font, fullscreen, readMode, onPanels, onRequestEnd, endRemove, endPending, viewItems, menuItems, expand } = props;
+  const { onClose, store, grid, cropped, font, fullscreen, readMode, onPanels, onRequestEnd, endRemove, endPending, viewItems, menuItems, expand, extraKeys } = props;
   const state = useMoreActionsState(store);
   // Keyboard suggestions only matter while direct typing is on, and only act on Android (KBDSUGG).
   const [directOn] = usePhoneDirectPref();
@@ -305,6 +314,22 @@ export function MoreSheet(props: MoreSheetProps) {
                 }}
               />
             ) : null}
+            {extraKeys?.keys.map((k) => {
+              const G = Icon[k.icon];
+              return (
+                <Row
+                  key={k.id}
+                  testId={`kb-term-more-key-${k.id}`}
+                  icon={<G />}
+                  label={k.label}
+                  sub={extraKeys.state.enabled ? undefined : extraKeys.state.reason}
+                  disabled={!extraKeys.state.enabled}
+                  onSelect={() => {
+                    if (extraKeys.send(k)) onClose();
+                  }}
+                />
+              );
+            })}
             {state.commands ? (
               <Row testId="kb-term-more-commands" icon={<Icon.Commands />} label="Commands" onSelect={finish(state.commands)} />
             ) : null}

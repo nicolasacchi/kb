@@ -581,3 +581,35 @@ describe("MoreSheet Expand output (TERMEXPAND)", () => {
     expect(p.onClose).not.toHaveBeenCalled();
   });
 });
+
+describe("MoreSheet rows of the agent's own keys", () => {
+  const keys = [
+    { id: "a", label: "Key A", icon: "Tools" as const, bytes: "\x1b[1" },
+    { id: "b", label: "Key B", icon: "Pen" as const, bytes: "\x1b[2" },
+  ];
+
+  it("stand between Expand and Commands; a press sends that key and closes the sheet once it went out", () => {
+    register();
+    const send = vi.fn(() => false);
+    const p = show(props({ expand: { state: { offered: true, enabled: true }, send: vi.fn(() => true) }, extraKeys: { keys, state: { enabled: true }, send } }));
+    const rows = [...m!.host.querySelectorAll<HTMLElement>(".kb-term-more__list > *")].map((e) => e.dataset.testid ?? "");
+    const at = rows.indexOf("kb-term-phone-expand");
+    expect(rows.slice(at, at + 4)).toEqual(["kb-term-phone-expand", "kb-term-more-key-a", "kb-term-more-key-b", "kb-term-more-commands"]);
+    click("kb-term-more-key-b");
+    expect(send).toHaveBeenCalledWith(keys[1]);
+    expect(p.onClose).not.toHaveBeenCalled();
+    send.mockReturnValue(true);
+    click("kb-term-more-key-a");
+    expect(p.onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("say why they are off, and do nothing then", () => {
+    const send = vi.fn(() => true);
+    show(props({ extraKeys: { keys, state: { enabled: false, reason: "Not attached" }, send } }));
+    const row = must("kb-term-more-key-a") as HTMLButtonElement;
+    expect(row.disabled).toBe(true);
+    expect(row.textContent).toContain("Not attached");
+    click("kb-term-more-key-a");
+    expect(send).not.toHaveBeenCalled();
+  });
+});

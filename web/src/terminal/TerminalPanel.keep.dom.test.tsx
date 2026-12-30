@@ -753,6 +753,7 @@ describe("who holds the terminal", () => {
       openPicture: () => {},
       bell: () => {},
       idLinks: () => ({ dispatchEnabled: false, boundSid: undefined }),
+      agentKeys: () => ({}),
       covered: () => false,
       coveredTo: () => null,
       moveReader: () => {},

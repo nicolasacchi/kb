@@ -17,6 +17,7 @@ import {
   type ProxyVariant,
 } from "./inputProxy";
 import { toast } from "../../lib/toast";
+import { NO_AGENT_KEYS, type AgentKeys } from "../agentKeys";
 import { namePasted } from "../attach/attach";
 import { tryWriteClipboardText } from "../clipboard";
 import { pastedAnyFiles } from "../upload";
@@ -96,6 +97,8 @@ export interface InputProxyProps {
   /** PHIN2: the harness and confirm host of the typed `/bg` guard (used when no shared `line` is given). */
   harness?: string | undefined;
   confirm?: ConfirmFn | null | undefined;
+  /** The agent's own chords now, for a hardware keyboard. Absent: every key as any program gets it. */
+  agentKeys?: (() => AgentKeys) | undefined;
   /** ATTACH: files were pasted (a picture, copied files). Absent: such a paste does nothing. */
   onFiles?: ((files: File[]) => void) | undefined;
 }
@@ -124,6 +127,8 @@ export function InputProxy(props: InputProxyProps) {
   confirmRef.current = props.confirm;
   const filesRef = useRef(props.onFiles);
   filesRef.current = props.onFiles;
+  const agentKeysRef = useRef(props.agentKeys);
+  agentKeysRef.current = props.agentKeys;
   const lineProp = props.line;
   const harnessProp = props.harness;
   const hasConfirm = props.confirm != null;
@@ -199,6 +204,7 @@ export function InputProxy(props: InputProxyProps) {
         if (text !== "") void tryWriteClipboardText(text);
       },
       mods: { consume: () => modsRef.current?.consume() === true },
+      agentKeys: () => agentKeysRef.current?.() ?? NO_AGENT_KEYS,
       onNotice: (msg) => toast.info(msg),
       ...(lineProp ? { line: lineProp } : {}),
       ...(harnessProp !== undefined ? { harness: harnessProp } : {}),

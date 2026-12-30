@@ -1,6 +1,11 @@
 // One capability table for the terminal SPA's per-harness questions. A new
 // `harness === "..."` literal elsewhere in the terminal code is a review finding:
 // add a cell here instead. Pure: no React, no xterm.
+//
+// A capability that Claude has and omp has not needs its reason in `OMP_GAPS` (a test compares the two).
+
+import type { IconName } from "@kb/ui/iconVerbs";
+import { NO_AGENT_KEYS, type AgentKeys } from "./agentKeys";
 
 export type HarnessCaps = {
   /** The harness has a conversation the reader (the Conversation view) can show. */
@@ -8,8 +13,8 @@ export type HarnessCaps = {
   /** `/bg` and Left hand the conversation to the harness's background supervisor: confirm first. */
   backgroundGuard: boolean;
   /**
-   * Ctrl-O (0x0f) expands the harness's collapsed tool output, so the Expand control is offered. omp is false:
-   * nothing in this repo says what 0x0f does there (flip the cell when an owner supplies the evidence).
+   * Ctrl-O (0x0f) expands the harness's collapsed tool output, so the Expand control is offered. omp binds
+   * `app.tools.expand` to it and answers "Tool output expansion: enabled" (seen on 19.9.0).
    */
   expandKey: boolean;
   /**
@@ -24,6 +29,14 @@ export type HarnessCaps = {
    */
   readsRefs: boolean;
 };
+
+/** A key of the agent that has a row in More, because a phone cannot press it and nobody knows it by heart. */
+export interface ExtraKey {
+  id: string;
+  label: string;
+  icon: IconName;
+  bytes: string;
+}
 
 interface Row extends HarnessCaps {
   name: string;
@@ -64,14 +77,55 @@ interface Row extends HarnessCaps {
    * read for it (`attach/promptRef.ts`).
    */
   unblocksLate: boolean;
+  /**
+   * While it asks for an approval, Ctrl-O unfolds what it asks about (omp shortens a long command there). Nobody
+   * says the same of Claude, whose question may read the key.
+   */
+  expandInApproval: boolean;
+  /** The chords it binds that xterm sends nothing, or something else, for. */
+  agentKeys: AgentKeys;
+  /** Its keys with a row in More. */
+  extraKeys: readonly ExtraKey[];
 }
 
+/** omp's own bindings, each tried on 19.9.0 through tmux with kb's configuration. */
+const OMP_KEYS: AgentKeys = {
+  // Send for after the turn; in an approval, approve.
+  "ctrl+enter": "\u001b[13;5u",
+  // Delete the word before the cursor.
+  "ctrl+backspace": "\u001b[127;5u",
+  // Show or hide the tool activity.
+  "ctrl+shift+o": "\u001b[111;6u",
+  // The previous model.
+  "ctrl+shift+p": "\u001b[112;6u",
+};
+const OMP_ROWS: readonly ExtraKey[] = [
+  { id: "tool-activity", label: "Show or hide tool activity", icon: "Tools", bytes: "\u001b[111;6u" },
+  // Shift+Up: omp takes the newest queued message back onto its prompt.
+  { id: "queued-message", label: "Edit the queued message", icon: "Pen", bytes: "\u001b[1;2A" },
+];
+
 const TABLE: Record<string, Row> = {
-  claude: { conversation: true, backgroundGuard: true, expandKey: true, bangShell: true, readsRefs: true, name: "Claude", fullscreenPromptBelow: false, whileWorking: null, keepsPictures: false, pictureMaxBytes: null, unblocksLate: true, pasteLines: null, copyMargin: 0, copyBroken: false },
-  omp: { conversation: true, backgroundGuard: false, expandKey: false, bangShell: true, readsRefs: true, name: "omp", fullscreenPromptBelow: true, whileWorking: "It takes the message into the running turn, unless you set that otherwise in omp.", keepsPictures: true, pictureMaxBytes: 20 * 1024 * 1024, unblocksLate: false, pasteLines: 90, copyMargin: 1, copyBroken: true },
+  claude: { conversation: true, backgroundGuard: true, expandKey: true, bangShell: true, readsRefs: true, name: "Claude", fullscreenPromptBelow: false, whileWorking: null, keepsPictures: false, expandInApproval: false, agentKeys: NO_AGENT_KEYS, extraKeys: [], pictureMaxBytes: null, unblocksLate: true, pasteLines: null, copyMargin: 0, copyBroken: false },
+  omp: { conversation: true, backgroundGuard: false, expandKey: true, bangShell: true, readsRefs: true, name: "omp", fullscreenPromptBelow: true, whileWorking: "It takes the message into the running turn, unless you set that otherwise in omp.", keepsPictures: true, expandInApproval: true, agentKeys: OMP_KEYS, extraKeys: OMP_ROWS, pictureMaxBytes: 20 * 1024 * 1024, unblocksLate: false, pasteLines: 90, copyMargin: 1, copyBroken: true },
 };
 
-const UNKNOWN: Row = { conversation: false, backgroundGuard: false, expandKey: false, bangShell: false, readsRefs: false, name: "The agent", fullscreenPromptBelow: false, whileWorking: null, keepsPictures: false, pictureMaxBytes: null, unblocksLate: false, pasteLines: null, copyMargin: 0, copyBroken: false };
+/** One cell of the table, by name. */
+export type Capability = Exclude<keyof Row, "name">;
+
+/** The two agents side by side, for the test that watches the gaps. */
+export const CAPABILITIES: Readonly<Record<"claude" | "omp", Readonly<Row>>> = { claude: TABLE.claude, omp: TABLE.omp };
+
+/**
+ * What Claude has here and omp has not, each with the reason. A new cell that is filled for Claude alone fails
+ * the test until omp is filled too, or its reason stands here.
+ */
+export const OMP_GAPS: Readonly<Partial<Record<Capability, string>>> = {
+  backgroundGuard: "omp has no background supervisor that /bg or Left could hand the conversation to, so there is nothing to confirm.",
+  unblocksLate: "omp reports that its question was answered at once, so its screen needs no second look.",
+};
+
+const UNKNOWN: Row = { conversation: false, backgroundGuard: false, expandKey: false, bangShell: false, readsRefs: false, name: "The agent", fullscreenPromptBelow: false, whileWorking: null, keepsPictures: false, expandInApproval: false, agentKeys: NO_AGENT_KEYS, extraKeys: [], pictureMaxBytes: null, unblocksLate: false, pasteLines: null, copyMargin: 0, copyBroken: false };
 
 function row(harness: string): Row {
   return Object.prototype.hasOwnProperty.call(TABLE, harness) ? TABLE[harness] : UNKNOWN;
@@ -93,6 +147,24 @@ export function harnessCaps(harness: string, renderer?: "classic" | "fullscreen"
  */
 export function agentOnAltScreen(harness: string, renderer?: "classic" | "fullscreen"): boolean {
   return renderer === "fullscreen" && harnessCaps(harness, renderer).conversation;
+}
+
+/**
+ * The chords that go to the agent in its own form now. `alt`: the alternate screen is up. A program on it that is
+ * not the agent (an editor, a pager) keeps every key as it was.
+ */
+export function agentKeysNow(harness: string, renderer: "classic" | "fullscreen" | undefined, alt: boolean): AgentKeys {
+  return alt && !agentOnAltScreen(harness, renderer) ? NO_AGENT_KEYS : row(harness).agentKeys;
+}
+
+/** The agent's keys that have a row in More. */
+export function extraKeys(harness: string): readonly ExtraKey[] {
+  return row(harness).extraKeys;
+}
+
+/** Expand may be pressed while the agent waits for an approval. */
+export function expandInApproval(harness: string): boolean {
+  return row(harness).expandInApproval;
 }
 
 /** What Find says when it opens over an agent that keeps its history to itself: why it sees only the screen. */
