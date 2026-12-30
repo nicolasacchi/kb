@@ -28,7 +28,10 @@ import { byId, click, maybeById, mount, press, rigFetch, settle, tap, typeInto, 
 const confirmMock = vi.fn<ConfirmFn>(async () => true);
 vi.mock("../../components/ConfirmProvider", () => ({ useConfirm: () => confirmMock }));
 const live = vi.hoisted(() => ({ rows: [] as unknown[] }));
-vi.mock("../../hooks/useLiveSessions", () => ({ useLiveSessions: () => ({ rows: live.rows, loading: false }) }));
+vi.mock("../../hooks/useLiveSessions", async (orig) => ({
+  ...(await orig<typeof import("../../hooks/useLiveSessions")>()),
+  useLiveSessions: () => ({ rows: live.rows, loading: false }),
+}));
 
 const UPLOAD = "/api/terms/abcd1234/files?name=p.png";
 const PASTE = "/api/terms/abcd1234/paste";

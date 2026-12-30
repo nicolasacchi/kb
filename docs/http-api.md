@@ -3825,7 +3825,13 @@ POST   /api/terms/{id}/paste                Body `{text, enter?, viewer?, if_fre
                                             the answer adds `entered`
                                             (bool) and, when false,
                                             `enter_error {status, type,
-                                            detail}`. A refused Enter is
+                                            detail}`. When the pane is
+                                            not quiet within 5 s and the
+                                            bound session is working or
+                                            stalled, the Enter goes as a
+                                            named key instead, unless the
+                                            session is blocked by then.
+                                            A refused Enter is
                                             still a 200 (the text is in
                                             the pane: "pasted, not
                                             sent"); a failed paste is an
@@ -3853,11 +3859,11 @@ POST   /api/terms/{id}/paste                Body `{text, enter?, viewer?, if_fre
                                             twice: it goes after a `/`
                                             command too (the caller
                                             vouches that it opens no
-                                            menu), and when the pane is
-                                            not quiet within 5 s, as that
-                                            of a working agent, it goes as
-                                            a named key, unless the
-                                            session is blocked by then.
+                                            menu), and it goes as a named
+                                            key after a pane that is not
+                                            quiet within 5 s whatever the
+                                            session does, unless it is
+                                            blocked by then.
                                             `viewer` (the id the panel's
                                             WebSocket `hello` frame
                                             gave it, `[a-z0-9:_-]{1,64}`,

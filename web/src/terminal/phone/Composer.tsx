@@ -4,8 +4,8 @@
 // autocorrect or dictation, so a phone types into THIS textarea instead and
 // the text is pasted into the session (`planSend.ts` decides which calls).
 // It is the ONLY focus-taking element of the Drive UI. Enter is never
-// implied: it follows only a plain paste, and the runner still waits for a
-// quiet pane and the server still refuses it while the session is blocked.
+// implied: it follows only a plain paste, and the server still refuses it while
+// the session is blocked.
 // Focusing, typing and the soft keyboard opening or closing never resize the
 // pty (nothing here calls take-size or resize).
 
@@ -13,7 +13,9 @@ import { useContext, useEffect, useId, useImperativeHandle, useLayoutEffect, use
 import { createPortal } from "react-dom";
 import { QueryClientContext } from "@tanstack/react-query";
 import { Icon } from "@kb/ui/icons";
-import { toast } from "../../lib/toast";
+import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
+import { LIVE_SESSIONS_KEY } from "../../hooks/useLiveSessions";
+import { dismissToast, toast } from "../../lib/toast";
 import { attachFiles, filesLabel, filesOnTheWay, namePasted, useFilesOnTheWay, writtenSentence } from "../attach/attach";
 import { composerOf } from "../composeHere";
 import { tellOnce } from "../inputLine";
@@ -22,6 +24,7 @@ import { DriveError, sendKeys, sendText, type Drive, type SendTextResult } from 
 import { pastedAnyFiles } from "../upload";
 import { loadAlong, saveAlong, withWords } from "./along";
 import { CAPTION, planSend } from "./planSend";
+import { forgetSent, watchSent, type TurnFacts } from "./sendTaken";
 import { WHEN_DONE_LABEL, WHEN_DONE_TITLE } from "../prompts/whenDone";
 import { IconBtn } from "./IconBtn";
 import { QuickReplies } from "./QuickReplies";
@@ -181,6 +184,9 @@ export function Composer(props: ComposerProps) {
     };
   }, []);
   useEffect(() => sweepDrafts(), []);
+  // The caption as it was last seen, to take back only our own sentence.
+  const shown = useRef(caption);
+  shown.current = caption;
   // One line to start, then it grows with the text up to COMPOSER_MAX_PX (a browser without `field-sizing`).
   useLayoutEffect(() => {
     const el = taRef.current;
@@ -252,6 +258,34 @@ export function Composer(props: ComposerProps) {
     }
   };
 
+  /** The row of the terminal's session, as the page has it: nothing is asked for. */
+  const liveRow = (): TurnFacts | undefined => qc?.getQueryData<LiveStatusRow[]>(LIVE_SESSIONS_KEY)?.find((r) => r.term === drive.termId);
+
+  /** A message was entered: see whether the agent takes it (`sendTaken.ts`). */
+  const watchTaken = (sentText: string, before: TurnFacts | undefined): void => {
+    if (qc === undefined) return;
+    const termId = drive.termId;
+    let said = "";
+    let toasted: number | null = null;
+    watchSent(termId, {
+      harness: drive.harness,
+      text: sentText,
+      before,
+      row: liveRow,
+      listen: (changed) => qc.getQueryCache().subscribe(changed),
+      say: (sentence) => {
+        said = sentence;
+        // The composer may have left the page, or stand for another terminal by now.
+        if (onPage.current && latest.current.termId === termId) onCaption(sentence);
+        else toasted = toast.info(sentence);
+      },
+      unsay: () => {
+        if (toasted !== null) dismissToast(toasted);
+        else if (shown.current === said) onCaption(null);
+      },
+    });
+  };
+
   // A send that is on its way (a ref: a second Enter can come before the next render).
   const sending = useRef(false);
   // `override` is a quick reply: the same plan and calls, but the draft is left alone.
@@ -282,7 +316,10 @@ export function Composer(props: ComposerProps) {
     }
     sending.current = true;
     setBusy(true);
+    forgetSent(drive.termId);
     onCaption(null);
+    // Before anything goes: by the answer the turn may have started.
+    const before = liveRow();
     try {
       // Enter only for a plain paste, and only when a session is bound (an
       // unbound terminal's blocked state is unknown, so Enter stays off).
@@ -307,6 +344,8 @@ export function Composer(props: ComposerProps) {
         onCaption(CAPTION.holding);
       } else if (!bound) {
         onCaption(CAPTION.unbound);
+      } else {
+        watchTaken(plan.text, before);
       }
     } catch (e) {
       // Nothing was written: the text stays. A refused multi-line paste is

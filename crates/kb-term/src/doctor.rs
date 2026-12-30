@@ -98,7 +98,7 @@ pub const PINS: &[(&str, &str)] = &[
 
 /// Known-good harness versions (grok unreconciled: never warned).
 pub const KNOWN_GOOD: &[(&str, &str)] = &[
-    ("omp", "18.17.0"),
+    ("omp", "19.9.0"),
     ("claude", "2.1.300"),
     ("codex", "0.149.0"),
     ("opencode", "1.17.20"),

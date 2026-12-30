@@ -774,3 +774,45 @@ fn profiles_model_is_two_arguments_of_a_fresh_session() {
         "a resumed session keeps its own"
     );
 }
+
+/// From 100 pasted lines on omp asks in a menu, which the Enter of a message
+/// answers: the message stays on the prompt. Every overlay kb writes switches
+/// the menu off, and stays one mapping with no key twice.
+#[test]
+fn profiles_omp_overlay_switches_the_paste_menu_off() {
+    let env = base_env();
+    for (fullscreen, auto_theme) in [(false, false), (false, true), (true, false), (true, true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut req = request("omp", dir.path(), &env);
+        req.renderer = fullscreen.then_some(Renderer::Fullscreen);
+        req.auto_theme = auto_theme;
+        let plan = profiles::plan(&req).unwrap();
+        let text = std::fs::read_to_string(plan.overlay_path.unwrap()).unwrap();
+        assert!(text.ends_with('\n'), "{text}");
+        // The overlay is flat: sections at the margin, their keys two in.
+        let mut values = std::collections::BTreeMap::new();
+        let mut section = String::new();
+        for line in text.lines() {
+            let line = line.split('#').next().unwrap().trim_end();
+            if line.is_empty() {
+                continue;
+            }
+            let (key, value) = line.split_once(':').expect("a `key:` line");
+            let value = value.trim().to_string();
+            let path = match key.strip_prefix("  ") {
+                Some(key) => {
+                    assert!(!key.starts_with(' ') && !value.is_empty(), "{line}");
+                    format!("{section}.{key}")
+                }
+                None => {
+                    assert!(!key.starts_with(' ') && value.is_empty(), "{line}");
+                    section = key.to_string();
+                    section.clone()
+                }
+            };
+            assert!(values.insert(path, value).is_none(), "twice: {line}");
+        }
+        assert_eq!(values["paste.largeMenuThreshold"], "0", "{text}");
+        assert_eq!(text.matches("largeMenuThreshold").count(), 1, "{text}");
+    }
+}

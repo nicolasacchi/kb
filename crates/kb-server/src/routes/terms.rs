@@ -1623,9 +1623,11 @@ struct EnterHow {
 /// guards), but a refusal is reported inside the answer instead of failing
 /// the request, since the paste already landed.
 ///
-/// With `if_free` nobody is there to press an Enter that was held back. The
-/// screen of an agent that works never stands still, so after the runner's
-/// wait the Enter goes as the named key, unless the session asks by then.
+/// The screen of an agent that works never stands still, so the runner's wait
+/// for a quiet pane ends without an Enter. It then goes as the named key,
+/// unless the session asks by then: when the bound session is in a turn
+/// ([`LiveState::Working`] or [`LiveState::Stalled`]), and with `if_free`,
+/// where nobody is there to press an Enter that was held back.
 async fn paste_then_enter(
     state: &Arc<KbHandles>,
     id: &str,
@@ -1665,7 +1667,16 @@ async fn paste_then_enter(
         from_composer: !(how.if_free && how.command),
     };
     let mut reply = call(state, &req).await;
-    if how.if_free && matches!(&reply, Ok(RunnerReply::Err { code, .. }) if code == "busy") {
+    let in_turn = || {
+        let gate = state
+            .live_registry
+            .term_gate(id, chrono::Utc::now().timestamp());
+        matches!(gate.state, Some(LiveState::Working | LiveState::Stalled))
+    };
+    if matches!(&reply, Ok(RunnerReply::Err { code, .. }) if code == "busy")
+        && (how.if_free || in_turn())
+    {
+        // Right before the key: a question may have come during the wait.
         if asks() {
             return blocked();
         }
@@ -2506,6 +2517,9 @@ mod tests {
         moving: Arc<std::sync::atomic::AtomicBool>,
         /// Set: the runner refuses every key.
         refusing: Arc<std::sync::atomic::AtomicBool>,
+        /// Set: the session of this daemon asks as soon as the runner is
+        /// asked for an Enter.
+        asks_on_enter: Arc<std::sync::Mutex<Option<Arc<KbHandles>>>>,
         _tmp: tempfile::TempDir,
         state: Arc<KbHandles>,
         screen: Arc<std::sync::Mutex<Option<String>>>,
@@ -2561,8 +2575,18 @@ mod tests {
 
         /// One message for a terminal nobody looks at.
         async fn say(&self, text: &str) -> (StatusCode, serde_json::Value) {
+            self.post_paste(serde_json::json!({"text": text, "enter": true, "if_free": true}))
+                .await
+        }
+
+        /// The composer's Send: somebody looks at the terminal.
+        async fn send(&self, text: &str) -> (StatusCode, serde_json::Value) {
+            self.post_paste(serde_json::json!({"text": text, "enter": true}))
+                .await
+        }
+
+        async fn post_paste(&self, body: serde_json::Value) -> (StatusCode, serde_json::Value) {
             let (identity, headers) = operator(&self.state);
-            let body = serde_json::json!({"text": text, "enter": true, "if_free": true});
             let resp = paste(
                 State(self.state.clone()),
                 identity,
@@ -2660,11 +2684,13 @@ mod tests {
         }
         let listener = tokio::net::UnixListener::bind(&sock).unwrap();
         let screen = Arc::new(std::sync::Mutex::new(None::<String>));
-        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
         let refusing = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let moving = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (shown, log) = (screen.clone(), seen.clone());
         let (busy, moves) = (refusing.clone(), moving.clone());
+        let asks_on_enter = Arc::new(std::sync::Mutex::new(None::<Arc<KbHandles>>));
+        let asking = asks_on_enter.clone();
         tokio::spawn(async move {
             loop {
                 let Ok((stream, _)) = listener.accept().await else {
@@ -2672,12 +2698,29 @@ mod tests {
                 };
                 let (shown, log) = (shown.clone(), log.clone());
                 let (busy, moves) = (busy.clone(), moves.clone());
+                let asking = asking.clone();
                 tokio::spawn(async move {
                     let mut reader = tokio::io::BufReader::new(stream);
                     let mut line = String::new();
                     let _ = reader.read_line(&mut line).await;
                     let req: serde_json::Value = serde_json::from_str(&line).unwrap_or_default();
                     let is_read = req["op"] == "read";
+                    if req["op"] == "enter" {
+                        if let Some(state) = asking.lock().unwrap().as_deref() {
+                            reports(state, "claude", chrono::Utc::now().timestamp());
+                        }
+                    }
+                    // The runner's own gate, which comes before its wait: the
+                    // composer's Enter never follows a `/` or `@` paste.
+                    let paste_only = req["op"] == "enter"
+                        && req["from_composer"] == true
+                        && log
+                            .lock()
+                            .unwrap()
+                            .iter()
+                            .rfind(|v| v["op"] == "paste")
+                            .and_then(|v| v["text"].as_str())
+                            .is_some_and(|t| t.starts_with(['/', '@']));
                     let refused = match req["op"].as_str() {
                         Some("keys") => busy.load(std::sync::atomic::Ordering::SeqCst),
                         Some("enter") => moves.load(std::sync::atomic::Ordering::SeqCst),
@@ -2686,6 +2729,9 @@ mod tests {
                     log.lock().unwrap().push(req);
                     let text = shown.lock().unwrap().clone();
                     let reply = match (is_read, text) {
+                        _ if paste_only => {
+                            serde_json::json!({"status": "err", "code": "paste-only", "message": "the last paste was paste-only"})
+                        }
                         (true, Some(text)) => {
                             serde_json::json!({"status": "ok", "data": {"text": text, "truncated": false}})
                         }
@@ -2703,6 +2749,7 @@ mod tests {
             }
         });
         Rig {
+            asks_on_enter,
             moving,
             refusing,
             _tmp: tmp,
@@ -2753,8 +2800,26 @@ mod tests {
 
     /// The same session reports that it asks nothing (any more).
     fn works(state: &KbHandles, at: i64) {
+        works_as(state, "claude", at);
+    }
+
+    /// Its turn has ended: the operator has the word.
+    fn idles(state: &KbHandles, at: i64) {
         use crate::live_registry::BlockEffect;
-        reports(state, "claude", at);
+        works(state, at);
+        let (mut row, _, _) = state
+            .live_registry
+            .session_for_term("abcd1234", at)
+            .expect("a bound session");
+        row.holder = kb_core::sessions::live::Holder::Human;
+        state
+            .live_registry
+            .record_beat_term(row, at, BlockEffect::Clear, false);
+    }
+
+    fn works_as(state: &KbHandles, harness: &str, at: i64) {
+        use crate::live_registry::BlockEffect;
+        reports(state, harness, at);
         let (row, _, _) = state
             .live_registry
             .session_for_term("abcd1234", at)
@@ -2821,6 +2886,95 @@ mod tests {
         assert_eq!(body["entered"], true, "{body}");
         assert_eq!(rig.writes(), ["paste", "enter", "keys"]);
         assert_eq!(rig.written(), vec![serde_json::json!(["Enter"])]);
+    }
+
+    /// The message field of a page: without this the message is left in the
+    /// line of every agent that works.
+    #[tokio::test]
+    async fn the_composer_enter_reaches_an_agent_that_works() {
+        for harness in ["claude", "omp"] {
+            let rig = rig().await;
+            let now = chrono::Utc::now().timestamp();
+            works_as(&rig.state, harness, now);
+            rig.moving.store(true, std::sync::atomic::Ordering::SeqCst);
+            let (status, body) = rig.send("start it in parallel").await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(body["entered"], true, "{harness}: {body}");
+            assert_eq!(rig.writes(), ["paste", "enter", "keys"]);
+            assert_eq!(rig.written(), vec![serde_json::json!(["Enter"])]);
+        }
+    }
+
+    /// A screen that moves with no turn behind it may be anything.
+    #[tokio::test]
+    async fn the_composer_enter_is_held_back_without_a_turn() {
+        let now = chrono::Utc::now().timestamp();
+        for bound in [false, true] {
+            let rig = rig().await;
+            if bound {
+                idles(&rig.state, now);
+            }
+            rig.moving.store(true, std::sync::atomic::Ordering::SeqCst);
+            let (status, body) = rig.send("start it in parallel").await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(body["entered"], false, "bound {bound}: {body}");
+            assert_eq!(
+                body["enter_error"]["type"], "urn:kb:errors:terminal-conflict",
+                "{body}"
+            );
+            assert_eq!(body["enter_error"]["detail"], "the pane is busy", "{body}");
+            assert_eq!(rig.writes(), ["paste", "enter"]);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_composer_enter_answers_no_question() {
+        let rig = rig().await;
+        let now = chrono::Utc::now().timestamp();
+        works(&rig.state, now);
+        reports(&rig.state, "claude", now);
+        rig.moving.store(true, std::sync::atomic::Ordering::SeqCst);
+        let (status, body) = rig.send("start it in parallel").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["entered"], false, "{body}");
+        assert_eq!(
+            body["enter_error"]["type"], "urn:kb:errors:term-blocked",
+            "{body}"
+        );
+        assert_eq!(rig.writes(), ["paste"]);
+    }
+
+    /// The question comes while the runner waits for a quiet pane.
+    #[tokio::test]
+    async fn a_question_that_comes_during_the_wait_gets_no_key() {
+        let rig = rig().await;
+        let now = chrono::Utc::now().timestamp();
+        works(&rig.state, now);
+        rig.moving.store(true, std::sync::atomic::Ordering::SeqCst);
+        *rig.asks_on_enter.lock().unwrap() = Some(rig.state.clone());
+        let (status, body) = rig.send("start it in parallel").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["entered"], false, "{body}");
+        assert_eq!(
+            body["enter_error"]["type"], "urn:kb:errors:term-blocked",
+            "{body}"
+        );
+        assert_eq!(rig.writes(), ["paste", "enter"]);
+    }
+
+    #[tokio::test]
+    async fn a_command_from_the_composer_still_answers_paste_only() {
+        let rig = rig().await;
+        works(&rig.state, chrono::Utc::now().timestamp());
+        rig.moving.store(true, std::sync::atomic::Ordering::SeqCst);
+        let (status, body) = rig.send("/compact").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["entered"], false, "{body}");
+        assert_eq!(
+            body["enter_error"]["detail"], "the last paste was paste-only",
+            "{body}"
+        );
+        assert_eq!(rig.writes(), ["paste", "enter"]);
     }
 
     #[tokio::test]

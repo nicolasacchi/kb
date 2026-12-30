@@ -793,8 +793,12 @@ Fixed rules:
   global omp config is never read or written): `tui.maxInlineImages: 0` (this
   means *keep every image*, not "off"), `tui.resizeScrollback: rebuild`,
   `display.collapseCompacted: false`. `kb-term doctor` fails if the on-disk
-  overlay does not carry these. A full-screen launch adds
-  [three keys](#omp-full-screen-renderer).
+  overlay does not carry these. It also sets `paste.largeMenuThreshold: 0`,
+  which `doctor` does not ask for: from 100 pasted lines on (omp's default) omp
+  otherwise opens a menu, the Enter of a message picks its first entry and the
+  message stays on the prompt; with 0 the text becomes a chip and is sent. A
+  terminal gets it when it is started or resumed after the runner's update. A
+  full-screen launch adds [three keys](#omp-full-screen-renderer).
 - **Pane environment is an allowlist.** Copied from the runner's own environment:
   `HOME`, `USER`, `LOGNAME`, `SHELL`, `PATH`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TZ`,
   five `XDG_*` names, and the kb names `KB_DAEMON_URL`,
@@ -4728,8 +4732,23 @@ composer stay and Fit to phone floats over the pane.
   - **Landscape phone** (POLISH2): the quick replies join the key row (one scrolling row) and the composer is one line with the attach button and Send beside it, so the Watch pane keeps at least half the sheet; portrait is unchanged. With the keyboard up the key bar gives way to the answer keys, to Find and to the Long message sheet, and the Commands sheet ends under the title bar. The panels sheet takes nearly the whole height.
   - Enter is never implied. The runner presses it only after the pane has been
     quiet for 400 ms (it gives up after 5 s with `busy`), and the server refuses
-    it with 409 while the bound session is blocked. Only Send to several goes on
-    after `busy` ([The Terminals hub](#the-terminals-hub)).
+    it with 409 while the bound session is blocked.
+  - **While the agent works** its screen never stands still. After `busy` the
+    server presses Enter as a named key when the bound session is in a turn
+    (working or stalled) and asks nothing at that moment. Send to several and the
+    messages kb sends by itself do so for an idle session too
+    ([The Terminals hub](#the-terminals-hub)). Without a linked session, or for an
+    idle one whose screen moves, the message stays "Pasted, not sent". The key
+    bar's Enter and a `/` or `@` text are as before.
+  - **A message that was not taken.** A dialog that the agent opens on Enter (omp's
+    "Secret detected", for one) gets that Enter, and the message stays on the
+    prompt; kb does not switch such protection off. After a send that reported
+    Enter, to a session that was idle: when it neither works nor asks within 6 s and
+    nothing newer is heard of it, the page says "… did not take the message yet.
+    Show the terminal." (under the field, or as a toast when the field has left the
+    page), and takes it back when the turn starts. It reads the live rows the page
+    already has. Not for a text that starts with `/`, or with `!` for the agent's
+    shell. It never offers to send again: the text is in the terminal.
   - **Send is one request and one tmux process.** The composer's Send posts a
     single `paste` with `enter: true`; the server pastes, then runs the same Enter
     path as `enter` (quiet guard included) and answers `entered: true`, or
@@ -5435,10 +5454,13 @@ follow the finger on a phone), `tui.copyOnSelect` and `tui.scrollbar`.
   launch. kb does not know of it then, and treats omp as any other program on
   the alternate screen.
 
-**Not measured yet:** a real omp behind the web viewer (wheel, drag, a resize
-with two viewers, the transcript written at the end), pictures while the
-transcript scrolls, and the copy of a selection made inside omp (OSC 52 through
-the 10 s window above).
+**Measured** (omp 19.9.0): wheel reports move the text; press, drag and release
+copy the selection through OSC 52; a change of the grid from 120x40 to 90x30
+redraws about 4 KB in full screen and about 19 KB in the classic renderer with
+500 rows of history.
+
+**Not measured yet:** pictures while the transcript scrolls, two viewers on one
+full-screen omp, and the transcript written at the end.
 
 ## Light or dark
 
@@ -5634,6 +5656,12 @@ Specific pins cited by this page:
   `terms.rs::a_text_for_an_unseen_terminal_is_written_only_while_it_is_free`; and it is
   entered although the agent works:
   `terms.rs::the_enter_reaches_an_agent_whose_screen_never_stands_still`.
+- The composer's Enter reaches an agent that works, goes to none that asks and
+  stays back without a turn:
+  `terms.rs::the_composer_enter_reaches_an_agent_that_works`,
+  `terms.rs::a_question_that_comes_during_the_wait_gets_no_key` and
+  `terms.rs::the_composer_enter_is_held_back_without_a_turn`. A message that was not
+  taken is said so: `sendTaken.test.ts`.
 - Ticket single use: `terms_ws.rs::ws_ticket_single_use`; close 1012 on restart:
   `terms_ws.rs::ws_shutdown_sends_close_1012_and_releases_the_connection`; the busy
   join retry: `terms_ws.rs::ws_busy_join_is_retried_and_the_browser_never_sees_it`.

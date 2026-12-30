@@ -17,6 +17,8 @@ import { FILE_MAX_BYTES, fetchTransport } from "../files/filesApi";
 import { resetRecent } from "../files/recentStore";
 import { resetUploads, setUploadTransport } from "../files/uploadRunner";
 import { CAPTION } from "./planSend";
+import { LIVE_SESSIONS_KEY } from "../../hooks/useLiveSessions";
+import { TAKEN_WAIT_MS, forgetSent, notTaken } from "./sendTaken";
 import { MoreActionsContext, createMoreActions, type MoreActionsStore } from "./moreActions";
 import { fakeDt } from "../upload.testkit";
 import {
@@ -233,6 +235,69 @@ describe("without its terminal on the page (openWith)", () => {
     await settle();
     expect(rig.calls.map((c) => c.json?.text)).toEqual(["run the tests"]);
     expect(input().value).toBe("look at /a/path");
+  });
+});
+
+describe("a message the agent does not take", () => {
+  const row = (state: string, since_unix: number) => ({ session_id: "s1", term: "abcd1234", state, blocked: false, since_unix });
+  const client = (): QueryClient => {
+    const qc = new QueryClient();
+    qc.setQueryData(LIVE_SESSIONS_KEY, [row("waiting", 100)]);
+    return qc;
+  };
+  let leave: () => void = () => {};
+  /** A host that keeps the caption, as a dock does, and can take the composer off the page. */
+  function Dock() {
+    const [caption, setCaption] = useState<string | null>(null);
+    const [there, setThere] = useState(true);
+    leave = () => setThere(false);
+    return (
+      <MoreActionsContext.Provider value={more}>
+        <i data-testid="said">{caption}</i>
+        {there ? <Composer drive={mkDrive({ harness: "omp" })} bracketPaste blocked={false} bound caption={caption} onCaption={setCaption} /> : null}
+      </MoreActionsContext.Provider>
+    );
+  }
+  const start = async (): Promise<QueryClient> => {
+    const qc = client();
+    m = mount(
+      <QueryClientProvider client={qc}>
+        <Dock />
+      </QueryClientProvider>,
+    );
+    typeInto(input(), "here is the token");
+    await send();
+    return qc;
+  };
+  const later = async (ms: number): Promise<void> => {
+    await act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+  };
+  const said = (): string => byId(m!.host, "said").textContent ?? "";
+
+  // Only the watch's clock: the replies of the fake fetch come as ever.
+  beforeEach(() => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }));
+  afterEach(() => {
+    forgetSent("abcd1234");
+    vi.useRealTimers();
+  });
+
+  it("is said under the field, and no more once the turn starts", async () => {
+    const qc = await start();
+    expect(texts()).toEqual(["here is the token"]);
+    await later(TAKEN_WAIT_MS);
+    expect(said()).toBe(notTaken("omp"));
+    act(() => void qc.setQueryData(LIVE_SESSIONS_KEY, [row("working", 107)]));
+    await later(0);
+    expect(said()).toBe("");
+    expect(texts()).toHaveLength(1);
+  });
+
+  it("is a toast when the composer has left the page", async () => {
+    const info = vi.spyOn(toast, "info");
+    await start();
+    act(() => leave());
+    await later(TAKEN_WAIT_MS);
+    expect(info).toHaveBeenCalledExactlyOnceWith(notTaken("omp"));
   });
 });
 

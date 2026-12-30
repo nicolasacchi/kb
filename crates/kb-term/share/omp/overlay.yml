@@ -3,3 +3,8 @@ tui:
   resizeScrollback: rebuild # pin of the default (enum append|rebuild|preserve)
 display:
   collapseCompacted: false  # default true; false => full transcript reprint after compaction
+paste:
+  # default 100: from that many pasted lines on omp opens a menu, the Enter that
+  # kb sends picks its first entry and the message stays on the prompt. 0 = no
+  # menu, the text becomes a chip and the Enter sends it.
+  largeMenuThreshold: 0
