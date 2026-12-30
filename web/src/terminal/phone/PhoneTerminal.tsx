@@ -141,6 +141,9 @@ export interface PhoneTerminalProps {
   binding?: ReactNode;
   /** PHUI-TERM: the host's End-with-confirm (the More sheet's last row). Absent: no End row. */
   onRequestEnd?: () => void;
+  /** That row removes an ended terminal, and is off while the request is on its way. */
+  endRemove?: boolean | undefined;
+  endPending?: boolean | undefined;
   /** PHUI-TERM: rows the host adds to the More sheet. */
   menuItems?: MoreItem[];
   /** The More sheet's rows about which view the terminal has. */
@@ -724,6 +727,8 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
           // In full screen only this root is on screen, and the panels are outside it.
           onPanels={openPanels && !fs.on ? panelsFromMore : undefined}
           onRequestEnd={onRequestEnd}
+          endRemove={props.endRemove}
+          endPending={props.endPending}
           viewItems={props.viewItems}
           menuItems={menuItems}
           expand={expand}

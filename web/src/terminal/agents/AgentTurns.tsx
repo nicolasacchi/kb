@@ -6,14 +6,15 @@
 // The list opens at the newest turn and follows while it stands at its end. A long transcript starts at its newest
 // turns; what is before them is not asked for.
 
-import { useMemo, useRef, useState, type CSSProperties, type ReactElement, type RefObject } from "react";
+import { useContext, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type ReactElement, type RefObject } from "react";
+import { QueryClientContext } from "@tanstack/react-query";
 import type { Turn } from "../../api/generated/Turn";
 import type { TermAgentState } from "../../api/generated/TermAgentState";
-import { useAgentTail } from "../../hooks/useTermAgents";
+import { agentTailKey, useAgentTail } from "../../hooks/useTermAgents";
 import { TERM_FONT_FAMILY } from "../fonts";
 import { ConvIcon, ConvPhoneContext } from "../convview/ConvIcon";
 import { ConvRunContext } from "../convview/ConvRun";
-import { ConvHighlightContext, NO_HIGHLIGHT } from "../convview/ConvText";
+import { ConvHighlightContext, keepFocus, NO_HIGHLIGHT } from "../convview/ConvText";
 import { ConvFullContext } from "../convview/ConvToolLine";
 import { ConvViewList, type ConvListHandle } from "../convview/ConvViewList";
 import { groupTurns } from "../convview/convKinds";
@@ -27,7 +28,7 @@ import "../convview/convview.css";
 import "../convview/convphone.css";
 import "./agents.css";
 
-export const AGENT_TURNS_LOADING = "Loading turns...";
+export const AGENT_TURNS_LOADING = "Loading turns";
 export const AGENT_TURNS_EMPTY = "No turns yet.";
 export const AGENT_TURNS_NOT_FOUND = "This agent's turns were not found.";
 export const AGENT_TURNS_FAILED = "Could not load this agent's turns.";
@@ -71,6 +72,12 @@ function own(t: Turn): Turn {
 
 export default function AgentTurns(p: AgentTurnsProps): ReactElement {
   const tail = useAgentTail(p.termId, p.sid, p.run, p.agent, p.state === "open");
+  const queries = useContext(QueryClientContext);
+  const retry = (e: MouseEvent<HTMLButtonElement>): void => {
+    // The button goes away with this: a keyboard that was on it stays in the panel or the view around it.
+    if (document.activeElement === e.currentTarget) e.currentTarget.closest<HTMLElement>("[tabindex]")?.focus({ preventScroll: true });
+    void queries?.refetchQueries({ queryKey: agentTailKey(p.termId, p.sid, p.run, p.agent), exact: true });
+  };
   const stored = useConvViewPrefs();
   const states = useMemo(() => statesFromPrefs(stored.kinds), [stored.kinds]);
   const turns = tail?.turns;
@@ -103,7 +110,17 @@ export default function AgentTurns(p: AgentTurnsProps): ReactElement {
   let body: ReactElement;
   if (tail === undefined) body = <p className="kb-agents__note">{AGENT_TURNS_LOADING}</p>;
   else if (!tail.available) {
-    body = <p className="kb-agents__note">{tail.reason === "not-found" ? AGENT_TURNS_NOT_FOUND : AGENT_TURNS_FAILED}</p>;
+    body =
+      tail.reason === "not-found" ? (
+        <p className="kb-agents__note">{AGENT_TURNS_NOT_FOUND}</p>
+      ) : (
+        <p className="kb-agents__note">
+          {AGENT_TURNS_FAILED}{" "}
+          <button type="button" className="kb-agents__retry" data-testid="agent-turns-retry" onMouseDown={keepFocus} onClick={retry}>
+            Retry
+          </button>
+        </p>
+      );
   } else if (grouped.blocks.length === 0) body = <p className="kb-agents__note">{AGENT_TURNS_EMPTY}</p>;
   else {
     body = (

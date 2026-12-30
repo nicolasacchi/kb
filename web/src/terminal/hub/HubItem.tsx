@@ -234,7 +234,7 @@ export const HubItem = memo(function HubItem({ row, now, phone, onBusy, offHint 
             ) : null}
             {live && term.renderer === "fullscreen" ? (
               <span className="kb-hub__fact" data-fact="renderer">
-                full screen
+                own screen
               </span>
             ) : null}
           </span>

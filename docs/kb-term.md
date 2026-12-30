@@ -2612,8 +2612,14 @@ view: not available yet (no capture for this terminal)" and stays as it is,
 unless the agent of a verified session is at its first turn, which the live tail
 (below) can draw alone. On
 a Claude terminal with the full-screen renderer the icon is disabled ("Not
-available in full screen"). Nothing else opens it: no scroll, no key, no
-question, no state of the capture.
+available: Claude was started with its own full-screen renderer"), and on a
+program that has no conversation, such as a shell, it is disabled with "This
+program has no conversation" while no session is linked (a linked one, of codex for
+example, can be read). An agent with no session linked yet keeps the icon:
+the link can still arrive, and a press says why there is nothing to read.
+Nothing else opens it: no scroll, no key, no question, no state of the capture.
+While the first turns are read the reader says "Loading conversation"; a read
+that failed says so and offers **Retry**.
 
 **Closing it.** The **Close** button in the reader's bar; the title bar's icon
 again (when the reader is in the pane and the title bar is on show); Esc while
@@ -2868,7 +2874,10 @@ An answer can also hold fold, callout, tab and other blocks, drawn `mermaid` and
 The reader's bar is one row. On desktop, left to right: the terminal's run
 state and name (full screen only), the kind chips, the Fold work button, Find,
 the text size group, Copy conversation, then Full screen / Show in the pane and
-Close. As the pane narrows the bar gives up, in this order, the counts on the
+Close. The reader's two sizes are named **Smaller conversation text** and
+**Larger conversation text**; while the reader is open the title bar's two say
+"terminal text" in their tooltips, and its **Find** icon is no switch: each press
+goes to the reader's find. As the pane narrows the bar gives up, in this order, the counts on the
 kind chips, the find field (it becomes an icon that opens over the row, also
 on `/`), and under the narrowest pane the Fold work button and the size
 readout; the window buttons and Close never go, and the bar never scrolls
@@ -3091,7 +3100,8 @@ nothing on the page: it counts for the next terminal you open.
   the live status; what they do not say is not shown.
 - **Show terminal.** The button under the conversation, the same row of More, and
   the title bar's Conversation icon connect the terminal then. The icon goes back
-  to the conversation, and the terminal stays open as any other one you leave (see
+  to the conversation (its tooltip and the More row say "In place of the
+  terminal" before the press), and the terminal stays open as any other one you leave (see
   [The Terminals hub](#the-terminals-hub)). The message you are writing and your
   place in the conversation are there both ways. A choice for one terminal holds
   until the page is reloaded or the setting is changed. With the setting on
@@ -4461,7 +4471,8 @@ composer stay and Fit to phone floats over the pane.
     Conversation view too, and leaves the soft keyboard as it is; the panels
     sheet ends above the keyboard, on an iPhone too),
     Edit quick replies, Commands, Full screen, an Icon guide, and **End terminal**
-    (the host's own confirm). With direct typing on (and not on an iPhone or iPad)
+    (the host's own confirm; for a terminal that has ended the row says **Remove**,
+    and it is off while that request is on its way). With direct typing on (and not on an iPhone or iPad)
     there is also a **Suggestions** switch, the same preference as Settings > Terminal
     (see below), which stays open while you flip it.
   - **Fit to phone** and **Release grid** are More rows. They share the desktop's take
@@ -5104,11 +5115,12 @@ variable: the profile owns both `CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN` and
 `CLAUDE_CODE_NO_FLICKER`.
 
 - **What it gives up**, per terminal: the Conversation view (its title-bar icon
-  and its More row are disabled with the reason "Not available in
-  full screen", and the phone's reading slot stays Read mode), the live tail, and Read and Find over scroll-back. A
-  full-screen terminal wears a "Full screen" chip in its header and a
-  `full screen` mark on its desktop hub row and its row in the terminals
-  column's list.
+  and its More row are disabled with the reason "Not available: Claude was
+  started with its own full-screen renderer", and the phone's reading slot stays
+  Read mode), the live tail, and Read and Find over scroll-back. A full-screen
+  terminal wears an "Own screen" chip in its header and an `own screen` mark on
+  its desktop hub row and its row in the terminals column's list. The launcher
+  keeps the programs' own words, "Full screen".
 - **Persisted and listed.** The renderer is recorded as the tmux option
   `@kb_renderer` (only for `fullscreen`; absent means classic) and rides the
   terminal list as `renderer`, so a reload, another tab and the hub know it.

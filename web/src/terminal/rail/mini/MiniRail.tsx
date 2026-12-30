@@ -113,7 +113,7 @@ export function MiniRail({ id, tabs, tabIcon, onOpenTab, onExpand, onHide, onJum
           title="Expand panels"
           onClick={onExpand}
         >
-          <Icon.Expand aria-hidden="true" />
+          <Icon.ArrowLeft aria-hidden="true" />
         </button>
         {model ? (
           <>

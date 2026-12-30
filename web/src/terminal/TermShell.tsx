@@ -260,7 +260,7 @@ function TabSet({
               title="Shrink panels"
               onClick={onShrink}
             >
-              <Icon.Collapse aria-hidden="true" />
+              <Icon.Arrow aria-hidden="true" />
             </button>
           </span>
         </div>

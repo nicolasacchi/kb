@@ -579,11 +579,31 @@ describe("open and close", () => {
     await openByIcon();
     // Opening the view ends the terminal's find.
     expect(tid("kb-term-find-input")).toBeNull();
-    act(() => tid("kb-term-find-toggle")!.click());
-    await settle(1);
-    expect(view()).not.toBeNull();
-    expect(tid("kb-term-find-input")).toBeNull();
-    expect(document.activeElement).toBe(tid("convview-find-input"));
+    // With the reader open the icon is an action, not a switch: each press goes to the reader's find.
+    expect(tid("kb-term-find-toggle")!.hasAttribute("aria-pressed")).toBe(false);
+    for (let press = 0; press < 2; press += 1) {
+      act(() => tid("convview-scroll")!.focus());
+      act(() => tid("kb-term-find-toggle")!.click());
+      await settle(1);
+      expect(view()).not.toBeNull();
+      expect(tid("kb-term-find-input")).toBeNull();
+      expect(document.activeElement).toBe(tid("convview-find-input"));
+    }
+    act(() => tid("convview-close")!.click());
+    expect(tid("kb-term-find-toggle")!.getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("the two pairs of text sizes have their own names while the reader is open", async () => {
+    await mountPanel();
+    const title = (id: string): string => tid(id)!.title;
+    expect(title("kb-term-bar-fontUp")).toBe("Larger text, now 14 px");
+    await openManual();
+    expect(title("kb-term-bar-fontUp")).toBe("Larger terminal text, now 14 px");
+    expect(title("kb-term-bar-fontDown")).toBe("Smaller terminal text, now 14 px");
+    expect(tid("convview-font-up")!.getAttribute("aria-label")).toBe("Larger conversation text");
+    expect(tid("convview-font-down")!.getAttribute("aria-label")).toBe("Smaller conversation text");
+    expect(title("convview-font-up")).toMatch(/^Larger conversation text, now \d+ px$/);
+    expect(title("convview-font-down")).toMatch(/^Smaller conversation text, now \d+ px$/);
   });
 
   it("a lost binding does not close it, and offers no Run there: the session it reads may be another terminal's", async () => {
@@ -1256,12 +1276,12 @@ describe("wheel and geometry", () => {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       act(() => up().click());
       // The readout moves at once ...
-      expect(up().title).toBe("Larger text, now 15 px");
+      expect(up().title).toBe("Larger terminal text, now 15 px");
       await act(async () => void (await vi.advanceTimersByTimeAsync(400)));
       vi.useRealTimers();
       // ... and its one take goes out, though the automatic fit is held.
       expect(net.calls.filter((c) => /take-size/.test(c.url))).toHaveLength(1);
-      expect(up().title).toBe("Larger text, now 15 px");
+      expect(up().title).toBe("Larger terminal text, now 15 px");
     } finally {
       vi.useRealTimers();
       window.localStorage.removeItem("kb-term-font");

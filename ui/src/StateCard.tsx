@@ -10,6 +10,8 @@ export type StateAction = {
   href?: string;
   /** Stable handle for e2e: rendered as `data-kb-action`. */
   key?: string;
+  /** A button's `data-testid`, for a surface that names its own. */
+  testId?: string;
 };
 
 export type StateProgress = { done: number; total?: number; unit: string };
@@ -116,6 +118,7 @@ export function StateCard({
                 className="kb-statecard__action"
                 onClick={a.onClick}
                 data-kb-action={a.key}
+                data-testid={a.testId}
               >
                 {a.label}
               </button>

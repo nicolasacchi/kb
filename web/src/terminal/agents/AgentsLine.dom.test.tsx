@@ -276,12 +276,26 @@ describe("the list on the desktop", () => {
     expect(d.asked.filter((u) => u.endsWith("?run=wf_00000001-aaa") && !isTail(u))).toHaveLength(1);
   });
 
-  it("says why there are no turns", async () => {
-    stubAgents({ list: wire("workflow-open"), tail: wire("tail-unavailable") });
+  it("says why there are no turns, and Retry reads them again", async () => {
+    const d = stubAgents({ list: wire("workflow-open"), tail: wire("tail-unavailable") });
     mount();
     await openList();
     press("judge-security");
-    await waitFor(() => expect(screen.getByTestId("agent-turns").textContent).toBe("Could not load this agent's turns."));
+    await waitFor(() => expect(screen.getByTestId("agent-turns").textContent).toContain("Could not load this agent's turns."));
+    d.tail = wire("tail");
+    fireEvent.click(screen.getByTestId("agent-turns-retry"));
+    await waitFor(() => expect(screen.getByTestId("agent-turns").textContent).not.toContain("Could not load"));
+    expect(screen.queryByTestId("agent-turns-retry")).toBeNull();
+    expect(d.asked.filter(isTail).length).toBeGreaterThan(1);
+  });
+
+  it("offers no Retry for turns that were not found", async () => {
+    stubAgents({ list: wire("workflow-open"), tail: { ...wire("tail-unavailable"), reason: "not-found" } });
+    mount();
+    await openList();
+    press("judge-security");
+    await waitFor(() => expect(screen.getByTestId("agent-turns").textContent).toBe("This agent's turns were not found."));
+    expect(screen.queryByTestId("agent-turns-retry")).toBeNull();
   });
 
   it("an agent without a file to read is a row and no button", async () => {

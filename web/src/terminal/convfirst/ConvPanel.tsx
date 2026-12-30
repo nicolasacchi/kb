@@ -166,7 +166,7 @@ function CommandsOpener({ drive }: { drive: Drive }): ReactElement {
     <>
       {open ? <CommandSheet drive={drive} onClose={() => setOpen(false)} /> : null}
       <button type="button" className="kb-convpanel__btn" data-testid="convpanel-commands" aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(!open)}>
-        <Icon.Cmd aria-hidden="true" />
+        <Icon.Commands aria-hidden="true" />
         Commands
       </button>
     </>
@@ -441,6 +441,8 @@ export function ConvPanel(props: ConvPanelProps): ReactElement {
                     : undefined
                 }
                 onRequestEnd={props.onRequestEnd}
+                endRemove={props.endRemove}
+                endPending={props.endPending}
               />
             ) : null}
           </div>

@@ -300,6 +300,22 @@ button.kb-agents__row:is(:hover, [aria-expanded="true"]) {
   padding: var(--pad-2);
 }
 
+/* The turns are drawn in a Conversation view or outside one: the button takes the line's own colour. */
+.kb-agents__retry {
+  padding: var(--pad-1) var(--pad-2);
+  background: transparent;
+  border: 1px solid currentColor;
+  border-radius: var(--radius-sm);
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.kb-agents__turns[data-phone] .kb-agents__retry {
+  min-width: var(--touch-min);
+  min-height: var(--touch-min);
+}
+
 /* ---- phone ---- */
 .kb-agents[data-phone] :is(.kb-agents__head, .kb-agents__fold, .kb-agents__row, .kb-agents__link) {
   min-height: var(--touch-min);

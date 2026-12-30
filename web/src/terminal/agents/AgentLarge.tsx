@@ -21,7 +21,7 @@ import "./agents.css";
 
 export const AGENT_GONE = "This agent is not in the list of this terminal any more.";
 export const AGENTS_UNREADABLE = "The agents of this terminal cannot be read now.";
-export const AGENT_LOADING = "Loading the agent...";
+export const AGENT_LOADING = "Loading the agent";
 
 /** One line for an agent that is not in the list, or not yet; null for one that is. */
 export function foundText(o: OneAgent): string | null {

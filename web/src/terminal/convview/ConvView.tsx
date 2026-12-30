@@ -30,6 +30,7 @@ import {
   type ReactElement,
 } from "react";
 import { Icon } from "@kb/ui/icons";
+import { StateCard } from "@kb/ui/StateCard";
 import { StateMark } from "@kb/ui/StateMark";
 import { LongPressLabelView, useLongPressLabel } from "@kb/ui/useLongPressLabel";
 import type { Turn } from "../../api/generated/Turn";
@@ -587,6 +588,13 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
   }, [reads, termId, newest, newestId, placePending, atEnd]);
 
   const failed = turns.query.isError;
+  // A reader that comes back open may have nothing to draw yet: that is said, not left blank.
+  const loading = !!sid && turns.query.isPending && grouped.blocks.length === 0 && writing === undefined;
+  const retry = (): void => {
+    // The card goes away with this: a keyboard that was on its button stays in the view, where Esc closes it.
+    if (document.activeElement?.closest('[data-testid="convview-error"]')) rootRef.current?.focus({ preventScroll: true });
+    void turns.query.refetch();
+  };
   const empty = !failed && !turns.query.isPending && grouped.blocks.length === 0 && writing === undefined;
 
   let footerText: string;
@@ -694,8 +702,8 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
     <>
       <BarButton
         id="convview-font-down"
-        label="Smaller text"
-        title={`Smaller text, now ${font.shown} px`}
+        label="Smaller conversation text"
+        title={`Smaller conversation text, now ${font.shown} px`}
         glyph="TextSmaller"
         phone={phone}
         disabled={!font.canSmaller}
@@ -716,8 +724,8 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
       </button>
       <BarButton
         id="convview-font-up"
-        label="Larger text"
-        title={`Larger text, now ${font.shown} px`}
+        label="Larger conversation text"
+        title={`Larger conversation text, now ${font.shown} px`}
         glyph="TextLarger"
         phone={phone}
         disabled={!font.canLarger}
@@ -878,17 +886,20 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
             </>
           )}
           {failed ? (
-            <div className="kb-convview__card" data-testid="convview-error">
-              <p>Could not load the conversation.</p>
-              <button
-                type="button"
-                className="kb-convview__btn"
-                data-testid="convview-retry"
-                onMouseDown={keepFocus}
-                onClick={() => void turns.query.refetch()}
-              >
-                Retry
-              </button>
+            // The press on Retry leaves the keyboard where it is.
+            // eslint-disable-next-line jsx-a11y/no-static-element-interactions
+            <div className="kb-convview__card" data-testid="convview-error" onMouseDown={keepFocus}>
+              <StateCard
+                kind="degraded"
+                size="inline"
+                title="Could not load the conversation"
+                actions={[{ label: "Retry", key: "retry", testId: "convview-retry", onClick: retry }]}
+              />
+            </div>
+          ) : null}
+          {loading ? (
+            <div className="kb-convview__loading" data-testid="convview-loading">
+              <StateCard kind="loading" size="inline" title="Loading conversation" />
             </div>
           ) : null}
           {empty ? (

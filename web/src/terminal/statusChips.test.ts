@@ -103,7 +103,8 @@ describe("withRendererChip (FSR2)", () => {
     const out = withRendererChip(chips, "fullscreen", "claude");
     expect(out.map((c) => c.id)).toEqual(["renderer", "model", "branch"]);
     expect(out[0]).toBe(RENDERER_CHIP);
-    expect(RENDERER_CHIP.label).toBe("Full screen");
+    expect(RENDERER_CHIP.label).toBe("Own screen");
+    expect(RENDERER_CHIP.title).toContain('started with "Full screen"');
     expect(RENDERER_CHIP.title).toContain("Conversation view");
     expect(chips.map((c) => c.id)).toEqual(["model", "branch"]);
   });

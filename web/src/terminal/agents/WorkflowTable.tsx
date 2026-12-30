@@ -61,7 +61,7 @@ export function WorkflowAgents({ taskId, hitKey }: { taskId: string | null; hitK
 
 function RunTable({ run, termId, sid }: { run: TermAgentRun; termId: string; sid: string }): ReactElement {
   const { full, failed } = useRunAgents(termId, sid, run);
-  if (full === null) return <p className="kb-agents__note">{failed ? "The agents of this run could not be read." : "Loading agents..."}</p>;
+  if (full === null) return <p className="kb-agents__note">{failed ? "The agents of this run could not be read." : "Loading agents"}</p>;
   const rows = tableRows(full);
   const phases = rows.some((a) => a.phase !== undefined);
   // An agent that never started, or whose file is gone, has no row: the table then says less than the counts.

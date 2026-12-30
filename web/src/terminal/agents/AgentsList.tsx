@@ -86,7 +86,7 @@ export function AgentDetail({ where, row, large = false, listRef }: AgentDetailP
   return (
     <>
       <CapturedLink agent={agent} cards={where.cards} reader={where.reader ?? null} />
-      <Suspense fallback={<p className="kb-agents__note">Loading turns...</p>}>
+      <Suspense fallback={<p className="kb-agents__note">Loading turns</p>}>
         <AgentTurns
           key={row.key}
           termId={where.termId}
@@ -254,7 +254,7 @@ const groupsOf = (s: Shared, run: string | undefined, phases: readonly string[],
 /** The agents of one run. Those of an older one are asked for only when it is opened, unless the list has them. */
 function RunAgents({ run, s }: { run: TermAgentRun; s: Shared }): ReactElement {
   const { full, failed } = useRunAgents(s.where.termId, s.where.sid, run);
-  if (full === null) return <p className="kb-agents__note">{failed ? "The agents of this run could not be read." : "Loading agents..."}</p>;
+  if (full === null) return <p className="kb-agents__note">{failed ? "The agents of this run could not be read." : "Loading agents"}</p>;
   return <Groups groups={groupsOf(s, run.id, full.phases, full.agents)} s={s} />;
 }
 

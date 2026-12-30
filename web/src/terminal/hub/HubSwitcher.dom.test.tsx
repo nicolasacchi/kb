@@ -193,7 +193,7 @@ describe("HubSwitcher", () => {
     expect(within(get("nv1")).getByTestId("switch-headline").textContent).toBe("Nothing else is known about this terminal");
     // Rows whose facts are known read as before.
     expect(meta("x")).toBe("p9 \u00b7 omp");
-    expect(meta("fs")).toBe("p9 \u00b7 claude \u00b7 full screen");
+    expect(meta("fs")).toBe("p9 \u00b7 claude \u00b7 own screen");
   });
 
   it("an idle row's headline is the last line of its turn", () => {

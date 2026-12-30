@@ -125,4 +125,15 @@ export function planProvider(harness: string, reported: string | undefined): str
 }
 
 /** Why the Conversation view is unavailable in a full-screen Claude (the More row's reason). */
-export const CONV_FULLSCREEN_REASON = "Not available in full screen";
+export const CONV_FULLSCREEN_REASON = "Not available: Claude was started with its own full-screen renderer";
+
+/** Why it is unavailable where the program has no conversation (a shell) and no session is linked. */
+export const CONV_NONE_REASON = "This program has no conversation";
+
+/**
+ * The program is known and has no conversation. `"terminal"` is the page's stand-in while nobody has said what
+ * runs there: nothing is claimed about that one.
+ */
+export function hasNoConversation(harness: string): boolean {
+  return harness !== "terminal" && !row(harness).conversation;
+}

@@ -98,7 +98,7 @@ import { cwdBase } from "../components/TermControls";
 import { statusChips, withRendererChip } from "./statusChips";
 import { withLimitChip } from "./limits/limitsModel";
 import { useLimitChip } from "./limits/useUsageLimits";
-import { agentOnAltScreen, CONV_FULLSCREEN_REASON, findScreenNote } from "./harnessCaps";
+import { agentOnAltScreen, CONV_FULLSCREEN_REASON, CONV_NONE_REASON, hasNoConversation, findScreenNote } from "./harnessCaps";
 import { EXPAND_BYTES, EXPAND_TITLE, expandState } from "./expandKey";
 import { TermHeader, type BarAct } from "./TermHeader";
 import { FindNote } from "./FindNote";
@@ -297,8 +297,6 @@ export function TerminalPanel(props: TerminalPanelProps) {
     [liveStatus, renderer, props.harness, limit],
   );
   const agentOnAlt = agentOnAltScreen(props.harness, renderer);
-  // FSR2: full screen, and the prompt is not at the bottom for the Conversation view to leave visible.
-  const convOff = renderer === "fullscreen" && !agentOnAlt ? { disabled: true, reason: CONV_FULLSCREEN_REASON } : {};
   // PHUI-TERM: the phone title bar's state mark and context bar read the same beat-derived row (never bytes).
   const termLive = liveRows.find((r) => r.term === props.termId);
   // TERMLINKS: id links read the VERIFIED binding only (the live row's session_id), never props.sid
@@ -697,6 +695,18 @@ export function TerminalPanel(props: TerminalPanelProps) {
     alone?.show();
   };
   const toggleConversation = alone?.first === true ? showAlone : conv.toggle;
+  // The Conversation view is off where the program has none (a shell), and (FSR2) on a full screen whose
+  // prompt is not at the bottom for the view to leave visible. An agent with no session linked yet keeps it: the
+  // link can still arrive, and a press says why there is nothing to read. So does any program with a session: its
+  // capture can be read whatever the table says of it (codex, opencode), and an open reader closes by its icon.
+  const convOff: { disabled?: boolean; reason?: string } =
+    hasNoConversation(props.harness) && !props.sid && !conv.open
+      ? { disabled: true, reason: CONV_NONE_REASON }
+      : renderer === "fullscreen" && !agentOnAlt
+        ? { disabled: true, reason: CONV_FULLSCREEN_REASON }
+        : {};
+  // Said before the press: here the Conversation takes the terminal's place instead of lying over it.
+  const inPlace = alone?.first === true && convOff.disabled !== true ? "In place of the terminal" : undefined;
   const openAs = useOpenAs();
   const look = useTerminalLook(props.termId);
 
@@ -826,7 +836,8 @@ export function TerminalPanel(props: TerminalPanelProps) {
   };
   // TERMUI: the terminal's text size, one step at a time. The tooltip says the size it is at now.
   const font = gridActs.font;
-  const fontTip = (name: string): string => `${name}, now ${font.px} px`;
+  // With the reader open it has its own two sizes, so these say which text they change.
+  const fontTip = (way: "Smaller" | "Larger"): string => `${way} ${conv.open ? "terminal text" : "text"}, now ${font.px} px`;
   const verbIcon = (v: MoreVerb) => {
     const G = Icon[v.icon];
     return <G aria-hidden="true" />;
@@ -847,7 +858,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
     row(byId(VERBS_GROUP, "conversation"), {
       onSelect: toggleConversation,
       ...convOff,
-      attrs: { "data-testid": "kb-term-conversation" },
+      attrs: { "data-testid": "kb-term-conversation", ...(inPlace ? { title: inPlace } : {}) },
     }),
     // Where the icon goes there already it is the same row twice.
     ...(alone && !alone.first ? [row(CONVERSATION_ONLY_VERB, { onSelect: showAlone, attrs: { "data-testid": "kb-term-conversation-only" } })] : []),
@@ -871,12 +882,12 @@ export function TerminalPanel(props: TerminalPanelProps) {
     row(byId(VERBS_GROUP, "fontDown"), {
       onSelect: () => font.step(-1),
       disabled: !font.canSmaller,
-      attrs: { "data-testid": "kb-term-more-font-down", title: fontTip("Smaller text") },
+      attrs: { "data-testid": "kb-term-more-font-down", title: fontTip("Smaller") },
     }),
     row(byId(VERBS_GROUP, "fontUp"), {
       onSelect: () => font.step(1),
       disabled: !font.canLarger,
-      attrs: { "data-testid": "kb-term-more-font-up", title: fontTip("Larger text") },
+      attrs: { "data-testid": "kb-term-more-font-up", title: fontTip("Larger") },
     }),
     // Only while the size is not the default one.
     ...(font.isDefault ? [] : [row(FONT_RESET_VERB, { onSelect: () => font.reset(), attrs: { "data-testid": "kb-term-more-font-reset" } })]),
@@ -967,6 +978,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
       id: "conversation",
       onClick: toggleConversation,
       pressed: conv.open,
+      ...(inPlace ? { hint: inPlace } : {}),
       ...convOff,
     },
     {
@@ -976,15 +988,16 @@ export function TerminalPanel(props: TerminalPanelProps) {
       ...(fitAttn ? { attn: "mismatch", hint: mismatchWhy(fitAttn, sizedElsewhere) } : {}),
     },
     ...(gridActs.canRelease ? [{ id: "release" as const, onClick: () => void gridActs.release(), disabled: gridActs.busy }] : []),
-    { id: "fontDown", onClick: () => font.step(-1), disabled: !font.canSmaller, tip: fontTip("Smaller text") },
-    { id: "fontUp", onClick: () => font.step(1), disabled: !font.canLarger, tip: fontTip("Larger text") },
+    { id: "fontDown", onClick: () => font.step(-1), disabled: !font.canSmaller, tip: fontTip("Smaller") },
+    { id: "fontUp", onClick: () => font.step(1), disabled: !font.canLarger, tip: fontTip("Larger") },
     {
       id: "find",
       onClick: () => {
-        if (findOpen) closeFind();
+        if (findOpen && !conv.open) closeFind();
         else openFind();
       },
-      pressed: findOpen,
+      // The reader's find field is always in its bar: with the reader open this is "go to find", not a switch.
+      ...(conv.open ? {} : { pressed: findOpen }),
     },
     ...(expand.offered
       ? [
@@ -1027,6 +1040,8 @@ export function TerminalPanel(props: TerminalPanelProps) {
           switcher={props.switcher}
           binding={props.binding}
           onRequestEnd={props.onRequestEnd}
+          endRemove={props.endRemove}
+          endPending={props.endPending}
           menuItems={props.menuItems}
           viewItems={[...(props.viewItems ?? []), coloursItem(props.termId, look.kind)]}
           onConversation={alone?.first === true ? alone.show : undefined}

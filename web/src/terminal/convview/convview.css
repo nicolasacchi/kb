@@ -508,15 +508,30 @@
 }
 
 .kb-convview__card {
-  display: flex;
-  align-items: center;
-  gap: var(--pad-2);
   margin: var(--pad-2);
   padding: var(--pad-2);
   border: 1px solid var(--kbcv-ansi-3);
   border-radius: var(--radius-sm);
   font-family: var(--font-sans, inherit);
   font-size: var(--fs-sm);
+}
+
+/* The shared state card wears the view's colours, which may not be the app's. */
+.kb-convview__loading {
+  padding: var(--pad-2);
+}
+
+.kb-convview .kb-convview__loading .kb-statecard__title {
+  color: var(--kbcv-dim);
+}
+
+.kb-convview .kb-convview__card .kb-statecard__title {
+  color: var(--kbcv-fg);
+}
+
+.kb-convview .kb-convview__card .kb-statecard__action {
+  color: var(--kbcv-accent);
+  border-color: var(--kbcv-hair);
 }
 
 .kb-convview__scroll {

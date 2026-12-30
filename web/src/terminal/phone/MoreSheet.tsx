@@ -29,6 +29,7 @@ import { useMoreActionsState, type MoreActionsStore } from "./moreActions";
 import { usePhoneDirectPref, usePhoneSuggestOff } from "./phoneDirectPref";
 import type { MoreItem } from "./moreItem";
 import { EXPAND_LABEL, EXPAND_TITLE, type ExpandState } from "../expandKey";
+import { endLabel } from "../moreVerbs";
 
 export interface MoreSheetProps {
   onClose: () => void;
@@ -46,6 +47,10 @@ export interface MoreSheetProps {
   /** Close More and open the panels sheet; the owner leaves the focus where it is. Absent = no panels here. */
   onPanels?: (() => void) | undefined;
   onRequestEnd?: (() => void) | undefined;
+  /** The terminal has ended (or its row is stale): the last row removes it. */
+  endRemove?: boolean | undefined;
+  /** That request is on its way: the row is off. */
+  endPending?: boolean | undefined;
   /**
    * Which view the terminal has, and how agents open. Above Commands, as Expand is: the sheet stands on its
    * bottom edge, so a row under Commands moves it.
@@ -114,7 +119,7 @@ function Row({ testId, icon, label, sub, tone, pressed, checked, disabled, title
 }
 
 export function MoreSheet(props: MoreSheetProps) {
-  const { onClose, store, grid, cropped, font, fullscreen, readMode, onPanels, onRequestEnd, viewItems, menuItems, expand } = props;
+  const { onClose, store, grid, cropped, font, fullscreen, readMode, onPanels, onRequestEnd, endRemove, endPending, viewItems, menuItems, expand } = props;
   const state = useMoreActionsState(store);
   // Keyboard suggestions only matter while direct typing is on, and only act on Android (KBDSUGG).
   const [directOn] = usePhoneDirectPref();
@@ -291,7 +296,7 @@ export function MoreSheet(props: MoreSheetProps) {
             {expand?.state.offered ? (
               <Row
                 testId="kb-term-phone-expand"
-                icon={<Icon.Chevron />}
+                icon={<Icon.Unfold />}
                 label={EXPAND_LABEL}
                 sub={expand.state.enabled ? undefined : expand.state.reason}
                 title={EXPAND_TITLE}
@@ -302,7 +307,7 @@ export function MoreSheet(props: MoreSheetProps) {
               />
             ) : null}
             {state.commands ? (
-              <Row testId="kb-term-more-commands" icon={<Icon.Cmd />} label="Commands" onSelect={finish(state.commands)} />
+              <Row testId="kb-term-more-commands" icon={<Icon.Commands />} label="Commands" onSelect={finish(state.commands)} />
             ) : null}
             {suggestShown ? (
               <Row
@@ -328,7 +333,14 @@ export function MoreSheet(props: MoreSheetProps) {
             {onRequestEnd ? (
               <>
                 <hr className="kb-term-more__rule" />
-                <Row testId="kb-term-end" icon={<Icon.Stop />} label="End terminal" tone="warn" onSelect={finish(onRequestEnd)} />
+                <Row
+                  testId="kb-term-end"
+                  icon={endRemove ? <Icon.Trash /> : <Icon.Stop />}
+                  label={endRemove ? endLabel(true) : "End terminal"}
+                  tone="warn"
+                  disabled={endPending}
+                  onSelect={finish(onRequestEnd)}
+                />
               </>
             ) : null}
           </div>

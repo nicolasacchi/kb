@@ -66,15 +66,15 @@ export function statusChips(info: LiveStatusInfo | undefined | null): StatusChip
  */
 export const RENDERER_CHIP: StatusChip = {
   id: "renderer",
-  label: "Full screen",
-  title: "Claude's full-screen renderer. The Conversation view, the live tail, and Read and Find over scroll-back are not available for this terminal.",
+  label: "Own screen",
+  title: "Claude's full-screen renderer (it was started with \"Full screen\"). The Conversation view, the live tail, and Read and Find over scroll-back are not available for this terminal.",
 };
 
 function rendererChip(harness: string): StatusChip {
   if (!harnessCaps(harness, "fullscreen").conversation) return RENDERER_CHIP;
   return {
     ...RENDERER_CHIP,
-    title: `${agentName(harness)}'s full-screen renderer. It scrolls its own history, so Read and Find see only the screen. The Conversation view has all of it.`,
+    title: `${agentName(harness)}'s full-screen renderer (it was started with "Full screen"). It scrolls its own history, so Read and Find see only the screen. The Conversation view has all of it.`,
   };
 }
 

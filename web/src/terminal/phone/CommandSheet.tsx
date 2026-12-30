@@ -67,7 +67,7 @@ export function CommandSheet({ drive, onClose, onTyped }: CommandSheetProps) {
     >
       <div className="kb-drive__cmdsheet-head">
         <p className="kb-drive__cmdsheet-title">
-          <Icon.Cmd aria-hidden="true" /> Commands
+          <Icon.Commands aria-hidden="true" /> Commands
         </p>
         {find ? (
           <button

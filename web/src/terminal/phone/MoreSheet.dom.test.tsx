@@ -498,6 +498,39 @@ describe("restoreFocusAfterMore", () => {
   });
 });
 
+describe("MoreSheet's last row and icons", () => {
+  const drawn = (name: keyof typeof Icon): string => {
+    const G = Icon[name];
+    const one = mount(<G />);
+    const svg = one.host.querySelector("svg")!.innerHTML;
+    one.unmount();
+    return svg;
+  };
+  const icon = (id: string): string => must(id).querySelector("svg")!.innerHTML;
+
+  it("removes an ended terminal: Remove with the bin, still the host's request", () => {
+    const p = show(props({ endRemove: true }));
+    expect(must("kb-term-end").textContent).toBe("Remove");
+    expect(icon("kb-term-end")).toBe(drawn("Trash"));
+    click("kb-term-end");
+    expect(p.onRequestEnd).toHaveBeenCalledTimes(1);
+  });
+
+  it("is off while the request is on its way", () => {
+    const p = show(props({ endRemove: true, endPending: true }));
+    expect((must("kb-term-end") as HTMLButtonElement).disabled).toBe(true);
+    click("kb-term-end");
+    expect(p.onRequestEnd).not.toHaveBeenCalled();
+  });
+
+  it("Expand output and Commands wear their own verbs' icons", () => {
+    register();
+    show(props({ expand: { state: { offered: true, enabled: true }, send: vi.fn(() => true) } }));
+    expect(icon("kb-term-phone-expand")).toBe(drawn("Unfold"));
+    expect(icon("kb-term-more-commands")).toBe(drawn("Commands"));
+  });
+});
+
 describe("MoreSheet Expand output (TERMEXPAND)", () => {
   it("absent when the host offers none", () => {
     show(props());

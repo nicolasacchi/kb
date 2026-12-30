@@ -1270,6 +1270,15 @@ describe("PHUI-TERM More sheet in the panel", () => {
     expect(sheet()).toBeNull();
   });
 
+  it("the End row of an ended terminal removes it, and is off while that is on its way", () => {
+    extraProps = { onRequestEnd: vi.fn(), endRemove: true, endPending: true };
+    mount(fakeTerm(false).term);
+    click('[data-testid="kb-term-phone-more"]');
+    const row = host!.querySelector<HTMLButtonElement>('[data-testid="kb-term-end"]')!;
+    expect(row.textContent).toBe("Remove");
+    expect(row.disabled).toBe(true);
+  });
+
   it("no End row without a host request, and no End button anywhere in the title bar", () => {
     mount(fakeTerm(false).term);
     expect(host!.querySelector('[data-testid="kb-term-phone-bar"] [data-testid="kb-term-end"]')).toBeNull();

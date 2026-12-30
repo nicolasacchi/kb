@@ -333,6 +333,7 @@ import { TerminalPanel } from "./TerminalPanel";
 import { clearPool } from "./enginePool";
 import { TERM_FONT_KEY, __resetTermFont } from "./termFont";
 import { LEAVE_HINT } from "./barFocus";
+import { CONV_HINT_TEXT } from "./convview/useConvViewPanel";
 import { GRID_FOLLOW_MS } from "./fitMismatch";
 import { offerFind, takeFind } from "./findOffer";
 import { LIVE_SESSIONS_KEY } from "../hooks/useLiveSessions";
@@ -2193,7 +2194,7 @@ describe("BHEAD: the header", () => {
     await mountWith();
     expect(chipIds()).toEqual(["renderer"]);
     // The chip's value is its first text; what it is follows as visually hidden text.
-    expect(host!.querySelector<HTMLElement>("[data-chip='renderer']")!.firstChild!.textContent).toBe("Full screen");
+    expect(host!.querySelector<HTMLElement>("[data-chip='renderer']")!.firstChild!.textContent).toBe("Own screen");
     liveRows = [liveRow()];
     renderPanel();
     expect(chipIds()).toEqual(["renderer", "model", "context", "mode", "branch"]);
@@ -2620,7 +2621,7 @@ describe("DK-TERM-A: the desktop title bar", () => {
     await mountWith({ harness: "claude" });
     const conv = (): HTMLButtonElement => q("kb-term-bar-conversation") as HTMLButtonElement;
     expect(conv().disabled).toBe(true);
-    expect(conv().title).toBe("Conversation: Not available in full screen");
+    expect(conv().title).toBe("Conversation: Not available: Claude was started with its own full-screen renderer");
     expect(conv().getAttribute("aria-pressed")).toBe("false");
     // A full-screen omp keeps its prompt at the bottom of the screen: the view is offered.
     renderPanel({ harness: "omp" });
@@ -2629,6 +2630,52 @@ describe("DK-TERM-A: the desktop title bar", () => {
     renderPanel();
     expect(conv().disabled).toBe(false);
     expect(conv().title).toBe("Conversation: Read the session as a conversation. The prompt stays under it.");
+  });
+
+  it("the Conversation icon says before the press that it takes the terminal's place, and only then", async () => {
+    const show = vi.fn();
+    await mountWith({ conversation: { show, first: true } });
+    const conv = (): HTMLButtonElement => q("kb-term-bar-conversation") as HTMLButtonElement;
+    expect(conv().title).toBe("Conversation: In place of the terminal");
+    openMore();
+    expect(q("kb-term-conversation")!.title).toBe("In place of the terminal");
+    renderPanel({ conversation: { show, first: false } });
+    expect(conv().title).toBe("Conversation: Read the session as a conversation. The prompt stays under it.");
+    openMore();
+    expect(q("kb-term-conversation")!.title).toBe("");
+    // A row that cannot be pressed says why, not where it would have gone.
+    rows = [{ id: "abcd1234", state: "working", cols: 201, rows: 48, grid_owner: null, renderer: "fullscreen" }];
+    renderPanel({ harness: "claude", conversation: { show, first: true } });
+    expect((q("kb-term-conversation") as HTMLButtonElement).disabled).toBe(true);
+    expect(q("kb-term-conversation")!.title).toBe("");
+  });
+
+  it("a program outside the table keeps the Conversation icon while a session is linked: its capture can be read", async () => {
+    await mountWith({ harness: "codex", sid: "s1" });
+    const conv = (): HTMLButtonElement => q("kb-term-bar-conversation") as HTMLButtonElement;
+    expect(conv().disabled).toBe(false);
+    renderPanel({ sid: "" });
+    expect(conv().disabled).toBe(true);
+  });
+
+  it("the Conversation icon is off for a program with no conversation; an agent with no session yet keeps it and is told why", async () => {
+    await mountWith({ harness: "shell", sid: "" });
+    const conv = (): HTMLButtonElement => q("kb-term-bar-conversation") as HTMLButtonElement;
+    expect(conv().disabled).toBe(true);
+    expect(conv().title).toBe("Conversation: This program has no conversation");
+    openMore();
+    expect((q("kb-term-conversation") as HTMLButtonElement).disabled).toBe(true);
+    expect(host!.querySelector(".kb-menu__reason")!.textContent).toBe("This program has no conversation");
+    // Nobody has said what runs there: nothing is claimed about it.
+    renderPanel({ harness: "terminal", sid: "" });
+    expect(conv().disabled).toBe(false);
+    renderPanel({ harness: "claude", sid: "" });
+    expect(conv().disabled).toBe(false);
+    const { toast } = await import("../lib/toast");
+    vi.mocked(toast.info).mockClear();
+    await act(async () => conv().click());
+    const said = [text("kb-term-status"), ...vi.mocked(toast.info).mock.calls.map((c) => String(c[0]))];
+    expect(said).toContain(CONV_HINT_TEXT);
   });
 
   describe("TERMUI: the terminal's text size", () => {
@@ -2980,7 +3027,7 @@ describe("DK-TERM-A: the desktop title bar", () => {
     expect(conv.disabled).toBe(true);
     // The reason is a visible caption on the row, named by aria-describedby.
     const reason = host!.querySelector(".kb-menu__reason")!;
-    expect(reason.textContent).toBe("Not available in full screen");
+    expect(reason.textContent).toBe("Not available: Claude was started with its own full-screen renderer");
     expect(conv.getAttribute("aria-describedby")).toBe(reason.id);
     expect(items()[0]).toBe("kb-term-conversation");
     renderPanel({ harness: "omp" });

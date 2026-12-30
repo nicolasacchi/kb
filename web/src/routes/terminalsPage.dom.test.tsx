@@ -708,7 +708,7 @@ describe("/terminals", () => {
             "$12.80",
             "Context 91%",
             "started 2h ago",
-            "full screen",
+            "own screen",
           ]),
           name,
         ).toBe(true);
@@ -762,7 +762,7 @@ describe("/terminals", () => {
         "cost:$1.50",
         "context:Context 94%",
         "started:started 2h ago",
-        "renderer:full screen",
+        "renderer:own screen",
       ]);
       // The bar repeats the words beside it, so it is drawn but not read.
       const meter = rowOf("full").querySelector('[data-fact="context"] svg') as SVGElement;

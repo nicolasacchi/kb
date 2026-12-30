@@ -95,7 +95,7 @@ const SwitchRow = memo(function SwitchRow({
   const peek = usePeekTrigger(id, { disabled: current, side: "right" });
   const pct = contextPct === null ? null : Math.round(contextPct);
   // An unknown fact (a terminal that does not answer may have no harness) is left out, separator and all.
-  const meta = [project, harness, fullScreen ? "full screen" : ""].filter((s) => s !== "").join(" \u00b7 ");
+  const meta = [project, harness, fullScreen ? "own screen" : ""].filter((s) => s !== "").join(" \u00b7 ");
   const name = (
     <span className="kb-hubsw__name" dir="auto">
       {title}
