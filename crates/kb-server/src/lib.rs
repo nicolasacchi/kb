@@ -545,6 +545,7 @@ pub async fn serve_with_paths(
     // A slate write cut off by a kill leaves its temporary file behind.
     // Before the listener serves, so no write is in flight.
     routes::slates::remove_leftover_meta_tmp(&handles.paths);
+    routes::slates::settle_at_start(&handles.paths);
     // Push messages to the devices registered for them. It dials nobody while
     // there is none. Joined in `teardown_tasks` like the bridge above.
     tasks.push(terminal::push::spawn(handles.clone()));

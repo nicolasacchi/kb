@@ -59,7 +59,7 @@ slate keys on a **project**, and a project maps to several kbs or none.
 
 | Family | Verbs | Rule |
 |---|---|---|
-| status | `now "…"` · `warn "…"` | `now` is the pinned status line per topic (by convention, written by the session driving the milestone); `warn` is a standing rule that never expires. The plan file owns status: write `now "…" --ref plan:<file>#<anchor>` — one line plus a pointer, which the digest renders as `→ plan <file>#<anchor>`. |
+| status | `now "…"` · `warn "…"` | `now` is the pinned status line per topic (by convention, written by the session driving the milestone); `warn` is a standing rule that never expires. The plan file owns status: write `now "…" --ref plan:<file>#<anchor>` — one line plus a pointer, which the digest renders as `→ plan <file>#<anchor>`. A newer `now` displaces the older one of its topic for good: dropping the newer one leaves the topic without a line, it does not bring the older one back (`edit` the older one for that). |
 | work | `take <subject> "…"` · `done #n "…"` · `hand <subject> "…"` | `take` leases a subject; `done` closes a take/ask/hand with its outcome; `hand` is an explicit handoff, unacknowledged until someone `take`s it. |
 | questions | `ask "…?"` · `answer #n "…"` | `ask` must end in `?`; `answer` attaches under its ask, never top-level in the digest. |
 | knowledge | `found "…" --ref …` · `idea "…"` · `tried "…" --failed "…"` | `found` needs at least one ref (post a guess as `idea` instead); `tried` is a dead end WITH its reason — the one category no memory system captures on its own. |
@@ -203,9 +203,9 @@ whole slate (`DELETE …?purge=true`, loopback-only).
 **Digest room is never a reason to refuse a post.** The visible digest
 keeps fixed character budgets. The refusals are count caps (413: 5 open
 warns, 20 open asks, 10 unacknowledged hands, 3 live takes per session),
-6 posts per session per minute (429 `slate-rate`; `drop`, `done` and
-`mark` are exempt), and the ledger cap (2,000 posts or 2 MB, 413
-`slate-full`, remedy `rotate`). Every append instead answers with what it pushed off the
+and 6 posts per session per minute (429 `slate-rate`; `drop`, `done` and
+`mark` are exempt). A full ledger is none: the slate
+[rotates by itself](#rotation). Every append instead answers with what it pushed off the
 DEFAULT digest:
 
 ```
@@ -228,6 +228,35 @@ design (posts from sessions other than the busiest one, posts from
 non-Claude harnesses, open takes older than two hours that still block
 on post-only liveness) as counts beside their thresholds; the verdict
 stays with the operator.
+
+## Rotation
+
+A ledger holds at most 2,000 posts or 2 MiB. The post that would go past
+that is never refused: the daemon rotates the slate first, inside the same
+request. `kb slate rotate` does the same by hand, for instance after
+`/kb-slate-distill` at the end of a milestone.
+
+A rotation archives the whole ledger as `ledger.<gen>.jsonl` and starts the
+next generation with what is still in play:
+
+- the current `now` of each topic, open warns, hands nobody took;
+- open asks with their answers, live takes, everything pinned;
+- `found`/`idea` posts the digest still lists: 14 days, or marked.
+
+These posts keep their number, id, time and author. `done 12`, `answer 12`
+and a running `kb slate wait 12` go on working, and an older number of an
+edited post still finds it. What was dropped, done or replaced stays in the
+archive, and so do plain `tried` posts and takes nobody holds any more. Numbers
+go on from where they were, read markers stay, so no session is told the whole
+board again, and a closed slate stays closed.
+
+If more than half a ledger is still in play, the newest of it is carried, status
+and claims before findings, and `kb slate doctor` says how many posts stayed in
+the archive only.
+
+A carried line has a `carried` field that names the generation with the original
+line. Skip those lines when you read several generations together, or you count
+them twice.
 
 ## The board (SPA)
 
@@ -428,11 +457,10 @@ honestly rather than pretending push parity that doesn't exist yet.
   `--show-toplevel`. If a hook or script re-implements slug derivation
   in bash instead of calling `kb slate … --cwd "$cwd"`, it will
   fragment — see the "Shell slug drift" callout in the design §12.
-- **A slate is at its post/byte cap.** 413 `slate-full`; the remedy is
-  `kb slate rotate`, which archives the current ledger as
-  `ledger.<gen>.jsonl` and starts a fresh generation — never a silent
-  drop of old posts. `/kb-slate-distill` is the intended next step for a
-  slate that has grown big enough to rotate.
+- **A slate is at its post/byte cap.** Nothing to do: the next post makes
+  the daemon rotate the slate first, then goes in. See
+  [Rotation](#rotation). An older daemon refuses with 413 `slate-full`;
+  there the remedy is `kb slate rotate`.
 
 ## See also
 

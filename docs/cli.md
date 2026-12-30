@@ -2071,6 +2071,11 @@ kb slate mark <n> [--pin|--unpin] | pin <n> | unpin <n>
                                     connect failure says nothing was sent.
 kb slate promote <n> --to memory|note|plan [--plan PATH] [--kb K] [--note N]
 kb slate close ["…"] | reopen | rotate
+                                    `rotate` archives the ledger and keeps
+                                    what is still in play on the board; a full
+                                    slate does it by itself, so no post is
+                                    refused for it ([slate.md](slate.md),
+                                    "Rotation").
 kb slate watch [--once] [--timeout S] | stats | ls | doctor
                                     `promote` composes the existing write
                                     (`kb remember` / `kb notes append` / a
@@ -2106,7 +2111,8 @@ kb slate wait <n> [--timeout S] [--parent-pid PID] [--json]
                                     never POSTs, never moves the cursor. It
                                     subscribes to the SSE stream first, then
                                     seeds from the ledger, re-seeds on
-                                    reconnect and notices a rotation or close
+                                    reconnect, goes on across a rotation (an
+                                    open ask is carried over) and notices a close
                                     (detected at the seed and on every
                                     resync, not only from a live frame; a
                                     replayed rotate/close frame is not

@@ -5,7 +5,7 @@
  * session has been SERVED. Recorded by `POST …/cursor` under the slate
  * lock — never by a read, because a read that writes is a read that
  * lies about who has seen what. It is attribution, not acknowledgement
- * of reading. Kept for 30 days after its last advance; `rotate` clears it.
+ * of reading. Kept for 30 days after its last advance, across a `rotate`.
  */
 export type CursorRow = { 
 /**

@@ -25,5 +25,6 @@ mod session_subagent_view;
 mod session_touches;
 mod since_visit;
 mod slates;
+mod slates_rotation;
 mod slo;
 mod usage_counts;

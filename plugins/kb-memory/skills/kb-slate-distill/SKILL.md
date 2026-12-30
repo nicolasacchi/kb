@@ -68,7 +68,10 @@ is set, else the platform default `~/.local/state/kb` (honouring
 `$XDG_STATE_HOME`) — see `docs/configuration.md` "Path overrides". Each
 line is one `kb-slate/1` `Post` JSON object (`seq`, `id`, `at`, `kind`,
 `line`, `body`, `topic`, `subject`, `refs`, `re`, `supersedes`, `pin`,
-`prov{…}`); a line whose top-level `schema` field disagrees with
+`prov{…}`). A rotation copies the posts still in play into the next
+ledger, so the same post can be in several files: skip every line that has a
+`carried` field when you also read the generation it names (`carried.from`
+holds the original line). A line whose top-level `schema` field disagrees with
 `kb-slate/1` belongs to a different/future ledger format — skip that
 generation and note it rather than guessing its shape. `meta.json`
 beside the ledger names `generation` and `rotated_from`; walk backward

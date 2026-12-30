@@ -3348,6 +3348,7 @@ mod work_tests {
                 model: None,
                 ..Default::default()
             },
+            carried: None,
         }
     }
 

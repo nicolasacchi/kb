@@ -25,13 +25,13 @@ ask_for_you: number,
  * D27 (v0.42) — how many distinct sessions have REPORTED a cursor
  * here (`meta.cursors.len()`). Served, never "read": it is
  * attribution, not acknowledgement. A cursor is kept for 30 days after
- * its last advance and `rotate` clears them, so this can go down.
+ * its last advance, across a `rotate`, so this can go down.
  */
 sessions_served: number, 
 /**
- * Posts in the CURRENT generation's ledger (tombstones included).
- * Unlike `head_seq` this DROPS to 0 on `rotate`, so a "rotate is due"
- * reader can key on it.
+ * Posts written in the CURRENT generation (tombstones included, those
+ * carried over by a rotation not). Unlike `head_seq` this DROPS to 0 on
+ * `rotate`, so a "rotate is due" reader can key on it.
  */
 generation_posts: number, 
 /**

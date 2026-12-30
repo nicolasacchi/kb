@@ -229,9 +229,11 @@ async fn changes_slate_done_lists_done_and_marks_target_closed() {
 async fn changes_slate_rotate_flags_archived_in_window() {
     let (_tmp, addr, _paths) = boot().await;
     let client = reqwest::Client::new();
-    let mut found = body("found", "a finding", Some("sess-a"));
-    found["refs"] = json!(["path:crates/kb-server/src/routes/slates.rs"]);
-    assert_eq!(post(&client, addr, "orchard", found).await.0, 201);
+    // A warn is carried into the new ledger, a plain `tried` is not.
+    for kind in ["tried", "warn"] {
+        let b = body(kind, "a line", Some("sess-a"));
+        assert_eq!(post(&client, addr, "orchard", b).await.0, 201);
+    }
     let resp = client
         .post(url(addr, "/api/slates/orchard/rotate"))
         .json(&json!({}))
@@ -242,7 +244,9 @@ async fn changes_slate_rotate_flags_archived_in_window() {
     let (_, v) = changes(&client, addr, &since_query(3600)).await;
     let s = &v["projects"][0]["slate"];
     assert_eq!(s["archived_in_window"], true, "{v}");
-    assert_eq!(s["posts"], json!([]), "archived posts are named, not read");
+    let listed = s["posts"].as_array().unwrap();
+    assert_eq!(listed.len(), 1, "a carried post is listed once: {v}");
+    assert_eq!(listed[0]["kind"], "warn", "the archive is not read");
 }
 
 #[tokio::test]

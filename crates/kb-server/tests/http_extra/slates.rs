@@ -148,7 +148,7 @@ pub(crate) fn body(kind: &str, line: &str, session: Option<&str>) -> Value {
 
 /// A `found` with no ref is a 400 by design ("post it as idea if it is a
 /// guess"). Tests that are not ABOUT that rule attach one.
-fn with_ref(mut b: Value) -> Value {
+pub(crate) fn with_ref(mut b: Value) -> Value {
     b["refs"] = json!(["path:crates/kb-server/src/routes/slates.rs"]);
     b
 }
@@ -443,7 +443,7 @@ async fn a_pin_from_an_agent_is_400_pin_is_human() {
 /// limited route. Safe because `append_locked` re-reads `meta.json` from
 /// DISK under the lock and mints from that; the registry's cached head is
 /// a sentry, never a source of seqs.
-fn seed_ledger(paths: &KbPaths, slug: &str, posts: &[Value]) {
+pub(crate) fn seed_ledger(paths: &KbPaths, slug: &str, posts: &[Value]) {
     let slug = kb_core::slate::SlateSlug::new(slug).unwrap();
     std::fs::create_dir_all(paths.slate_dir(&slug)).unwrap();
     let jsonl: String = posts
@@ -468,7 +468,7 @@ fn seed_ledger(paths: &KbPaths, slug: &str, posts: &[Value]) {
     .unwrap();
 }
 
-fn seeded_post(seq: u64, kind: &str, line: &str, session: &str, at: i64) -> Value {
+pub(crate) fn seeded_post(seq: u64, kind: &str, line: &str, session: &str, at: i64) -> Value {
     json!({
         "seq": seq, "id": format!("e_{seq:012x}"), "at": at,
         "kind": kind, "line": line,
@@ -923,8 +923,8 @@ async fn purge_is_refused_off_loopback_and_deletes_on_loopback() {
     assert_eq!(resp.status().as_u16(), 404);
 }
 
-/// `rotate` archives the ledger as `ledger.<gen>.jsonl`, starts a fresh
-/// one and bumps `generation` — ONE directory per slug, always (rules
+/// `rotate` archives the ledger as `ledger.<gen>.jsonl`, starts a new one
+/// with what is still in play and bumps `generation` — ONE directory per slug, always (rules
 /// matrix "Rotate and close"). `head_seq` deliberately does NOT reset, so
 /// a client cursor parked mid-board still advances afterwards.
 #[tokio::test]
@@ -971,17 +971,18 @@ async fn rotate_archives_the_ledger_and_bumps_the_generation() {
         paths.slate_archive_file(&slug, 1).exists(),
         "the archive landed"
     );
-    assert_eq!(
-        std::fs::read_to_string(paths.slate_ledger_file(&slug)).unwrap(),
-        "",
-        "the fresh generation starts empty"
-    );
+    let archived = std::fs::read_to_string(paths.slate_archive_file(&slug, 1)).unwrap();
+    assert!(!archived.contains("carried"), "the archive is as written");
     let posts: Vec<Value> =
         serde_json::from_value(get_json(&client, addr, "/api/slates/orchard/posts").await).unwrap();
-    assert!(
-        posts.is_empty(),
-        "history and --all read the CURRENT generation"
-    );
+    let kept: Vec<(u64, u64)> = posts
+        .iter()
+        .map(|p| {
+            let from = p["carried"]["from"].as_u64().unwrap();
+            (p["seq"].as_u64().unwrap(), from)
+        })
+        .collect();
+    assert_eq!(kept, [(1, 1), (2, 1), (3, 1)], "recent finds stay in play");
 
     // The next post continues the sequence rather than reusing #1.
     let (status, v) = post(
@@ -1057,7 +1058,11 @@ async fn close_freezes_the_ledger_and_reopen_releases_it() {
     );
 }
 
-async fn read_window(addr: std::net::SocketAddr, path: &str, window: Duration) -> String {
+pub(crate) async fn read_window(
+    addr: std::net::SocketAddr,
+    path: &str,
+    window: Duration,
+) -> String {
     let client = reqwest::Client::new();
     let resp = client.get(url(addr, path)).send().await.unwrap();
     assert!(resp.status().is_success(), "got {}", resp.status());
@@ -1077,7 +1082,7 @@ async fn read_window(addr: std::net::SocketAddr, path: &str, window: Duration) -
 /// The frame's KIND rides the SSE `event:` line, not the `data:` payload
 /// (the envelope is `{payload, ts, v}`), so the two lines have to be
 /// paired before anything can be filtered by type.
-fn slate_events(buf: &str) -> Vec<Value> {
+pub(crate) fn slate_events(buf: &str) -> Vec<Value> {
     let mut out = Vec::new();
     let mut kind: Option<String> = None;
     for line in buf.lines() {
@@ -1828,7 +1833,7 @@ async fn the_delta_is_a_cursor_and_a_read_never_writes() {
 // D27 (v0.42) — the reported cursor, and D26's `?kinds=` filter
 // ---------------------------------------------------------------------------
 
-async fn cursor(
+pub(crate) async fn cursor(
     client: &reqwest::Client,
     addr: std::net::SocketAddr,
     slug: &str,
@@ -2249,7 +2254,7 @@ async fn turn_route_slate_seed_folds_aged_posts_like_the_open_verb() {
     assert_eq!(seed["head_seq"], open["head_seq"]);
 }
 
-async fn close_asks(
+pub(crate) async fn close_asks(
     client: &reqwest::Client,
     addr: std::net::SocketAddr,
     slug: &str,

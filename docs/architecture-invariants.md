@@ -931,7 +931,23 @@ reader search. On the way in, a guest drop whose parsed text carries raw HTML
   `mark`) are exempt from the per-session post rate window. The one thing that does
   age out of `meta.json` is the read marker (`cursors`, D27): one not advanced
   for 30 days is dropped when a marker is WRITTEN, under the slate's lock (a
-  read never writes), and `rotate` clears them all. No post is touched.
+  read never writes); a rotation keeps the others. No post is touched.
+  *NEVERFULL (2026-12):* **a full slate refuses nobody.** The post that would
+  pass a ledger cap rotates the slate first, under the same lock and in the same
+  request (`routes/slates/rotation.rs`), after every other check, so a refused
+  post rotates nothing. A rotation, automatic or by the verb, starts the new
+  ledger with what is still in play (`kb_core::slate::carry_over`): copies under
+  the same `seq`, `id`, `at` and author, each marked with the optional `carried`
+  field. The archive keeps every original line, so a reader of more than one
+  generation MUST skip carried lines. The field is additive: an older binary
+  reads a carried line as an ordinary post, hence no `/2` stamp. Never carry a
+  hidden post, never a predecessor of an edited one. At most half of each cap is
+  carried, the rest is counted (`carry_left_out`), so one rotation always makes
+  room. File order: new ledger staged and synced, archive as a second name of the
+  old ledger, rename, then meta. An archive named after the CURRENT generation is
+  a rotation cut off: `settle` finishes or undoes it at start and before every
+  write. *A displaced `now` stays displaced* when the post that displaced it is
+  dropped or closed (`now` only); `edit` brings its text back.
 - **KBT2 amendment (2026-11) — two more members of the sidecar family, both
   operator-only and terminal-tier.** `<state>/term-prompts/<slug>.json`
   (`kb-term-prompts/1`, the operator's per-project saved-prompt queue; the

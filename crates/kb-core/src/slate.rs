@@ -25,7 +25,7 @@
 //! Layout of this file: constants → slug + record types → errors →
 //! validation → subject/conflict → liveness → friction → projection types
 //! → `project` → `render` → the incremental delta → `displaced`/`nudge` →
-//! `parse_ledger` → tests.
+//! `parse_ledger` → tests. What a rotation keeps is in `slate/carry.rs`.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -36,6 +36,12 @@ use crate::review::short_random_hex;
 use crate::sessions::live::{derive_state, Confidence, Holder, LivePolicy, LiveState, StateSource};
 use crate::sessions::truncate_chars_ellipsis;
 use crate::{Error, Result};
+
+mod carry;
+pub use carry::{
+    carried_count, carry_over, current_seq, retarget_carried, Carried, CarryOver, CARRY_MAX_BYTES,
+    CARRY_MAX_POSTS,
+};
 
 // ---------------------------------------------------------------------------
 // Constants (§5 "Budgets", §7 "Caps", the rules matrix "Displaced and nudge")
@@ -529,6 +535,11 @@ pub struct Post {
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub to: Option<String>,
     pub prov: Prov,
+    // Set on a copy that a rotation carried into this ledger ([`Carried`]).
+    // Not in the TypeScript type: no page reads it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(skip))]
+    pub carried: Option<Carried>,
 }
 
 impl Post {
@@ -558,6 +569,7 @@ impl Post {
             failed: body.failed,
             to: body.to,
             prov: body.prov,
+            carried: None,
         }
     }
 
@@ -582,7 +594,7 @@ impl Post {
 /// session has been SERVED. Recorded by `POST …/cursor` under the slate
 /// lock — never by a read, because a read that writes is a read that
 /// lies about who has seen what. It is attribution, not acknowledgement
-/// of reading. Kept for 30 days after its last advance; `rotate` clears it.
+/// of reading. Kept for 30 days after its last advance, across a `rotate`.
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CursorRow {
@@ -611,6 +623,14 @@ pub struct SlateMeta {
     /// exactly true.
     #[serde(default)]
     pub cursors: BTreeMap<String, CursorRow>,
+    /// Posts still in play that the last rotation could not carry over
+    /// ([`CarryOver::left_out`]); they are in its archive.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub carry_left_out: usize,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 impl SlateMeta {
@@ -624,6 +644,7 @@ impl SlateMeta {
             generation: 1,
             rotated_from: None,
             cursors: BTreeMap::new(),
+            carry_left_out: 0,
         }
     }
 
@@ -659,7 +680,8 @@ pub mod codes {
     pub const SLATE_LIVE_AUTHOR: &str = "slate-live-author";
     /// 409 — `meta.closed_unix` is set.
     pub const SLATE_CLOSED: &str = "slate-closed";
-    /// 413 — the ledger hit its post or byte cap; the remedy is `rotate`.
+    /// 413 — the ledger hit its post or byte cap. No daemon answers this any
+    /// more (it rotates by itself); an older one still does.
     pub const SLATE_FULL: &str = "slate-full";
     /// 429 — the per-session per-minute cap.
     pub const SLATE_RATE: &str = "slate-rate";
@@ -1258,12 +1280,20 @@ fn resolve_ask<'a>(d: &Derived<'a>, seq: u64) -> Option<AskResolution<'a>> {
         .filter(|p| !d.dropped.contains(&p.seq))
         .filter_map(|p| p.supersedes)
         .collect();
+    // An answer may name a version that stayed in an archive.
+    let named = |t: u64| {
+        members.contains(&t)
+            || members.iter().any(|m| {
+                let carried = d.by_seq.get(m).and_then(|p| p.carried.as_ref());
+                carried.is_some_and(|c| c.versions.contains(&t))
+            })
+    };
     let answers = d
         .posts
         .iter()
         .filter(|p| p.kind == Kind::Answer && !d.dropped.contains(&p.seq))
         .filter(|p| !live_superseded.contains(&p.seq))
-        .filter(|p| p.re.is_some_and(|t| members.contains(&t)))
+        .filter(|p| p.re.is_some_and(&named))
         .collect();
     let done = d
         .posts
@@ -1281,6 +1311,7 @@ fn resolve_ask<'a>(d: &Derived<'a>, seq: u64) -> Option<AskResolution<'a>> {
 
 /// See [`AskState`].
 pub fn ask_state(posts: &[Post], seq: u64) -> AskState {
+    let seq = current_seq(posts, seq);
     let by_seq: HashMap<u64, &Post> = posts.iter().map(|p| (p.seq, p)).collect();
     let Some(target) = by_seq.get(&seq) else {
         return AskState::NotFound;
@@ -1491,8 +1522,10 @@ impl SessionActivity {
         let mut by_session: HashMap<String, (i64, Option<StateSource>)> = HashMap::new();
         for p in posts {
             if let Some(sid) = &p.prov.session_id {
-                let e = by_session.entry(sid.clone()).or_insert((p.at, None));
-                e.0 = e.0.max(p.at);
+                let carried = p.carried.as_ref().and_then(|c| c.author_at);
+                let at = carried.map_or(p.at, |at| at.max(p.at));
+                let e = by_session.entry(sid.clone()).or_insert((at, None));
+                e.0 = e.0.max(at);
             }
         }
         for pr in presence {
@@ -1588,6 +1621,9 @@ struct Derived<'a> {
     dropped_superseded_by: HashMap<u64, u64>,
     /// superseder → the post it replaces.
     supersedes_of: HashMap<u64, u64>,
+    /// archived first version → the oldest carried post that came from it, so
+    /// two live edits of one post stay one post after a rotation.
+    carried_root: HashMap<u64, u64>,
     /// target → distinct marker session keys (idempotent per session).
     marks: HashMap<u64, BTreeSet<String>>,
     /// target → newest human mark's pin value.
@@ -1621,8 +1657,12 @@ impl<'a> Derived<'a> {
         let mut ack_by = HashMap::new();
         let mut over_by = HashMap::new();
 
+        let mut carried_root = HashMap::new();
         for p in posts {
             by_seq.insert(p.seq, p);
+            if let Some(root) = p.carried.as_ref().and_then(|c| c.root) {
+                carried_root.entry(root).or_insert(p.seq);
+            }
         }
         // Ledger order IS seq order, so "newest wins" falls out of the walk.
         for p in posts {
@@ -1682,6 +1722,7 @@ impl<'a> Derived<'a> {
             superseded_by,
             dropped_superseded_by,
             supersedes_of,
+            carried_root,
             marks,
             pin_state,
             done_by,
@@ -1716,7 +1757,19 @@ impl Derived<'_> {
                 _ => break,
             }
         }
-        cur
+        let carried = self.by_seq.get(&cur).and_then(|p| p.carried.as_ref());
+        carried
+            .and_then(|c| self.carried_root.get(&c.root?).copied())
+            .unwrap_or(cur)
+    }
+
+    /// When the first version of this post was written: the age it shows.
+    fn chain_root_at(&self, p: &Post) -> i64 {
+        let Some(root) = self.by_seq.get(&self.chain_root(p.seq)) else {
+            return p.at;
+        };
+        let carried = root.carried.as_ref().and_then(|c| c.root_at);
+        carried.map_or(root.at, |at| at.min(root.at))
     }
 
     /// A post whose chain ANCESTOR was dropped is itself hidden (§7: "a
@@ -2074,7 +2127,7 @@ pub fn take_conflict(
             line: holder.line.clone(),
             harness: holder.prov.harness.clone(),
             session_short: session_short(holder.prov.session_id.as_deref()),
-            age_secs: (now_unix - d.by_seq[&d.chain_root(holder.seq)].at).max(0),
+            age_secs: (now_unix - d.chain_root_at(holder)).max(0),
             liveness,
         });
     }
@@ -2605,7 +2658,15 @@ pub fn project(
 
     // --- NOW supersession per topic, the general lane included ------------
     let mut newest_now: BTreeMap<Option<String>, u64> = BTreeMap::new();
-    for p in visible.iter().filter(|p| p.kind == Kind::Now) {
+    // The newest `now` displaces the older ones for good: dropping or closing
+    // it leaves the topic without a line. The one before it described a moment
+    // that has passed, so it must not come back as the current state. To bring
+    // it back on purpose, `edit` it: the edit is a new post and the newest.
+    for p in posts
+        .iter()
+        .filter(|p| p.kind == Kind::Now)
+        .filter(|p| in_topic(p))
+    {
         let e = newest_now.entry(p.topic.clone()).or_insert(p.seq);
         *e = (*e).max(p.seq);
     }
@@ -2768,9 +2829,12 @@ pub fn project(
             first_read: opts.who.is_some() && opts.since.is_none(),
             topics: newest_now
                 .keys()
-                .map(|t| TopicNow {
-                    topic: t.clone(),
-                    now: now.iter().find(|p| &p.topic == t).cloned(),
+                .filter_map(|t| {
+                    let shown = now.iter().find(|p| &p.topic == t)?;
+                    Some(TopicNow {
+                        topic: t.clone(),
+                        now: Some(shown.clone()),
+                    })
                 })
                 .collect(),
         },
@@ -2885,8 +2949,7 @@ fn build_projected(
     contested: &HashSet<u64>,
     cursors: &BTreeMap<String, CursorRow>,
 ) -> Projected {
-    let root = d.chain_root(p.seq);
-    let root_at = d.by_seq.get(&root).map(|r| r.at).unwrap_or(p.at);
+    let root_at = d.chain_root_at(p);
     let marks = d.marks.get(&p.seq).map(|m| m.len()).unwrap_or(0);
     let pinned = d.pin_state.get(&p.seq).copied().unwrap_or(false);
     let contested_here = contested.contains(&p.seq);
@@ -2997,6 +3060,10 @@ fn hand_mention(d: &Derived<'_>, hand: &Post) -> Option<HandMention> {
     while let Some(&prev) = d.supersedes_of.get(&at).filter(|&&prev| prev < at) {
         versions.push(prev);
         at = prev;
+    }
+    let carried = d.by_seq.get(&at).and_then(|p| p.carried.as_ref());
+    if let Some(c) = carried {
+        versions.extend(&c.versions);
     }
     let author = hand.prov.session_id.as_deref();
     let p = d.posts.iter().rev().find(|p| {
@@ -3737,6 +3804,8 @@ fn own_replies(posts: &[Post], new_posts: &[Post], session: &str, now_unix: i64)
         if p.prov.session_id.as_deref() == Some(session) {
             continue;
         }
+        // The version it answered may be in an archive.
+        let re = current_seq(posts, re);
         if by_seq.get(&re).is_none_or(|t| t.kind != Kind::Ask) {
             continue;
         }

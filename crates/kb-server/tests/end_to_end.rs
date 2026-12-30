@@ -6703,6 +6703,7 @@ fn work_post(
             model: None,
             ..Default::default()
         },
+        carried: None,
     }
 }
 

@@ -1295,6 +1295,14 @@ pub async fn edit(ctx: &Ctx, seq: u64, line: &str, anyway: bool) -> Result<()> {
 // Lifecycle: close · reopen · rotate (rules matrix "Rotate and close")
 // ---------------------------------------------------------------------------
 
+/// What `rotate` says about the posts it kept on the board.
+fn carried_note(resp: &Value) -> String {
+    let n = |key: &str| resp.get(key).and_then(Value::as_u64);
+    let kept = n("carried").map(|n| format!(" · {n} post(s) still in play kept"));
+    let left = n("left_out").map(|n| format!(", {n} did not fit and are in the archive only"));
+    kept.unwrap_or_default() + &left.unwrap_or_default()
+}
+
 pub async fn lifecycle(ctx: &Ctx, verb: &str, line: Option<&str>) -> Result<()> {
     let url = ctx.url(&format!("/{verb}"));
     let mut req = ctx.client(20)?.post(&url);
@@ -1322,9 +1330,10 @@ pub async fn lifecycle(ctx: &Ctx, verb: &str, line: Option<&str>) -> Result<()> 
         _ => "rotated",
     };
     println!(
-        "{} {past} — head #{head}, generation {gen}{from}{}",
+        "{} {past} — head #{head}, generation {gen}{from}{}{}",
         ctx.slug,
-        if closed { " · closed" } else { "" }
+        if closed { " · closed" } else { "" },
+        carried_note(&resp)
     );
     Ok(())
 }
@@ -2133,9 +2142,10 @@ fn note_wait(msg: &str) {
     let _ = writeln!(err, "[kb slate wait] {msg}");
 }
 
-/// One verdict from the ledger AND the slate's real state. A rotated slate
-/// has a new `generation`; a closed one is frozen, so an unresolved ask on
-/// it can never resolve. `baseline_generation` is the generation first seen.
+/// One verdict from the ledger AND the slate's real state. A rotation carries
+/// an open ask over, so a new `generation` matters only when the ask is not
+/// there any more; a closed slate is frozen, so an unresolved ask on it can
+/// never resolve. `baseline_generation` is the generation first seen.
 pub(crate) fn judge_wait(
     posts: &[kb_core::slate::Post],
     seq: u64,
@@ -2143,12 +2153,9 @@ pub(crate) fn judge_wait(
     state: Option<&SlateState>,
     baseline_generation: Option<u64>,
 ) -> Verdict {
-    if let (Some(s), Some(b)) = (state, baseline_generation) {
-        if s.generation != b {
-            return Verdict::Gone(GoneReason::Rotated);
-        }
-    }
+    let rotated = matches!((state, baseline_generation), (Some(s), Some(b)) if s.generation != b);
     match evaluate_wait(posts, seq, expected_id) {
+        Verdict::Gone(GoneReason::NotFound) if rotated => Verdict::Gone(GoneReason::Rotated),
         Verdict::Pending if state.is_some_and(|s| s.closed) => Verdict::Gone(GoneReason::Closed),
         v => v,
     }
@@ -2529,6 +2536,9 @@ pub(crate) struct SlateStats {
     pub generation: u64,
     pub head_seq: u64,
     pub ledger_posts: usize,
+    /// Of those, the ones a rotation carried over: the archive of an earlier
+    /// generation counts them too.
+    pub carried_posts: usize,
     pub hands_offered: usize,
     pub hands_acknowledged: usize,
     pub hands_unacknowledged: u64,
@@ -2756,6 +2766,7 @@ pub(crate) fn compute_stats(slug: &str, digest: &Value, posts: &[Value]) -> Slat
             .unwrap_or(1),
         head_seq: digest.get("head_seq").and_then(Value::as_u64).unwrap_or(0),
         ledger_posts: posts.len(),
+        carried_posts: posts.iter().filter(|p| p.get("carried").is_some()).count(),
         hands_offered: hand_seqs.len(),
         hands_acknowledged,
         hands_unacknowledged: total(digest, "hand_total"),
@@ -2818,8 +2829,15 @@ pub(crate) fn render_stats(s: &SlateStats) -> String {
     };
     let mut out = String::new();
     out.push_str(&format!(
-        "{} · generation {} · head #{} · {} posts on the ledger\n\n",
-        s.slug, s.generation, s.head_seq, s.ledger_posts
+        "{} · generation {} · head #{} · {} posts on the ledger{}\n\n",
+        s.slug,
+        s.generation,
+        s.head_seq,
+        s.ledger_posts,
+        match s.carried_posts {
+            0 => String::new(),
+            n => format!(" ({n} carried over)"),
+        }
     ));
     out.push_str(&format!(
         "hands   {} offered · {} acknowledged · {} still unacknowledged\n",
@@ -3011,9 +3029,15 @@ pub(crate) fn render_doctor(digest: &Value, posts: &[Value]) -> Vec<String> {
     }
     if near(posts.len() as u64, core::LEDGER_MAX_POSTS) {
         out.push(format!(
-            "{} posts on the ledger (cap {}) — `kb slate rotate` archives it and starts a fresh generation",
+            "{} posts on the ledger (cap {}) — nothing to do: at the cap the daemon archives it by itself and keeps what is still in play",
             posts.len(),
             core::LEDGER_MAX_POSTS
+        ));
+    }
+    let left_out = total(digest, "carry_left_out");
+    if left_out > 0 {
+        out.push(format!(
+            "{left_out} post(s) still in play did not fit in the last rotation — they are in its archive only; close or drop what is settled"
         ));
     }
     for p in posts {
@@ -3519,6 +3543,42 @@ mod tests {
     }
 
     #[test]
+    fn a_nearly_full_slate_needs_nobody() {
+        let mut digest = json!({"generation": 2, "head_seq": 1_600, "sections": {}});
+        let posts: Vec<Value> = (1..=1_600)
+            .map(|n| json!({"seq": n, "kind": "idea", "line": "i"}))
+            .collect();
+        let f = render_doctor(&digest, &posts);
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert!(f[0].contains("by itself"), "{f:?}");
+        assert!(!f[0].contains("kb slate rotate"), "{f:?}");
+        // What a rotation could not carry is said, never silent.
+        digest["carry_left_out"] = json!(3);
+        let f = render_doctor(&digest, &posts[..5]);
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert!(f[0].starts_with("3 post(s) still in play"), "{f:?}");
+    }
+
+    #[test]
+    fn stats_say_how_many_posts_were_carried_over() {
+        let (digest, mut posts) = fixture();
+        posts[0]["carried"] = json!({"from": 1});
+        let s = compute_stats("kb", &digest, &posts);
+        assert_eq!((s.ledger_posts, s.carried_posts), (10, 1));
+        assert!(render_stats(&s).contains("10 posts on the ledger (1 carried over)\n"));
+    }
+
+    #[test]
+    fn rotate_says_what_it_kept() {
+        assert_eq!(carried_note(&json!({})), "", "an older daemon says nothing");
+        assert_eq!(
+            carried_note(&json!({"carried": 7})),
+            " · 7 post(s) still in play kept"
+        );
+        assert!(carried_note(&json!({"carried": 7, "left_out": 2})).ends_with("archive only"));
+    }
+
+    #[test]
     fn doctor_is_silent_on_a_healthy_slate() {
         let digest = json!({
             "generation": 1, "head_seq": 2, "hand_total": 0, "ask_total": 0, "warn_total": 0,
@@ -3962,7 +4022,17 @@ mod tests {
         );
         assert_eq!(
             judge_wait(p, 1, None, Some(&rotated), Some(1)),
-            Verdict::Gone(GoneReason::Rotated)
+            Verdict::Pending,
+            "a rotation carries an open ask over: the wait goes on"
+        );
+        assert_eq!(
+            judge_wait(&[], 1, None, Some(&rotated), Some(1)),
+            Verdict::Gone(GoneReason::Rotated),
+            "an ask that is not on the new ledger"
+        );
+        assert_eq!(
+            judge_wait(&[], 1, None, Some(&live), Some(1)),
+            Verdict::Gone(GoneReason::NotFound)
         );
         // a first seed has no baseline: a new generation is just the baseline
         assert_eq!(
@@ -4149,6 +4219,39 @@ mod tests {
         let ctx = stub_ctx(spawn_daemon(st));
         let o = wait_loop(&ctx, 1, 2, None).await.unwrap();
         assert!(matches!(o, WaitOutcome::TimedOut(Some(_))), "{o:?}");
+    }
+
+    /// The slate rotates while the waiter runs: the ask was edited before, so
+    /// the new ledger holds only its newest version. The wait goes on and ends
+    /// with the answer, although it was started on the old number.
+    #[tokio::test]
+    async fn wait_goes_on_across_a_rotation() {
+        let st = live_stub(true);
+        let told = |kind: &str| {
+            frame(
+                "slate.updated",
+                json!({"payload": {"slug": "kb", "kind": kind}}),
+            )
+        };
+        st.lock().unwrap().frames = vec![(600, told("rotate")), (1_400, told("answer"))];
+        let st2 = st.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            let mut head = post_json(&wp(5, "ask", None, "ok now?", false));
+            head["supersedes"] = json!(1);
+            head["carried"] = json!({"from": 1, "root": 1, "root_at": 1_001, "versions": [1]});
+            {
+                let mut g = st2.lock().unwrap();
+                g.generation = 2;
+                g.posts = vec![head];
+            }
+            std::thread::sleep(Duration::from_millis(700));
+            let answer = post_json(&wp(6, "answer", Some(5), "yes", true));
+            st2.lock().unwrap().posts.push(answer);
+        });
+        let ctx = stub_ctx(spawn_daemon(st));
+        let o = wait_loop(&ctx, 1, 6, None).await.unwrap();
+        assert!(matches!(o, WaitOutcome::Resolved(_)), "{o:?}");
     }
 
     #[tokio::test]

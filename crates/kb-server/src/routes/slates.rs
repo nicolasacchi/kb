@@ -57,9 +57,11 @@ use std::net::SocketAddr;
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::sync::Arc;
 
+mod rotation;
+pub(crate) use rotation::settle_at_start;
+
 /// The COUNT-cap codes. §9's code table names the size caps (which live in
-/// `kb_core::slate::codes`, raised by the pure validator) and `slate-full`
-/// for the ledger; the four per-section/per-session count caps are raised
+/// `kb_core::slate::codes`, raised by the pure validator); the four per-section/per-session count caps are raised
 /// HERE, because they need the projection, so their codes live here too.
 /// Same 413-with-a-reason posture: never a silent truncation.
 pub mod cap_codes {
@@ -164,11 +166,11 @@ pub struct SlateSummary {
     /// D27 (v0.42) — how many distinct sessions have REPORTED a cursor
     /// here (`meta.cursors.len()`). Served, never "read": it is
     /// attribution, not acknowledgement. A cursor is kept for 30 days after
-    /// its last advance and `rotate` clears them, so this can go down.
+    /// its last advance, across a `rotate`, so this can go down.
     pub sessions_served: usize,
-    /// Posts in the CURRENT generation's ledger (tombstones included).
-    /// Unlike `head_seq` this DROPS to 0 on `rotate`, so a "rotate is due"
-    /// reader can key on it.
+    /// Posts written in the CURRENT generation (tombstones included, those
+    /// carried over by a rotation not). Unlike `head_seq` this DROPS to 0 on
+    /// `rotate`, so a "rotate is due" reader can key on it.
     pub generation_posts: usize,
     /// Up to 20 live takes, newest first; absent when there are none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -186,6 +188,11 @@ pub struct DigestResponse {
     pub digest: SlateDigest,
     pub generation: u32,
     pub closed: bool,
+    // Posts still in play that the last rotation left in the archive only;
+    // `kb slate doctor` says it. Not in the TypeScript type: no page reads it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(skip))]
+    pub carry_left_out: Option<usize>,
 }
 
 /// `?view=board` — a [`Projected`] plus the three things the board needs
@@ -317,6 +324,14 @@ pub struct LifecycleResponse {
     pub closed: bool,
     pub closed_unix: Option<i64>,
     pub rotated_from: Option<u32>,
+    // `rotate` only: posts still in play that went into the new ledger, and
+    // those that did not fit. For the CLI, so not in the TypeScript type.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(skip))]
+    pub carried: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(skip))]
+    pub left_out: Option<usize>,
 }
 
 // ---------------------------------------------------------------------------
@@ -516,7 +531,7 @@ fn append_line(paths: &KbPaths, slug: &SlateSlug, post: &Post) -> kb_core::Resul
     Ok(())
 }
 
-/// Bytes the current ledger occupies — half of the `slate-full` cap.
+/// Bytes the current ledger occupies; see `rotation::make_room`.
 fn ledger_bytes(paths: &KbPaths, slug: &SlateSlug) -> u64 {
     std::fs::metadata(paths.slate_ledger_file(slug))
         .map(|m| m.len())
@@ -752,7 +767,11 @@ pub(crate) fn asks_for_you<'d>(
 ) -> Vec<&'d slate::Projected> {
     let supersedes: std::collections::HashMap<u64, u64> = posts
         .iter()
-        .filter_map(|p| p.supersedes.map(|t| (p.seq, t)))
+        .filter_map(|p| {
+            // A carried post goes straight to its archived first version.
+            let first = p.carried.as_ref().and_then(|c| c.root);
+            first.or(p.supersedes).map(|t| (p.seq, t))
+        })
         .collect();
     let root = |mut seq: u64| {
         for _ in 0..64 {
@@ -831,7 +850,7 @@ fn summarize(
         counts,
         ask_for_you,
         sessions_served: loaded.meta.cursors.len(),
-        generation_posts: loaded.posts.len(),
+        generation_posts: loaded.posts.len() - slate::carried_count(&loaded.posts),
         live_takes: live_takes(&d, &loaded.posts),
     }
 }
@@ -898,7 +917,8 @@ pub async fn get(
     // caller asked for `?all=1` (the board always projects `all`, so the fold keys
     // on the explicit flag alone).
     opts.fold_aged = !flag(q.all.as_ref());
-    let digest = slate::project(&loaded.posts, now_unix, &policy, &presence, &opts);
+    let mut digest = slate::project(&loaded.posts, now_unix, &policy, &presence, &opts);
+    rotation::show_head(&mut digest, &loaded.meta);
 
     if board {
         return no_store_json(
@@ -921,6 +941,7 @@ pub async fn get(
             digest,
             generation: loaded.meta.generation,
             closed: loaded.meta.closed(),
+            carry_left_out: Some(loaded.meta.carry_left_out).filter(|n| *n > 0),
         },
     )
 }
@@ -967,7 +988,8 @@ pub(crate) async fn turn_slate(
         );
         // As `get` does without `?all=1`.
         opts.fold_aged = true;
-        let digest = slate::project(&loaded.posts, now_unix, &policy, &presence, &opts);
+        let mut digest = slate::project(&loaded.posts, now_unix, &policy, &presence, &opts);
+        rotation::show_head(&mut digest, &loaded.meta);
         return Ok(Some(TurnSlate {
             text: digest.text,
             head_seq: digest.head_seq,
@@ -1087,7 +1109,10 @@ pub async fn post_detail(
     };
     let key = key.trim().trim_start_matches('#');
     let post = match key.parse::<u64>() {
-        Ok(seq) => loaded.posts.iter().find(|p| p.seq == seq),
+        Ok(seq) => {
+            let seq = slate::current_seq(&loaded.posts, seq);
+            loaded.posts.iter().find(|p| p.seq == seq)
+        }
         Err(_) => loaded.posts.iter().find(|p| p.id == key),
     };
     let Some(post) = post.cloned() else {
@@ -1099,10 +1124,14 @@ pub async fn post_detail(
     };
     // The thread: everything that acts on this post, oldest first —
     // answers, done, drops, marks and the edit that replaced it.
+    let named = |n: Option<u64>| {
+        let carried = post.carried.as_ref();
+        n.is_some_and(|n| n == post.seq || carried.is_some_and(|c| c.versions.contains(&n)))
+    };
     let thread: Vec<Post> = loaded
         .posts
         .iter()
-        .filter(|p| p.seq != post.seq && (p.re == Some(post.seq) || p.supersedes == Some(post.seq)))
+        .filter(|p| p.seq != post.seq && (named(p.re) || named(p.supersedes)))
         .cloned()
         .collect();
     let refs = resolve_refs(&state, &post, &loaded.posts).await;
@@ -1560,6 +1589,8 @@ struct Appended {
     /// `None` on the idempotent duplicate-mark path: nothing was written,
     /// so nothing is announced (`slate.updated` fires once per APPEND).
     event: Option<serde_json::Value>,
+    /// The slate was full and rotated first: its own event, told before.
+    rotated: Option<serde_json::Value>,
     head: crate::slate_registry::CachedHead,
 }
 
@@ -1567,7 +1598,8 @@ struct Appended {
 ///
 /// The whole critical section runs in ONE `spawn_blocking` under the
 /// per-slug async lock: read meta → mint seq → validate → conflict and
-/// live-author checks against the presence slice → `O_APPEND` + fsync →
+/// live-author checks against the presence slice → rotate if the post would
+/// pass a ledger cap (`rotation::make_room`) → `O_APPEND` + fsync →
 /// atomic meta → project before/after at the DEFAULT budget → displaced.
 /// Doing it in one closure is what makes "no gap in the seqs" true by
 /// construction: nothing between the read of `head_seq` and the write of
@@ -1625,7 +1657,11 @@ pub async fn append(
     state.slates.note_head(slug.as_str(), outcome.head);
 
     // ONE event per append, never per read (#24) — and never on the
-    // idempotent duplicate-mark path, which wrote nothing.
+    // idempotent duplicate-mark path, which wrote nothing. A rotation the
+    // append needed is told first, as the verb would.
+    if let Some(payload) = outcome.rotated {
+        state.bus.emit("slate.updated", payload);
+    }
     if let Some(payload) = outcome.event {
         state.bus.emit("slate.updated", payload);
     }
@@ -1663,33 +1699,8 @@ fn append_locked(
         )
         .into());
     }
-    let posts = load_posts(paths, slug)?;
-
-    // Ledger caps (§7): a lifecycle event, not a board-full refusal (D18).
-    if posts.len() >= slate::LEDGER_MAX_POSTS {
-        return Err(SlateError::new(
-            codes::SLATE_FULL,
-            413,
-            format!(
-                "slate {slug} holds {} posts (cap {}) — `kb slate rotate {slug}` archives it and starts a fresh generation",
-                posts.len(),
-                slate::LEDGER_MAX_POSTS
-            ),
-        )
-        .into());
-    }
-    let bytes = ledger_bytes(paths, slug);
-    if bytes >= slate::LEDGER_MAX_BYTES as u64 {
-        return Err(SlateError::new(
-            codes::SLATE_FULL,
-            413,
-            format!(
-                "slate {slug}'s ledger is {bytes} bytes (cap {}) — `kb slate rotate {slug}`",
-                slate::LEDGER_MAX_BYTES
-            ),
-        )
-        .into());
-    }
+    let mut posts = rotation::load_settled(paths, slug, &mut meta)?;
+    slate::retarget_carried(&mut body, &posts);
 
     stamp_provenance(&mut body, user)?;
 
@@ -1710,6 +1721,7 @@ fn append_locked(
                 head_seq: meta.head_seq,
             },
             event: None,
+            rotated: None,
             head: crate::slate_registry::CachedHead {
                 head_seq: meta.head_seq,
                 generation: meta.generation,
@@ -1743,9 +1755,18 @@ fn append_locked(
         )
         .into());
     }
-    Ok(commit_post(
+    // Accepted: a full slate rotates now, so only a post that goes in can
+    // cause it, and nobody is ever refused for it.
+    let rotated = rotation::make_room_for(
+        paths, slug, &mut meta, &mut posts, &mut body, now_unix, presence,
+    )?;
+    let appended = commit_post(
         paths, slug, &mut meta, posts, body, now_unix, &policy, presence,
-    )?)
+    )?;
+    Ok(Appended {
+        rotated,
+        ..appended
+    })
 }
 
 /// Kinds that tidy the board instead of adding to it — exempt from the
@@ -1862,6 +1883,7 @@ fn commit_post(
             head_seq: meta.head_seq,
         },
         event: Some(event),
+        rotated: None,
         head: crate::slate_registry::CachedHead {
             head_seq: meta.head_seq,
             generation: meta.generation,
@@ -2095,6 +2117,27 @@ pub async fn close_asks(
     no_store_json(StatusCode::OK, outcome.response)
 }
 
+/// The `done` that closes one ask of the batch.
+fn ask_done(body: &AsksCloseBody, ask_seq: u64) -> PostBody {
+    PostBody {
+        kind: Kind::Done,
+        line: body.line.clone(),
+        body: None,
+        topic: None,
+        subject: None,
+        refs: Vec::new(),
+        re: Some(ask_seq),
+        supersedes: None,
+        pin: None,
+        anyway: false,
+        over: None,
+        abandoned: None,
+        failed: None,
+        to: None,
+        prov: body.prov.clone(),
+    }
+}
+
 /// The critical section of [`close_asks`]; the caller holds the per-slug
 /// lock. Re-reads the ledger after every append so each `done` is validated
 /// against the board it will actually land on.
@@ -2137,8 +2180,8 @@ fn close_asks_locked_with(
     let Some(mut meta) = load_meta(paths, slug)? else {
         return Ok(none(0));
     };
-    let mut posts = load_posts(paths, slug)?;
-    let open = slate::open_asks_with_ref(&posts, &body.reference);
+    let mut posts = rotation::load_settled(paths, slug, &mut meta)?;
+    let mut open = slate::open_asks_with_ref(&posts, &body.reference);
     if open.is_empty() {
         return Ok(none(meta.head_seq));
     }
@@ -2151,33 +2194,34 @@ fn close_asks_locked_with(
         .into());
     }
     let policy = LivePolicy::default();
+    // Room for every `done` at once, before the first: the asks to close are
+    // then read off the ledger the `done`s land on.
+    let bytes = open.len() as u64 * rotation::line_bytes(&ask_done(&body, 0));
+    let rotated = rotation::make_room(
+        paths,
+        slug,
+        &mut meta,
+        &mut posts,
+        open.len(),
+        bytes,
+        &[],
+        now_unix,
+        presence,
+    )?;
+    if rotated.is_some() {
+        open = slate::open_asks_with_ref(&posts, &body.reference);
+    }
     // The re-read that validates each `done` against the board it will land
     // on happens at the START of the next step, BEFORE its append: a read
     // failure then stops the batch with every earlier `done` still in
     // `closed` (a `?` after the commit used to drop that done's result and
     // its SSE).
     let mut first = true;
-    let (closed, events, head, failure) = close_each(open, |ask_seq| {
+    let (closed, mut events, head, failure) = close_each(open, |ask_seq| {
         if !std::mem::replace(&mut first, false) {
             posts = reload(paths, slug)?;
         }
-        let mut done = PostBody {
-            kind: Kind::Done,
-            line: body.line.clone(),
-            body: None,
-            topic: None,
-            subject: None,
-            refs: Vec::new(),
-            re: Some(ask_seq),
-            supersedes: None,
-            pin: None,
-            anyway: false,
-            over: None,
-            abandoned: None,
-            failed: None,
-            to: None,
-            prov: body.prov.clone(),
-        };
+        let mut done = ask_done(&body, ask_seq);
         stamp_provenance(&mut done, user.clone())?;
         slate::validate_post(&done, meta.head_seq, &posts)?;
         let appended = commit_post(
@@ -2199,6 +2243,17 @@ fn close_asks_locked_with(
             appended.head,
         ))
     });
+    let head = head.or_else(|| {
+        rotated
+            .is_some()
+            .then_some(crate::slate_registry::CachedHead {
+                head_seq: meta.head_seq,
+                generation: meta.generation,
+            })
+    });
+    if let Some(payload) = rotated {
+        events.insert(0, payload);
+    }
     let mut response = AsksCloseResponse {
         closed,
         head_seq: meta.head_seq,
@@ -2250,6 +2305,8 @@ fn lifecycle_response(slug: &SlateSlug, meta: &SlateMeta) -> LifecycleResponse {
         closed: meta.closed(),
         closed_unix: meta.closed_unix,
         rotated_from: meta.rotated_from,
+        carried: None,
+        left_out: None,
     }
 }
 
@@ -2281,7 +2338,7 @@ pub async fn close(
     .await;
     drop(guard);
 
-    let (meta, post) = match joined {
+    let (meta, post, rotated) = match joined {
         Ok(Ok(v)) => v,
         Ok(Err(e)) => return append_fail(e),
         Err(e) => {
@@ -2297,6 +2354,9 @@ pub async fn close(
             generation: meta.generation,
         },
     );
+    if let Some(payload) = rotated {
+        state.bus.emit("slate.updated", payload);
+    }
     state.bus.emit(
         "slate.updated",
         json!({
@@ -2320,7 +2380,7 @@ fn close_locked(
     user: String,
     now_unix: i64,
     presence: &[Presence],
-) -> Result<(SlateMeta, Post), AppendFail> {
+) -> Result<(SlateMeta, Post, Option<serde_json::Value>), AppendFail> {
     let Some(mut meta) = load_meta(paths, slug)? else {
         return Err(AppendFail::Core(kb_core::Error::NotFound(format!(
             "no slate {slug}"
@@ -2353,8 +2413,8 @@ fn close_locked(
         )
         .into());
     }
-    let posts = load_posts(paths, slug)?;
-    let terminal = PostBody {
+    let mut posts = rotation::load_settled(paths, slug, &mut meta)?;
+    let mut terminal = PostBody {
         kind: Kind::Now,
         line: body.line,
         body: None,
@@ -2372,6 +2432,15 @@ fn close_locked(
         prov,
     };
     slate::validate_post(&terminal, meta.head_seq, &posts)?;
+    let rotated = rotation::make_room_for(
+        paths,
+        slug,
+        &mut meta,
+        &mut posts,
+        &mut terminal,
+        now_unix,
+        presence,
+    )?;
     let committed = commit_post(
         paths,
         slug,
@@ -2384,7 +2453,7 @@ fn close_locked(
     )?;
     meta.closed_unix = Some(now_unix);
     save_meta(paths, slug, &meta)?;
-    Ok((meta, committed.response.post))
+    Ok((meta, committed.response.post, rotated))
 }
 
 /// `POST /api/slates/{slug}/reopen` — clears `closed_unix` and appends
@@ -2439,42 +2508,38 @@ pub async fn reopen(
     no_store_json(StatusCode::OK, lifecycle_response(&slug, &meta))
 }
 
-/// The rotate critical section. Caller holds the per-slug lock. Read markers
-/// report what a session was served of the ledger now archived, so they go
-/// with it.
-fn rotate_locked(paths: &KbPaths, slug: &SlateSlug) -> kb_core::Result<Option<SlateMeta>> {
+/// The rotate critical section. Caller holds the per-slug lock. Returns the
+/// new meta and how many posts were carried over.
+fn rotate_locked(
+    paths: &KbPaths,
+    slug: &SlateSlug,
+    now_unix: i64,
+    presence: &[Presence],
+) -> kb_core::Result<Option<(SlateMeta, usize)>> {
     let Some(mut meta) = load_meta(paths, slug)? else {
         return Ok(None);
     };
-    let live = paths.slate_ledger_file(slug);
-    let archive = paths.slate_archive_file(slug, meta.generation);
-    if live.exists() {
-        std::fs::rename(&live, &archive)?;
-    }
-    // A fresh, empty ledger so a read between the rename and the next
-    // append sees an empty board rather than a missing file.
-    kb_core::fsx::write_private(&live, b"")?;
-    meta.rotated_from = Some(meta.generation);
-    meta.generation += 1;
-    meta.cursors.clear();
-    save_meta(paths, slug, &meta)?;
-    Ok(Some(meta))
+    let posts = rotation::load_settled(paths, slug, &mut meta)?;
+    let carried = rotation::rotate_files(paths, slug, &mut meta, &posts, &[], now_unix, presence)?;
+    Ok(Some((meta, carried.len())))
 }
 
-/// Remove the temporary files a `meta.json` write left behind when the daemon
-/// was killed between the write and the rename. Boot only: nothing is writing
-/// yet. Best effort, a failure is logged and the daemon starts anyway.
+/// Remove the temporary files a `meta.json` write or a rotation left behind
+/// when the daemon was killed before the rename. Boot only: nothing is writing
+/// yet. Best effort, a failure is logged and the daemon starts anyway. Every
+/// directory counts, also one whose first `meta.json` never got its name. A
+/// failed `meta.json` write removes its own file and a rotation stages under
+/// one fixed name, so they cannot pile up while the daemon runs.
 pub(crate) fn remove_leftover_meta_tmp(paths: &KbPaths) {
-    for slug in list_slugs(paths) {
-        let Ok(entries) = std::fs::read_dir(paths.slate_dir(&slug)) else {
+    let Ok(dirs) = std::fs::read_dir(paths.state.join("slates")) else {
+        return;
+    };
+    for dir in dirs.flatten() {
+        let Ok(entries) = std::fs::read_dir(dir.path()) else {
             continue;
         };
         for entry in entries.flatten() {
-            if !entry
-                .file_name()
-                .to_string_lossy()
-                .starts_with("meta.json.tmp")
-            {
+            if !rotation::is_temporary(&entry.file_name().to_string_lossy()) {
                 continue;
             }
             if let Err(e) = std::fs::remove_file(entry.path()) {
@@ -2485,19 +2550,20 @@ pub(crate) fn remove_leftover_meta_tmp(paths: &KbPaths) {
 }
 
 /// `POST /api/slates/{slug}/rotate` — archive `ledger.jsonl` as
-/// `ledger.<gen>.jsonl`, start a fresh one, `generation + 1`,
+/// `ledger.<gen>.jsonl`, start a new one with what is still in play
+/// (`kb_core::slate::carry_over`), `generation + 1`,
 /// `rotated_from: <gen>` (rules matrix "Rotate and close": ONE directory
 /// per slug, always — never a `<slug>@2`, which the slug grammar refuses).
 ///
 /// Two resolutions the design leaves open, taken here:
 /// **`head_seq` does NOT reset.** Seqs stay unique across generations, so
 /// a client cursor parked at `#66` still advances after a rotate and a
-/// `post:#n` ref can never silently point at a different post. The
-/// `slate-full` cap counts POSTS IN THE CURRENT LEDGER, so a rotate still
-/// buys the full 2,000 back.
-/// **Rotating does not close.** "close + archive" seals the generation;
-/// leaving `closed_unix` set would mean every `slate-full` recovery needed
-/// a `reopen` too, which is exactly the friction rotate exists to remove.
+/// `post:#n` ref can never silently point at a different post. The caps
+/// count posts in the current ledger, and what is carried fills half of them
+/// at most.
+/// **Rotating does not close, and does not reopen.** `closed_unix` stays as
+/// it is. A full slate needs no verb: the post that would pass a cap rotates
+/// it first (`rotation::make_room`).
 pub async fn rotate(
     State(state): State<Arc<KbHandles>>,
     Path(slug): Path<String>,
@@ -2510,11 +2576,16 @@ pub async fn rotate(
     let guard = lock.lock().await;
     let paths = state.paths.clone();
     let slug_owned = slug.clone();
-    let joined = tokio::task::spawn_blocking(move || rotate_locked(&paths, &slug_owned)).await;
+    let now_unix = chrono::Utc::now().timestamp();
+    let presence = presence_slice(&state, now_unix);
+    let joined = tokio::task::spawn_blocking(move || {
+        rotate_locked(&paths, &slug_owned, now_unix, &presence)
+    })
+    .await;
     drop(guard);
 
-    let meta = match joined {
-        Ok(Ok(Some(m))) => m,
+    let (meta, carried) = match joined {
+        Ok(Ok(Some(v))) => v,
         Ok(Ok(None)) => return not_found(slug.as_str()),
         Ok(Err(e)) => return error_to_problem_json(&e),
         Err(e) => {
@@ -2530,20 +2601,13 @@ pub async fn rotate(
             generation: meta.generation,
         },
     );
-    state.bus.emit(
-        "slate.updated",
-        json!({
-            "slug": slug.as_str(),
-            "seq": meta.head_seq,
-            "kind": "rotate",
-            "id": serde_json::Value::Null,
-            "topic": serde_json::Value::Null,
-            "re": serde_json::Value::Null,
-            "hide": serde_json::Value::Null,
-            "pin": serde_json::Value::Null,
-        }),
-    );
-    no_store_json(StatusCode::OK, lifecycle_response(&slug, &meta))
+    state
+        .bus
+        .emit("slate.updated", rotation::event(&slug, &meta));
+    let mut response = lifecycle_response(&slug, &meta);
+    response.carried = Some(carried);
+    response.left_out = Some(meta.carry_left_out).filter(|n| *n > 0);
+    no_store_json(StatusCode::OK, response)
 }
 
 /// `DELETE /api/slates/{slug}?purge=true` — the ONE hard delete (§7:
@@ -2673,13 +2737,14 @@ mod tests {
     }
 
     #[test]
-    fn rotate_clears_the_read_markers() {
+    fn rotate_keeps_the_read_markers_of_the_last_thirty_days() {
         let tmp = tempfile::tempdir().unwrap();
         let paths = KbPaths::rooted_at(tmp.path(), "smoke".to_string());
-        let slug = slate_with_markers(&paths, &[("a", 1), ("b", 2)]);
-        let meta = rotate_locked(&paths, &slug).unwrap().unwrap();
-        assert_eq!(meta.generation, 2);
-        assert!(markers(&paths, &slug).is_empty());
+        let now = 100 * CURSOR_TTL_SECS;
+        let slug = slate_with_markers(&paths, &[("a", now - 5), ("old", 1)]);
+        let (meta, carried) = rotate_locked(&paths, &slug, now, &[]).unwrap().unwrap();
+        assert_eq!((meta.generation, meta.head_seq, carried), (2, 9, 0));
+        assert_eq!(markers(&paths, &slug), ["a"]);
     }
 
     #[test]
@@ -2688,9 +2753,19 @@ mod tests {
         let paths = KbPaths::rooted_at(tmp.path(), "smoke".to_string());
         let slug = slate_with_markers(&paths, &[("a", 1)]);
         let dir = paths.slate_dir(&slug);
-        for name in ["meta.json.tmp", "meta.json.tmp.12.ab", "ledger.jsonl"] {
+        for name in [
+            "meta.json.tmp",
+            "meta.json.tmp.12.ab",
+            "ledger.jsonl.tmp",
+            "ledger.archive.tmp",
+            "ledger.jsonl",
+        ] {
             std::fs::write(dir.join(name), b"x").unwrap();
         }
+        // A slate killed before its first `meta.json` had its name.
+        let unborn = dir.with_file_name("unborn");
+        std::fs::create_dir_all(&unborn).unwrap();
+        std::fs::write(unborn.join("meta.json.tmp.12.cd"), b"x").unwrap();
         remove_leftover_meta_tmp(&paths);
         let mut left: Vec<String> = std::fs::read_dir(&dir)
             .unwrap()
@@ -2698,6 +2773,7 @@ mod tests {
             .collect();
         left.sort();
         assert_eq!(left, ["ledger.jsonl", "meta.json"]);
+        assert_eq!(std::fs::read_dir(&unborn).unwrap().count(), 0);
     }
 
     /// v044-X9 - a failure on the SECOND `done` must not discard the first:
